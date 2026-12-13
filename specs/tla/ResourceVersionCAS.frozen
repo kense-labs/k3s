@@ -1,4 +1,4 @@
-# model-check-design freeze: spec=ResourceVersionCAS.tla config=ResourceVersionCAS.cfg at 2026-12-13T04:22Z
+# model-check-design freeze: spec=ResourceVersionCAS.tla config=ResourceVersionCAS.cfg at 2026-12-13T05:17Z
 # Do not edit. Weakening any line needs the user's approval and a fresh judge (references/judge.md).
 inv 421a071095399fe935890e73ec90df1b820e093db95ab7a5179c82f52fc2fb28 NoLostUpdate
 inv c83c9a87f94adaa25d3634d03ac233d936da5984fca90c2f64f161cc50fd7d49 MonotonicResourceVersion

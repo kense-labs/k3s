@@ -1,26 +1,26 @@
 ---- MODULE DeploymentReconcile ----
-\* sync: e2718a0d7835
+\* sync: ddc5a0a1f0af
 \* Promises:
 \*  1. SingleLeaderReconcile: At most one controller holds an unexpired leader lease at
 \*     any time, and no controller with a stale fencing token mutates Deployment replicas
-\*     (controller_service::reconcile_controllers_once + lock_fence_check).
+\*     (controller_service::reconcile_controllers_ext + lock_fence_check).
 \*  2. ReplicaUpperBound: Active (non-terminating) Deployment pods never overshoot the
 \*     desired replica count under concurrent controllers and lease handoffs
 \*     (controller_service::reconcile_deployments + workload_ctx::deployment_reconcile_delta).
 \*  3. NoTerminatingCountedAsReady: Reported readyReplicas never exceeds live Running
-\*     non-terminating pods (controller_service::reconcile_deployments lines 78-85).
+\*     non-terminating pods (controller_service::reconcile_deployments lines 79-95).
 
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS Controllers, Desired
 
-\* anchor lockOwner: src/application/controller_service.k:198@e2718a0d7835
-\* anchor lockFence: src/application/controller_service.k:70@e2718a0d7835
-\* anchor lockExpired: src/application/controller_service.k:70@e2718a0d7835
-\* anchor heldFence: src/application/controller_service.k:198@e2718a0d7835
-\* anchor activePods: src/application/controller_service.k:76@e2718a0d7835
-\* anchor terminatingPods: src/application/controller_service.k:80@e2718a0d7835
-\* anchor readyReplicas: src/application/controller_service.k:130@e2718a0d7835
+\* anchor lockOwner: src/application/controller_service.k:399@ddc5a0a1f0af
+\* anchor lockFence: src/application/controller_service.k:73@ddc5a0a1f0af
+\* anchor lockExpired: src/application/controller_service.k:73@ddc5a0a1f0af
+\* anchor heldFence: src/application/controller_service.k:399@ddc5a0a1f0af
+\* anchor activePods: src/application/controller_service.k:79@ddc5a0a1f0af
+\* anchor terminatingPods: src/application/controller_service.k:84@ddc5a0a1f0af
+\* anchor readyReplicas: src/application/controller_service.k:153@ddc5a0a1f0af
 \* anchor staleWriteHappened: model-only — records whether an unfenced stale controller mutated replicas
 \* anchor cycleDone: model-only — bounds lease expiry churn so state space is finite
 VARIABLES lockOwner, lockFence, lockExpired, heldFence, activePods, terminatingPods, readyReplicas, staleWriteHappened, cycleDone
@@ -40,7 +40,7 @@ Init ==
     /\ staleWriteHappened = FALSE
     /\ cycleDone = FALSE
 
-\* anchor AcquireLease: src/application/controller_service.k:198-203@e2718a0d7835
+\* anchor AcquireLease: src/application/controller_service.k:396-402@ddc5a0a1f0af
 AcquireLease(c) ==
     /\ lockExpired
     /\ (lockFence < 2 \/ activePods < Desired \/ readyReplicas /= activePods)
@@ -59,7 +59,7 @@ LeaseExpire ==
     /\ lockExpired' = TRUE
     /\ UNCHANGED <<lockOwner, lockFence, heldFence, activePods, terminatingPods, readyReplicas, staleWriteHappened, cycleDone>>
 
-\* anchor FencedCreateReplica: src/application/controller_service.k:70-111@e2718a0d7835
+\* anchor FencedCreateReplica: src/application/controller_service.k:115-134@ddc5a0a1f0af
 FencedCreateReplica(c) ==
     /\ heldFence[c] > 0
     /\ HasValidLease(c)
@@ -68,7 +68,7 @@ FencedCreateReplica(c) ==
     /\ staleWriteHappened' = (staleWriteHappened \/ ~HasValidLease(c))
     /\ UNCHANGED <<lockOwner, lockFence, lockExpired, heldFence, terminatingPods, readyReplicas, cycleDone>>
 
-\* anchor PodBeginTerminating: src/application/controller_service.k:80-85@e2718a0d7835
+\* anchor PodBeginTerminating: src/application/controller_service.k:84-95@ddc5a0a1f0af
 PodBeginTerminating ==
     /\ activePods > 0
     /\ terminatingPods = 0
@@ -79,13 +79,13 @@ PodBeginTerminating ==
     /\ cycleDone' = TRUE
     /\ UNCHANGED <<lockOwner, lockFence, lockExpired, heldFence, staleWriteHappened>>
 
-\* anchor PodFinishTerminating: src/application/kubelet_service.k:188-212@e2718a0d7835
+\* anchor PodFinishTerminating: src/application/kubelet_service.k:206-225@ddc5a0a1f0af
 PodFinishTerminating ==
     /\ terminatingPods > 0
     /\ terminatingPods' = terminatingPods - 1
     /\ UNCHANGED <<lockOwner, lockFence, lockExpired, heldFence, activePods, readyReplicas, staleWriteHappened, cycleDone>>
 
-\* anchor SyncReadyReplicas: src/application/controller_service.k:129-139@e2718a0d7835
+\* anchor SyncReadyReplicas: src/application/controller_service.k:152-162@ddc5a0a1f0af
 SyncReadyReplicas(c) ==
     /\ heldFence[c] > 0
     /\ HasValidLease(c)
@@ -93,7 +93,7 @@ SyncReadyReplicas(c) ==
     /\ readyReplicas' = activePods
     /\ UNCHANGED <<lockOwner, lockFence, lockExpired, heldFence, activePods, terminatingPods, staleWriteHappened, cycleDone>>
 
-\* anchor ReleaseLease: src/application/controller_service.k:206@e2718a0d7835
+\* anchor ReleaseLease: src/application/controller_service.k:411@ddc5a0a1f0af
 ReleaseLease(c) ==
     /\ HasValidLease(c)
     /\ activePods = Desired

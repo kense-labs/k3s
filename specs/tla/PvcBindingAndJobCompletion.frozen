@@ -1,0 +1,17 @@
+# model-check-design freeze: spec=PvcBindingAndJobCompletion.tla config=PvcBindingAndJobCompletion.cfg at 2026-12-13T05:18Z
+# Do not edit. Weakening any line needs the user's approval and a fresh judge (references/judge.md).
+inv ee0520f8e6fd8f0f6302869e86a966078ad1041c0f046a1702926a4e7593d0a3 PvcBoundAtMostOnce
+inv bfc7687a5a2f7c9952b59944c98bd8d0305f113fb8063bccd23b6a465a2840c1 JobActiveWithinParallelism
+inv b774816293f96efea7f1f0ffcaf70fd688e4231c37faecb54fbde45cc937d08e JobTerminalConvergence
+const Claims {c1, c2}
+const Volumes {v1, v2}
+const MaxCompletions 3
+const Parallelism 2
+const BackoffLimit 1
+action BindPvc
+action Done
+action DrainInFlightJobPod
+action JobPodFail
+action JobPodSucceed
+action JobSpawnPod
+deadlock on

@@ -1,5 +1,5 @@
 ---- MODULE PodLifecycleFinalizer ----
-\* sync: e2718a0d7835
+\* sync: ddc5a0a1f0af
 \* Promises:
 \*  1. NoDoubleBind: A Pod is bound to at most one Node across its entire lifetime
 \*     (workload_ctx::pod_schedule + scheduler_service::schedule_pending_pods CAS).
@@ -9,21 +9,21 @@
 \*     to Running even if a Kubelet container start races with deletion
 \*     (kubelet_service::start_scheduled_pod CAS + rollback).
 \*  4. FinalizerRequiredBeforePurge: A Pod is never purged while finalizer
-\*     kk3s.io/kiri-cleanup is present or its Kiri container is still alive
+\*     k3s.io/kiri-cleanup is present or its Kiri container is still alive
 \*     (workload_ctx::pod_complete_cleanup + pod_can_purge).
 
 EXTENDS Naturals
 
 CONSTANTS Nodes
 
-\* anchor phase: src/domain/workload_ctx.k:109@e2718a0d7835
-\* anchor boundNode: src/domain/workload_ctx.k:110@e2718a0d7835
-\* anchor bindCount: src/domain/workload_ctx.k:188@e2718a0d7835
-\* anchor finalizer: src/domain/workload_ctx.k:114@e2718a0d7835
-\* anchor deleted: src/domain/workload_ctx.k:115@e2718a0d7835
-\* anchor dbVer: src/domain/workload_ctx.k:96@e2718a0d7835
-\* anchor kiriAlive: src/application/kubelet_service.k:61@e2718a0d7835
-\* anchor kubeletLoadedVer: src/application/kubelet_service.k:109@e2718a0d7835
+\* anchor phase: src/domain/workload_ctx.k:95@ddc5a0a1f0af
+\* anchor boundNode: src/domain/workload_ctx.k:193@ddc5a0a1f0af
+\* anchor bindCount: src/domain/workload_ctx.k:193@ddc5a0a1f0af
+\* anchor finalizer: src/domain/workload_ctx.k:114@ddc5a0a1f0af
+\* anchor deleted: src/domain/workload_ctx.k:286@ddc5a0a1f0af
+\* anchor dbVer: src/domain/workload_ctx.k:95@ddc5a0a1f0af
+\* anchor kiriAlive: src/application/kubelet_service.k:78@ddc5a0a1f0af
+\* anchor kubeletLoadedVer: src/application/kubelet_service.k:109@ddc5a0a1f0af
 \* anchor kubeletPc: model-only — tracks Kubelet split start_scheduled_pod vs CAS commit
 VARIABLES phase, boundNode, bindCount, finalizer, deleted, dbVer, kiriAlive, kubeletLoadedVer, kubeletPc
 
@@ -40,7 +40,7 @@ Init ==
     /\ kubeletLoadedVer = 0
     /\ kubeletPc = "idle"
 
-\* anchor SchedulePod: src/application/scheduler_service.k:50-75@e2718a0d7835
+\* anchor SchedulePod: src/application/scheduler_service.k:14-60@ddc5a0a1f0af
 SchedulePod(n) ==
     /\ phase = "Pending" /\ boundNode = "NONE"
     /\ ~deleted
@@ -50,7 +50,7 @@ SchedulePod(n) ==
     /\ dbVer' = dbVer + 1
     /\ UNCHANGED <<finalizer, deleted, kiriAlive, kubeletLoadedVer, kubeletPc>>
 
-\* anchor KubeletStartInKiri: src/application/kubelet_service.k:34-70@e2718a0d7835
+\* anchor KubeletStartInKiri: src/application/kubelet_service.k:36-85@ddc5a0a1f0af
 \* Non-atomic split: Kubelet reads Scheduled pod and starts container in Kiri BEFORE SQLite CAS!
 KubeletStartInKiri ==
     /\ kubeletPc = "idle"
@@ -62,7 +62,7 @@ KubeletStartInKiri ==
     /\ kubeletPc' = "kiri_started"
     /\ UNCHANGED <<phase, boundNode, bindCount, finalizer, deleted, dbVer>>
 
-\* anchor KubeletCommitRunning: src/application/kubelet_service.k:96-123@e2718a0d7835
+\* anchor KubeletCommitRunning: src/application/kubelet_service.k:109-135@ddc5a0a1f0af
 \* SQLite CAS checks version = loaded_version /\ phase = 'Scheduled' /\ deletion_timestamp_ms = 0;
 \* on CAS failure, compensates by stopping & removing the Kiri container!
 KubeletCommitRunning ==
@@ -77,7 +77,7 @@ KubeletCommitRunning ==
             /\ UNCHANGED <<phase, dbVer>>
     /\ UNCHANGED <<boundNode, bindCount, finalizer, deleted, kubeletLoadedVer>>
 
-\* anchor RequestDeletePod: src/application/apiserver_service.k:522-565@e2718a0d7835
+\* anchor RequestDeletePod: src/application/apiserver_service.k:644-685@ddc5a0a1f0af
 RequestDeletePod ==
     /\ ~deleted
     /\ phase \in {"Pending", "Scheduled", "Running"}
@@ -86,7 +86,7 @@ RequestDeletePod ==
     /\ dbVer' = dbVer + 1
     /\ UNCHANGED <<boundNode, bindCount, finalizer, kiriAlive, kubeletLoadedVer, kubeletPc>>
 
-\* anchor KubeletStopKiriContainer: src/application/kubelet_service.k:177-187@e2718a0d7835
+\* anchor KubeletStopKiriContainer: src/application/kubelet_service.k:191-205@ddc5a0a1f0af
 KubeletStopKiriContainer ==
     /\ phase = "Terminating"
     /\ deleted
@@ -95,7 +95,7 @@ KubeletStopKiriContainer ==
     /\ kiriAlive' = FALSE
     /\ UNCHANGED <<phase, boundNode, bindCount, finalizer, deleted, dbVer, kubeletLoadedVer, kubeletPc>>
 
-\* anchor KubeletClearFinalizerAndPurge: src/application/kubelet_service.k:188-212@e2718a0d7835
+\* anchor KubeletClearFinalizerAndPurge: src/application/kubelet_service.k:206-225@ddc5a0a1f0af
 KubeletClearFinalizerAndPurge ==
     /\ phase = "Terminating"
     /\ deleted

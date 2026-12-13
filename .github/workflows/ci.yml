@@ -1,0 +1,39 @@
+name: K3s CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  tla-verify:
+    name: Formal Verification (6 TLA+ Specs / 20 Invariants)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Download TLA2Tools
+        run: |
+          mkdir -p .tools
+          curl -fsSL https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar -o .tools/tla2tools.jar
+      - name: Verify All 6 TLA+ Specs with TLC
+        run: |
+          for spec in PodLifecycleFinalizer DeploymentReconcile ResourceVersionCAS SecretEncryptionAtRest AgentJoinAndLeaseFailover PvcBindingAndJobCompletion; do
+            echo "=== Checking $spec ==="
+            java -XX:+UseParallelGC -cp .tools/tla2tools.jar tlc2.TLC -workers auto -cleanup -config "specs/tla/${spec}.cfg" "specs/tla/${spec}.tla"
+          done
+
+  k-audit-build-test:
+    name: K Compiler Audit, Build & Tests (Self-Hosted)
+    runs-on: [self-hosted, kense]
+    if: github.event_name == 'workflow_dispatch'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Full Enterprise Gate (make all)
+        run: make all

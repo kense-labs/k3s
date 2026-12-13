@@ -1,9 +1,9 @@
 ---- MODULE ResourceVersionCAS ----
-\* sync: e2718a0d7835
+\* sync: ddc5a0a1f0af
 \* Promises:
 \*  1. NoLostUpdate: Persisted Deployment version strictly equals 1 + committedWrites
 \*     across concurrent API writers (apiserver_service::cmd_scale_deployment CAS).
-\*  2. MonotonicResourceVersion: Cluster global resourceVersion (kk3s_seq) advances
+\*  2. MonotonicResourceVersion: Cluster global resourceVersion (k3s_seq) advances
 \*     strictly monotonically by 1 on every committed write and rolls back on CAS 409
 \*     (schema::next_rv + apiserver_service::cmd_scale_deployment).
 \*  3. OutboxMatchesCommittedWrites: Exactly one Transactional Outbox event is persisted
@@ -14,11 +14,11 @@ EXTENDS Naturals
 
 CONSTANTS Actors
 
-\* anchor dbVersion: src/application/apiserver_service.k:744@e2718a0d7835
-\* anchor globalRv: src/infrastructure/schema.k:193@e2718a0d7835
-\* anchor committedWrites: src/application/apiserver_service.k:755@e2718a0d7835
-\* anchor outboxCount: src/application/apiserver_service.k:43@e2718a0d7835
-\* anchor loadedVer: src/application/apiserver_service.k:725@e2718a0d7835
+\* anchor dbVersion: src/application/apiserver_service.k:868@ddc5a0a1f0af
+\* anchor globalRv: src/infrastructure/schema.k:410@ddc5a0a1f0af
+\* anchor committedWrites: src/application/apiserver_service.k:868@ddc5a0a1f0af
+\* anchor outboxCount: src/application/apiserver_service.k:21@ddc5a0a1f0af
+\* anchor loadedVer: src/application/apiserver_service.k:844@ddc5a0a1f0af
 \* anchor pc: model-only — API writer progress across qry_get_deployment -> SQLite CAS -> commit_uow
 \* anchor retried: model-only — bounds each API writer to at most one retry after 409 Conflict
 VARIABLES dbVersion, globalRv, committedWrites, outboxCount, loadedVer, pc, retried
@@ -34,14 +34,14 @@ Init ==
     /\ pc = [a \in Actors |-> "init"]
     /\ retried = [a \in Actors |-> FALSE]
 
-\* anchor LoadDeployment: src/application/apiserver_service.k:724-734@e2718a0d7835
+\* anchor LoadDeployment: src/application/apiserver_service.k:844-860@ddc5a0a1f0af
 LoadDeployment(a) ==
     /\ pc[a] = "init"
     /\ loadedVer' = [loadedVer EXCEPT ![a] = dbVersion]
     /\ pc' = [pc EXCEPT ![a] = "loaded"]
     /\ UNCHANGED <<dbVersion, globalRv, committedWrites, outboxCount, retried>>
 
-\* anchor CasScaleCommit: src/application/apiserver_service.k:736-764@e2718a0d7835
+\* anchor CasScaleCommit: src/application/apiserver_service.k:865-895@ddc5a0a1f0af
 CasScaleCommit(a) ==
     /\ pc[a] = "loaded"
     /\ IF dbVersion = loadedVer[a]

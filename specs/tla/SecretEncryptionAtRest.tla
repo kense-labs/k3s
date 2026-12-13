@@ -1,35 +1,36 @@
 ---- MODULE SecretEncryptionAtRest ----
-\* sync: e2718a0d7835
+\* sync: ddc5a0a1f0af
 \* Promises:
-\*  1. NoPlaintextPersisted: SQLite kk3s_secrets never stores plaintext Secret bytes;
-\*     only kk3s:enc:v1 envelopes pass config_ctx::secret_create_encrypted
-\*     (config_ctx::secret_create_encrypted + apiserver_service::cmd_create_secret).
+\*  1. NoPlaintextPersisted: SQLite k3s_secrets never stores plaintext Secret bytes;
+\*     only k3s:enc:v1 envelopes pass config_ctx::secret_create_encrypted and key rotation
+\*     (config_ctx::secret_create_encrypted + enterprise_service::cmd_rotate_secret_encryption).
 \*  2. TamperAlwaysRejected: Any tampered envelope fails constant-time HMAC-SHA256
-\*     verification before decryption (secret_cipher::decrypt_secret lines 129-135).
+\*     verification before decryption (secret_cipher::decrypt_secret).
 \*  3. WrongKeyRejected: Decryption with a mismatched master key or key_id never succeeds
-\*     (secret_cipher::decrypt_secret lines 130-145).
+\*     even across online key rotation (secret_cipher::decrypt_secret).
 \*  4. DecryptMatchesPlaintext: Whenever decryption returns ok, the recovered value
 \*     equals the original plaintext under the authentic key and untampered envelope
-\*     (secret_cipher::encrypt_secret + decrypt_secret).
+\*     (secret_cipher::encrypt_secret + decrypt_secret + cmd_rotate_secret_encryption).
 
 EXTENDS Naturals
 
 CONSTANTS Keys, KeyIds, Plaintexts
 
-\* anchor storedFormat: src/domain/config_ctx.k:123@e2718a0d7835
-\* anchor storedPlaintext: src/infrastructure/secret_cipher.k:90@e2718a0d7835
-\* anchor storedKey: src/infrastructure/secret_cipher.k:86@e2718a0d7835
-\* anchor storedKeyId: src/infrastructure/secret_cipher.k:94@e2718a0d7835
+\* anchor storedFormat: src/domain/config_ctx.k:123@ddc5a0a1f0af
+\* anchor storedPlaintext: src/infrastructure/secret_cipher.k:66@ddc5a0a1f0af
+\* anchor storedKey: src/infrastructure/secret_cipher.k:66@ddc5a0a1f0af
+\* anchor storedKeyId: src/infrastructure/secret_cipher.k:12@ddc5a0a1f0af
 \* anchor tampered: model-only — models bit-flip tampering of SQLite ciphertext or MAC on disk
-\* anchor lastDecryptStatus: src/infrastructure/secret_cipher.k:133@e2718a0d7835
-\* anchor lastDecryptKey: src/infrastructure/secret_cipher.k:110@e2718a0d7835
-\* anchor lastDecryptKeyId: src/infrastructure/secret_cipher.k:143@e2718a0d7835
-\* anchor lastDecryptVal: src/infrastructure/secret_cipher.k:160@e2718a0d7835
+\* anchor rotated: src/application/enterprise_service.k:942@ddc5a0a1f0af
+\* anchor lastDecryptStatus: src/infrastructure/secret_cipher.k:110@ddc5a0a1f0af
+\* anchor lastDecryptKey: src/infrastructure/secret_cipher.k:110@ddc5a0a1f0af
+\* anchor lastDecryptKeyId: src/infrastructure/secret_cipher.k:168@ddc5a0a1f0af
+\* anchor lastDecryptVal: src/infrastructure/secret_cipher.k:168@ddc5a0a1f0af
 \* anchor checkedCount: model-only — bounds decrypt probes so state space terminates cleanly
-VARIABLES storedFormat, storedPlaintext, storedKey, storedKeyId, tampered,
+VARIABLES storedFormat, storedPlaintext, storedKey, storedKeyId, tampered, rotated,
           lastDecryptStatus, lastDecryptKey, lastDecryptKeyId, lastDecryptVal, checkedCount
 
-vars == <<storedFormat, storedPlaintext, storedKey, storedKeyId, tampered,
+vars == <<storedFormat, storedPlaintext, storedKey, storedKeyId, tampered, rotated,
           lastDecryptStatus, lastDecryptKey, lastDecryptKeyId, lastDecryptVal, checkedCount>>
 
 Init ==
@@ -38,13 +39,14 @@ Init ==
     /\ storedKey = "NONE"
     /\ storedKeyId = "NONE"
     /\ tampered = FALSE
+    /\ rotated = FALSE
     /\ lastDecryptStatus = "idle"
     /\ lastDecryptKey = "NONE"
     /\ lastDecryptKeyId = "NONE"
     /\ lastDecryptVal = "NONE"
     /\ checkedCount = 0
 
-\* anchor EncryptAndPersist: src/application/apiserver_service.k:936-965@e2718a0d7835
+\* anchor EncryptAndPersist: src/application/apiserver_service.k:1109-1145@ddc5a0a1f0af
 EncryptAndPersist(k, kid, pt) ==
     /\ storedFormat = "none"
     /\ storedFormat' = "encrypted"
@@ -52,14 +54,28 @@ EncryptAndPersist(k, kid, pt) ==
     /\ storedKey' = k
     /\ storedKeyId' = kid
     /\ tampered' = FALSE
-    /\ UNCHANGED <<lastDecryptStatus, lastDecryptKey, lastDecryptKeyId, lastDecryptVal, checkedCount>>
+    /\ UNCHANGED <<rotated, lastDecryptStatus, lastDecryptKey, lastDecryptKeyId, lastDecryptVal, checkedCount>>
 
-\* anchor RejectUnencryptedWrite: src/domain/config_ctx.k:123-125@e2718a0d7835
+\* anchor RotateSecretKey: src/application/enterprise_service.k:942-984@ddc5a0a1f0af
+RotateSecretKey(newK, newKid) ==
+    /\ storedFormat = "encrypted"
+    /\ ~tampered
+    /\ ~rotated
+    /\ (newK /= storedKey \/ newKid /= storedKeyId)
+    /\ storedKey' = newK
+    /\ storedKeyId' = newKid
+    /\ storedFormat' = "encrypted"
+    /\ rotated' = TRUE
+    /\ lastDecryptStatus' = "idle"
+    /\ lastDecryptVal' = "NONE"
+    /\ UNCHANGED <<storedPlaintext, tampered, lastDecryptKey, lastDecryptKeyId, checkedCount>>
+
+\* anchor RejectUnencryptedWrite: src/domain/config_ctx.k:123-126@ddc5a0a1f0af
 RejectUnencryptedWrite ==
     /\ storedFormat = "none"
     /\ checkedCount = 0
     /\ checkedCount' = 1
-    /\ UNCHANGED <<storedFormat, storedPlaintext, storedKey, storedKeyId, tampered, lastDecryptStatus, lastDecryptKey, lastDecryptKeyId, lastDecryptVal>>
+    /\ UNCHANGED <<storedFormat, storedPlaintext, storedKey, storedKeyId, tampered, rotated, lastDecryptStatus, lastDecryptKey, lastDecryptKeyId, lastDecryptVal>>
 
 \* anchor TamperDiskEnvelope: model-only — adversary mutates ciphertext/MAC bytes in SQLite
 TamperDiskEnvelope ==
@@ -68,9 +84,9 @@ TamperDiskEnvelope ==
     /\ tampered' = TRUE
     /\ lastDecryptStatus' = "idle"
     /\ lastDecryptVal' = "NONE"
-    /\ UNCHANGED <<storedFormat, storedPlaintext, storedKey, storedKeyId, lastDecryptKey, lastDecryptKeyId, checkedCount>>
+    /\ UNCHANGED <<storedFormat, storedPlaintext, storedKey, storedKeyId, rotated, lastDecryptKey, lastDecryptKeyId, checkedCount>>
 
-\* anchor DecryptAttempt: src/infrastructure/secret_cipher.k:110-165@e2718a0d7835
+\* anchor DecryptAttempt: src/infrastructure/secret_cipher.k:110-165@ddc5a0a1f0af
 DecryptAttempt(k, kid) ==
     /\ storedFormat = "encrypted"
     /\ checkedCount < 2
@@ -82,9 +98,9 @@ DecryptAttempt(k, kid) ==
             /\ lastDecryptVal' = storedPlaintext
        ELSE /\ lastDecryptStatus' = "rejected"
             /\ lastDecryptVal' = "NONE"
-    /\ UNCHANGED <<storedFormat, storedPlaintext, storedKey, storedKeyId, tampered>>
+    /\ UNCHANGED <<storedFormat, storedPlaintext, storedKey, storedKeyId, tampered, rotated>>
 
-\* anchor Done: model-only — encryption, tampering, and decrypt probes completed
+\* anchor Done: model-only — encryption, rotation, tampering, and decrypt probes completed
 Done ==
     /\ storedFormat = "encrypted"
     /\ checkedCount = 2
@@ -92,6 +108,7 @@ Done ==
 
 Next ==
     \/ \E k \in Keys, kid \in KeyIds, pt \in Plaintexts : EncryptAndPersist(k, kid, pt)
+    \/ \E k \in Keys, kid \in KeyIds : RotateSecretKey(k, kid)
     \/ RejectUnencryptedWrite
     \/ TamperDiskEnvelope
     \/ \E k \in Keys, kid \in KeyIds : DecryptAttempt(k, kid)

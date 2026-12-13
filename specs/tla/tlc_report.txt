@@ -1,4 +1,4 @@
-=== KK3s Formal Verification Suite (TLA+ / TLC, sync=e2718a0d7835) ===
+=== K3s Enterprise GA Formal Verification Suite (6 TLA+ Specs / 20 Invariants, sync=ddc5a0a1f0af) ===
 
 --- [1/5] Code Anchor Verification (anchors.sh) ---
 [PodLifecycleFinalizer]
@@ -8,6 +8,10 @@ ANCHORS OK
 [ResourceVersionCAS]
 ANCHORS OK
 [SecretEncryptionAtRest]
+ANCHORS OK
+[AgentJoinAndLeaseFailover]
+ANCHORS OK
+[PvcBindingAndJobCompletion]
 ANCHORS OK
 
 --- [2/5] Exhaustive TLC Verification (Base Size) ---
@@ -35,10 +39,24 @@ reason: 21 distinct states, every action enabled, checks hold: NoLostUpdate Mono
 [SecretEncryptionAtRest — base]
 checks: NoPlaintextPersisted TamperAlwaysRejected WrongKeyRejected DecryptMatchesPlaintext
 deadlock check: on
-states: 706 generated, 226 distinct, 0 left on queue, depth 5
-actions (times enabled): DecryptAttempt=512 Done=96 EncryptAndPersist=16 RejectUnencryptedWrite=1 TamperDiskEnvelope=80
+states: 1938 generated, 514 distinct, 0 left on queue, depth 6
+actions (times enabled): DecryptAttempt=1152 Done=224 EncryptAndPersist=16 RejectUnencryptedWrite=1 RotateSecretKey=320 TamperDiskEnvelope=224
 VERDICT: PASS
-reason: 226 distinct states, every action enabled, checks hold: NoPlaintextPersisted TamperAlwaysRejected WrongKeyRejected DecryptMatchesPlaintext
+reason: 514 distinct states, every action enabled, checks hold: NoPlaintextPersisted TamperAlwaysRejected WrongKeyRejected DecryptMatchesPlaintext
+[AgentJoinAndLeaseFailover — base]
+checks: NoUnauthenticatedAgentJoin NoSplitBrainDualContainer StaleAgentCasRejected
+deadlock check: on
+states: 177 generated, 88 distinct, 0 left on queue, depth 9
+actions (times enabled): AgentCommitStatusCAS=16 AgentFinalizeAndCleanup=24 AgentJoinInvalid=24 AgentJoinValid=48 AgentStartContainer=8 DeletePod=24 Done=24 ScheduleToJoinedAgent=8
+VERDICT: PASS
+reason: 88 distinct states, every action enabled, checks hold: NoUnauthenticatedAgentJoin NoSplitBrainDualContainer StaleAgentCasRejected
+[PvcBindingAndJobCompletion — base]
+checks: PvcBoundAtMostOnce JobActiveWithinParallelism JobTerminalConvergence
+deadlock check: on
+states: 419 generated, 161 distinct, 0 left on queue, depth 11
+actions (times enabled): BindPvc=184 Done=10 DrainInFlightJobPod=14 JobPodFail=70 JobPodSucceed=70 JobSpawnPod=70
+VERDICT: PASS
+reason: 161 distinct states, every action enabled, checks hold: PvcBoundAtMostOnce JobActiveWithinParallelism JobTerminalConvergence
 
 --- [3/5] Exhaustive TLC Verification (+1 Larger Size) ---
 [PodLifecycleFinalizer — +1 size]
@@ -57,12 +75,22 @@ actions (times enabled): CasScaleCommit=189 Done=43 LoadDeployment=126 RetryAfte
 VERDICT: PASS
 reason: 309 distinct states, every action enabled, checks hold: NoLostUpdate MonotonicResourceVersion OutboxMatchesCommittedWrites
 [SecretEncryptionAtRest — +1 size]
-states: 8858 generated, 1568 distinct, 0 left on queue, depth 5
-actions (times enabled): DecryptAttempt=7533 Done=729 EncryptAndPersist=54 RejectUnencryptedWrite=1 TamperDiskEnvelope=540
+states: 27056 generated, 3620 distinct, 0 left on queue, depth 6
+actions (times enabled): DecryptAttempt=17253 Done=1701 EncryptAndPersist=54 RejectUnencryptedWrite=1 RotateSecretKey=6480 TamperDiskEnvelope=1566
 VERDICT: PASS
-reason: 1568 distinct states, every action enabled, checks hold: NoPlaintextPersisted TamperAlwaysRejected WrongKeyRejected DecryptMatchesPlaintext
+reason: 3620 distinct states, every action enabled, checks hold: NoPlaintextPersisted TamperAlwaysRejected WrongKeyRejected DecryptMatchesPlaintext
+[AgentJoinAndLeaseFailover — +1 size]
+states: 841 generated, 256 distinct, 0 left on queue, depth 10
+actions (times enabled): AgentCommitStatusCAS=48 AgentFinalizeAndCleanup=72 AgentJoinInvalid=264 AgentJoinValid=264 AgentStartContainer=24 DeletePod=72 Done=72 ScheduleToJoinedAgent=24
+VERDICT: PASS
+reason: 256 distinct states, every action enabled, checks hold: NoUnauthenticatedAgentJoin NoSplitBrainDualContainer StaleAgentCasRejected
+[PvcBindingAndJobCompletion — +1 size]
+states: 4996 generated, 1462 distinct, 0 left on queue, depth 16
+actions (times enabled): BindPvc=2709 Done=42 DrainInFlightJobPod=102 JobPodFail=714 JobPodSucceed=714 JobSpawnPod=714
+VERDICT: PASS
+reason: 1462 distinct states, every action enabled, checks hold: PvcBoundAtMostOnce JobActiveWithinParallelism JobTerminalConvergence
 
---- [4/5] Able-to-Fail Mutant Proofs (All 14 Invariants) ---
+--- [4/5] Able-to-Fail Mutant Proofs (All 20 Invariants) ---
 [PodLifecycleFinalizer / NoDoubleBind]
 mutated line 45: /\ phase \in {"Pending", "Scheduled"}
 reason: Invariant NoDoubleBind is violated.
@@ -114,24 +142,54 @@ reason: Invariant OutboxMatchesCommittedWrites is violated.
 mutant: ResourceVersionCAS.tla:51 'outboxCount' = outboxCount + 1' -> 'outboxCount' = outboxCount' : VIOLATION
 ABLE TO FAIL
 [SecretEncryptionAtRest / NoPlaintextPersisted]
-mutated line 50: /\ storedFormat' = "plaintext"
+mutated line 52: /\ storedFormat' = "plaintext"
 reason: Invariant NoPlaintextPersisted is violated.
-mutant: SecretEncryptionAtRest.tla:50 'storedFormat' = "encrypted"' -> 'storedFormat' = "plaintext"' : VIOLATION
+mutant: SecretEncryptionAtRest.tla:52 'storedFormat' = "encrypted"' -> 'storedFormat' = "plaintext"' : VIOLATION
 ABLE TO FAIL
 [SecretEncryptionAtRest / TamperAlwaysRejected]
-mutated line 80: /\ IF k = storedKey /\ kid = storedKeyId
+mutated line 96: /\ IF k = storedKey /\ kid = storedKeyId
 reason: Invariant TamperAlwaysRejected is violated.
-mutant: SecretEncryptionAtRest.tla:80 'IF ~tampered /\ k = storedKey /\ kid = storedKeyId' -> 'IF k = storedKey /\ kid = storedKeyId' : VIOLATION
+mutant: SecretEncryptionAtRest.tla:96 'IF ~tampered /\ k = storedKey /\ kid = storedKeyId' -> 'IF k = storedKey /\ kid = storedKeyId' : VIOLATION
 ABLE TO FAIL
 [SecretEncryptionAtRest / WrongKeyRejected]
-mutated line 80: /\ IF ~tampered /\ kid = storedKeyId
+mutated line 96: /\ IF ~tampered /\ kid = storedKeyId
 reason: Invariant WrongKeyRejected is violated.
-mutant: SecretEncryptionAtRest.tla:80 'IF ~tampered /\ k = storedKey /\ kid = storedKeyId' -> 'IF ~tampered /\ kid = storedKeyId' : VIOLATION
+mutant: SecretEncryptionAtRest.tla:96 'IF ~tampered /\ k = storedKey /\ kid = storedKeyId' -> 'IF ~tampered /\ kid = storedKeyId' : VIOLATION
 ABLE TO FAIL
 [SecretEncryptionAtRest / DecryptMatchesPlaintext]
-mutated line 82: /\ lastDecryptVal' = "CORRUPT"
+mutated line 98: /\ lastDecryptVal' = "CORRUPT"
 reason: Invariant DecryptMatchesPlaintext is violated.
-mutant: SecretEncryptionAtRest.tla:82 'lastDecryptVal' = storedPlaintext' -> 'lastDecryptVal' = "CORRUPT"' : VIOLATION
+mutant: SecretEncryptionAtRest.tla:98 'lastDecryptVal' = storedPlaintext' -> 'lastDecryptVal' = "CORRUPT"' : VIOLATION
+ABLE TO FAIL
+[AgentJoinAndLeaseFailover / NoUnauthenticatedAgentJoin]
+mutated line 64: /\ TRUE
+reason: Invariant NoUnauthenticatedAgentJoin is violated.
+mutant: AgentJoinAndLeaseFailover.tla:64 '/\ joined[a]' -> '/\ TRUE' : VIOLATION
+ABLE TO FAIL
+[AgentJoinAndLeaseFailover / NoSplitBrainDualContainer]
+mutated line 76: /\ TRUE
+reason: Invariant NoSplitBrainDualContainer is violated.
+mutant: AgentJoinAndLeaseFailover.tla:76 '/\ podNode = a' -> '/\ TRUE' : VIOLATION
+ABLE TO FAIL
+[AgentJoinAndLeaseFailover / StaleAgentCasRejected]
+mutated line 89: /\ IF TRUE
+reason: Invariant StaleAgentCasRejected is violated.
+mutant: AgentJoinAndLeaseFailover.tla:89 'IF podVer = agentLoadedVer[a] /\ ~podDeleted /\ podPhase = "Scheduled"' -> 'IF TRUE' : VIOLATION
+ABLE TO FAIL
+[PvcBindingAndJobCompletion / PvcBoundAtMostOnce]
+mutated line 40: /\ TRUE
+reason: Invariant PvcBoundAtMostOnce is violated.
+mutant: PvcBindingAndJobCompletion.tla:40 '/\ volOwner[v] = "NONE"' -> '/\ TRUE' : VIOLATION
+ABLE TO FAIL
+[PvcBindingAndJobCompletion / JobActiveWithinParallelism]
+mutated line 49: /\ jobActive <= Parallelism
+reason: Invariant JobActiveWithinParallelism is violated.
+mutant: PvcBindingAndJobCompletion.tla:49 '/\ jobActive < Parallelism' -> '/\ jobActive <= Parallelism' : VIOLATION
+ABLE TO FAIL
+[PvcBindingAndJobCompletion / JobTerminalConvergence]
+mutated line 61: /\ jobStatus' = "Complete"
+reason: Invariant JobTerminalConvergence is violated.
+mutant: PvcBindingAndJobCompletion.tla:61 'IF jobSucceeded + 1 >= MaxCompletions THEN "Complete" ELSE "Active"' -> '"Complete"' : VIOLATION
 ABLE TO FAIL
 
 --- [5/5] Frozen Invariants & Escape-Hatch Audit ---
@@ -153,6 +211,14 @@ ok       invariant TamperAlwaysRejected
 ok       invariant WrongKeyRejected
 ok       invariant DecryptMatchesPlaintext
 FROZEN OK
+ok       invariant NoUnauthenticatedAgentJoin
+ok       invariant NoSplitBrainDualContainer
+ok       invariant StaleAgentCasRejected
+FROZEN OK
+ok       invariant PvcBoundAtMostOnce
+ok       invariant JobActiveWithinParallelism
+ok       invariant JobTerminalConvergence
+FROZEN OK
 escape hatches: 0
 
-=== ALL 4 TLA+ SPECS (14/14 INVARIANTS) VERIFIED WITH 0 ESCAPE HATCHES ===
+=== ALL 6 TLA+ SPECS (20/20 INVARIANTS) VERIFIED WITH 0 ESCAPE HATCHES ===

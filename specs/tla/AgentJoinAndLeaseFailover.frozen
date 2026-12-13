@@ -1,0 +1,17 @@
+# model-check-design freeze: spec=AgentJoinAndLeaseFailover.tla config=AgentJoinAndLeaseFailover.cfg at 2026-12-13T05:17Z
+# Do not edit. Weakening any line needs the user's approval and a fresh judge (references/judge.md).
+inv 8e345de6a43c8c808346cef532eba8c0523f424d23efbdee31b1c200d716a72c NoUnauthenticatedAgentJoin
+inv 7aaa02877ea694a2cb05364bd0d7fc0e20c80b983dcda3160564b3ffc338f158 NoSplitBrainDualContainer
+inv ae672a1f97b663a504960754b07b3ac4fbf1a964fcf5e580bfcc0066b3c1658d StaleAgentCasRejected
+const Agents {a1, a2}
+const Tokens {tokGood, tokBad}
+const ValidToken tokGood
+action AgentCommitStatusCAS
+action AgentFinalizeAndCleanup
+action AgentJoinInvalid
+action AgentJoinValid
+action AgentStartContainer
+action DeletePod
+action Done
+action ScheduleToJoinedAgent
+deadlock on

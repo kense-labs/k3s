@@ -1,4 +1,4 @@
-# model-check-design freeze: spec=DeploymentReconcile.tla config=DeploymentReconcile.cfg at 2026-12-13T04:22Z
+# model-check-design freeze: spec=DeploymentReconcile.tla config=DeploymentReconcile.cfg at 2026-12-13T05:17Z
 # Do not edit. Weakening any line needs the user's approval and a fresh judge (references/judge.md).
 inv 3ee7cab9d47f0bdaaafefd4609f0b3158356d6562df195e9a608183b86088a1d SingleLeaderReconcile
 inv 58815402b4d65ed2d50fa33752d5958f5c2f267c57cf05f2a841ffee747a30c7 ReplicaUpperBound
