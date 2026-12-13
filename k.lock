@@ -3,7 +3,7 @@ project	k3s	.	1.37.4	e5c0f588c5cb065de9ed2b4b7970731f1ca64869483b334eacfca3ca63c
 path	kboot	../kboot/packages/kboot	0.6.0		ca176368e29b9993aa8fcd5bd60e3fb168687c2f142b84b896d77899974e7205	
 path	kboot_ddd	../kboot/packages/kboot-ddd	0.5.0		beb63c7899e56d955aae97d8a93622b4e67470a4998b6ff059e5ebb892e41cfa	
 path	kboot_config	../kboot/packages/kboot-config	0.5.0		5da587af54e2a204d812c9145b88412d5c45a3cd5944c7bdd5b1396e1025c395	
-path	kboot_auth	../kboot/packages/kboot-auth	0.5.0		4cb7b9566bcc2bd96adfa83042a529e0a312e59705dc54c13e36ef6cd8946e96	
+path	kboot_auth	../kboot/packages/kboot-auth	0.5.0		74933788424606fc9a44eeb12f0846f46fa76d80b668f6c1b1759dbb54b732f8	
 path	kboot_validation	../kboot/packages/kboot-validation	0.5.0		e483bca40784915b1c644b5f989c0846ddba57a45c73ec03b16366f2d7faa5e9	
 path	kboot_http	../kboot/packages/kboot-http	0.5.0		d113c3ff76561384f4c9b07ac9252e0dadb9bb9cf20de61c9a8d637ee9f0b557	
 path	kboot_orm	../kboot/packages/kboot-orm	0.5.0		64c36167144c55eed18d633c3330313c01999ca35479a1ef2742d44f4cb54e1f	
@@ -63,4 +63,4 @@ edge	15	4	run
 edge	15	5	run	
 edge	15	6	run	
 edge	15	7	run	
-checksum	529cd5614e2a2021beda2709c73faf0f265654568f1f4dc1d84c15651e9d7b18
+checksum	97e296e5b9dcbfeb0d528d7782de4646d5054fbd9dfa43d73c701cd9338c3d51
