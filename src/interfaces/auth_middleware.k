@@ -121,7 +121,7 @@ fn write_audit_event(audit_path: const u8[:], id: const AuthIdentity&,
     line.append(",\"requestURI\":");
     json::format_string(line, path);
     format(line, ",\"responseStatus\":{\"code\":", code, "}}\n");
-    let _ = tls_pki::append_file(audit_path, line[..]);
+    let _ = tls_pki::append_file_text(audit_path, line[..]);
 }
 
 fn render_kubeconfig(server_url: const u8[:], token: const u8[:], ca_data: const u8[:], out: u8[>..]&) {

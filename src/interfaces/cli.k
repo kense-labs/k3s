@@ -6,6 +6,8 @@ namespace cli;
 
 import std;
 import os;
+import net;
+import channel;
 import kboot;
 import kboot_ddd;
 import kboot_auth;
@@ -14,16 +16,18 @@ import kboot_http;
 import kboot_orm;
 import kboot_realtime;
 import cordis_cli;
+import crypto_tls;
 import src.infrastructure.schema;
 import src.infrastructure.kiri_runtime;
 import src.infrastructure.tls_pki;
+import src.infrastructure.net_services;
 import src.application.kubelet_service;
 import src.application.enterprise_service;
 import src.application.agent_service;
 import src.interfaces.auth_middleware;
 import src.interfaces.k8s_router;
 
-let VERSION: const u8[:] = "v1.37.4+k3s1 (KBoot DDD Enterprise GA + Native TLS 1.3 + Kiri Runtime)";
+let VERSION: const u8[:] = "v1.37.4+k3s1 (100% Pure-K KBoot DDD + Native Pure-K TLS 1.3/mTLS + Kiri Runtime)";
 
 // Command indices (must match `commands` array order in `main_cli`)
 let CMD_ROOT: i64             = 0;
@@ -174,7 +178,7 @@ fn cmd_certificate(app: cordis_cli::App&, inv: cordis_cli::Invocation&, rotate: 
         print("k3s certificate rotated leaf certs in ", tls_dir[..]);
     }
     var info: u8[>..] = [];
-    let ierr = tls_pki::cert_info(str(tls_dir[..], "/serving-kube-apiserver.crt")[..], info);
+    let ierr = tls_pki::cert_info(str(tls_dir[..], "/serving.crt")[..], info);
     if kboot_ddd::is_err(ierr) {
         write_stderr(str("k3s certificate status: ", ierr.message[..], "\n"));
         return 1;
@@ -278,6 +282,144 @@ fn cmd_agent(app: cordis_cli::App&, inv: cordis_cli::Invocation&) -> i64 {
     return agent_service::run_agent_forever(cfg) as i64;
 }
 
+async fn handle_tls_connection(fd: i64, sctx: k8s_router::ServerCtx, db: kboot_orm::Db,
+                               srv_der: const u8[:], srv_key: const u8[:], ca_der: const u8[:]) {
+    defer net::close(fd);
+    var ch = crypto_tls::Channel { .. };
+    var cli_cn: u8[>..] = [];
+    var cli_org: u8[>..] = [];
+    if !(await crypto_tls::tls13_server_handshake_async(fd, srv_der, srv_key, ca_der, ch, cli_cn, cli_org, 10000)) {
+        return;
+    }
+    var hub = kboot_realtime::WakeHub { .. };
+    var metrics = kboot_config::Metrics { .. };
+    var rbuf: u8[>..] = [];
+    var wbuf: u8[>..] = [];
+    var req = kboot_http::Request { .. };
+
+    while !is_cancelled() {
+        var want_close = false;
+        var parsed = net_services::try_parse_http_request(rbuf, req, cli_cn[..], cli_org[..], sctx.tls_internal_secret[..], want_close);
+        while parsed == 0 {
+            if !(await crypto_tls::receive_app_async(fd, ch, rbuf, 15000)) {
+                return;
+            }
+            parsed = net_services::try_parse_http_request(rbuf, req, cli_cn[..], cli_org[..], sctx.tls_internal_secret[..], want_close);
+        }
+        if parsed < 0 { break; }
+        var resp = kboot_http::Response { .. };
+        k8s_router::dispatch(sctx, db, hub, metrics, req, resp);
+        let ka = !want_close && !is_cancelled();
+        net_services::format_http_response(resp, ka, wbuf);
+        if !(await crypto_tls::send_async(fd, ch, wbuf[..], 10000)) { break; }
+        if !ka { break; }
+    }
+    await crypto_tls::shutdown_async(fd, ch, 2000);
+}
+
+async fn handle_plain_http_connection(fd: i64, sctx: k8s_router::ServerCtx, db: kboot_orm::Db) {
+    defer net::close(fd);
+    var hub = kboot_realtime::WakeHub { .. };
+    var metrics = kboot_config::Metrics { .. };
+    var rbuf: u8[>..] = [];
+    var wbuf: u8[>..] = [];
+    var req = kboot_http::Request { .. };
+
+    while !is_cancelled() {
+        var want_close = false;
+        var parsed = net_services::try_parse_http_request(rbuf, req, "", "", "", want_close);
+        while parsed == 0 {
+            let n = await net::read_async(fd, rbuf, 16384, 15000);
+            if n <= 0 { return; }
+            parsed = net_services::try_parse_http_request(rbuf, req, "", "", "", want_close);
+        }
+        if parsed < 0 { break; }
+        var resp = kboot_http::Response { .. };
+        k8s_router::dispatch(sctx, db, hub, metrics, req, resp);
+        let ka = !want_close && !is_cancelled();
+        net_services::format_http_response(resp, ka, wbuf);
+        if await net::write_async(fd, wbuf[..], 10000) <= 0 { break; }
+        if !ka { break; }
+    }
+}
+
+async fn tls_accept_task(listen_fd: i64, ch: channel::Channel<i64>) {
+    if listen_fd <= 0 {
+        while !is_cancelled() { let _ = await delay_ms(200); }
+        channel::close(ch);
+        return;
+    }
+    while !is_cancelled() {
+        let fd = await net::accept_async(listen_fd, 200);
+        if fd > 0 {
+            let ok = await channel::send_async(ch, fd);
+            if !ok { net::close(fd); break; }
+        }
+    }
+    channel::close(ch);
+}
+
+async fn tls_worker_task(ch: channel::Channel<i64>, sctx: k8s_router::ServerCtx, db: kboot_orm::Db,
+                         srv_der: const u8[:], srv_key: const u8[:], ca_der: const u8[:]) {
+    while true {
+        let fd, ok = await channel::recv_async<i64>(ch);
+        if !ok { break; }
+        await handle_tls_connection(fd, sctx, db, srv_der, srv_key, ca_der);
+    }
+}
+
+async fn http_accept_task(listen_fd: i64, sctx: k8s_router::ServerCtx, db: kboot_orm::Db) {
+    if listen_fd <= 0 {
+        while !is_cancelled() { let _ = await delay_ms(200); }
+        return;
+    }
+    while !is_cancelled() {
+        let fd = await net::accept_async(listen_fd, 200);
+        if fd > 0 {
+            await handle_plain_http_connection(fd, sctx, db);
+        }
+    }
+}
+
+async fn dns_accept_task(listen_fd: i64, db: kboot_orm::Db) {
+    if listen_fd <= 0 {
+        while !is_cancelled() { let _ = await delay_ms(200); }
+        return;
+    }
+    while !is_cancelled() {
+        let fd = await net::accept_async(listen_fd, 200);
+        if fd > 0 {
+            await net_services::handle_dns_tcp_client(fd, db);
+        }
+    }
+}
+
+async fn ingress_accept_task(listen_fd: i64, db: kboot_orm::Db) {
+    if listen_fd <= 0 {
+        while !is_cancelled() { let _ = await delay_ms(200); }
+        return;
+    }
+    while !is_cancelled() {
+        let fd = await net::accept_async(listen_fd, 200);
+        if fd > 0 {
+            await net_services::handle_ingress_client(fd, db);
+        }
+    }
+}
+
+async fn reconcile_tick_task(tick_ms: i32, sctx: k8s_router::ServerCtx, db: kboot_orm::Db) {
+    var hub = kboot_realtime::WakeHub { .. };
+    var stats: u8[>..] = [];
+    while !is_cancelled() {
+        let _ = await delay_ms(tick_ms);
+        if is_cancelled() { break; }
+        let now = kboot_ddd::now_ms();
+        stats.clear();
+        k8s_router::run_reconcile_pass(sctx, db, hub, now, stats);
+        let _ = kboot::maintenance_tick(db, "default", now);
+    }
+}
+
 fn cmd_server(app: cordis_cli::App&, inv: cordis_cli::Invocation&) -> i64 {
     tls_pki::install_signals();
     var cfg = kboot_config::Config { .. };
@@ -298,7 +440,7 @@ fn cmd_server(app: cordis_cli::App&, inv: cordis_cli::Invocation&) -> i64 {
     let https_port = https_p_i64 as! i32;
     let http_port = if http_p_i64 > 0 { http_p_i64 as! i32 }
                     else if disable_tls { https_port }
-                    else { https_port + 1000 };
+                    else { 0 };
 
     let node_in = cordis_cli::get(app, inv, F_NODE);
     let node_name: const u8[:] = if node_in.len > 0 { node_in } else { "k3s-node-1" };
@@ -328,31 +470,56 @@ fn cmd_server(app: cordis_cli::App&, inv: cordis_cli::Invocation&) -> i64 {
         return 1;
     }
 
-    // Bootstrap X.509v3 PKI & start native OpenSSL 3 TLS 1.3 + mTLS listener!
+    // Pure-K ECDSA P-256 X.509v3 PKI bootstrap & TLS 1.3 listener (0 C files, 0 OpenSSL!)
     var tls_sec: u8[>..] = [];
+    var ca_der: u8[>..] = [];
+    var srv_der: u8[>..] = [];
+    var srv_key: u8[>..] = [];
+    var https_fd: i64 = 0;
     if !disable_tls {
         let e_pki = tls_pki::ensure_pki(tls_dir[..], extra_san, false);
         if kboot_ddd::is_err(e_pki) {
             write_stderr(str("fatal: ", e_pki.message[..], "\n"));
             return 1;
         }
+        if !tls_pki::load_pki_der(tls_dir[..], ca_der, srv_der, srv_key) {
+            write_stderr("fatal: failed loading pure-K PKI DER certificates\n");
+            return 1;
+        }
         var rb: u8[24] = [0; 24];
         if random_bytes(rb[..]) { kboot_auth::hex_encode(rb[..], tls_sec); }
         if tls_sec.len == 0 { tls_sec.append("k3s-tls-internal-secret"); }
-        let e_tls = tls_pki::start_tls_server(https_port, http_port, tls_dir[..], tls_sec[..]);
-        if kboot_ddd::is_err(e_tls) {
-            write_stderr(str("fatal: ", e_tls.message[..], "\n"));
+        https_fd = net::listen_tcp("127.0.0.1", https_port);
+        if https_fd <= 0 {
+            write_stderr(str("fatal: failed binding pure-K TLS 1.3 port ", https_port, "\n"));
             return 1;
         }
     }
+    defer if https_fd > 0 { net::close(https_fd); };
+
+    var http_fd: i64 = 0;
+    if http_port > 0 {
+        http_fd = net::listen_tcp("127.0.0.1", http_port);
+        if http_fd <= 0 {
+            write_stderr(str("fatal: failed binding HTTP port ", http_port, "\n"));
+            return 1;
+        }
+    }
+    defer if http_fd > 0 { net::close(http_fd); };
+
+    var dns_fd: i64 = 0;
     if dns_p > 0 {
-        let e_dns = tls_pki::start_dns_server(dns_p as! i32, db_path[..]);
-        if kboot_ddd::is_err(e_dns) { write_stderr(str("warn: ", e_dns.message[..], "\n")); }
+        dns_fd = net::listen_tcp("127.0.0.1", dns_p as! i32);
+        if dns_fd <= 0 { write_stderr(str("warn: failed binding pure-K DNS port ", dns_p, "\n")); }
     }
+    defer if dns_fd > 0 { net::close(dns_fd); };
+
+    var ing_fd: i64 = 0;
     if ing_p > 0 {
-        let e_ing = tls_pki::start_ingress_server(ing_p as! i32, db_path[..]);
-        if kboot_ddd::is_err(e_ing) { write_stderr(str("warn: ", e_ing.message[..], "\n")); }
+        ing_fd = net::listen_tcp("127.0.0.1", ing_p as! i32);
+        if ing_fd <= 0 { write_stderr(str("warn: failed binding pure-K Ingress port ", ing_p, "\n")); }
     }
+    defer if ing_fd > 0 { net::close(ing_fd); };
 
     let rt, rerr = kiri_runtime::connect(kiri_sock, 10000);
     if kboot_ddd::is_err(rerr) {
@@ -360,7 +527,7 @@ fn cmd_server(app: cordis_cli::App&, inv: cordis_cli::Invocation&) -> i64 {
     }
 
     let sctx = k8s_router::ServerCtx {
-        port: http_port,
+        port: if http_port > 0 { http_port } else { https_port },
         https_port: https_port,
         node_name: kboot_ddd::clip(node_name, 63),
         admin_token: kboot_ddd::clip(token, 127),
@@ -372,33 +539,36 @@ fn cmd_server(app: cordis_cli::App&, inv: cordis_cli::Invocation&) -> i64 {
         audit_log_path: kboot_ddd::clip(audit_log, 255),
         kiri: rt,
     };
-    var hub = kboot_realtime::WakeHub { .. };
-    var metrics = kboot_config::Metrics { .. };
-
-    let _ = kubelet_service::register_local_node(db, sctx.kiri, hub, sctx.node_name[..], kboot_ddd::now_ms());
-
-    var kapp = kboot::configure("k3s", "1.37.4");
-    kapp.host = "127.0.0.1";
-    kapp.port = http_port;
-    kapp.db_path = kboot_ddd::clip(db_path[..], 255);
-    kapp.jwt_secret = sctx.jwt_secret;
+    var init_hub = kboot_realtime::WakeHub { .. };
+    let _ = kubelet_service::register_local_node(db, sctx.kiri, init_hub, sctx.node_name[..], kboot_ddd::now_ms());
 
     if !disable_tls {
-        write_stderr(str("k3s server listening on https://127.0.0.1:", https_port, " (mTLS+Bearer) internal=http://127.0.0.1:", http_port, " node=", sctx.node_name[..], " kiri=", sctx.kiri.socket_path[..], "\n"));
+        write_stderr(str("k3s server (100% pure-K TLS 1.3+mTLS) listening on https://127.0.0.1:", https_port, " node=", sctx.node_name[..], " kiri=", sctx.kiri.socket_path[..], "\n"));
     } else {
-        write_stderr(str("k3s server listening on http://127.0.0.1:", http_port, " node=", sctx.node_name[..], " kiri=", sctx.kiri.socket_path[..], "\n"));
+        write_stderr(str("k3s server (pure-K HTTP) listening on http://127.0.0.1:", http_port, " node=", sctx.node_name[..], " kiri=", sctx.kiri.socket_path[..], "\n"));
     }
 
-    let rc = kboot::serve_forever(kapp, tick_ms) { is_tick, req, resp, now =>
-        if is_tick {
-            var stats: u8[>..] = [];
-            k8s_router::run_reconcile_pass(sctx, db, hub, now, stats);
-            let _ = kboot::maintenance_tick(db, "default", now);
-        } else {
-            k8s_router::dispatch(sctx, db, hub, metrics, req, resp);
-        }
-    };
-    return rc as i64;
+    let tls_ch = channel::open<i64>(64);
+    defer channel::release(tls_ch);
+
+    task_scope(
+        tls_accept_task(https_fd, tls_ch),
+        tls_worker_task(tls_ch, sctx, db, srv_der[..], srv_key[..], ca_der[..]),
+        tls_worker_task(tls_ch, sctx, db, srv_der[..], srv_key[..], ca_der[..]),
+        tls_worker_task(tls_ch, sctx, db, srv_der[..], srv_key[..], ca_der[..]),
+        tls_worker_task(tls_ch, sctx, db, srv_der[..], srv_key[..], ca_der[..]),
+        tls_worker_task(tls_ch, sctx, db, srv_der[..], srv_key[..], ca_der[..]),
+        tls_worker_task(tls_ch, sctx, db, srv_der[..], srv_key[..], ca_der[..]),
+        tls_worker_task(tls_ch, sctx, db, srv_der[..], srv_key[..], ca_der[..]),
+        tls_worker_task(tls_ch, sctx, db, srv_der[..], srv_key[..], ca_der[..]),
+        http_accept_task(http_fd, sctx, db),
+        dns_accept_task(dns_fd, db),
+        ingress_accept_task(ing_fd, db),
+        reconcile_tick_task(tick_ms, sctx, db),
+    ) { scope =>
+        scope.join();
+    }
+    return 0;
 }
 
 fn dispatch_cli(app: cordis_cli::App&, inv: cordis_cli::Invocation&) -> i64 {

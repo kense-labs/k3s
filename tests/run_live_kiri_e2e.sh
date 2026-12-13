@@ -29,7 +29,7 @@ if [ ! -S "$UPSTREAM_SOCK" ]; then
     exit 1
 fi
 
-echo "=== K3s Enterprise GA Live E2E Suite (runs=$RUNS, Native OpenSSL 3 TLS 1.3 + mTLS, Multi-Node, Kiri) ==="
+echo "=== K3s Enterprise GA Live E2E Suite (runs=$RUNS, 100% Pure-K TLS 1.3 + mTLS, Multi-Node, Kiri) ==="
 echo "k3s:      $K3S_BIN ($("$K3S_BIN" version))"
 echo "kubectl:  $KCTL ($("$KCTL" version --client 2>/dev/null | head -n 1))"
 echo "upstream: $UPSTREAM_SOCK"
@@ -480,7 +480,7 @@ YAML
     ep_cnt="$("${K[@]}" -n demo get endpoints web-svc -o json | python3 -c 'import sys,json; d=json.load(sys.stdin); print(len(d["subsets"][0]["addresses"]))')"
     [ "$ep_cnt" -eq 2 ] || { echo "FAIL: expected 2 web-svc endpoints, got $ep_cnt"; exit 1; }
 
-    # Built-in RFC 1035 UDP DNS resolution (`web-svc.demo.svc.cluster.local` -> ClusterIP!)
+    # Built-in RFC 1035 DNS-over-TCP resolution (`web-svc.demo.svc.cluster.local` -> ClusterIP!)
     local svc_ip
     svc_ip="$("${K[@]}" -n demo get svc web-svc -o jsonpath='{.spec.clusterIP}')"
     local dns_ip
@@ -491,10 +491,19 @@ q = b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00"
 for lbl in ["web-svc", "demo", "svc", "cluster", "local"]:
     q += bytes([len(lbl)]) + lbl.encode()
 q += b"\x00\x00\x01\x00\x01"
-s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-s.settimeout(3.0)
-s.sendto(q, ("127.0.0.1", port))
-resp, _ = s.recvfrom(512)
+s = socket.create_connection(("127.0.0.1", port), timeout=3.0)
+s.sendall(struct.pack("!H", len(q)) + q)
+hdr = b""
+while len(hdr) < 2:
+    chunk = s.recv(2 - len(hdr))
+    assert chunk, "EOF reading DNS length prefix"
+    hdr += chunk
+mlen = struct.unpack("!H", hdr)[0]
+resp = b""
+while len(resp) < mlen:
+    chunk = s.recv(mlen - len(resp))
+    assert chunk, "EOF reading DNS payload"
+    resp += chunk
 s.close()
 assert len(resp) >= 16 and (resp[3] & 0x0f) == 0, f"DNS error: {resp!r}"
 print(".".join(str(b) for b in resp[-4:]))
@@ -522,7 +531,7 @@ PYEOF
         curl -sf --cacert "$ca_crt" -X POST -H "Authorization: Bearer $token" "https://127.0.0.1:${https_port}/k3s/reconcile" >/dev/null
         sleep 0.15
     done
-    echo "  [OK] Built-in UDP DNS ($dns_ip), Live L7 Ingress ($ing_resp), Rolling Update & CAS 409 verified"
+    echo "  [OK] Built-in DNS-over-TCP ($dns_ip), Live L7 Ingress ($ing_resp), Rolling Update & CAS 409 verified"
 
     # 12. CRD + Dynamic Custom Resource + Events
     cat > "$tmpdir/crd.yaml" <<'YAML'

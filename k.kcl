@@ -2,24 +2,20 @@ package {
     name = "k3s"
     version = "1.37.4"
     license = "MIT"
-    description = "Enterprise GA K-language K3s built on KBoot 4-layer DDD architecture with native TLS/mTLS and Kiri container runtime."
-    edition = "2026"
 }
-toolchain { version = ">=0.4.0" }
+
 dependencies {
     kboot = { path = "../kboot/packages/kboot" }
     kboot_ddd = { path = "../kboot/packages/kboot-ddd" }
     kboot_config = { path = "../kboot/packages/kboot-config" }
     kboot_auth = { path = "../kboot/packages/kboot-auth" }
-    kboot_validation = { path = "../kboot/packages/kboot-validation" }
     kboot_http = { path = "../kboot/packages/kboot-http" }
     kboot_orm = { path = "../kboot/packages/kboot-orm" }
     kboot_realtime = { path = "../kboot/packages/kboot-realtime" }
-    kboot_queue = { path = "../kboot/packages/kboot-queue" }
-    kboot_workflow = { path = "../kboot/packages/kboot-workflow" }
     cordis_cli = { path = "vendor/cordis" }
-    k3s_native = { path = "packages/k3s-native" }
+    crypto_tls = { path = "vendor/k-crypto-tls" }
 }
-dev_dependencies {}
-build { entry = "main.k" output = "build" }
-test { directory = "tests" }
+
+test {
+    directory = "tests"
+}
