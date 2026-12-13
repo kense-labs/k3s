@@ -7,6 +7,7 @@
  * - POSIX filesystem & graceful SIGTERM/SIGINT signal helpers
  */
 #define _POSIX_C_SOURCE 200809L
+#define _DEFAULT_SOURCE
 #include "klang.h"
 #include <arpa/inet.h>
 #include <ctype.h>
@@ -25,8 +26,10 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 typedef struct {

@@ -3,15 +3,15 @@ project	k3s	.	1.37.4	c87f7cb92f2fe792879512be51ecde620d099b7da755aaee11ddba1501e
 path	kboot	../kboot/packages/kboot	0.6.0		ca176368e29b9993aa8fcd5bd60e3fb168687c2f142b84b896d77899974e7205	
 path	kboot_ddd	../kboot/packages/kboot-ddd	0.5.0		beb63c7899e56d955aae97d8a93622b4e67470a4998b6ff059e5ebb892e41cfa	
 path	kboot_config	../kboot/packages/kboot-config	0.5.0		5da587af54e2a204d812c9145b88412d5c45a3cd5944c7bdd5b1396e1025c395	
-path	kboot_auth	../kboot/packages/kboot-auth	0.5.0		7184b9e7c33f88f5b81c0ff207d09ceec98d074145c111d79bab113c5649b4cc	
-path	kboot_validation	../kboot/packages/kboot-validation	0.5.0		e483bca40784915b1c644b5f989c0846ddba57a45c73ec03b16366f2d7faa5e9	
+path	kboot_auth	../kboot/packages/kboot-auth	0.5.0		5d8763cdd3754925f8e811b2ce59c4c4ee02f5debb400676c7dfc24cbb8a80b5	
+path	kboot_validation	../kboot/packages/kboot-validation	0.5.0		3d66399ec70aa5e508843da9820f81a79324172536bc4a2353f802acc637d723	
 path	kboot_http	../kboot/packages/kboot-http	0.5.0		d113c3ff76561384f4c9b07ac9252e0dadb9bb9cf20de61c9a8d637ee9f0b557	
 path	kboot_orm	../kboot/packages/kboot-orm	0.5.0		64c36167144c55eed18d633c3330313c01999ca35479a1ef2742d44f4cb54e1f	
 path	kboot_realtime	../kboot/packages/kboot-realtime	0.5.0		ec98be90948e196003d3ac506f23f91be1524919f131b42e7ea72354cafc85c5	
 path	kboot_queue	../kboot/packages/kboot-queue	0.5.0		4f83ad52b127ae02bde738a9716c6492122407d625bc35f4063c29e915090415	
 path	kboot_workflow	../kboot/packages/kboot-workflow	0.5.0		e17a1b7384da8e4621ca0be35e10d792ed13738f1349b9df82bf2c96c6bd8a68	
 path	cordis_cli	vendor/cordis	1.0.0		f6fa62ff4c137de8c356581123272e5c121a41a74b9e623e0f6b93f934466c07	
-path	k3s_native	packages/k3s-native	1.37.4		53ea6f970d4d295a9edf5780f213db9054d405bbd26cb28f9089877902261c3f	
+path	k3s_native	packages/k3s-native	1.37.4		a9bbd88826114a021b8ce60c50de97551ad8b0310437d1299f950930bb7ba906	
 path	kboot_inertia	../kboot/packages/kboot-inertia	0.5.0		dad18d84bd9971621020085767f0d1741ffc0228bcee93a3554db0096741d8db	
 path	kboot_cli	../kboot/packages/kboot-cli	0.6.0		37b11894f5283cf810512f17385c83f48fc4cf9f977c66aac749da4422440c98	
 path	kboot_mesh	../kboot/packages/kboot-mesh	0.6.0		2aedc782f533192d3d5396dc0d98a16ce2620cf5db18708adc5410bf3b9357af	
@@ -63,4 +63,4 @@ edge	15	4	run
 edge	15	5	run	
 edge	15	6	run	
 edge	15	7	run	
-checksum	3aa8dde044eb2d2f287a9f800c542a8adb840049c485a2c91e621cb5d26c6bb0
+checksum	4292fff0a963fb9b77a7a8f08c8126ba4552f46fc5784fbd24d858299a1e871c
