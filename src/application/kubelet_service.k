@@ -225,11 +225,11 @@ fn cleanup_terminating_pod(db: const kboot_orm::Db&, rt: const kiri_runtime::Kir
     return !kboot_ddd::is_err(apiserver_service::commit_uow(db, uow, events, hub, "pods"));
 }
 
-// Garbage-collect ONLY orphaned `k3s_*` containers that have no matching Pod row.
-fn gc_orphan_kiri_containers(db: const kboot_orm::Db&, rt: const kiri_runtime::KiriClient&) -> i64 {
+// Garbage-collect ONLY orphaned `k3s_*` containers belonging to `node_name` that have no matching Pod row.
+fn gc_orphan_kiri_containers(db: const kboot_orm::Db&, rt: const kiri_runtime::KiriClient&, node_name: const u8[:]) -> i64 {
     var ids: u8[..127][>..] = [];
     var names: u8[..127][>..] = [];
-    if kboot_ddd::is_err(kiri_runtime::kiri_list_managed(rt, ids, names)) { return 0; }
+    if kboot_ddd::is_err(kiri_runtime::kiri_list_managed_for_node(rt, node_name, ids, names)) { return 0; }
     if ids.len == 0 { return 0; }
     var pods: workload_ctx::PodAggregate[>..] = [];
     if kboot_ddd::is_err(apiserver_service::qry_list_pods(db, "", pods)) { return 0; }
@@ -279,7 +279,7 @@ fn kubelet_sync_once(db: const kboot_orm::Db&, rt: const kiri_runtime::KiriClien
         }
     }
     if rt.socket_path.len > 0 {
-        ops += gc_orphan_kiri_containers(db, rt);
+        ops += gc_orphan_kiri_containers(db, rt, node_name);
     }
     return ops;
 }

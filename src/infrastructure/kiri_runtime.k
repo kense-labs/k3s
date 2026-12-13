@@ -441,8 +441,9 @@ fn kiri_stop_and_remove(rt: const KiriClient&, container_id: const u8[:]) -> kbo
     return kboot_ddd::err_infra("kiri_rm_failed", body[..]);
 }
 
-// List ONLY k3s-managed containers in Kiri (for safe orphan garbage collection).
-fn kiri_list_managed(rt: const KiriClient&, ids_out: u8[..127][>..]&, names_out: u8[..127][>..]&) -> kboot_ddd::DomainError {
+// List ONLY k3s-managed containers owned by `owner_node` (if non-empty, skips containers labeled for other K3s clusters/nodes).
+fn kiri_list_managed_for_node(rt: const KiriClient&, owner_node: const u8[:],
+                              ids_out: u8[..127][>..]&, names_out: u8[..127][>..]&) -> kboot_ddd::DomainError {
     var st: i32 = 0;
     var body: u8[>..] = [];
     let err = kiri_request(rt, "GET", "/containers/json?all=true", "k3s-ps", "", st, body);
@@ -466,7 +467,17 @@ fn kiri_list_managed(rt: const KiriClient&, ids_out: u8[..127][>..]&, names_out:
                     if ok_n { cname = kboot_ddd::clip(n0, 127); }
                 }
             }
-            if ok_id && cid.len > 0 && runtime_ctx::is_k3s_owned_container(cname[..]) {
+            var other_cluster = false;
+            if owner_node.len > 0 {
+                let labels = json::member(item, "Labels");
+                if labels {
+                    let cnode, ok_cn = json::as_string(json::member(labels, "k3s.io/node"));
+                    if ok_cn && cnode.len > 0 && cnode != owner_node {
+                        other_cluster = true;
+                    }
+                }
+            }
+            if !other_cluster && ok_id && cid.len > 0 && runtime_ctx::is_k3s_owned_container(cname[..]) {
                 ids_out.push(kboot_ddd::clip(cid, 127));
                 names_out.push(cname);
             }
@@ -474,4 +485,9 @@ fn kiri_list_managed(rt: const KiriClient&, ids_out: u8[..127][>..]&, names_out:
         }
     }
     return kboot_ddd::ok_err();
+}
+
+// List ONLY k3s-managed containers in Kiri (for safe orphan garbage collection).
+fn kiri_list_managed(rt: const KiriClient&, ids_out: u8[..127][>..]&, names_out: u8[..127][>..]&) -> kboot_ddd::DomainError {
+    return kiri_list_managed_for_node(rt, "", ids_out, names_out);
 }

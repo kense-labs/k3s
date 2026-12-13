@@ -1,0 +1,102 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the version in k.kcl on main
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-k3s
+  cancel-in-progress: false
+
+jobs:
+  tla-verify:
+    name: Formal Verification (6 TLA+ Specs / 20 Invariants)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Download TLA2Tools
+        run: |
+          mkdir -p .tools
+          curl -fsSL https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar -o .tools/tla2tools.jar
+      - name: Verify All 6 TLA+ Specs with TLC
+        run: |
+          for spec in PodLifecycleFinalizer DeploymentReconcile ResourceVersionCAS SecretEncryptionAtRest AgentJoinAndLeaseFailover PvcBindingAndJobCompletion; do
+            echo "=== Checking $spec ==="
+            java -XX:+UseParallelGC -cp .tools/tla2tools.jar tlc2.TLC -workers auto -cleanup -config "specs/tla/${spec}.cfg" "specs/tla/${spec}.tla"
+          done
+
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            platform: linux-x64
+          - os: ubuntu-24.04-arm
+            platform: linux-arm64
+          - os: macos-15
+            platform: macos-arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '13.3'
+      PLATFORM: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build, test, and bundle k3s + kact
+        run: bash .github/release.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.platform }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: [tla-verify, build]
+    if: github.ref_type == 'tag' || (github.ref == 'refs/heads/main' && inputs.publish)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish tested k3s + kact release archives
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          archive=$(ls k3s-v*-linux-x64.tar.gz)
+          tag=${archive#k3s-}
+          tag=${tag%-linux-x64.tar.gz}
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            [[ "$GITHUB_REF_NAME" == "$tag" ]]
+          else
+            [[ "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" == "$GITHUB_SHA" ]]
+            [[ "$(gh api "repos/$GH_REPO/git/matching-refs/tags/$tag" --jq 'length')" == 0 ]]
+          fi
+          for platform in linux-x64 linux-arm64 macos-arm64; do
+            test -s "k3s-$tag-$platform.tar.gz"
+          done
+          sha256sum *.tar.gz > SHA256SUMS
+          gh release create "$tag" --target "$GITHUB_SHA" --draft --title "K3s $tag (+ kact v0.3.0)" --generate-notes *.tar.gz SHA256SUMS
+          gh release edit "$tag" --draft=false

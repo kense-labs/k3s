@@ -8,7 +8,6 @@ import std;
 import os;
 import net;
 import channel;
-import kboot;
 import kboot_ddd;
 import kboot_auth;
 import kboot_config;
@@ -488,7 +487,8 @@ async fn reconcile_tick_task(tick_ms: i32, sctx: k8s_router::ServerCtx, db: kboo
         let now = kboot_ddd::now_ms();
         stats.clear();
         k8s_router::run_reconcile_pass(sctx, db, hub, now, stats);
-        let _ = kboot::maintenance_tick(db, "default", now);
+        let _, _ = kboot_orm::outbox_reclaim_expired(db, now);
+        let _ = kboot_orm::cache_prune_expired(db, now);
     }
 }
 

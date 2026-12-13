@@ -5,7 +5,6 @@ namespace k8s_router;
 import std;
 import json;
 import base64;
-import kboot;
 import kboot_ddd;
 import kboot_config;
 import kboot_http;

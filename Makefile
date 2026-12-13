@@ -1,14 +1,14 @@
-K ?= /Volumes/GXF-Q-8T/kense/kcl/build/k
+K ?= $(if $(wildcard /Volumes/GXF-Q-8T/kense/kcl/build/k),/Volumes/GXF-Q-8T/kense/kcl/build/k,k)
 JAVA_BIN ?= /opt/homebrew/opt/openjdk/bin
 TLA_SKILL ?= /Users/roylin/.gemini/config/plugins/dmoka-skills/skills/model-check-design
 
 .PHONY: lock audit test build bundle-kact bundle e2e verify all clean
 
 lock:
-	$(K) lock
+	@if "$(K)" help 2>&1 | grep -q "  lock "; then "$(K)" lock; fi
 
 audit:
-	$(K) audit
+	@if "$(K)" help 2>&1 | grep -q "  audit "; then "$(K)" audit; fi
 
 test:
 	$(K) test --locked

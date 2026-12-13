@@ -3,13 +3,14 @@
 namespace schema;
 
 import std;
-import kboot;
 import kboot_ddd;
 import kboot_orm;
 
 fn migrate_all(db: const kboot_orm::Db&) -> kboot_ddd::DomainError {
-    let e0 = kboot::bootstrap_storage(db);
+    let e0 = kboot_orm::init_framework_tables(db);
     if kboot_ddd::is_err(e0) { return e0; }
+    let e0b = kboot_orm::init_cache_and_lock_tables(db);
+    if kboot_ddd::is_err(e0b) { return e0b; }
 
     let ddl = """
 CREATE TABLE IF NOT EXISTS k3s_seq (

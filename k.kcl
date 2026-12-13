@@ -5,13 +5,13 @@ package {
 }
 
 dependencies {
-    kboot = { path = "../kboot/packages/kboot" }
-    kboot_ddd = { path = "../kboot/packages/kboot-ddd" }
-    kboot_config = { path = "../kboot/packages/kboot-config" }
-    kboot_auth = { path = "../kboot/packages/kboot-auth" }
-    kboot_http = { path = "../kboot/packages/kboot-http" }
-    kboot_orm = { path = "../kboot/packages/kboot-orm" }
-    kboot_realtime = { path = "../kboot/packages/kboot-realtime" }
+    kboot_ddd = { path = "vendor/kboot-ddd" }
+    kboot_config = { path = "vendor/kboot-config" }
+    kboot_validation = { path = "vendor/kboot-validation" }
+    kboot_auth = { path = "vendor/kboot-auth" }
+    kboot_http = { path = "vendor/kboot-http" }
+    kboot_orm = { path = "vendor/kboot-orm" }
+    kboot_realtime = { path = "vendor/kboot-realtime" }
     cordis_cli = { path = "vendor/cordis" }
     crypto_tls = { path = "vendor/k-crypto-tls" }
 }

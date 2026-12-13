@@ -123,6 +123,10 @@ fn build_kiri_create_body_with_bind(pod: const workload_ctx::PodAggregate&,
     json::format_string(tmp, pod.name[..]);
     tmp.append(",\"k3s.io/uid\":");
     json::format_string(tmp, pod.meta.id[..]);
+    if pod.node_name.len > 0 {
+        tmp.append(",\"k3s.io/node\":");
+        json::format_string(tmp, pod.node_name[..]);
+    }
     tmp.push('}');
 
     if pod.container_port > 0 {

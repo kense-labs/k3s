@@ -1,6 +1,6 @@
 # K3s
 
-[English](README.md) | **简体中文**
+[English](README.md) | **简体中文** · [发行版下载](https://github.com/kense-labs/k3s/releases/latest) · [Release 工作流](https://github.com/kense-labs/k3s/actions/workflows/release.yml)
 
 **基于 K 语言的轻量级单二进制 Kubernetes 发行版。**
 
@@ -119,6 +119,18 @@
 ---
 
 ## 60 秒快速上手
+
+### 下载预编译发行版（内置 `k3s` + 独立伴生命令 `kact v0.3.0`）
+
+从 [Releases](https://github.com/kense-labs/k3s/releases/latest) 下载对应平台压缩包（`macos-arm64`、`linux-x64` 或 `linux-arm64`）及 `SHA256SUMS`：
+
+```bash
+bundle=k3s-v1.37.4-macos-arm64
+grep -F "  $bundle.tar.gz" SHA256SUMS | shasum -a 256 -c -
+tar -xzf "$bundle.tar.gz"
+install -m 755 "$bundle/k3s" "$bundle/kact" "$HOME/.local/bin/"
+k3s version && kact --version && k3s kact --version
+```
 
 ### 环境要求
 

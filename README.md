@@ -1,6 +1,6 @@
 # K3s
 
-**English** | [简体中文](README.zh-CN.md)
+**English** | [简体中文](README.zh-CN.md) · [Releases](https://github.com/kense-labs/k3s/releases/latest) · [Release Actions](https://github.com/kense-labs/k3s/actions/workflows/release.yml)
 
 **A lightweight, single-binary Kubernetes distribution based on K.**
 
@@ -119,6 +119,18 @@ Raw JSON: [`tests/bench_utm_arm64.json`](tests/bench_utm_arm64.json)
 ---
 
 ## 60-Second Quick Start
+
+### Install a Prebuilt Release (`k3s` + bundled `kact v0.3.0`)
+
+Download the matching archive (`macos-arm64`, `linux-x64`, or `linux-arm64`) and `SHA256SUMS` from [Releases](https://github.com/kense-labs/k3s/releases/latest):
+
+```bash
+bundle=k3s-v1.37.4-macos-arm64
+grep -F "  $bundle.tar.gz" SHA256SUMS | shasum -a 256 -c -
+tar -xzf "$bundle.tar.gz"
+install -m 755 "$bundle/k3s" "$bundle/kact" "$HOME/.local/bin/"
+k3s version && kact --version && k3s kact --version
+```
 
 ### Prerequisites
 
