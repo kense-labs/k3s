@@ -4,6 +4,7 @@
 namespace enterprise_service;
 
 import std;
+import os;
 import json;
 import kboot_ddd;
 import kboot_auth;
@@ -95,35 +96,132 @@ fn hash_token_hex(raw_tok: const u8[:], out: u8[>..]&) {
     kboot_auth::hex_encode(d[..], out);
 }
 
-fn cmd_create_join_token(db: const kboot_orm::Db&, role: const u8[:], ttl_sec: i64,
-                         raw_token_out: u8[>..]&) -> kboot_ddd::DomainError {
+struct JoinTokenRecord {
+    id: u8[..63] = "",
+    token_id: u8[..31] = "",
+    role: u8[..63] = "system:nodes",
+    description: u8[..127] = "",
+    expires_at_ms: i64 = 0,
+    created_at_ms: i64 = 0,
+}
+
+fn is_bootstrap_token_part(s: const u8[:], want_len: i64) -> bool {
+    if s.len != want_len { return false; }
+    for c in s {
+        let ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+        if !ok { return false; }
+    }
+    return true;
+}
+
+fn cmd_create_join_token_ext(db: const kboot_orm::Db&, explicit_tok: const u8[:],
+                             role: const u8[:], description: const u8[:], ttl_sec: i64,
+                             raw_token_out: u8[>..]&) -> kboot_ddd::DomainError {
     let now = kboot_ddd::now_ms();
     let tid = kboot_ddd::aggregate_create("jt");
     var raw: u8[>..] = [];
-    var rbytes: u8[24] = [0; 24];
-    var r1: u8[>..] = [];
-    if !random_bytes(rbytes[..]) {
-        return kboot_ddd::err_infra("csprng_failed", "system CSPRNG unavailable for join token");
+    var tok_id: u8[>..] = [];
+
+    if explicit_tok.len > 0 {
+        let dot = find(explicit_tok, ".");
+        if dot > 0 {
+            let p1 = explicit_tok[..dot];
+            let p2 = explicit_tok[dot + 1..];
+            if !is_bootstrap_token_part(p1, 6) || !is_bootstrap_token_part(p2, 16) {
+                return kboot_ddd::err_validation("token", "bootstrap token must be <6-char-id>.<16-char-secret> lowercase alphanumeric");
+            }
+            tok_id.append(p1);
+            raw.append(explicit_tok);
+        } else {
+            if explicit_tok.len < 4 {
+                return kboot_ddd::err_validation("token", "token too short");
+            }
+            tok_id.append(if explicit_tok.len > 6 { explicit_tok[..6] } else { explicit_tok });
+            raw.append(explicit_tok);
+        }
+    } else {
+        var rbytes: u8[11] = [0; 11];
+        if !random_bytes(rbytes[..]) {
+            return kboot_ddd::err_infra("csprng_failed", "system CSPRNG unavailable for join token");
+        }
+        var hex: u8[>..] = [];
+        kboot_auth::hex_encode(rbytes[..], hex);
+        tok_id.append(hex[..6]);
+        format(raw, hex[..6], ".", hex[6..22]);
     }
-    kboot_auth::hex_encode(rbytes[..], r1);
-    format(raw, "K10", r1[..]);
+
     var thash: u8[>..] = [];
     hash_token_hex(raw[..], thash);
     let r = if role.len > 0 { role } else { "system:nodes" };
-    let exp = if ttl_sec > 0 { now + ttl_sec * 1000 } else { now + 86400 * 1000 };
+    // ttl_sec == 0 means permanent (<forever>); ttl_sec < 0 defaults to 24h (86400s)
+    let exp = if ttl_sec == 0 { 0 } else if ttl_sec > 0 { now + ttl_sec * 1000 } else { now + 86400 * 1000 };
 
-    let stmt, err = kboot_orm::db_prepare(db, "INSERT INTO k3s_join_tokens (id, token_hash, role, expires_at_ms, revoked, created_at_ms) VALUES (?, ?, ?, ?, 0, ?)");
+    let stmt, err = kboot_orm::db_prepare(db, "INSERT INTO k3s_join_tokens (id, token_id, token_hash, role, description, expires_at_ms, revoked, created_at_ms) VALUES (?, ?, ?, ?, ?, ?, 0, ?)");
     if kboot_ddd::is_err(err) { return err; }
     let _ = kboot_orm::sqlite_bind_text(stmt, 1, tid.id[..]);
-    let _ = kboot_orm::sqlite_bind_text(stmt, 2, thash[..]);
-    let _ = kboot_orm::sqlite_bind_text(stmt, 3, r);
-    let _ = kboot_orm::sqlite_bind_int(stmt, 4, exp);
-    let _ = kboot_orm::sqlite_bind_int(stmt, 5, now);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 2, tok_id[..]);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 3, thash[..]);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 4, r);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 5, description);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 6, exp);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 7, now);
     let rc = kboot_orm::sqlite_step(stmt);
     kboot_orm::sqlite_finalize(stmt);
-    if rc != kboot_orm::SQLITE_DONE { return kboot_ddd::err_infra("token_insert_failed", "failed creating join token"); }
+    if rc != kboot_orm::SQLITE_DONE { return kboot_ddd::err_conflict("token_exists", "join token already exists"); }
     raw_token_out.clear();
     raw_token_out.append(raw[..]);
+    return kboot_ddd::ok_err();
+}
+
+fn cmd_create_join_token(db: const kboot_orm::Db&, role: const u8[:], ttl_sec: i64,
+                         raw_token_out: u8[>..]&) -> kboot_ddd::DomainError {
+    return cmd_create_join_token_ext(db, "", role, "", if ttl_sec > 0 { ttl_sec } else { 86400 }, raw_token_out);
+}
+
+fn qry_list_join_tokens(db: const kboot_orm::Db&, now_ms: i64, out: JoinTokenRecord[>..]&) -> kboot_ddd::DomainError {
+    out.clear();
+    // Auto-purge expired bootstrap tokens (matches K3s token GC)
+    let del_st, del_err = kboot_orm::db_prepare(db, "DELETE FROM k3s_join_tokens WHERE expires_at_ms > 0 AND expires_at_ms <= ?");
+    if !kboot_ddd::is_err(del_err) {
+        let _ = kboot_orm::sqlite_bind_int(del_st, 1, now_ms);
+        let _ = kboot_orm::sqlite_step(del_st);
+        kboot_orm::sqlite_finalize(del_st);
+    }
+    let stmt, err = kboot_orm::db_prepare(db, "SELECT id, token_id, role, description, expires_at_ms, created_at_ms FROM k3s_join_tokens WHERE revoked = 0 ORDER BY created_at_ms ASC");
+    if kboot_ddd::is_err(err) { return err; }
+    var id: u8[>..] = []; var tid: u8[>..] = []; var rl: u8[>..] = []; var ds: u8[>..] = [];
+    while kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_ROW {
+        col_s(stmt, 0, id); col_s(stmt, 1, tid); col_s(stmt, 2, rl); col_s(stmt, 3, ds);
+        out.push(JoinTokenRecord {
+            id: kboot_ddd::clip(id[..], 63),
+            token_id: kboot_ddd::clip(if tid.len > 0 { tid[..] } else { id[..] }, 31),
+            role: kboot_ddd::clip(rl[..], 63),
+            description: kboot_ddd::clip(ds[..], 127),
+            expires_at_ms: kboot_orm::sqlite_col_int(stmt, 4),
+            created_at_ms: kboot_orm::sqlite_col_int(stmt, 5),
+        });
+    }
+    kboot_orm::sqlite_finalize(stmt);
+    return kboot_ddd::ok_err();
+}
+
+fn cmd_delete_join_token(db: const kboot_orm::Db&, token_or_id: const u8[:], deleted_id_out: u8[>..]&) -> kboot_ddd::DomainError {
+    deleted_id_out.clear();
+    if token_or_id.len == 0 { return kboot_ddd::err_validation("token", "token id or value required"); }
+    let dot = find(token_or_id, ".");
+    let want_id: const u8[:] = if dot > 0 { token_or_id[..dot] } else { token_or_id };
+    var thash: u8[>..] = [];
+    hash_token_hex(token_or_id, thash);
+    let stmt, err = kboot_orm::db_prepare(db, "DELETE FROM k3s_join_tokens WHERE token_id = ? OR token_hash = ? OR id = ?");
+    if kboot_ddd::is_err(err) { return err; }
+    let _ = kboot_orm::sqlite_bind_text(stmt, 1, want_id);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 2, thash[..]);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 3, token_or_id);
+    let rc = kboot_orm::sqlite_step(stmt);
+    kboot_orm::sqlite_finalize(stmt);
+    if rc != kboot_orm::SQLITE_DONE { return kboot_ddd::err_infra("token_delete", "failed deleting token"); }
+    if kboot_orm::sqlite_changes(db.handle) == 0 { return kboot_ddd::err_not_found("token", want_id); }
+    deleted_id_out.append(want_id);
     return kboot_ddd::ok_err();
 }
 
@@ -760,6 +858,225 @@ fn qry_get_pvc(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:],
     return false, kboot_ddd::ok_err();
 }
 
+fn cmd_delete_pvc(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:]) -> kboot_ddd::DomainError {
+    var pvc = enterprise_ctx::PvcAggregate { .. };
+    let found, qerr = qry_get_pvc(db, ns, name, pvc);
+    if kboot_ddd::is_err(qerr) { return qerr; }
+    if !found { return kboot_ddd::err_not_found("persistentvolumeclaim", name); }
+    let st, perr = kboot_orm::db_prepare(db, "DELETE FROM k3s_pvcs WHERE namespace = ? AND name = ?");
+    if kboot_ddd::is_err(perr) { return perr; }
+    let _ = kboot_orm::sqlite_bind_text(st, 1, ns);
+    let _ = kboot_orm::sqlite_bind_text(st, 2, name);
+    let rc = kboot_orm::sqlite_step(st);
+    kboot_orm::sqlite_finalize(st);
+    if rc != kboot_orm::SQLITE_DONE { return kboot_ddd::err_infra("pvc_delete", "failed deleting PVC"); }
+    // Clean up local-path backing directory (matches K3s local-path Delete reclaimPolicy)
+    if pvc.host_path.len > 4 {
+        var entries: u8[>..] = [];
+        if list_dir(pvc.host_path[..], entries) {
+            var pos: i64 = 0;
+            while pos < entries.len {
+                var end = pos;
+                while end < entries.len && entries[end] != '\n' { end += 1; }
+                let nm = entries[pos..end];
+                if nm.len > 0 && nm != "." && nm != ".." {
+                    let _ = delete_file(str(pvc.host_path[..], "/", nm)[..]);
+                }
+                pos = end + 1;
+            }
+        }
+        let _ = delete_dir(pvc.host_path[..]);
+    }
+    return kboot_ddd::ok_err();
+}
+
+fn cmd_delete_ingress(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:]) -> kboot_ddd::DomainError {
+    let st, perr = kboot_orm::db_prepare(db, "DELETE FROM k3s_ingresses WHERE namespace = ? AND name = ?");
+    if kboot_ddd::is_err(perr) { return perr; }
+    let _ = kboot_orm::sqlite_bind_text(st, 1, ns);
+    let _ = kboot_orm::sqlite_bind_text(st, 2, name);
+    let rc = kboot_orm::sqlite_step(st);
+    kboot_orm::sqlite_finalize(st);
+    if rc != kboot_orm::SQLITE_DONE { return kboot_ddd::err_infra("ingress_delete", "failed deleting ingress"); }
+    if kboot_orm::sqlite_changes(db.handle) == 0 { return kboot_ddd::err_not_found("ingress", name); }
+    return kboot_ddd::ok_err();
+}
+
+fn cmd_delete_sa(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:]) -> kboot_ddd::DomainError {
+    let st, perr = kboot_orm::db_prepare(db, "DELETE FROM k3s_service_accounts WHERE namespace = ? AND name = ?");
+    if kboot_ddd::is_err(perr) { return perr; }
+    let _ = kboot_orm::sqlite_bind_text(st, 1, ns);
+    let _ = kboot_orm::sqlite_bind_text(st, 2, name);
+    let rc = kboot_orm::sqlite_step(st);
+    kboot_orm::sqlite_finalize(st);
+    if rc != kboot_orm::SQLITE_DONE { return kboot_ddd::err_infra("sa_delete", "failed deleting serviceaccount"); }
+    if kboot_orm::sqlite_changes(db.handle) == 0 { return kboot_ddd::err_not_found("serviceaccount", name); }
+    return kboot_ddd::ok_err();
+}
+
+struct NetworkPolicyRecord {
+    id: u8[..63] = "",
+    ns: u8[..63] = "default",
+    name: u8[..63] = "",
+    pod_selector_json: u8[..511] = "{}",
+    policy_types_json: u8[..127] = "[\"Ingress\"]",
+    spec_json: u8[..2047] = "{}",
+    version: i64 = 1,
+}
+
+fn cmd_create_network_policy(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:],
+                             pod_sel: const u8[:], policy_types: const u8[:], spec_json: const u8[:],
+                             out: NetworkPolicyRecord&) -> kboot_ddd::DomainError {
+    let lbl, err = cluster_ctx::dns_label_parse(name);
+    if kboot_ddd::is_err(err) { return err; }
+    let meta = kboot_ddd::aggregate_create("np");
+    let rv, rerr = schema::next_rv(db);
+    if kboot_ddd::is_err(rerr) { return rerr; }
+    let ps: const u8[:] = if pod_sel.len >= 2 { pod_sel } else { "{}" };
+    let pt: const u8[:] = if policy_types.len >= 2 { policy_types } else { "[\"Ingress\"]" };
+    let sj: const u8[:] = if spec_json.len >= 2 { spec_json } else { "{}" };
+    let st, perr = kboot_orm::db_prepare(db, "INSERT OR REPLACE INTO k3s_network_policies (id, namespace, name, pod_selector_json, policy_types_json, spec_json, rv, version, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)");
+    if kboot_ddd::is_err(perr) { return perr; }
+    let _ = kboot_orm::sqlite_bind_text(st, 1, meta.id[..]);
+    let _ = kboot_orm::sqlite_bind_text(st, 2, ns);
+    let _ = kboot_orm::sqlite_bind_text(st, 3, lbl.raw[..]);
+    let _ = kboot_orm::sqlite_bind_text(st, 4, kboot_ddd::clip(ps, 511)[..]);
+    let _ = kboot_orm::sqlite_bind_text(st, 5, kboot_ddd::clip(pt, 127)[..]);
+    let _ = kboot_orm::sqlite_bind_text(st, 6, kboot_ddd::clip(sj, 2047)[..]);
+    let _ = kboot_orm::sqlite_bind_int(st, 7, rv);
+    let _ = kboot_orm::sqlite_bind_int(st, 8, meta.created_at_ms);
+    let _ = kboot_orm::sqlite_bind_int(st, 9, meta.updated_at_ms);
+    let rc = kboot_orm::sqlite_step(st);
+    kboot_orm::sqlite_finalize(st);
+    if rc != kboot_orm::SQLITE_DONE { return kboot_ddd::err_infra("netpol_write", "failed saving NetworkPolicy"); }
+    out = NetworkPolicyRecord {
+        id: meta.id, ns: kboot_ddd::clip(ns, 63), name: lbl.raw,
+        pod_selector_json: kboot_ddd::clip(ps, 511), policy_types_json: kboot_ddd::clip(pt, 127),
+        spec_json: kboot_ddd::clip(sj, 2047), version: 1,
+    };
+    return kboot_ddd::ok_err();
+}
+
+fn qry_list_network_policies(db: const kboot_orm::Db&, ns: const u8[:],
+                             out: NetworkPolicyRecord[>..]&) -> kboot_ddd::DomainError {
+    out.clear();
+    let sql: const u8[:] = if ns.len > 0 {
+        "SELECT id, namespace, name, pod_selector_json, policy_types_json, spec_json, version FROM k3s_network_policies WHERE namespace = ? ORDER BY name ASC"
+    } else {
+        "SELECT id, namespace, name, pod_selector_json, policy_types_json, spec_json, version FROM k3s_network_policies ORDER BY namespace ASC, name ASC"
+    };
+    let st, err = kboot_orm::db_prepare(db, sql);
+    if kboot_ddd::is_err(err) { return err; }
+    if ns.len > 0 { let _ = kboot_orm::sqlite_bind_text(st, 1, ns); }
+    var id: u8[>..] = []; var nsb: u8[>..] = []; var nm: u8[>..] = [];
+    var ps: u8[>..] = []; var pt: u8[>..] = []; var sj: u8[>..] = [];
+    while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
+        col_s(st, 0, id); col_s(st, 1, nsb); col_s(st, 2, nm);
+        col_s(st, 3, ps); col_s(st, 4, pt); col_s(st, 5, sj);
+        out.push(NetworkPolicyRecord {
+            id: kboot_ddd::clip(id[..], 63), ns: kboot_ddd::clip(nsb[..], 63), name: kboot_ddd::clip(nm[..], 63),
+            pod_selector_json: kboot_ddd::clip(ps[..], 511), policy_types_json: kboot_ddd::clip(pt[..], 127),
+            spec_json: kboot_ddd::clip(sj[..], 2047), version: kboot_orm::sqlite_col_int(st, 6),
+        });
+    }
+    kboot_orm::sqlite_finalize(st);
+    return kboot_ddd::ok_err();
+}
+
+fn cmd_delete_network_policy(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:]) -> kboot_ddd::DomainError {
+    let st, perr = kboot_orm::db_prepare(db, "DELETE FROM k3s_network_policies WHERE namespace = ? AND name = ?");
+    if kboot_ddd::is_err(perr) { return perr; }
+    let _ = kboot_orm::sqlite_bind_text(st, 1, ns);
+    let _ = kboot_orm::sqlite_bind_text(st, 2, name);
+    let rc = kboot_orm::sqlite_step(st);
+    kboot_orm::sqlite_finalize(st);
+    if rc != kboot_orm::SQLITE_DONE { return kboot_ddd::err_infra("netpol_delete", "failed deleting NetworkPolicy"); }
+    if kboot_orm::sqlite_changes(db.handle) == 0 { return kboot_ddd::err_not_found("networkpolicy", name); }
+    return kboot_ddd::ok_err();
+}
+
+struct StorageClassRecord {
+    id: u8[..63] = "",
+    name: u8[..63] = "",
+    provisioner: u8[..127] = "rancher.io/local-path",
+    reclaim_policy: u8[..31] = "Delete",
+    volume_binding_mode: u8[..63] = "WaitForFirstConsumer",
+    is_default: bool = true,
+    version: i64 = 1,
+}
+
+fn qry_list_storage_classes(db: const kboot_orm::Db&, out: StorageClassRecord[>..]&) -> kboot_ddd::DomainError {
+    out.clear();
+    let st, err = kboot_orm::db_prepare(db, "SELECT id, name, provisioner, reclaim_policy, volume_binding_mode, is_default, version FROM k3s_storage_classes ORDER BY name ASC");
+    if kboot_ddd::is_err(err) { return err; }
+    var id: u8[>..] = []; var nm: u8[>..] = []; var pr: u8[>..] = []; var rp: u8[>..] = []; var vbm: u8[>..] = [];
+    while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
+        col_s(st, 0, id); col_s(st, 1, nm); col_s(st, 2, pr); col_s(st, 3, rp); col_s(st, 4, vbm);
+        out.push(StorageClassRecord {
+            id: kboot_ddd::clip(id[..], 63), name: kboot_ddd::clip(nm[..], 63),
+            provisioner: kboot_ddd::clip(pr[..], 127), reclaim_policy: kboot_ddd::clip(rp[..], 31),
+            volume_binding_mode: kboot_ddd::clip(vbm[..], 63),
+            is_default: kboot_orm::sqlite_col_int(st, 5) != 0,
+            version: kboot_orm::sqlite_col_int(st, 6),
+        });
+    }
+    kboot_orm::sqlite_finalize(st);
+    return kboot_ddd::ok_err();
+}
+
+struct EncStateRecord {
+    exists: bool = false,
+    enabled: bool = true,
+    stage: u8[..31] = "reencrypt_finished",
+    provider: u8[..31] = "aescbc",
+    primary_key_id: u8[..31] = "k1",
+    primary_key: u8[..127] = "",
+    prev_key_id: u8[..31] = "",
+    prev_key: u8[..127] = "",
+}
+
+fn qry_get_enc_state(db: const kboot_orm::Db&, out: EncStateRecord&) -> bool {
+    out = EncStateRecord { .. };
+    let st, err = kboot_orm::db_prepare(db, "SELECT enabled, stage, provider, primary_key_id, primary_key, prev_key_id, prev_key FROM k3s_enc_state WHERE id = 1");
+    if kboot_ddd::is_err(err) { return false; }
+    if kboot_orm::sqlite_step(st) != kboot_orm::SQLITE_ROW {
+        kboot_orm::sqlite_finalize(st);
+        return false;
+    }
+    var stg: u8[>..] = []; var prv: u8[>..] = []; var pkid: u8[>..] = []; var pk: u8[>..] = [];
+    var okid: u8[>..] = []; var ok: u8[>..] = [];
+    col_s(st, 1, stg); col_s(st, 2, prv); col_s(st, 3, pkid); col_s(st, 4, pk); col_s(st, 5, okid); col_s(st, 6, ok);
+    out = EncStateRecord {
+        exists: true,
+        enabled: kboot_orm::sqlite_col_int(st, 0) != 0,
+        stage: kboot_ddd::clip(stg[..], 31),
+        provider: kboot_ddd::clip(prv[..], 31),
+        primary_key_id: kboot_ddd::clip(pkid[..], 31),
+        primary_key: kboot_ddd::clip(pk[..], 127),
+        prev_key_id: kboot_ddd::clip(okid[..], 31),
+        prev_key: kboot_ddd::clip(ok[..], 127),
+    };
+    kboot_orm::sqlite_finalize(st);
+    return true;
+}
+
+fn cmd_save_enc_state(db: const kboot_orm::Db&, rec: const EncStateRecord&) -> kboot_ddd::DomainError {
+    let st, err = kboot_orm::db_prepare(db, "INSERT OR REPLACE INTO k3s_enc_state (id, enabled, stage, provider, primary_key_id, primary_key, prev_key_id, prev_key, updated_at_ms) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)");
+    if kboot_ddd::is_err(err) { return err; }
+    let _ = kboot_orm::sqlite_bind_int(st, 1, if rec.enabled { 1 } else { 0 });
+    let _ = kboot_orm::sqlite_bind_text(st, 2, rec.stage[..]);
+    let _ = kboot_orm::sqlite_bind_text(st, 3, rec.provider[..]);
+    let _ = kboot_orm::sqlite_bind_text(st, 4, rec.primary_key_id[..]);
+    let _ = kboot_orm::sqlite_bind_text(st, 5, rec.primary_key[..]);
+    let _ = kboot_orm::sqlite_bind_text(st, 6, rec.prev_key_id[..]);
+    let _ = kboot_orm::sqlite_bind_text(st, 7, rec.prev_key[..]);
+    let _ = kboot_orm::sqlite_bind_int(st, 8, kboot_ddd::now_ms());
+    let rc = kboot_orm::sqlite_step(st);
+    kboot_orm::sqlite_finalize(st);
+    if rc != kboot_orm::SQLITE_DONE { return kboot_ddd::err_infra("enc_state_save", "failed saving secrets encryption state"); }
+    return kboot_ddd::ok_err();
+}
+
 // ---------------------------------------------------------------------------
 // 8. Ingress (`networking.k8s.io/v1`), CRD (`apiextensions.k8s.io/v1`) & Custom Objects
 // ---------------------------------------------------------------------------
@@ -1009,5 +1326,75 @@ fn cmd_rotate_secret_encryption(db: const kboot_orm::Db&,
         }
         rotated_out += 1;
     }
+    return kboot_orm::db_commit(db);
+}
+
+// Re-encrypt (or decrypt to plaintext when `target_enabled == false`) every Secret in SQLite atomically
+// and persist the updated `k3s_enc_state` record in the same transaction.
+fn cmd_apply_enc_state(db: const kboot_orm::Db&,
+                       fallback_key: const u8[:], fallback_kid: const u8[:],
+                       next_state: const EncStateRecord&,
+                       updated_out: i64&) -> kboot_ddd::DomainError {
+    updated_out = 0;
+    var cur = EncStateRecord { .. };
+    let has_cur = qry_get_enc_state(db, cur);
+    let dkey1: const u8[:] = if has_cur && cur.primary_key.len >= 16 { cur.primary_key[..] } else { fallback_key };
+    let dkey2: const u8[:] = if has_cur && cur.prev_key.len >= 16 { cur.prev_key[..] } else { fallback_key };
+
+    let eb = kboot_orm::db_begin(db);
+    if kboot_ddd::is_err(eb) { return eb; }
+
+    var ids: u8[..63][>..] = [];
+    var blobs: u8[..4095][>..] = [];
+    let stmt, perr = kboot_orm::db_prepare(db, "SELECT id, encrypted_blob FROM k3s_secrets");
+    if kboot_ddd::is_err(perr) { let _ = kboot_orm::db_rollback(db); return perr; }
+    var idb: u8[>..] = []; var blb: u8[>..] = [];
+    while kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_ROW {
+        col_s(stmt, 0, idb); col_s(stmt, 1, blb);
+        ids.push(kboot_ddd::clip(idb[..], 63));
+        blobs.push(kboot_ddd::clip(blb[..], 4095));
+    }
+    kboot_orm::sqlite_finalize(stmt);
+
+    let now = kboot_ddd::now_ms();
+    for i in ids.len {
+        var pt: u8[>..] = [];
+        var derr = secret_cipher::decrypt_secret_with_fallback(dkey1, "", dkey2, "", blobs[i][..], pt);
+        if kboot_ddd::is_err(derr) && next_state.primary_key.len >= 16 {
+            derr = secret_cipher::decrypt_secret_with_fallback(next_state.primary_key[..], "", next_state.prev_key[..], "", blobs[i][..], pt);
+        }
+        if kboot_ddd::is_err(derr) && fallback_key.len >= 16 {
+            derr = secret_cipher::decrypt_secret_with_fallback(fallback_key, "", fallback_key, fallback_kid, blobs[i][..], pt);
+        }
+        if kboot_ddd::is_err(derr) { let _ = kboot_orm::db_rollback(db); return derr; }
+
+        var new_blob: u8[>..] = [];
+        if next_state.enabled {
+            let eerr = secret_cipher::encrypt_secret(next_state.primary_key[..], next_state.primary_key_id[..], pt[..], new_blob);
+            if kboot_ddd::is_err(eerr) { let _ = kboot_orm::db_rollback(db); return eerr; }
+        } else {
+            new_blob.append(secret_cipher::PLAIN_PREFIX);
+            new_blob.append(pt[..]);
+        }
+        let ust, uerr = kboot_orm::db_prepare(db, "UPDATE k3s_secrets SET encrypted_blob = ?, key_id = ?, version = version + 1, updated_at_ms = ? WHERE id = ?");
+        if kboot_ddd::is_err(uerr) { let _ = kboot_orm::db_rollback(db); return uerr; }
+        let _ = kboot_orm::sqlite_bind_text(ust, 1, new_blob[..]);
+        if next_state.enabled {
+            let _ = kboot_orm::sqlite_bind_text(ust, 2, next_state.primary_key_id[..]);
+        } else {
+            let _ = kboot_orm::sqlite_bind_text(ust, 2, "plain");
+        }
+        let _ = kboot_orm::sqlite_bind_int(ust, 3, now);
+        let _ = kboot_orm::sqlite_bind_text(ust, 4, ids[i][..]);
+        let rc = kboot_orm::sqlite_step(ust);
+        kboot_orm::sqlite_finalize(ust);
+        if rc != kboot_orm::SQLITE_DONE {
+            let _ = kboot_orm::db_rollback(db);
+            return kboot_ddd::err_infra("reencrypt_failed", "failed updating secret blob");
+        }
+        updated_out += 1;
+    }
+    let serr = cmd_save_enc_state(db, next_state);
+    if kboot_ddd::is_err(serr) { let _ = kboot_orm::db_rollback(db); return serr; }
     return kboot_orm::db_commit(db);
 }

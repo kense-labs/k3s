@@ -469,6 +469,61 @@ fn cert_info(cert_path: const u8[:], out: u8[>..]&) -> kboot_ddd::DomainError {
     return kboot_ddd::ok_err();
 }
 
+fn cert_check(tls_dir: const u8[:], out: u8[>..]&) -> kboot_ddd::DomainError {
+    out.clear();
+    let files: const u8[:][3] = [
+        "/server-ca.crt",
+        "/serving.crt",
+        "/client-admin.crt",
+    ];
+    for i in 3 {
+        let p = str(tls_dir, files[i]);
+        var info: u8[>..] = [];
+        let err = cert_info(p[..], info);
+        if kboot_ddd::is_err(err) { return err; }
+        format(out, "certificate ", p[..], " is ok\n");
+    }
+    return kboot_ddd::ok_err();
+}
+
+fn rotate_ca(tls_dir: const u8[:], custom_ca_dir: const u8[:], extra_san: const u8[:]) -> kboot_ddd::DomainError {
+    if tls_dir.len == 0 {
+        return kboot_ddd::err_validation("tls_dir", "tls directory required");
+    }
+    let _ = mkdir_p(tls_dir);
+    let ca_crt_p = str(tls_dir, "/server-ca.crt");
+    let ca_key_p = str(tls_dir, "/server-ca.key");
+
+    if custom_ca_dir.len > 0 {
+        var src_crt = str(custom_ca_dir, "/server-ca.crt");
+        var src_key = str(custom_ca_dir, "/server-ca.key");
+        if !file_exists(src_crt[..]) {
+            src_crt = str(custom_ca_dir, "/root-ca.pem");
+            src_key = str(custom_ca_dir, "/root-ca.key");
+        }
+        var crt_raw: u8[>..] = [];
+        var key_raw: u8[>..] = [];
+        if !read_file(src_crt[..], crt_raw) || !read_file(src_key[..], key_raw) {
+            return kboot_ddd::err_not_found("custom_ca", custom_ca_dir);
+        }
+        var kder: u8[>..] = [];
+        var cder: u8[>..] = [];
+        if !pem_decode(key_raw[..], kder) || !pem_decode(crt_raw[..], cder) || kder.len != 121 {
+            return kboot_ddd::err_validation("custom_ca", "custom CA must be ECDSA P-256 PEM (server-ca.crt + server-ca.key)");
+        }
+        if !write_file(ca_crt_p[..], crt_raw[..]) || !write_file(ca_key_p[..], key_raw[..]) {
+            return kboot_ddd::err_infra("rotate_ca", "failed installing custom CA files");
+        }
+        let _ = chmod(ca_key_p[..], 384);
+        return ensure_pki(tls_dir, extra_san, true);
+    }
+
+    // Generate brand-new Root CA + re-sign all leaf certificates
+    let _ = delete_file(ca_crt_p[..]);
+    let _ = delete_file(ca_key_p[..]);
+    return ensure_pki(tls_dir, extra_san, true);
+}
+
 fn load_pki_der(tls_dir: const u8[:], ca_der: u8[>..]&, srv_der: u8[>..]&, srv_key_sec1: u8[>..]&) -> bool {
     var ca_p: u8[>..] = []; var sc_p: u8[>..] = []; var sk_p: u8[>..] = [];
     if !read_file(str(tls_dir, "/server-ca.crt")[..], ca_p) { return false; }

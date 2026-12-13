@@ -63,6 +63,70 @@ fn append_env_object(env_json: const u8[:], out: u8[>..]&, count: i64&) {
     }
 }
 
+fn append_env_object_downward(env_json: const u8[:], pod: const workload_ctx::PodAggregate&, out: u8[>..]&, count: i64&) {
+    if env_json.len < 2 || env_json[0] != '{' { return; }
+    var r = json::reader(env_json);
+    var scratch: u8[>..] = [];
+    json::each_member(r) { key =>
+        scratch.clear();
+        let val = json::read_string(r, scratch);
+        if key.len > 0 && !contains(key, '=') {
+            if count > 0 { out.push(','); }
+            var kv: u8[>..] = [];
+            kv.append(key);
+            kv.push('=');
+            if val == "__fieldRef:metadata.name" { kv.append(pod.name[..]); }
+            else if val == "__fieldRef:metadata.namespace" { kv.append(pod.ns[..]); }
+            else if val == "__fieldRef:status.hostIP" { kv.append("127.0.0.1"); }
+            else if val == "__fieldRef:status.podIP" { kv.append(if pod.pod_ip.len > 0 { pod.pod_ip[..] } else { "127.0.0.1" }); }
+            else if val == "__fieldRef:spec.nodeName" { kv.append(pod.node_name[..]); }
+            else { kv.append(val); }
+            json::format_string(out, kv[..]);
+            count += 1;
+        }
+    }
+}
+
+fn expand_k8s_var_refs(s: const u8[:], pod: const workload_ctx::PodAggregate&, out: u8[>..]&) {
+    var i: i64 = 0;
+    while i < s.len {
+        if i + 2 < s.len && s[i] == '$' && s[i + 1] == '(' {
+            var e = i + 2;
+            while e < s.len && s[e] != ')' { e += 1; }
+            if e < s.len {
+                let vn = s[i + 2..e];
+                if vn == "NODE_IP" || vn == "HOST_IP" { out.append("127.0.0.1"); i = e + 1; continue; }
+                if vn == "POD_NAMESPACE" { out.append(pod.ns[..]); i = e + 1; continue; }
+                if vn == "POD_NAME" { out.append(pod.name[..]); i = e + 1; continue; }
+                if vn == "POD_IP" { out.append(if pod.pod_ip.len > 0 { pod.pod_ip[..] } else { "127.0.0.1" }); i = e + 1; continue; }
+                if vn == "NODE_NAME" { out.append(if pod.node_name.len > 0 { pod.node_name[..] } else { "k3s-node-1" }); i = e + 1; continue; }
+            }
+        }
+        out.push(s[i]);
+        i += 1;
+    }
+}
+
+fn append_json_str_array(arr_json: const u8[:], pod: const workload_ctx::PodAggregate&, out: u8[>..]&, argc: i64&) -> bool {
+    var nodes: json::Node[>..] = [];
+    var buf: u8[>..] = [];
+    let root, err = json::parse(arr_json, nodes, buf);
+    if err.len > 0 || !root { return false; }
+    var cur .= root.first;
+    while cur {
+        let s, ok = json::as_string(cur);
+        if ok {
+            if argc > 0 { out.push(','); }
+            var exp: u8[>..] = [];
+            expand_k8s_var_refs(s, pod, exp);
+            json::format_string(out, exp[..]);
+            argc += 1;
+        }
+        cur .= cur.next;
+    }
+    return true;
+}
+
 fn build_kiri_create_body_with_bind(pod: const workload_ctx::PodAggregate&,
                                     cm_env_json: const u8[:],
                                     sec_env_json: const u8[:],
@@ -74,21 +138,41 @@ fn build_kiri_create_body_with_bind(pod: const workload_ctx::PodAggregate&,
     var tmp: u8[>..] = [];
     tmp.append("{\"Image\":");
     json::format_string(tmp, pod.image[..]);
+    if pod.name.len > 0 {
+        tmp.append(",\"Hostname\":");
+        json::format_string(tmp, pod.name[..]);
+    }
 
-    // Command + Args -> Docker Cmd array (split whitespace-free command/args cleanly)
+    // Command + Args -> Docker Cmd array (supports both full JSON string arrays `[...]` and legacy flat strings)
     if pod.command.len > 0 || pod.args.len > 0 {
         tmp.append(",\"Cmd\":[");
         var argc: i64 = 0;
+        let cmd_is_arr = pod.command.len >= 2 && pod.command[0] == '[';
+        let args_is_arr = pod.args.len >= 2 && pod.args[0] == '[';
         if pod.command.len > 0 {
-            json::format_string(tmp, pod.command[..]);
-            argc += 1;
+            if cmd_is_arr {
+                let _ = append_json_str_array(pod.command[..], pod, tmp, argc);
+            } else {
+                json::format_string(tmp, pod.command[..]);
+                argc += 1;
+            }
         }
         if pod.args.len > 0 {
-            if pod.command[..] == "/bin/sh" || pod.command[..] == "sh" {
+            if args_is_arr {
+                // Legacy K3s/kact compat: `command: ["/bin/sh"]` + single-element `args: ["echo ..."]` (without `-c`)
+                let is_bare_sh = pod.command[..] == "[\"/bin/sh\"]" || pod.command[..] == "[\"sh\"]" || pod.command[..] == "/bin/sh" || pod.command[..] == "sh";
+                if is_bare_sh && !starts_with(pod.args[..], "[\"-c\"") && !starts_with(pod.args[..], "[\"sh\"") && !starts_with(pod.args[..], "[\"/bin/sh\"") {
+                    if argc > 0 { tmp.push(','); }
+                    json::format_string(tmp, "-c");
+                    argc += 1;
+                }
+                let _ = append_json_str_array(pod.args[..], pod, tmp, argc);
+            } else if !cmd_is_arr && (pod.command[..] == "/bin/sh" || pod.command[..] == "sh") {
                 if argc > 0 { tmp.push(','); }
                 json::format_string(tmp, "-c");
                 tmp.push(',');
                 json::format_string(tmp, pod.args[..]);
+                argc += 2;
             } else {
                 let s = pod.args[..];
                 var pos: i64 = 0;
@@ -107,12 +191,12 @@ fn build_kiri_create_body_with_bind(pod: const workload_ctx::PodAggregate&,
         tmp.push(']');
     }
 
-    // Env array merging ConfigMap + Secret + Pod explicit env (Pod overrides)
+    // Env array merging ConfigMap + Secret + Pod explicit env (with Downward API fieldRef expansion)
     tmp.append(",\"Env\":[");
     var env_count: i64 = 0;
     append_env_object(cm_env_json, tmp, env_count);
     append_env_object(sec_env_json, tmp, env_count);
-    append_env_object(pod.env_json[..], tmp, env_count);
+    append_env_object_downward(pod.env_json[..], pod, tmp, env_count);
     tmp.push(']');
 
     // Labels for Kiri/K3s ownership isolation
@@ -132,7 +216,7 @@ fn build_kiri_create_body_with_bind(pod: const workload_ctx::PodAggregate&,
     if pod.container_port > 0 {
         format(tmp, ",\"ExposedPorts\":{\"", pod.container_port, "/tcp\":{}}");
     }
-    tmp.append(",\"HostConfig\":{\"SecurityOpt\":[\"no-new-privileges:true\"]");
+    tmp.append(",\"HostConfig\":{\"SecurityOpt\":[\"no-new-privileges:true\"],\"ExtraHosts\":[\"kubernetes:10.43.0.1\",\"kubernetes.default:10.43.0.1\",\"kubernetes.default.svc:10.43.0.1\",\"kubernetes.default.svc.cluster.local:10.43.0.1\"]");
     if pod.container_port > 0 && pod.host_port > 0 {
         format(tmp, ",\"PortBindings\":{\"", pod.container_port, "/tcp\":[{\"HostIp\":\"127.0.0.1\",\"HostPort\":\"", pod.host_port, "\"}]}");
     }

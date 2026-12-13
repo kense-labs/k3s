@@ -10,6 +10,7 @@ import kboot_ddd;
 import kboot_auth;
 
 let ENVELOPE_PREFIX: const u8[:] = "k3s:enc:v1:";
+let PLAIN_PREFIX: const u8[:] = "k3s:plain:v1:";
 
 fn ct_eq(a: const u8[:], b: const u8[:]) -> bool {
     if a.len != b.len { return false; }
@@ -163,6 +164,11 @@ fn decrypt_secret(master_key: const u8[:], expected_key_id: const u8[:],
 fn decrypt_secret_with_fallback(primary_key: const u8[:], primary_kid: const u8[:],
                                 prev_key: const u8[:], prev_kid: const u8[:],
                                 envelope: const u8[:], out: u8[>..]&) -> kboot_ddd::DomainError {
+    if starts_with(envelope, PLAIN_PREFIX) {
+        out.clear();
+        out.append(envelope[PLAIN_PREFIX.len..]);
+        return kboot_ddd::ok_err();
+    }
     let e1 = decrypt_secret(primary_key, primary_kid, envelope, out);
     if !kboot_ddd::is_err(e1) { return e1; }
     if prev_key.len >= 16 {

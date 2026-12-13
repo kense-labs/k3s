@@ -152,6 +152,9 @@ struct NodeAggregate {
     schedulable: bool = true,
     capacity_pods: i64 = 110,
     lease_expires_at_ms: i64 = 0,
+    labels_json: u8[..511] = "{}",
+    taints_json: u8[..511] = "[]",
+    external_ip: u8[..63] = "",
 }
 
 fn node_register(name: const u8[:], ip: const u8[:], runtime_ver: const u8[:],

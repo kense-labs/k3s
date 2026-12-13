@@ -346,8 +346,8 @@ fn deployment_create(ns: const cluster_ctx::NamespaceAggregate&, name: const u8[
     }
     let lbl, err = cluster_ctx::dns_label_parse(name);
     if kboot_ddd::is_err(err) { return DeploymentAggregate { .. }, err; }
-    if replicas < 0 || replicas > 64 {
-        return DeploymentAggregate { .. }, kboot_ddd::err_validation("replicas", "replicas must be in 0..64");
+    if replicas < 0 || replicas > 1024 {
+        return DeploymentAggregate { .. }, kboot_ddd::err_validation("replicas", "replicas must be in 0..1024");
     }
     if !image_ref_valid(image) {
         return DeploymentAggregate { .. }, kboot_ddd::err_validation("image", "invalid container image reference");
@@ -391,8 +391,8 @@ fn deployment_create(ns: const cluster_ctx::NamespaceAggregate&, name: const u8[
 fn deployment_scale(dep: DeploymentAggregate&, new_replicas: i64,
                     events: kboot_ddd::EventCollector&,
                     corr: const kboot_ddd::CorrelationContext&) -> kboot_ddd::DomainError {
-    if new_replicas < 0 || new_replicas > 64 {
-        return kboot_ddd::err_validation("replicas", "replicas must be in 0..64");
+    if new_replicas < 0 || new_replicas > 1024 {
+        return kboot_ddd::err_validation("replicas", "replicas must be in 0..1024");
     }
     dep.replicas = new_replicas;
     dep.generation += 1;

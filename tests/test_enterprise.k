@@ -12,6 +12,7 @@ import k3s from "..";
 import k3s.src.domain.cluster_ctx;
 import k3s.src.domain.workload_ctx;
 import k3s.src.domain.config_ctx;
+import k3s.src.domain.runtime_ctx;
 import k3s.src.domain.enterprise_ctx;
 import k3s.src.infrastructure.schema;
 import k3s.src.infrastructure.secret_cipher;
@@ -189,6 +190,89 @@ fn main() {
     var after_snap: u8[>..] = [];
     assert(read_file(dst_snap, after_snap) && after_snap[..] == "EXISTING-GOOD-DB");
     let _ = delete_file(dst_snap);
+
+    // 11. k3s-go Enterprise GA Parity Unit Tests
+    // 11a. RFC 6455 Section 1.3 WebSocket SHA-1 Accept Test Vector
+    var ws_acc: u8[>..] = [];
+    net_services::ws_compute_accept("dGhlIHNhbXBsZSBub25jZQ==", ws_acc);
+    assert(ws_acc[..] == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
+    var exec_cmd: u8[>..] = [];
+    assert(net_services::parse_exec_query_cmd_json("command=sh&command=-c&command=echo%20ok&stdout=true", exec_cmd));
+    assert(exec_cmd[..] == "[\"sh\",\"-c\",\"echo ok\"]");
+
+    // 11b. Label & Field Selector matching
+    assert(k8s_router::matches_label_selector("{\"k8s-app\":\"nginx-app-clusterip\"}", "k8s-app=nginx-app-clusterip"));
+    assert(!k8s_router::matches_label_selector("{\"k8s-app\":\"other\"}", "k8s-app=nginx-app-clusterip"));
+    assert(k8s_router::matches_label_selector("{\"k8s-app\":\"other\"}", "k8s-app!=nginx-app-clusterip"));
+    let sample_pod = workload_ctx::PodAggregate { ns: "default", name: "web-0", phase: "Running", node_name: "srv-1", .. };
+    assert(k8s_router::matches_pod_field_selector(sample_pod, "status.phase=Running"));
+    assert(!k8s_router::matches_pod_field_selector(sample_pod, "status.phase=Pending"));
+    assert(k8s_router::matches_pod_field_selector(sample_pod, "status.phase=Running,metadata.name=web-0"));
+
+    // 11c. NodePort + LoadBalancer Service + StorageClass + NetworkPolicy
+    var np_svc = config_ctx::ServiceAggregate { .. };
+    assert(!kboot_ddd::is_err(apiserver_service::cmd_create_service_ext(db, hub, "default", "np-svc", "NodePort", 80, 80, 30096, "http", "k8s-app", "np", corr, np_svc)));
+    assert(np_svc.node_port == 30096 && np_svc.port_name[..] == "http");
+    var lb_svc = config_ctx::ServiceAggregate { .. };
+    assert(!kboot_ddd::is_err(apiserver_service::cmd_create_service_ext(db, hub, "default", "lb-svc", "LoadBalancer", 81, 80, 0, "http", "k8s-app", "lb", corr, lb_svc)));
+    assert(lb_svc.service_type[..] == "LoadBalancer" && lb_svc.node_port >= 30000);
+    assert(!kboot_ddd::is_err(apiserver_service::cmd_delete_service(db, "default", "lb-svc")));
+
+    var scs: enterprise_service::StorageClassRecord[>..] = [];
+    assert(!kboot_ddd::is_err(enterprise_service::qry_list_storage_classes(db, scs)));
+    assert(scs.len >= 1 && scs[0].name[..] == "local-path" && scs[0].is_default);
+
+    var npr = enterprise_service::NetworkPolicyRecord { .. };
+    assert(!kboot_ddd::is_err(enterprise_service::cmd_create_network_policy(db, "default", "intra-ns", "{}", "[\"Ingress\"]", "{}", npr)));
+    var nps: enterprise_service::NetworkPolicyRecord[>..] = [];
+    assert(!kboot_ddd::is_err(enterprise_service::qry_list_network_policies(db, "default", nps)));
+    assert(nps.len == 1 && nps[0].name[..] == "intra-ns");
+    assert(!kboot_ddd::is_err(enterprise_service::cmd_delete_network_policy(db, "default", "intra-ns")));
+
+    // 11d. Bootstrap Token TTL=0 / List / Delete
+    var bt_raw: u8[>..] = [];
+    assert(!kboot_ddd::is_err(enterprise_service::cmd_create_join_token_ext(db, "abcdef.0123456789abcdef", "system:nodes", "forever-tok", 0, bt_raw)));
+    assert(bt_raw[..] == "abcdef.0123456789abcdef");
+    var bt_list: enterprise_service::JoinTokenRecord[>..] = [];
+    assert(!kboot_ddd::is_err(enterprise_service::qry_list_join_tokens(db, now, bt_list)));
+    assert(bt_list.len >= 2);
+    var del_tid: u8[>..] = [];
+    assert(!kboot_ddd::is_err(enterprise_service::cmd_delete_join_token(db, "abcdef", del_tid)));
+    assert(del_tid[..] == "abcdef");
+
+    // 11e. Secrets Encryption disable -> plaintext -> enable -> encrypted roundtrip
+    let dis_st = enterprise_service::EncStateRecord {
+        exists: true, enabled: false, stage: "reencrypt_finished", provider: "aescbc",
+        primary_key_id: "k2", primary_key: kboot_ddd::clip(k2, 127),
+    };
+    var upd_n: i64 = 0;
+    assert(!kboot_ddd::is_err(enterprise_service::cmd_apply_enc_state(db, k2, "k2", dis_st, upd_n)));
+    assert(upd_n == 1);
+    let ok_plain, e_plain = apiserver_service::qry_get_secret_decrypted(db, k2, "default", "rot-sec", dec_sec, dec_pt);
+    assert(ok_plain && !kboot_ddd::is_err(e_plain) && dec_pt[..] == "{\"PW\":\"topsecret\"}");
+    let en_st = enterprise_service::EncStateRecord {
+        exists: true, enabled: true, stage: "reencrypt_finished", provider: "aescbc",
+        primary_key_id: "k3", primary_key: "brand-new-k3-master-key-0123456789!",
+    };
+    assert(!kboot_ddd::is_err(enterprise_service::cmd_apply_enc_state(db, k2, "k2", en_st, upd_n)));
+    assert(upd_n == 1);
+    let ok_k3, e_k3 = apiserver_service::qry_get_secret_decrypted(db, k1, "default", "rot-sec", dec_sec, dec_pt);
+    assert(ok_k3 && !kboot_ddd::is_err(e_k3) && dec_pt[..] == "{\"PW\":\"topsecret\"}");
+
+    // 11f. Certificate Check + Rotate-CA
+    var chk_out: u8[>..] = [];
+    assert(!kboot_ddd::is_err(tls_pki::cert_check(tmp_pki, chk_out)));
+    assert(find(chk_out[..], "serving.crt is ok") >= 0);
+    assert(!kboot_ddd::is_err(tls_pki::rotate_ca(tmp_pki, "", "")));
+    var new_ca_der: u8[>..] = []; var new_srv_der: u8[>..] = []; var new_srv_key: u8[>..] = [];
+    assert(tls_pki::load_pki_der(tmp_pki, new_ca_der, new_srv_der, new_srv_key));
+    assert(new_ca_der[..] != ca_der[..]);
+    assert(crypto_tls::x509_verify_signed_by_ca(new_srv_der[..], new_ca_der[..], false, "127.0.0.1", lpub, lcn, lorg));
+
+    // 11g. K8s $(VAR) expansion in container args (hardened-ingress.yaml)
+    var exp_out: u8[>..] = [];
+    runtime_ctx::expand_k8s_var_refs("$(NODE_IP) $(POD_NAMESPACE)/$(POD_NAME)", sample_pod, exp_out);
+    assert(exp_out[..] == "127.0.0.1 default/web-0");
 
     print("test_enterprise OK");
 }

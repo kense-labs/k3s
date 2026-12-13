@@ -11,8 +11,8 @@ import src.domain.workload_ctx;
 import src.infrastructure.schema;
 import src.application.apiserver_service;
 
-fn schedule_pending_pods(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
-                         now_ms: i64) -> i64 {
+fn schedule_pending_pods_local(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
+                               local_node: const u8[:], now_ms: i64) -> i64 {
     var nodes: cluster_ctx::NodeAggregate[>..] = [];
     if kboot_ddd::is_err(apiserver_service::qry_list_nodes(db, nodes)) || nodes.len == 0 {
         return 0;
@@ -29,10 +29,11 @@ fn schedule_pending_pods(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&
         if pod.phase[..] != "Pending" || pod.deletion_timestamp_ms > 0 || pod.node_name.len > 0 {
             continue;
         }
-        // Pick least-loaded Ready & schedulable Node
+        // Pick least-loaded Ready & schedulable Node (pinning local-path PVC pods to local_node)
         var best_idx: i64 = -1;
         var best_load: i64 = 999999;
         for ni in nodes.len {
+            if pod.pvc_name.len > 0 && local_node.len > 0 && nodes[ni].name[..] != local_node { continue; }
             let load = apiserver_service::qry_count_node_pods(db, nodes[ni].name[..]);
             let spec = cluster_ctx::spec_node_schedulable(nodes[ni], load, now_ms);
             if spec.satisfied && load < best_load {
@@ -75,4 +76,9 @@ fn schedule_pending_pods(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&
         }
     }
     return scheduled_count;
+}
+
+fn schedule_pending_pods(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
+                         now_ms: i64) -> i64 {
+    return schedule_pending_pods_local(db, hub, "", now_ms);
 }

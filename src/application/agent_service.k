@@ -131,6 +131,8 @@ fn sync_agent_once(cfg: const AgentConfig&, rt: const kiri_runtime::KiriClient&)
                 var img: u8[..255] = "";
                 var cmd: u8[..255] = "";
                 var args: u8[..511] = "";
+                var envj: u8[..1023] = "{}";
+                var cport: i64 = 0;
                 let ctrs = json::member(spec, "containers");
                 if ctrs {
                     var c0 .= ctrs.first;
@@ -138,6 +140,16 @@ fn sync_agent_once(cfg: const AgentConfig&, rt: const kiri_runtime::KiriClient&)
                         img = kboot_ddd::clip(jstr(c0, "image"), 255);
                         cmd = kboot_ddd::clip(jstr(c0, "k3sCommand"), 255);
                         args = kboot_ddd::clip(jstr(c0, "k3sArgs"), 511);
+                        let ce = jstr(c0, "k3sEnv");
+                        if ce.len >= 2 { envj = kboot_ddd::clip(ce, 1023); }
+                        let pts = json::member(c0, "ports");
+                        if pts {
+                            var pf .= pts.first;
+                            if pf {
+                                let pv, okp = json::as_i64(json::member(pf, "containerPort"));
+                                if okp { cport = pv; }
+                            }
+                        }
                     }
                 }
                 if img.len > 0 {
@@ -148,6 +160,8 @@ fn sync_agent_once(cfg: const AgentConfig&, rt: const kiri_runtime::KiriClient&)
                         image: img,
                         command: cmd,
                         args: args,
+                        env_json: envj,
+                        container_port: cport,
                         node_name: cfg.node_name,
                     };
                     var cname: u8[>..] = [];

@@ -147,6 +147,8 @@ CREATE TABLE IF NOT EXISTS k3s_services (
     cluster_ip TEXT NOT NULL UNIQUE,
     port INTEGER NOT NULL,
     target_port INTEGER NOT NULL,
+    node_port INTEGER NOT NULL DEFAULT 0,
+    port_name TEXT NOT NULL DEFAULT '',
     selector_key TEXT NOT NULL DEFAULT 'app',
     selector_val TEXT NOT NULL DEFAULT '',
     rv INTEGER NOT NULL DEFAULT 1,
@@ -362,15 +364,65 @@ CREATE INDEX IF NOT EXISTS idx_k3s_events_ns ON k3s_events(namespace, created_at
 
 CREATE TABLE IF NOT EXISTS k3s_join_tokens (
     id TEXT PRIMARY KEY,
+    token_id TEXT NOT NULL DEFAULT '',
     token_hash TEXT NOT NULL UNIQUE,
     role TEXT NOT NULL DEFAULT 'system:nodes',
+    description TEXT NOT NULL DEFAULT '',
     expires_at_ms INTEGER NOT NULL,
     revoked INTEGER NOT NULL DEFAULT 0,
     created_at_ms INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS k3s_network_policies (
+    id TEXT PRIMARY KEY,
+    namespace TEXT NOT NULL,
+    name TEXT NOT NULL,
+    pod_selector_json TEXT NOT NULL DEFAULT '{}',
+    policy_types_json TEXT NOT NULL DEFAULT '["Ingress"]',
+    spec_json TEXT NOT NULL DEFAULT '{}',
+    rv INTEGER NOT NULL DEFAULT 1,
+    version INTEGER NOT NULL DEFAULT 1,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    UNIQUE(namespace, name)
+);
+
+CREATE TABLE IF NOT EXISTS k3s_storage_classes (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    provisioner TEXT NOT NULL DEFAULT 'rancher.io/local-path',
+    reclaim_policy TEXT NOT NULL DEFAULT 'Delete',
+    volume_binding_mode TEXT NOT NULL DEFAULT 'WaitForFirstConsumer',
+    is_default INTEGER NOT NULL DEFAULT 1,
+    rv INTEGER NOT NULL DEFAULT 1,
+    version INTEGER NOT NULL DEFAULT 1,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS k3s_enc_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    enabled INTEGER NOT NULL DEFAULT 1,
+    stage TEXT NOT NULL DEFAULT 'reencrypt_finished',
+    provider TEXT NOT NULL DEFAULT 'aescbc',
+    primary_key_id TEXT NOT NULL DEFAULT 'k1',
+    primary_key TEXT NOT NULL DEFAULT '',
+    prev_key_id TEXT NOT NULL DEFAULT '',
+    prev_key TEXT NOT NULL DEFAULT '',
+    updated_at_ms INTEGER NOT NULL DEFAULT 0
+);
 """;
     let e1 = kboot_orm::db_exec(db, ddl);
     if kboot_ddd::is_err(e1) { return e1; }
+
+    // Idempotent column upgrades for existing databases
+    let _ = kboot_orm::db_exec(db, "ALTER TABLE k3s_services ADD COLUMN node_port INTEGER NOT NULL DEFAULT 0");
+    let _ = kboot_orm::db_exec(db, "ALTER TABLE k3s_services ADD COLUMN port_name TEXT NOT NULL DEFAULT ''");
+    let _ = kboot_orm::db_exec(db, "ALTER TABLE k3s_join_tokens ADD COLUMN token_id TEXT NOT NULL DEFAULT ''");
+    let _ = kboot_orm::db_exec(db, "ALTER TABLE k3s_join_tokens ADD COLUMN description TEXT NOT NULL DEFAULT ''");
+    let _ = kboot_orm::db_exec(db, "ALTER TABLE k3s_nodes ADD COLUMN labels_json TEXT NOT NULL DEFAULT '{}'");
+    let _ = kboot_orm::db_exec(db, "ALTER TABLE k3s_nodes ADD COLUMN taints_json TEXT NOT NULL DEFAULT '[]'");
+    let _ = kboot_orm::db_exec(db, "ALTER TABLE k3s_nodes ADD COLUMN external_ip TEXT NOT NULL DEFAULT ''");
 
     // Seed system namespaces & kubernetes Service (idempotent)
     let now = kboot_ddd::now_ms();
@@ -403,6 +455,15 @@ CREATE TABLE IF NOT EXISTS k3s_join_tokens (
     let _ = kboot_orm::sqlite_bind_int(s_stmt, 2, now);
     let _ = kboot_orm::sqlite_step(s_stmt);
     kboot_orm::sqlite_finalize(s_stmt);
+
+    // Seed default local-path StorageClass (matching K3s default)
+    let sc_stmt, sc_err = kboot_orm::db_prepare(db, "INSERT OR IGNORE INTO k3s_storage_classes (id, name, provisioner, reclaim_policy, volume_binding_mode, is_default, rv, version, created_at_ms, updated_at_ms) VALUES ('sc_local_path', 'local-path', 'rancher.io/local-path', 'Delete', 'WaitForFirstConsumer', 1, 1, 1, ?, ?)");
+    if !kboot_ddd::is_err(sc_err) {
+        let _ = kboot_orm::sqlite_bind_int(sc_stmt, 1, now);
+        let _ = kboot_orm::sqlite_bind_int(sc_stmt, 2, now);
+        let _ = kboot_orm::sqlite_step(sc_stmt);
+        kboot_orm::sqlite_finalize(sc_stmt);
+    }
 
     return kboot_ddd::ok_err();
 }

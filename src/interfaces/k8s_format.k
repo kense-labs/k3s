@@ -11,6 +11,7 @@ import src.domain.workload_ctx;
 import src.domain.config_ctx;
 import src.domain.enterprise_ctx;
 import src.application.apiserver_service;
+import src.application.enterprise_service;
 
 fn format_k8s_status(code: i32, reason: const u8[:], message: const u8[:], out: u8[>..]&) {
     out.append("{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"metadata\":{},\"status\":\"Failure\",\"message\":");
@@ -40,17 +41,19 @@ fn format_api_discovery(port: i32, out: u8[>..]&) {
 fn format_core_v1_resources(out: u8[>..]&) {
     out.append("{\"kind\":\"APIResourceList\",\"groupVersion\":\"v1\",\"resources\":[");
     out.append("{\"name\":\"namespaces\",\"singularName\":\"namespace\",\"shortNames\":[\"ns\"],\"namespaced\":false,\"kind\":\"Namespace\",\"verbs\":[\"get\",\"list\",\"create\",\"delete\"]},");
-    out.append("{\"name\":\"nodes\",\"singularName\":\"node\",\"shortNames\":[\"no\"],\"namespaced\":false,\"kind\":\"Node\",\"verbs\":[\"get\",\"list\",\"create\",\"update\"]},");
+    out.append("{\"name\":\"nodes\",\"singularName\":\"node\",\"shortNames\":[\"no\"],\"namespaced\":false,\"kind\":\"Node\",\"verbs\":[\"get\",\"list\",\"create\",\"update\",\"patch\",\"delete\"]},");
     out.append("{\"name\":\"pods\",\"singularName\":\"pod\",\"shortNames\":[\"po\"],\"namespaced\":true,\"kind\":\"Pod\",\"verbs\":[\"get\",\"list\",\"create\",\"update\",\"patch\",\"delete\",\"watch\"]},");
     out.append("{\"name\":\"pods/log\",\"singularName\":\"\",\"namespaced\":true,\"kind\":\"Pod\",\"verbs\":[\"get\"]},");
+    out.append("{\"name\":\"pods/exec\",\"singularName\":\"\",\"namespaced\":true,\"kind\":\"PodExecOptions\",\"verbs\":[\"create\",\"get\"]},");
     out.append("{\"name\":\"pods/status\",\"singularName\":\"\",\"namespaced\":true,\"kind\":\"Pod\",\"verbs\":[\"get\",\"update\"]},");
     out.append("{\"name\":\"configmaps\",\"singularName\":\"configmap\",\"shortNames\":[\"cm\"],\"namespaced\":true,\"kind\":\"ConfigMap\",\"verbs\":[\"get\",\"list\",\"create\",\"update\",\"patch\",\"delete\"]},");
-    out.append("{\"name\":\"secrets\",\"singularName\":\"secret\",\"namespaced\":true,\"kind\":\"Secret\",\"verbs\":[\"get\",\"list\",\"create\",\"delete\"]},");
-    out.append("{\"name\":\"services\",\"singularName\":\"service\",\"shortNames\":[\"svc\"],\"namespaced\":true,\"kind\":\"Service\",\"verbs\":[\"get\",\"list\",\"create\",\"delete\"]},");
+    out.append("{\"name\":\"secrets\",\"singularName\":\"secret\",\"namespaced\":true,\"kind\":\"Secret\",\"verbs\":[\"get\",\"list\",\"create\",\"update\",\"patch\",\"delete\"]},");
+    out.append("{\"name\":\"services\",\"singularName\":\"service\",\"shortNames\":[\"svc\"],\"namespaced\":true,\"kind\":\"Service\",\"verbs\":[\"get\",\"list\",\"create\",\"update\",\"patch\",\"delete\"]},");
     out.append("{\"name\":\"endpoints\",\"singularName\":\"endpoints\",\"shortNames\":[\"ep\"],\"namespaced\":true,\"kind\":\"Endpoints\",\"verbs\":[\"get\",\"list\"]},");
     out.append("{\"name\":\"serviceaccounts\",\"singularName\":\"serviceaccount\",\"shortNames\":[\"sa\"],\"namespaced\":true,\"kind\":\"ServiceAccount\",\"verbs\":[\"get\",\"list\",\"create\",\"delete\"]},");
     out.append("{\"name\":\"serviceaccounts/token\",\"singularName\":\"\",\"namespaced\":true,\"group\":\"authentication.k8s.io\",\"version\":\"v1\",\"kind\":\"TokenRequest\",\"verbs\":[\"create\"]},");
     out.append("{\"name\":\"persistentvolumeclaims\",\"singularName\":\"persistentvolumeclaim\",\"shortNames\":[\"pvc\"],\"namespaced\":true,\"kind\":\"PersistentVolumeClaim\",\"verbs\":[\"get\",\"list\",\"create\",\"delete\"]},");
+    out.append("{\"name\":\"persistentvolumes\",\"singularName\":\"persistentvolume\",\"shortNames\":[\"pv\"],\"namespaced\":false,\"kind\":\"PersistentVolume\",\"verbs\":[\"get\",\"list\",\"delete\"]},");
     out.append("{\"name\":\"resourcequotas\",\"singularName\":\"resourcequota\",\"shortNames\":[\"quota\"],\"namespaced\":true,\"kind\":\"ResourceQuota\",\"verbs\":[\"get\",\"list\",\"create\",\"delete\"]},");
     out.append("{\"name\":\"events\",\"singularName\":\"event\",\"shortNames\":[\"ev\"],\"namespaced\":true,\"kind\":\"Event\",\"verbs\":[\"get\",\"list\"]}");
     out.append("]}");
@@ -61,6 +64,8 @@ fn format_apis_groups_with_crds(crds: const enterprise_ctx::CrdAggregate[:], out
     out.append("{\"name\":\"apps\",\"versions\":[{\"groupVersion\":\"apps/v1\",\"version\":\"v1\"}],\"preferredVersion\":{\"groupVersion\":\"apps/v1\",\"version\":\"v1\"}},");
     out.append("{\"name\":\"batch\",\"versions\":[{\"groupVersion\":\"batch/v1\",\"version\":\"v1\"}],\"preferredVersion\":{\"groupVersion\":\"batch/v1\",\"version\":\"v1\"}},");
     out.append("{\"name\":\"networking.k8s.io\",\"versions\":[{\"groupVersion\":\"networking.k8s.io/v1\",\"version\":\"v1\"}],\"preferredVersion\":{\"groupVersion\":\"networking.k8s.io/v1\",\"version\":\"v1\"}},");
+    out.append("{\"name\":\"storage.k8s.io\",\"versions\":[{\"groupVersion\":\"storage.k8s.io/v1\",\"version\":\"v1\"}],\"preferredVersion\":{\"groupVersion\":\"storage.k8s.io/v1\",\"version\":\"v1\"}},");
+    out.append("{\"name\":\"authorization.k8s.io\",\"versions\":[{\"groupVersion\":\"authorization.k8s.io/v1\",\"version\":\"v1\"}],\"preferredVersion\":{\"groupVersion\":\"authorization.k8s.io/v1\",\"version\":\"v1\"}},");
     out.append("{\"name\":\"rbac.authorization.k8s.io\",\"versions\":[{\"groupVersion\":\"rbac.authorization.k8s.io/v1\",\"version\":\"v1\"}],\"preferredVersion\":{\"groupVersion\":\"rbac.authorization.k8s.io/v1\",\"version\":\"v1\"}},");
     out.append("{\"name\":\"apiextensions.k8s.io\",\"versions\":[{\"groupVersion\":\"apiextensions.k8s.io/v1\",\"version\":\"v1\"}],\"preferredVersion\":{\"groupVersion\":\"apiextensions.k8s.io/v1\",\"version\":\"v1\"}}");
     for i in crds.len {
@@ -83,9 +88,10 @@ fn format_apis_groups(out: u8[>..]&) {
 
 fn format_apps_v1_resources(out: u8[>..]&) {
     out.append("{\"kind\":\"APIResourceList\",\"apiVersion\":\"v1\",\"groupVersion\":\"apps/v1\",\"resources\":[");
-    out.append("{\"name\":\"deployments\",\"singularName\":\"deployment\",\"shortNames\":[\"deploy\"],\"namespaced\":true,\"kind\":\"Deployment\",\"verbs\":[\"get\",\"list\",\"create\",\"update\",\"patch\",\"delete\"]},");
+    out.append("{\"name\":\"deployments\",\"singularName\":\"deployment\",\"shortNames\":[\"deploy\"],\"namespaced\":true,\"kind\":\"Deployment\",\"verbs\":[\"get\",\"list\",\"create\",\"update\",\"patch\",\"delete\",\"watch\"]},");
     out.append("{\"name\":\"deployments/scale\",\"singularName\":\"\",\"namespaced\":true,\"group\":\"autoscaling\",\"version\":\"v1\",\"kind\":\"Scale\",\"verbs\":[\"get\",\"update\",\"patch\"]},");
-    out.append("{\"name\":\"daemonsets\",\"singularName\":\"daemonset\",\"shortNames\":[\"ds\"],\"namespaced\":true,\"kind\":\"DaemonSet\",\"verbs\":[\"get\",\"list\",\"create\",\"delete\"]}");
+    out.append("{\"name\":\"replicasets\",\"singularName\":\"replicaset\",\"shortNames\":[\"rs\"],\"namespaced\":true,\"kind\":\"ReplicaSet\",\"verbs\":[\"get\",\"list\"]},");
+    out.append("{\"name\":\"daemonsets\",\"singularName\":\"daemonset\",\"shortNames\":[\"ds\"],\"namespaced\":true,\"kind\":\"DaemonSet\",\"verbs\":[\"get\",\"list\",\"create\",\"delete\",\"watch\"]}");
     out.append("]}");
 }
 
@@ -98,7 +104,20 @@ fn format_batch_v1_resources(out: u8[>..]&) {
 
 fn format_networking_v1_resources(out: u8[>..]&) {
     out.append("{\"kind\":\"APIResourceList\",\"apiVersion\":\"v1\",\"groupVersion\":\"networking.k8s.io/v1\",\"resources\":[");
-    out.append("{\"name\":\"ingresses\",\"singularName\":\"ingress\",\"shortNames\":[\"ing\"],\"namespaced\":true,\"kind\":\"Ingress\",\"verbs\":[\"get\",\"list\",\"create\",\"delete\"]}");
+    out.append("{\"name\":\"ingresses\",\"singularName\":\"ingress\",\"shortNames\":[\"ing\"],\"namespaced\":true,\"kind\":\"Ingress\",\"verbs\":[\"get\",\"list\",\"create\",\"delete\"]},");
+    out.append("{\"name\":\"networkpolicies\",\"singularName\":\"networkpolicy\",\"shortNames\":[\"netpol\"],\"namespaced\":true,\"kind\":\"NetworkPolicy\",\"verbs\":[\"get\",\"list\",\"create\",\"update\",\"delete\"]}");
+    out.append("]}");
+}
+
+fn format_storage_v1_resources(out: u8[>..]&) {
+    out.append("{\"kind\":\"APIResourceList\",\"apiVersion\":\"v1\",\"groupVersion\":\"storage.k8s.io/v1\",\"resources\":[");
+    out.append("{\"name\":\"storageclasses\",\"singularName\":\"storageclass\",\"shortNames\":[\"sc\"],\"namespaced\":false,\"kind\":\"StorageClass\",\"verbs\":[\"get\",\"list\",\"create\",\"delete\"]}");
+    out.append("]}");
+}
+
+fn format_authz_v1_resources(out: u8[>..]&) {
+    out.append("{\"kind\":\"APIResourceList\",\"apiVersion\":\"v1\",\"groupVersion\":\"authorization.k8s.io/v1\",\"resources\":[");
+    out.append("{\"name\":\"selfsubjectaccessreviews\",\"singularName\":\"\",\"namespaced\":false,\"kind\":\"SelfSubjectAccessReview\",\"verbs\":[\"create\"]}");
     out.append("]}");
 }
 
@@ -145,13 +164,38 @@ fn format_node(n: const cluster_ctx::NodeAggregate&, out: u8[>..]&) {
     json::format_string(out, n.meta.id[..]);
     format(out, ",\"resourceVersion\":\"", n.meta.version, "\",\"creationTimestamp\":\"2026-12-13T00:00:00Z\",\"labels\":{\"kubernetes.io/os\":\"linux\",\"kubernetes.io/arch\":");
     json::format_string(out, n.arch[..]);
-    out.append(",\"node-role.kubernetes.io/control-plane\":\"true\",\"k3s.io/runtime\":\"kiri\"}}");
+    out.append(",\"kubernetes.io/hostname\":");
+    json::format_string(out, n.name[..]);
+    out.append(",\"node-role.kubernetes.io/control-plane\":\"true\",\"k3s.io/runtime\":\"kiri\"");
+    if n.labels_json.len > 2 && n.labels_json[0] == '{' {
+        var lr = json::reader(n.labels_json[..]);
+        var ls: u8[>..] = [];
+        json::each_member(lr) { k =>
+            ls.clear();
+            let v = json::read_string(lr, ls);
+            if k.len > 0 {
+                out.push(',');
+                json::format_string(out, k);
+                out.push(':');
+                json::format_string(out, v);
+            }
+        }
+    }
+    out.append("}}");
     out.append(",\"spec\":{\"unschedulable\":");
     out.append(if n.schedulable { "false" } else { "true" });
+    if n.taints_json.len > 2 && n.taints_json[0] == '[' {
+        out.append(",\"taints\":");
+        out.append(n.taints_json[..]);
+    }
     out.append("},\"status\":{\"conditions\":[{\"type\":\"Ready\",\"status\":");
     out.append(if n.ready { "\"True\"" } else { "\"False\"" });
     out.append(",\"reason\":\"KubeletReady\"}],\"addresses\":[{\"type\":\"InternalIP\",\"address\":");
     json::format_string(out, n.internal_ip[..]);
+    if n.external_ip.len > 0 {
+        out.append("},{\"type\":\"ExternalIP\",\"address\":");
+        json::format_string(out, n.external_ip[..]);
+    }
     out.append("},{\"type\":\"Hostname\",\"address\":");
     json::format_string(out, n.name[..]);
     out.append("}],\"capacity\":{\"pods\":\"110\"},\"allocatable\":{\"pods\":\"110\"},\"nodeInfo\":{\"kubeletVersion\":");
@@ -207,6 +251,7 @@ fn format_pod(p: const workload_ctx::PodAggregate&, out: u8[>..]&) {
     json::format_string(out, p.image[..]);
     if p.command.len > 0 { out.append(",\"k3sCommand\":"); json::format_string(out, p.command[..]); }
     if p.args.len > 0 { out.append(",\"k3sArgs\":"); json::format_string(out, p.args[..]); }
+    if p.env_json.len > 2 { out.append(",\"k3sEnv\":"); json::format_string(out, p.env_json[..]); }
     if p.container_port > 0 {
         format(out, ",\"ports\":[{\"containerPort\":", p.container_port, "}]");
     }
@@ -214,10 +259,14 @@ fn format_pod(p: const workload_ctx::PodAggregate&, out: u8[>..]&) {
     json::format_string(out, p.phase[..]);
     out.append(",\"podIP\":");
     json::format_string(out, p.pod_ip[..]);
-    out.append(",\"message\":");
+    out.append(",\"hostIP\":\"127.0.0.1\",\"message\":");
     json::format_string(out, p.message[..]);
     let is_ready = p.phase[..] == "Running" && p.deletion_timestamp_ms == 0;
-    out.append(",\"containerStatuses\":[{\"name\":\"main\",\"ready\":");
+    out.append(",\"conditions\":[{\"type\":\"Ready\",\"status\":");
+    out.append(if is_ready { "\"True\"" } else { "\"False\"" });
+    out.append("},{\"type\":\"ContainersReady\",\"status\":");
+    out.append(if is_ready { "\"True\"" } else { "\"False\"" });
+    out.append("}],\"containerStatuses\":[{\"name\":\"main\",\"ready\":");
     out.append(if is_ready { "true" } else { "false" });
     format(out, ",\"restartCount\":", p.restart_count, ",\"image\":");
     json::format_string(out, p.image[..]);
@@ -261,7 +310,11 @@ fn format_deployment(d: const workload_ctx::DeploymentAggregate&, out: u8[>..]&)
     out.append("}},\"spec\":{\"containers\":[{\"name\":\"main\",\"image\":");
     json::format_string(out, d.image[..]);
     out.append("}]}}}");
-    format(out, ",\"status\":{\"observedGeneration\":", d.observed_generation, ",\"replicas\":", d.replicas, ",\"readyReplicas\":", d.ready_replicas, ",\"availableReplicas\":", d.ready_replicas, "}}");
+    let unavail = if d.replicas > d.ready_replicas { d.replicas - d.ready_replicas } else { 0 };
+    let is_avail = d.ready_replicas >= d.replicas && d.observed_generation >= d.generation;
+    format(out, ",\"status\":{\"observedGeneration\":", d.observed_generation, ",\"replicas\":", d.replicas, ",\"updatedReplicas\":", d.ready_replicas, ",\"readyReplicas\":", d.ready_replicas, ",\"availableReplicas\":", d.ready_replicas, ",\"unavailableReplicas\":", unavail, ",\"conditions\":[{\"type\":\"Available\",\"status\":");
+    out.append(if is_avail { "\"True\"" } else { "\"False\"" });
+    out.append(",\"reason\":\"MinimumReplicasAvailable\"},{\"type\":\"Progressing\",\"status\":\"True\",\"reason\":\"NewReplicaSetAvailable\"}]}}");
 }
 
 fn format_deployment_list(items: const workload_ctx::DeploymentAggregate[:], rv: i64, out: u8[>..]&) {
@@ -343,7 +396,23 @@ fn format_service(s: const config_ctx::ServiceAggregate&, out: u8[>..]&) {
     json::format_string(out, s.selector_key[..]);
     out.push(':');
     json::format_string(out, s.selector_val[..]);
-    format(out, "},\"ports\":[{\"protocol\":\"TCP\",\"port\":", s.port, ",\"targetPort\":", s.target_port, "}]}}");
+    out.append("},\"ports\":[{");
+    if s.port_name.len > 0 {
+        out.append("\"name\":");
+        json::format_string(out, s.port_name[..]);
+        out.push(',');
+    }
+    format(out, "\"protocol\":\"TCP\",\"port\":", s.port, ",\"targetPort\":", s.target_port);
+    if s.node_port > 0 {
+        format(out, ",\"nodePort\":", s.node_port);
+    }
+    out.append("}]}");
+    if s.service_type[..] == "LoadBalancer" {
+        out.append(",\"status\":{\"loadBalancer\":{\"ingress\":[{\"ip\":\"127.0.0.1\"}]}}");
+    } else {
+        out.append(",\"status\":{\"loadBalancer\":{}}");
+    }
+    out.push('}');
 }
 
 fn format_service_list(items: const config_ctx::ServiceAggregate[:], rv: i64, out: u8[>..]&) {
@@ -606,6 +675,215 @@ fn format_events_table(items: const enterprise_ctx::K8sEventRecord[:], rv: i64, 
         json::format_string(out, e.id[..]);
         out.append(",\"namespace\":"); json::format_string(out, e.ns[..]);
         out.append("}}}");
+    }
+    out.append("]}");
+}
+
+fn format_pv_from_pvc(p: const enterprise_ctx::PvcAggregate&, out: u8[>..]&) {
+    var vname_buf: u8[>..] = [];
+    if p.volume_name.len > 0 { vname_buf.append(p.volume_name[..]); }
+    else { format(vname_buf, "pvc-", p.meta.id[..]); }
+    out.append("{\"apiVersion\":\"v1\",\"kind\":\"PersistentVolume\",\"metadata\":{\"name\":");
+    json::format_string(out, vname_buf[..]);
+    out.append(",\"uid\":"); json::format_string(out, p.meta.id[..]);
+    format(out, ",\"resourceVersion\":\"", p.meta.version, "\",\"creationTimestamp\":\"2026-12-13T00:00:00Z\"},\"spec\":{\"capacity\":{\"storage\":\"", p.capacity_mb, "Mi\"},\"accessModes\":[\"ReadWriteOnce\"],\"persistentVolumeReclaimPolicy\":\"Delete\",\"storageClassName\":");
+    json::format_string(out, p.storage_class[..]);
+    out.append(",\"hostPath\":{\"path\":"); json::format_string(out, p.host_path[..]);
+    out.append("},\"claimRef\":{\"namespace\":"); json::format_string(out, p.ns[..]);
+    out.append(",\"name\":"); json::format_string(out, p.name[..]);
+    out.append("}},\"status\":{\"phase\":"); json::format_string(out, p.phase[..]);
+    out.append("}}");
+}
+
+fn format_pv_list_from_pvcs(items: const enterprise_ctx::PvcAggregate[:], rv: i64, out: u8[>..]&) {
+    format(out, "{\"apiVersion\":\"v1\",\"kind\":\"PersistentVolumeList\",\"metadata\":{\"resourceVersion\":\"", rv, "\"},\"items\":[");
+    var cnt: i64 = 0;
+    for i in items.len {
+        if items[i].phase[..] == "Bound" {
+            if cnt > 0 { out.push(','); }
+            format_pv_from_pvc(items[i], out);
+            cnt += 1;
+        }
+    }
+    out.append("]}");
+}
+
+fn format_storage_class(sc: const enterprise_service::StorageClassRecord&, out: u8[>..]&) {
+    out.append("{\"apiVersion\":\"storage.k8s.io/v1\",\"kind\":\"StorageClass\",\"metadata\":{\"name\":");
+    json::format_string(out, sc.name[..]);
+    out.append(",\"uid\":"); json::format_string(out, sc.id[..]);
+    format(out, ",\"resourceVersion\":\"", sc.version, "\",\"creationTimestamp\":\"2026-12-13T00:00:00Z\"");
+    if sc.is_default {
+        out.append(",\"annotations\":{\"storageclass.kubernetes.io/is-default-class\":\"true\"}");
+    }
+    out.append("},\"provisioner\":"); json::format_string(out, sc.provisioner[..]);
+    out.append(",\"reclaimPolicy\":"); json::format_string(out, sc.reclaim_policy[..]);
+    out.append(",\"volumeBindingMode\":"); json::format_string(out, sc.volume_binding_mode[..]);
+    out.push('}');
+}
+
+fn format_storage_class_list(items: const enterprise_service::StorageClassRecord[:], rv: i64, out: u8[>..]&) {
+    format(out, "{\"apiVersion\":\"storage.k8s.io/v1\",\"kind\":\"StorageClassList\",\"metadata\":{\"resourceVersion\":\"", rv, "\"},\"items\":[");
+    for i in items.len { if i > 0 { out.push(','); } format_storage_class(items[i], out); }
+    out.append("]}");
+}
+
+fn format_network_policy(np: const enterprise_service::NetworkPolicyRecord&, out: u8[>..]&) {
+    out.append("{\"apiVersion\":\"networking.k8s.io/v1\",\"kind\":\"NetworkPolicy\",\"metadata\":{\"name\":");
+    json::format_string(out, np.name[..]);
+    out.append(",\"namespace\":"); json::format_string(out, np.ns[..]);
+    out.append(",\"uid\":"); json::format_string(out, np.id[..]);
+    format(out, ",\"resourceVersion\":\"", np.version, "\",\"creationTimestamp\":\"2026-12-13T00:00:00Z\"},\"spec\":");
+    if np.spec_json.len >= 2 && np.spec_json[0] == '{' {
+        out.append(np.spec_json[..]);
+    } else {
+        out.append("{\"podSelector\":");
+        out.append(np.pod_selector_json[..]);
+        out.append(",\"policyTypes\":");
+        out.append(np.policy_types_json[..]);
+        out.push('}');
+    }
+    out.push('}');
+}
+
+fn format_network_policy_list(items: const enterprise_service::NetworkPolicyRecord[:], rv: i64, out: u8[>..]&) {
+    format(out, "{\"apiVersion\":\"networking.k8s.io/v1\",\"kind\":\"NetworkPolicyList\",\"metadata\":{\"resourceVersion\":\"", rv, "\"},\"items\":[");
+    for i in items.len { if i > 0 { out.push(','); } format_network_policy(items[i], out); }
+    out.append("]}");
+}
+
+fn format_services_table(items: const config_ctx::ServiceAggregate[:], rv: i64, out: u8[>..]&) {
+    format(out, "{\"kind\":\"Table\",\"apiVersion\":\"meta.k8s.io/v1\",\"metadata\":{\"resourceVersion\":\"", rv, "\"},\"columnDefinitions\":[");
+    out.append("{\"name\":\"Name\",\"type\":\"string\"},{\"name\":\"Type\",\"type\":\"string\"},{\"name\":\"Cluster-IP\",\"type\":\"string\"},{\"name\":\"External-IP\",\"type\":\"string\"},{\"name\":\"Port(s)\",\"type\":\"string\"}],\"rows\":[");
+    for i in items.len {
+        if i > 0 { out.push(','); }
+        let s = items[i];
+        var ps: u8[>..] = [];
+        if s.node_port > 0 { format(ps, s.port, ":", s.node_port, "/TCP"); }
+        else { format(ps, s.port, "/TCP"); }
+        let eip: const u8[:] = if s.service_type[..] == "LoadBalancer" { "127.0.0.1" } else { "<none>" };
+        out.append("{\"cells\":[");
+        json::format_string(out, s.name[..]); out.push(',');
+        json::format_string(out, s.service_type[..]); out.push(',');
+        json::format_string(out, s.cluster_ip[..]); out.push(',');
+        json::format_string(out, eip); out.push(',');
+        json::format_string(out, ps[..]);
+        out.append("],\"object\":");
+        format_service(s, out);
+        out.push('}');
+    }
+    out.append("]}");
+}
+
+fn format_daemonsets_table(items: const enterprise_ctx::DaemonSetAggregate[:], rv: i64, out: u8[>..]&) {
+    format(out, "{\"kind\":\"Table\",\"apiVersion\":\"meta.k8s.io/v1\",\"metadata\":{\"resourceVersion\":\"", rv, "\"},\"columnDefinitions\":[");
+    out.append("{\"name\":\"Name\",\"type\":\"string\"},{\"name\":\"Desired\",\"type\":\"integer\"},{\"name\":\"Current\",\"type\":\"integer\"},{\"name\":\"Ready\",\"type\":\"integer\"}],\"rows\":[");
+    for i in items.len {
+        if i > 0 { out.push(','); }
+        let d = items[i];
+        out.append("{\"cells\":[");
+        json::format_string(out, d.name[..]); out.push(',');
+        format(out, d.desired_scheduled, ",", d.desired_scheduled, ",", d.ready_count);
+        out.append("],\"object\":");
+        format_daemonset(d, out);
+        out.push('}');
+    }
+    out.append("]}");
+}
+
+fn format_pvcs_table(items: const enterprise_ctx::PvcAggregate[:], rv: i64, out: u8[>..]&) {
+    format(out, "{\"kind\":\"Table\",\"apiVersion\":\"meta.k8s.io/v1\",\"metadata\":{\"resourceVersion\":\"", rv, "\"},\"columnDefinitions\":[");
+    out.append("{\"name\":\"Name\",\"type\":\"string\"},{\"name\":\"Status\",\"type\":\"string\"},{\"name\":\"Volume\",\"type\":\"string\"},{\"name\":\"Capacity\",\"type\":\"string\"},{\"name\":\"StorageClass\",\"type\":\"string\"}],\"rows\":[");
+    for i in items.len {
+        if i > 0 { out.push(','); }
+        let p = items[i];
+        var cap: u8[>..] = []; format(cap, p.capacity_mb, "Mi");
+        out.append("{\"cells\":[");
+        json::format_string(out, p.name[..]); out.push(',');
+        json::format_string(out, p.phase[..]); out.push(',');
+        json::format_string(out, p.volume_name[..]); out.push(',');
+        json::format_string(out, cap[..]); out.push(',');
+        json::format_string(out, p.storage_class[..]);
+        out.append("],\"object\":");
+        format_pvc(p, out);
+        out.push('}');
+    }
+    out.append("]}");
+}
+
+fn format_pvs_table(items: const enterprise_ctx::PvcAggregate[:], rv: i64, out: u8[>..]&) {
+    format(out, "{\"kind\":\"Table\",\"apiVersion\":\"meta.k8s.io/v1\",\"metadata\":{\"resourceVersion\":\"", rv, "\"},\"columnDefinitions\":[");
+    out.append("{\"name\":\"Name\",\"type\":\"string\"},{\"name\":\"Capacity\",\"type\":\"string\"},{\"name\":\"Status\",\"type\":\"string\"},{\"name\":\"Claim\",\"type\":\"string\"},{\"name\":\"StorageClass\",\"type\":\"string\"}],\"rows\":[");
+    var cnt: i64 = 0;
+    for i in items.len {
+        let p = items[i];
+        if p.phase[..] == "Bound" {
+            if cnt > 0 { out.push(','); }
+            var cap: u8[>..] = []; format(cap, p.capacity_mb, "Mi");
+            var clm: u8[>..] = []; format(clm, p.ns[..], "/", p.name[..]);
+            out.append("{\"cells\":[");
+            json::format_string(out, p.volume_name[..]); out.push(',');
+            json::format_string(out, cap[..]); out.push(',');
+            json::format_string(out, p.phase[..]); out.push(',');
+            json::format_string(out, clm[..]); out.push(',');
+            json::format_string(out, p.storage_class[..]);
+            out.append("],\"object\":");
+            format_pv_from_pvc(p, out);
+            out.push('}');
+            cnt += 1;
+        }
+    }
+    out.append("]}");
+}
+
+fn format_storage_classes_table(items: const enterprise_service::StorageClassRecord[:], rv: i64, out: u8[>..]&) {
+    format(out, "{\"kind\":\"Table\",\"apiVersion\":\"meta.k8s.io/v1\",\"metadata\":{\"resourceVersion\":\"", rv, "\"},\"columnDefinitions\":[");
+    out.append("{\"name\":\"Name\",\"type\":\"string\"},{\"name\":\"Provisioner\",\"type\":\"string\"},{\"name\":\"ReclaimPolicy\",\"type\":\"string\"},{\"name\":\"VolumeBindingMode\",\"type\":\"string\"}],\"rows\":[");
+    for i in items.len {
+        if i > 0 { out.push(','); }
+        let sc = items[i];
+        out.append("{\"cells\":[");
+        json::format_string(out, sc.name[..]); out.push(',');
+        json::format_string(out, sc.provisioner[..]); out.push(',');
+        json::format_string(out, sc.reclaim_policy[..]); out.push(',');
+        json::format_string(out, sc.volume_binding_mode[..]);
+        out.append("],\"object\":");
+        format_storage_class(sc, out);
+        out.push('}');
+    }
+    out.append("]}");
+}
+
+fn format_ingresses_table(items: const enterprise_ctx::IngressAggregate[:], rv: i64, out: u8[>..]&) {
+    format(out, "{\"kind\":\"Table\",\"apiVersion\":\"meta.k8s.io/v1\",\"metadata\":{\"resourceVersion\":\"", rv, "\"},\"columnDefinitions\":[");
+    out.append("{\"name\":\"Name\",\"type\":\"string\"},{\"name\":\"Class\",\"type\":\"string\"},{\"name\":\"Hosts\",\"type\":\"string\"},{\"name\":\"Address\",\"type\":\"string\"}],\"rows\":[");
+    for i in items.len {
+        if i > 0 { out.push(','); }
+        let ing = items[i];
+        out.append("{\"cells\":[");
+        json::format_string(out, ing.name[..]); out.push(',');
+        json::format_string(out, ing.ingress_class[..]); out.push(',');
+        json::format_string(out, if ing.host.len > 0 { ing.host[..] } else { "*" }); out.push(',');
+        json::format_string(out, "127.0.0.1");
+        out.append("],\"object\":");
+        format_ingress(ing, out);
+        out.push('}');
+    }
+    out.append("]}");
+}
+
+fn format_network_policies_table(items: const enterprise_service::NetworkPolicyRecord[:], rv: i64, out: u8[>..]&) {
+    format(out, "{\"kind\":\"Table\",\"apiVersion\":\"meta.k8s.io/v1\",\"metadata\":{\"resourceVersion\":\"", rv, "\"},\"columnDefinitions\":[");
+    out.append("{\"name\":\"Name\",\"type\":\"string\"},{\"name\":\"Pod-Selector\",\"type\":\"string\"}],\"rows\":[");
+    for i in items.len {
+        if i > 0 { out.push(','); }
+        let np = items[i];
+        out.append("{\"cells\":[");
+        json::format_string(out, np.name[..]); out.push(',');
+        json::format_string(out, np.pod_selector_json[..]);
+        out.append("],\"object\":");
+        format_network_policy(np, out);
+        out.push('}');
     }
     out.append("]}");
 }

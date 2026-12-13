@@ -286,6 +286,18 @@ fn kiri_version(rt: const KiriClient&, version_out: u8[>..]&) -> kboot_ddd::Doma
     return kboot_ddd::ok_err();
 }
 
+fn kiri_pull_image(rt: const KiriClient&, image: const u8[:]) -> bool {
+    if image.len == 0 || rt.socket_path.len == 0 { return false; }
+    var pull_rt = rt;
+    pull_rt.timeout_ms = 120000;
+    var target: u8[>..] = [];
+    format(target, "/images/create?fromImage=", image);
+    var st: i32 = 0;
+    var body: u8[>..] = [];
+    let err = kiri_request(pull_rt, "POST", target[..], "k3s-pull", "", st, body);
+    return !kboot_ddd::is_err(err) && st == 200;
+}
+
 fn kiri_create_container(rt: const KiriClient&, name: const u8[:], create_json: const u8[:],
                          id_out: u8[>..]&) -> kboot_ddd::DomainError {
     if !runtime_ctx::is_k3s_owned_container(name) {
@@ -296,8 +308,23 @@ fn kiri_create_container(rt: const KiriClient&, name: const u8[:], create_json: 
     format(target, "/containers/create?name=", name);
     var st: i32 = 0;
     var body: u8[>..] = [];
-    let err = kiri_request(rt, "POST", target[..], "k3s-create", create_json, st, body);
+    var err = kiri_request(rt, "POST", target[..], "k3s-create", create_json, st, body);
     if kboot_ddd::is_err(err) { return err; }
+    // Auto-pull missing image (404 No such image) just like kubelet/containerd
+    if st == 404 {
+        var inodes: json::Node[>..] = [];
+        var ibuf: u8[>..] = [];
+        let iroot, iperr = json::parse(create_json, inodes, ibuf);
+        if iperr.len == 0 {
+            let img_s, ok_img = json::as_string(json::member(iroot, "Image"));
+            if ok_img && img_s.len > 0 && kiri_pull_image(rt, img_s) {
+                st = 0;
+                body.clear();
+                err = kiri_request(rt, "POST", target[..], "k3s-create", create_json, st, body);
+                if kboot_ddd::is_err(err) { return err; }
+            }
+        }
+    }
     if st != 201 && st != 200 {
         return kboot_ddd::err_infra("kiri_create_failed", body[..]);
     }
@@ -443,6 +470,99 @@ fn kiri_container_logs(rt: const KiriClient&, container_id: const u8[:],
     if st != 200 { return kboot_ddd::err_infra("kiri_logs_failed", body[..]); }
     out.clear();
     demux_docker_stream(body[..], out);
+    return kboot_ddd::ok_err();
+}
+
+// Demultiplex Docker/Kiri 8-byte multiplexed log frames into separate stdout (1) & stderr (2).
+fn demux_docker_stream_split(raw: const u8[:], stdout_out: u8[>..]&, stderr_out: u8[>..]&) {
+    if raw.len < 8 {
+        stdout_out.append(raw);
+        return;
+    }
+    var pos: i64 = 0;
+    var demuxed = false;
+    var tmp_out: u8[>..] = [];
+    var tmp_err: u8[>..] = [];
+    while pos + 8 <= raw.len {
+        let stype = raw[pos];
+        if (stype == 1 || stype == 2) && raw[pos + 1] == 0 && raw[pos + 2] == 0 && raw[pos + 3] == 0 {
+            let flen: i64 = ((raw[pos + 4] as i64) << 24) | ((raw[pos + 5] as i64) << 16) | ((raw[pos + 6] as i64) << 8) | raw[pos + 7];
+            if flen >= 0 && pos + 8 + flen <= raw.len {
+                if stype == 2 { tmp_err.append(raw[pos + 8..pos + 8 + flen]); }
+                else { tmp_out.append(raw[pos + 8..pos + 8 + flen]); }
+                pos += 8 + flen;
+                demuxed = true;
+                continue;
+            }
+        }
+        break;
+    }
+    if demuxed && pos == raw.len {
+        stdout_out.append(tmp_out[..]);
+        stderr_out.append(tmp_err[..]);
+    } else {
+        stdout_out.append(raw);
+    }
+}
+
+fn kiri_exec_container_argv(rt: const KiriClient&, container_id: const u8[:], cmd_json_arr: const u8[:],
+                            stdout_out: u8[>..]&, stderr_out: u8[>..]&, exit_code_out: i64&) -> kboot_ddd::DomainError {
+    stdout_out.clear(); stderr_out.clear(); exit_code_out = 0;
+    if cmd_json_arr.len < 3 || cmd_json_arr[0] != '[' {
+        return kboot_ddd::err_validation("cmd", "exec argv JSON array required");
+    }
+    if !is_safe_container_id(container_id) {
+        return kboot_ddd::err_validation("container_id", "invalid hex container ID");
+    }
+    var info = runtime_ctx::KiriContainerState { .. };
+    let exists, ierr = kiri_inspect_container(rt, container_id, info);
+    if kboot_ddd::is_err(ierr) { return ierr; }
+    if !exists { return kboot_ddd::err_not_found("container", container_id); }
+    if !runtime_ctx::is_k3s_owned_container(info.name[..]) {
+        return kboot_ddd::err_forbidden("refusing to exec inside non-k3s container");
+    }
+    var target: u8[>..] = [];
+    format(target, "/containers/", container_id, "/exec");
+    var req_body: u8[>..] = [];
+    req_body.append("{\"AttachStdout\":true,\"AttachStderr\":true,\"Cmd\":");
+    req_body.append(cmd_json_arr);
+    req_body.push('}');
+    var st: i32 = 0;
+    var body: u8[>..] = [];
+    let err = kiri_request(rt, "POST", target[..], "k3s-exec-create", req_body[..], st, body);
+    if kboot_ddd::is_err(err) { return err; }
+    if st != 201 && st != 200 { return kboot_ddd::err_infra("kiri_exec_create_failed", body[..]); }
+
+    var nodes: json::Node[>..] = [];
+    var buf: u8[>..] = [];
+    let root, perr = json::parse(body[..], nodes, buf);
+    if perr.len > 0 { return kboot_ddd::err_infra("kiri_bad_json", perr); }
+    let eid, ok = json::as_string(json::member(root, "Id"));
+    if !ok || eid.len == 0 { return kboot_ddd::err_infra("kiri_exec_no_id", "exec create missing Id"); }
+    let eid_copy = kboot_ddd::clip(eid, 127);
+
+    var exec_rt = rt;
+    exec_rt.timeout_ms = 30000;
+    var start_target: u8[>..] = [];
+    format(start_target, "/exec/", eid_copy[..], "/start");
+    var insp_target: u8[>..] = [];
+    format(insp_target, "/exec/", eid_copy[..], "/json");
+    var start_body: u8[>..] = [];
+    let serr = kiri_request(exec_rt, "POST", start_target[..], "k3s-exec-start", "{\"Detach\":false,\"Tty\":false}", st, start_body);
+    if kboot_ddd::is_err(serr) { return serr; }
+    if st != 200 { return kboot_ddd::err_infra("kiri_exec_start_failed", start_body[..]); }
+    demux_docker_stream_split(start_body[..], stdout_out, stderr_out);
+
+    var insp_body: u8[>..] = [];
+    let i2err = kiri_request(rt, "GET", insp_target[..], "k3s-exec-inspect", "", st, insp_body);
+    if !kboot_ddd::is_err(i2err) && st == 200 {
+        var inodes: json::Node[>..] = []; var ibuf: u8[>..] = [];
+        let iroot, iperr = json::parse(insp_body[..], inodes, ibuf);
+        if iperr.len == 0 {
+            let ec, ok_ec = json::as_i64(json::member(iroot, "ExitCode"));
+            if ok_ec { exit_code_out = ec; }
+        }
+    }
     return kboot_ddd::ok_err();
 }
 

@@ -103,7 +103,41 @@ struct SecretAggregate {
 }
 
 fn secret_type_valid(t: const u8[:]) -> bool {
-    return t == "Opaque" || t == "kubernetes.io/tls" || t == "bootstrap.kubernetes.io/token" || t == "kubernetes.io/dockerconfigjson";
+    return t == "Opaque" || t == "kubernetes.io/tls" || t == "bootstrap.kubernetes.io/token" || t == "kubernetes.io/dockerconfigjson" || t == "kubernetes.io/basic-auth" || t == "kubernetes.io/service-account-token";
+}
+
+fn secret_create_plaintext(ns: const cluster_ctx::NamespaceAggregate&, name: const u8[:],
+                           secret_type: const u8[:], plain_blob: const u8[:],
+                           events: kboot_ddd::EventCollector&,
+                           corr: const kboot_ddd::CorrelationContext&) -> SecretAggregate, kboot_ddd::DomainError {
+    let ns_spec = cluster_ctx::spec_namespace_active(ns);
+    if !ns_spec.satisfied {
+        return SecretAggregate { .. }, kboot_ddd::err_invariant("namespace_not_active", ns_spec.reason[..]);
+    }
+    let lbl, err = cluster_ctx::dns_label_parse(name);
+    if kboot_ddd::is_err(err) { return SecretAggregate { .. }, err; }
+    let st = if secret_type.len > 0 { secret_type } else { "Opaque" };
+    if !secret_type_valid(st) {
+        return SecretAggregate { .. }, kboot_ddd::err_validation("type", "unsupported Secret type");
+    }
+    if !starts_with(plain_blob, "k3s:plain:v1:") || plain_blob.len > 4095 {
+        return SecretAggregate { .. }, kboot_ddd::err_validation("data", "invalid plaintext secret envelope");
+    }
+    let sec = SecretAggregate {
+        meta: kboot_ddd::aggregate_create("sec"),
+        ns: ns.name,
+        name: lbl.raw,
+        secret_type: kboot_ddd::clip(st, 63),
+        encrypted_blob: kboot_ddd::clip(plain_blob, 4095),
+        key_id: "plain",
+    };
+    var payload: u8[>..] = [];
+    payload.append("{\"namespace\":"); json::format_string(payload, sec.ns[..]);
+    payload.append(",\"name\":"); json::format_string(payload, sec.name[..]);
+    payload.append(",\"type\":"); json::format_string(payload, sec.secret_type[..]);
+    payload.push('}');
+    let _ = kboot_ddd::collector_record(events, "config.secret.upserted", "Secret", sec.meta, corr, payload[..]);
+    return sec, kboot_ddd::ok_err();
 }
 
 fn secret_create_encrypted(ns: const cluster_ctx::NamespaceAggregate&, name: const u8[:],
@@ -154,6 +188,8 @@ struct ServiceAggregate {
     cluster_ip: u8[..31] = "",
     port: i64 = 80,
     target_port: i64 = 80,
+    node_port: i64 = 0,
+    port_name: u8[..31] = "",
     selector_key: u8[..63] = "app",
     selector_val: u8[..63] = "",
 }
@@ -183,8 +219,8 @@ fn service_create(ns: const cluster_ctx::NamespaceAggregate&, name: const u8[:],
     let lbl, err = cluster_ctx::dns_label_parse(name);
     if kboot_ddd::is_err(err) { return ServiceAggregate { .. }, err; }
     let st = if service_type.len > 0 { service_type } else { "ClusterIP" };
-    if st != "ClusterIP" && st != "NodePort" {
-        return ServiceAggregate { .. }, kboot_ddd::err_validation("type", "must be ClusterIP or NodePort");
+    if st != "ClusterIP" && st != "NodePort" && st != "LoadBalancer" {
+        return ServiceAggregate { .. }, kboot_ddd::err_validation("type", "must be ClusterIP, NodePort, or LoadBalancer");
     }
     if port < 1 || port > 65535 || target_port < 1 || target_port > 65535 {
         return ServiceAggregate { .. }, kboot_ddd::err_validation("port", "port and targetPort must be 1..65535");

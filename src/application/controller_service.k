@@ -3,6 +3,7 @@
 namespace controller_service;
 
 import std;
+import os;
 import json;
 import kboot_ddd;
 import kboot_orm;
@@ -398,10 +399,11 @@ fn reconcile_pvcs(db: const kboot_orm::Db&, storage_dir: const u8[:], now_ms: i6
         var pvc = pvcs[i];
         if pvc.phase[..] != "Pending" { continue; }
         var vol_name: u8[>..] = [];
-        format(vol_name, "pv-", pvc.meta.id[..]);
+        format(vol_name, "pvc-", pvc.meta.id[..]);
         var hpath: u8[>..] = [];
         format(hpath, base, "/", pvc.ns[..], "_", pvc.name[..], "_", pvc.meta.id[..]);
         if !tls_pki::mkdir_p(hpath[..]) { continue; }
+        let _ = chmod(hpath[..], 511); // 0777 so non-root pod users can write into mounted /data
         var evs = kboot_ddd::EventCollector { .. };
         if kboot_ddd::is_err(enterprise_ctx::pvc_bind(pvc, vol_name[..], hpath[..], evs, corr)) { continue; }
         let st, perr = kboot_orm::db_prepare(db, "UPDATE k3s_pvcs SET phase = 'Bound', volume_name = ?, host_path = ?, version = version + 1, updated_at_ms = ? WHERE id = ? AND phase = 'Pending'");
