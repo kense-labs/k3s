@@ -1,0 +1,158 @@
+=== KK3s Formal Verification Suite (TLA+ / TLC, sync=e2718a0d7835) ===
+
+--- [1/5] Code Anchor Verification (anchors.sh) ---
+[PodLifecycleFinalizer]
+ANCHORS OK
+[DeploymentReconcile]
+ANCHORS OK
+[ResourceVersionCAS]
+ANCHORS OK
+[SecretEncryptionAtRest]
+ANCHORS OK
+
+--- [2/5] Exhaustive TLC Verification (Base Size) ---
+[PodLifecycleFinalizer — base]
+checks: NoDoubleBind NoOrphanedLiveContainer NoZombieResurrection FinalizerRequiredBeforePurge
+deadlock check: on
+states: 32 generated, 25 distinct, 0 left on queue, depth 7
+actions (times enabled): Done=7 KubeletClearFinalizerAndPurge=7 KubeletCommitRunning=4 KubeletStartInKiri=2 KubeletStopKiriContainer=2 RequestDeletePod=7 SchedulePod=2
+VERDICT: PASS
+reason: 25 distinct states, every action enabled, checks hold: NoDoubleBind NoOrphanedLiveContainer NoZombieResurrection FinalizerRequiredBeforePurge
+[DeploymentReconcile — base]
+checks: SingleLeaderReconcile ReplicaUpperBound NoTerminatingCountedAsReady
+deadlock check: on
+states: 511 generated, 211 distinct, 0 left on queue, depth 14
+actions (times enabled): AcquireLease=188 Done=18 FencedCreateReplica=66 LeaseExpire=36 PodBeginTerminating=46 PodFinishTerminating=72 ReleaseLease=18 SyncReadyReplicas=66
+VERDICT: PASS
+reason: 211 distinct states, every action enabled, checks hold: SingleLeaderReconcile ReplicaUpperBound NoTerminatingCountedAsReady
+[ResourceVersionCAS — base]
+checks: NoLostUpdate MonotonicResourceVersion OutboxMatchesCommittedWrites
+deadlock check: on
+states: 28 generated, 21 distinct, 0 left on queue, depth 8
+actions (times enabled): CasScaleCommit=10 Done=5 LoadDeployment=8 RetryAfter409=2 Surface409=2
+VERDICT: PASS
+reason: 21 distinct states, every action enabled, checks hold: NoLostUpdate MonotonicResourceVersion OutboxMatchesCommittedWrites
+[SecretEncryptionAtRest — base]
+checks: NoPlaintextPersisted TamperAlwaysRejected WrongKeyRejected DecryptMatchesPlaintext
+deadlock check: on
+states: 706 generated, 226 distinct, 0 left on queue, depth 5
+actions (times enabled): DecryptAttempt=512 Done=96 EncryptAndPersist=16 RejectUnencryptedWrite=1 TamperDiskEnvelope=80
+VERDICT: PASS
+reason: 226 distinct states, every action enabled, checks hold: NoPlaintextPersisted TamperAlwaysRejected WrongKeyRejected DecryptMatchesPlaintext
+
+--- [3/5] Exhaustive TLC Verification (+1 Larger Size) ---
+[PodLifecycleFinalizer — +1 size]
+states: 46 generated, 36 distinct, 0 left on queue, depth 7
+actions (times enabled): Done=10 KubeletClearFinalizerAndPurge=10 KubeletCommitRunning=6 KubeletStartInKiri=3 KubeletStopKiriContainer=3 RequestDeletePod=10 SchedulePod=3
+VERDICT: PASS
+reason: 36 distinct states, every action enabled, checks hold: NoDoubleBind NoOrphanedLiveContainer NoZombieResurrection FinalizerRequiredBeforePurge
+[DeploymentReconcile — +1 size]
+states: 1777 generated, 646 distinct, 0 left on queue, depth 15
+actions (times enabled): AcquireLease=708 Done=45 FencedCreateReplica=258 LeaseExpire=90 PodBeginTerminating=147 PodFinishTerminating=225 ReleaseLease=45 SyncReadyReplicas=258
+VERDICT: PASS
+reason: 646 distinct states, every action enabled, checks hold: SingleLeaderReconcile ReplicaUpperBound NoTerminatingCountedAsReady
+[ResourceVersionCAS — +1 size]
+states: 497 generated, 309 distinct, 0 left on queue, depth 14
+actions (times enabled): CasScaleCommit=189 Done=43 LoadDeployment=126 RetryAfter409=63 Surface409=75
+VERDICT: PASS
+reason: 309 distinct states, every action enabled, checks hold: NoLostUpdate MonotonicResourceVersion OutboxMatchesCommittedWrites
+[SecretEncryptionAtRest — +1 size]
+states: 8858 generated, 1568 distinct, 0 left on queue, depth 5
+actions (times enabled): DecryptAttempt=7533 Done=729 EncryptAndPersist=54 RejectUnencryptedWrite=1 TamperDiskEnvelope=540
+VERDICT: PASS
+reason: 1568 distinct states, every action enabled, checks hold: NoPlaintextPersisted TamperAlwaysRejected WrongKeyRejected DecryptMatchesPlaintext
+
+--- [4/5] Able-to-Fail Mutant Proofs (All 14 Invariants) ---
+[PodLifecycleFinalizer / NoDoubleBind]
+mutated line 45: /\ phase \in {"Pending", "Scheduled"}
+reason: Invariant NoDoubleBind is violated.
+mutant: PodLifecycleFinalizer.tla:45 'phase = "Pending" /\ boundNode = "NONE"' -> 'phase \in {"Pending", "Scheduled"}' : VIOLATION
+ABLE TO FAIL
+[PodLifecycleFinalizer / NoOrphanedLiveContainer]
+mutated line 102: /\ TRUE
+reason: Invariant NoOrphanedLiveContainer is violated.
+mutant: PodLifecycleFinalizer.tla:102 '/\ ~kiriAlive' -> '/\ TRUE' : VIOLATION
+ABLE TO FAIL
+[PodLifecycleFinalizer / NoZombieResurrection]
+mutated line 70: /\ IF TRUE
+reason: Invariant NoZombieResurrection is violated.
+mutant: PodLifecycleFinalizer.tla:70 'IF dbVer = kubeletLoadedVer /\ phase = "Scheduled" /\ ~deleted' -> 'IF TRUE' : VIOLATION
+ABLE TO FAIL
+[PodLifecycleFinalizer / FinalizerRequiredBeforePurge]
+mutated line 105: /\ UNCHANGED finalizer
+reason: Invariant FinalizerRequiredBeforePurge is violated.
+mutant: PodLifecycleFinalizer.tla:105 'finalizer' = FALSE' -> 'UNCHANGED finalizer' : VIOLATION
+ABLE TO FAIL
+[DeploymentReconcile / SingleLeaderReconcile]
+mutated line 65: /\ TRUE
+reason: Invariant SingleLeaderReconcile is violated.
+mutant: DeploymentReconcile.tla:65 '/\ HasValidLease(c)' -> '/\ TRUE' : VIOLATION
+ABLE TO FAIL
+[DeploymentReconcile / ReplicaUpperBound]
+mutated line 66: /\ activePods <= Desired
+reason: Invariant ReplicaUpperBound is violated.
+mutant: DeploymentReconcile.tla:66 '/\ activePods < Desired' -> '/\ activePods <= Desired' : VIOLATION
+ABLE TO FAIL
+[DeploymentReconcile / NoTerminatingCountedAsReady]
+mutated line 93: /\ readyReplicas' = activePods + terminatingPods
+reason: Invariant NoTerminatingCountedAsReady is violated.
+mutant: DeploymentReconcile.tla:93 'readyReplicas' = activePods' -> 'readyReplicas' = activePods + terminatingPods' : VIOLATION
+ABLE TO FAIL
+[ResourceVersionCAS / NoLostUpdate]
+mutated line 47: /\ IF TRUE
+reason: Invariant NoLostUpdate is violated.
+mutant: ResourceVersionCAS.tla:47 'IF dbVersion = loadedVer[a]' -> 'IF TRUE' : VIOLATION
+ABLE TO FAIL
+[ResourceVersionCAS / MonotonicResourceVersion]
+mutated line 49: /\ globalRv' = globalRv
+reason: Invariant MonotonicResourceVersion is violated.
+mutant: ResourceVersionCAS.tla:49 'globalRv' = globalRv + 1' -> 'globalRv' = globalRv' : VIOLATION
+ABLE TO FAIL
+[ResourceVersionCAS / OutboxMatchesCommittedWrites]
+mutated line 51: /\ outboxCount' = outboxCount
+reason: Invariant OutboxMatchesCommittedWrites is violated.
+mutant: ResourceVersionCAS.tla:51 'outboxCount' = outboxCount + 1' -> 'outboxCount' = outboxCount' : VIOLATION
+ABLE TO FAIL
+[SecretEncryptionAtRest / NoPlaintextPersisted]
+mutated line 50: /\ storedFormat' = "plaintext"
+reason: Invariant NoPlaintextPersisted is violated.
+mutant: SecretEncryptionAtRest.tla:50 'storedFormat' = "encrypted"' -> 'storedFormat' = "plaintext"' : VIOLATION
+ABLE TO FAIL
+[SecretEncryptionAtRest / TamperAlwaysRejected]
+mutated line 80: /\ IF k = storedKey /\ kid = storedKeyId
+reason: Invariant TamperAlwaysRejected is violated.
+mutant: SecretEncryptionAtRest.tla:80 'IF ~tampered /\ k = storedKey /\ kid = storedKeyId' -> 'IF k = storedKey /\ kid = storedKeyId' : VIOLATION
+ABLE TO FAIL
+[SecretEncryptionAtRest / WrongKeyRejected]
+mutated line 80: /\ IF ~tampered /\ kid = storedKeyId
+reason: Invariant WrongKeyRejected is violated.
+mutant: SecretEncryptionAtRest.tla:80 'IF ~tampered /\ k = storedKey /\ kid = storedKeyId' -> 'IF ~tampered /\ kid = storedKeyId' : VIOLATION
+ABLE TO FAIL
+[SecretEncryptionAtRest / DecryptMatchesPlaintext]
+mutated line 82: /\ lastDecryptVal' = "CORRUPT"
+reason: Invariant DecryptMatchesPlaintext is violated.
+mutant: SecretEncryptionAtRest.tla:82 'lastDecryptVal' = storedPlaintext' -> 'lastDecryptVal' = "CORRUPT"' : VIOLATION
+ABLE TO FAIL
+
+--- [5/5] Frozen Invariants & Escape-Hatch Audit ---
+ok       invariant NoDoubleBind
+ok       invariant NoOrphanedLiveContainer
+ok       invariant NoZombieResurrection
+ok       invariant FinalizerRequiredBeforePurge
+FROZEN OK
+ok       invariant SingleLeaderReconcile
+ok       invariant ReplicaUpperBound
+ok       invariant NoTerminatingCountedAsReady
+FROZEN OK
+ok       invariant NoLostUpdate
+ok       invariant MonotonicResourceVersion
+ok       invariant OutboxMatchesCommittedWrites
+FROZEN OK
+ok       invariant NoPlaintextPersisted
+ok       invariant TamperAlwaysRejected
+ok       invariant WrongKeyRejected
+ok       invariant DecryptMatchesPlaintext
+FROZEN OK
+escape hatches: 0
+
+=== ALL 4 TLA+ SPECS (14/14 INVARIANTS) VERIFIED WITH 0 ESCAPE HATCHES ===

@@ -1,0 +1,12 @@
+# model-check-design freeze: spec=ResourceVersionCAS.tla config=ResourceVersionCAS.cfg at 2026-12-13T04:22Z
+# Do not edit. Weakening any line needs the user's approval and a fresh judge (references/judge.md).
+inv 421a071095399fe935890e73ec90df1b820e093db95ab7a5179c82f52fc2fb28 NoLostUpdate
+inv c83c9a87f94adaa25d3634d03ac233d936da5984fca90c2f64f161cc50fd7d49 MonotonicResourceVersion
+inv 66c740de07237a1e3219388e0825a1db47df2d4778ee0a23f7927e66cafe1f00 OutboxMatchesCommittedWrites
+const Actors {a1, a2}
+action CasScaleCommit
+action Done
+action LoadDeployment
+action RetryAfter409
+action Surface409
+deadlock on

@@ -1,0 +1,15 @@
+# model-check-design freeze: spec=PodLifecycleFinalizer.tla config=PodLifecycleFinalizer.cfg at 2026-12-13T04:22Z
+# Do not edit. Weakening any line needs the user's approval and a fresh judge (references/judge.md).
+inv 18a058761804404581ca12c694d84c813250a76ab44a86430fa9641cf9371cd4 NoDoubleBind
+inv 5b5a45ba9666e2dbeda86f9d570951b8545c7ac6f0fad13e05661a2222638f01 NoOrphanedLiveContainer
+inv 69c642c0d0cb85ee5acba8cf5a42341b498b866f6d26a2ca70f48d4cd893154f NoZombieResurrection
+inv cb4f7320cdcd68fa8e8be3ead7d3079809cc473b01f7c73ffe3dba126e472201 FinalizerRequiredBeforePurge
+const Nodes {n1, n2}
+action Done
+action KubeletClearFinalizerAndPurge
+action KubeletCommitRunning
+action KubeletStartInKiri
+action KubeletStopKiriContainer
+action RequestDeletePod
+action SchedulePod
+deadlock on

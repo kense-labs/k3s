@@ -1,0 +1,16 @@
+# model-check-design freeze: spec=DeploymentReconcile.tla config=DeploymentReconcile.cfg at 2026-12-13T04:22Z
+# Do not edit. Weakening any line needs the user's approval and a fresh judge (references/judge.md).
+inv 3ee7cab9d47f0bdaaafefd4609f0b3158356d6562df195e9a608183b86088a1d SingleLeaderReconcile
+inv 58815402b4d65ed2d50fa33752d5958f5c2f267c57cf05f2a841ffee747a30c7 ReplicaUpperBound
+inv b8accdd4b06068fe673006d778910f3a6d9f928f91b40e308e04540b8870e175 NoTerminatingCountedAsReady
+const Controllers {c1, c2}
+const Desired 2
+action AcquireLease
+action Done
+action FencedCreateReplica
+action LeaseExpire
+action PodBeginTerminating
+action PodFinishTerminating
+action ReleaseLease
+action SyncReadyReplicas
+deadlock on

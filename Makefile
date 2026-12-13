@@ -21,7 +21,7 @@ e2e: build
 	bash tests/run_live_kiri_e2e.sh
 
 verify:
-	PATH="$(JAVA_BIN):$$PATH" TLA_SKILL="$(TLA_SKILL)" bash tests/verify_tla.sh
+	PATH="$(JAVA_BIN):$$PATH" DMOKA_TLA_SCRIPTS="$(TLA_SKILL)/scripts" bash tests/verify_tla.sh
 
 all: lock audit test build e2e verify
 
