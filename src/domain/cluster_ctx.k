@@ -1,0 +1,244 @@
+// Bounded Context: Cluster (Nodes, Leases, Namespaces, RBAC Policies)
+// Strict DDD Domain Layer: zero HTTP, SQL, or runtime I/O dependencies.
+
+namespace cluster_ctx;
+
+import std;
+import json;
+import kboot_ddd;
+import kboot_auth;
+
+@kboot_ddd::BoundedContext("cluster", "1.0")
+struct ClusterContext {}
+
+// ---------------------------------------------------------------------------
+// Value Objects
+// ---------------------------------------------------------------------------
+
+@kboot_ddd::ValueObject("DnsLabel")
+struct DnsLabel {
+    raw: u8[..63] = "",
+}
+
+@kboot_ddd::Invariant("rfc1123_dns_label")
+fn dns_label_valid(s: const u8[:]) -> bool {
+    if s.len == 0 || s.len > 63 { return false; }
+    if s[0] == '-' || s[s.len - 1] == '-' { return false; }
+    for c in s {
+        let ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-';
+        if !ok { return false; }
+    }
+    return true;
+}
+
+fn dns_label_parse(s: const u8[:]) -> DnsLabel, kboot_ddd::DomainError {
+    if !dns_label_valid(s) {
+        return DnsLabel { .. }, kboot_ddd::err_validation("name", "must be a valid RFC 1123 lowercase DNS label (1..63 chars, [a-z0-9-])");
+    }
+    return DnsLabel { raw: kboot_ddd::clip(s, 63) }, kboot_ddd::ok_err();
+}
+
+@kboot_ddd::ValueObject("PodSecurityLevel")
+struct PodSecurityLevel {
+    level: u8[..15] = "baseline",
+}
+
+fn psa_level_valid(s: const u8[:]) -> bool {
+    return s == "privileged" || s == "baseline" || s == "restricted";
+}
+
+// ---------------------------------------------------------------------------
+// Domain Event Metadata
+// ---------------------------------------------------------------------------
+
+@kboot_ddd::DomainEventMeta("cluster.node.registered", 1)
+struct NodeRegisteredEvent { node_name: u8[..63] = "", runtime: u8[..63] = "" }
+
+@kboot_ddd::DomainEventMeta("cluster.node.not_ready", 1)
+struct NodeNotReadyEvent { node_name: u8[..63] = "" }
+
+@kboot_ddd::DomainEventMeta("cluster.ns.created", 1)
+struct NamespaceCreatedEvent { name: u8[..63] = "" }
+
+@kboot_ddd::DomainEventMeta("cluster.ns.deleted", 1)
+struct NamespaceDeletedEvent { name: u8[..63] = "" }
+
+// ---------------------------------------------------------------------------
+// Namespace Aggregate
+// ---------------------------------------------------------------------------
+
+@kboot_ddd::Aggregate("Namespace", "cluster")
+struct NamespaceAggregate {
+    meta: kboot_ddd::AggregateMeta = kboot_ddd::AggregateMeta { .. },
+    name: u8[..63] = "",
+    phase: u8[..15] = "Active",
+    psa_enforce: u8[..15] = "baseline",
+}
+
+fn is_protected_namespace(name: const u8[:]) -> bool {
+    return name == "default" || name == "kube-system" || name == "kube-public" || name == "kube-node-lease";
+}
+
+fn namespace_create(name: const u8[:], psa: const u8[:],
+                    events: kboot_ddd::EventCollector&,
+                    corr: const kboot_ddd::CorrelationContext&) -> NamespaceAggregate, kboot_ddd::DomainError {
+    let lbl, err = dns_label_parse(name);
+    if kboot_ddd::is_err(err) { return NamespaceAggregate { .. }, err; }
+    let enf = if psa.len == 0 { "baseline" } else { psa };
+    if !psa_level_valid(enf) {
+        return NamespaceAggregate { .. }, kboot_ddd::err_validation("psa_enforce", "must be privileged, baseline, or restricted");
+    }
+    let meta = kboot_ddd::aggregate_create("ns");
+    let ns = NamespaceAggregate {
+        meta: meta,
+        name: lbl.raw,
+        phase: "Active",
+        psa_enforce: kboot_ddd::clip(enf, 15),
+    };
+    var payload: u8[>..] = [];
+    payload.append("{\"name\":");
+    json::format_string(payload, ns.name[..]);
+    payload.append(",\"psa_enforce\":");
+    json::format_string(payload, ns.psa_enforce[..]);
+    payload.push('}');
+    let _ = kboot_ddd::collector_record(events, "cluster.ns.created", "Namespace", ns.meta, corr, payload[..]);
+    return ns, kboot_ddd::ok_err();
+}
+
+@kboot_ddd::Invariant("protected_namespace_undeletable")
+fn namespace_mark_terminating(ns: NamespaceAggregate&,
+                              events: kboot_ddd::EventCollector&,
+                              corr: const kboot_ddd::CorrelationContext&) -> kboot_ddd::DomainError {
+    if is_protected_namespace(ns.name[..]) {
+        return kboot_ddd::err_forbidden("cannot delete protected system namespace");
+    }
+    if ns.phase[..] == "Terminating" {
+        return kboot_ddd::ok_err();
+    }
+    ns.phase = "Terminating";
+    kboot_ddd::aggregate_touch(ns.meta);
+    var payload: u8[>..] = [];
+    payload.append("{\"name\":");
+    json::format_string(payload, ns.name[..]);
+    payload.push('}');
+    let _ = kboot_ddd::collector_record(events, "cluster.ns.deleted", "Namespace", ns.meta, corr, payload[..]);
+    return kboot_ddd::ok_err();
+}
+
+fn spec_namespace_active(ns: const NamespaceAggregate&) -> kboot_ddd::SpecResult {
+    if ns.name.len == 0 {
+        return kboot_ddd::spec_fail("namespace does not exist");
+    }
+    if ns.phase[..] != "Active" {
+        return kboot_ddd::spec_fail("namespace is terminating and rejects new workloads");
+    }
+    return kboot_ddd::spec_ok();
+}
+
+// ---------------------------------------------------------------------------
+// Node Aggregate
+// ---------------------------------------------------------------------------
+
+@kboot_ddd::Aggregate("Node", "cluster")
+struct NodeAggregate {
+    meta: kboot_ddd::AggregateMeta = kboot_ddd::AggregateMeta { .. },
+    name: u8[..63] = "",
+    internal_ip: u8[..63] = "127.0.0.1",
+    runtime_version: u8[..63] = "kiri://0.1",
+    kubelet_version: u8[..31] = "v1.37.4+kk3s1",
+    os_image: u8[..63] = "kk3s-kiri",
+    arch: u8[..31] = "arm64",
+    ready: bool = true,
+    schedulable: bool = true,
+    capacity_pods: i64 = 110,
+    lease_expires_at_ms: i64 = 0,
+}
+
+fn node_register(name: const u8[:], ip: const u8[:], runtime_ver: const u8[:],
+                 arch: const u8[:], lease_ttl_ms: i64, now_ms: i64,
+                 events: kboot_ddd::EventCollector&,
+                 corr: const kboot_ddd::CorrelationContext&) -> NodeAggregate, kboot_ddd::DomainError {
+    let lbl, err = dns_label_parse(name);
+    if kboot_ddd::is_err(err) { return NodeAggregate { .. }, err; }
+    if ip.len == 0 || ip.len > 63 || contains(ip, 0) {
+        return NodeAggregate { .. }, kboot_ddd::err_validation("internal_ip", "invalid node IP");
+    }
+    let ttl = if lease_ttl_ms < 1000 { 40000 } else { lease_ttl_ms };
+    let meta = kboot_ddd::aggregate_create("node");
+    let node = NodeAggregate {
+        meta: meta,
+        name: lbl.raw,
+        internal_ip: kboot_ddd::clip(ip, 63),
+        runtime_version: kboot_ddd::clip(if runtime_ver.len > 0 { runtime_ver } else { "kiri://0.1" }, 63),
+        kubelet_version: "v1.37.4+kk3s1",
+        os_image: "kk3s-kiri",
+        arch: kboot_ddd::clip(if arch.len > 0 { arch } else { "arm64" }, 31),
+        ready: true,
+        schedulable: true,
+        capacity_pods: 110,
+        lease_expires_at_ms: now_ms + ttl,
+    };
+    var payload: u8[>..] = [];
+    payload.append("{\"node\":");
+    json::format_string(payload, node.name[..]);
+    payload.append(",\"runtime\":");
+    json::format_string(payload, node.runtime_version[..]);
+    payload.push('}');
+    let _ = kboot_ddd::collector_record(events, "cluster.node.registered", "Node", node.meta, corr, payload[..]);
+    return node, kboot_ddd::ok_err();
+}
+
+fn node_renew_lease(node: NodeAggregate&, lease_ttl_ms: i64, now_ms: i64) -> kboot_ddd::DomainError {
+    if lease_ttl_ms < 1000 {
+        return kboot_ddd::err_validation("lease_ttl_ms", "lease TTL must be >= 1000ms");
+    }
+    node.ready = true;
+    node.lease_expires_at_ms = now_ms + lease_ttl_ms;
+    kboot_ddd::aggregate_touch(node.meta);
+    return kboot_ddd::ok_err();
+}
+
+fn node_expire_if_stale(node: NodeAggregate&, now_ms: i64,
+                        events: kboot_ddd::EventCollector&,
+                        corr: const kboot_ddd::CorrelationContext&) -> bool {
+    if !node.ready || now_ms <= node.lease_expires_at_ms {
+        return false;
+    }
+    node.ready = false;
+    kboot_ddd::aggregate_touch(node.meta);
+    var payload: u8[>..] = [];
+    payload.append("{\"node\":");
+    json::format_string(payload, node.name[..]);
+    payload.push('}');
+    let _ = kboot_ddd::collector_record(events, "cluster.node.not_ready", "Node", node.meta, corr, payload[..]);
+    return true;
+}
+
+fn spec_node_schedulable(node: const NodeAggregate&, active_pods: i64, now_ms: i64) -> kboot_ddd::SpecResult {
+    if !node.ready || now_ms > node.lease_expires_at_ms {
+        return kboot_ddd::spec_fail("node is NotReady or lease expired");
+    }
+    if !node.schedulable {
+        return kboot_ddd::spec_fail("node is cordoned (unschedulable)");
+    }
+    if active_pods >= node.capacity_pods {
+        return kboot_ddd::spec_fail("node pod capacity exhausted");
+    }
+    return kboot_ddd::spec_ok();
+}
+
+// ---------------------------------------------------------------------------
+// RBAC Policy Gate
+// ---------------------------------------------------------------------------
+
+@kboot_ddd::Policy("k8s_resource", "access")
+fn policy_can_access(role: const u8[:], method: const u8[:], resource: const u8[:]) -> bool {
+    if role == "system:masters" || role == "admin" { return true; }
+    if role == "system:node" {
+        return resource == "nodes" || resource == "pods" || resource == "configmaps" || resource == "secrets";
+    }
+    if role == "viewer" {
+        return method == "GET" && resource != "secrets";
+    }
+    return kboot_auth::scopes_allow(role, resource);
+}

@@ -1,0 +1,165 @@
+// Infrastructure: Authenticated Secret Encryption-at-Rest (Pure K)
+// Format: kk3s:enc:v1:<key_id>:<32-hex-nonce>:<hex-ciphertext>:<64-hex-hmac>
+// Uses SHA-256 CTR keystream + Encrypt-then-MAC HMAC-SHA256 with constant-time verify.
+
+namespace secret_cipher;
+
+import std;
+import os;
+import kboot_ddd;
+import kboot_auth;
+
+let ENVELOPE_PREFIX: const u8[:] = "kk3s:enc:v1:";
+
+fn ct_eq(a: const u8[:], b: const u8[:]) -> bool {
+    if a.len != b.len { return false; }
+    var diff: u8 = 0;
+    for i in a.len {
+        diff |= a[i] ^ b[i];
+    }
+    return diff == 0;
+}
+
+fn derive_subkey(domain: const u8[:], master_key: const u8[:]) -> u8[32] {
+    var msg: u8[>..] = [];
+    msg.append(domain);
+    msg.append(master_key);
+    return kboot_auth::sha256(msg[..]);
+}
+
+fn keystream_xor(enc_key: const u8[32]&, nonce: const u8[:], input: const u8[:], out: u8[>..]&) {
+    var block_idx: u64 = 0;
+    var pos: i64 = 0;
+    while pos < input.len {
+        var ctr_in: u8[52] = [0; 52];
+        for i in 32 { ctr_in[i] = enc_key[i]; }
+        for i in 16 { ctr_in[32 + i] = nonce[i]; }
+        ctr_in[48] = ((block_idx >> 24) & 0xFF) as! u8;
+        ctr_in[49] = ((block_idx >> 16) & 0xFF) as! u8;
+        ctr_in[50] = ((block_idx >> 8) & 0xFF) as! u8;
+        ctr_in[51] = (block_idx & 0xFF) as! u8;
+        let ks = kboot_auth::sha256(ctr_in[..]);
+        var n = input.len - pos;
+        if n > 32 { n = 32; }
+        for i in n {
+            out.push(input[pos + i] ^ ks[i]);
+        }
+        pos += n;
+        block_idx += 1;
+    }
+}
+
+fn compute_envelope_mac(mac_key: const u8[32]&, signed_part: const u8[:], mac_hex_out: u8[>..]&) {
+    let tag = kboot_auth::hmac_sha256(mac_key[..], signed_part);
+    kboot_auth::hex_encode(tag[..], mac_hex_out);
+}
+
+fn valid_key_id(kid: const u8[:]) -> bool {
+    if kid.len == 0 || kid.len > 31 { return false; }
+    for c in kid {
+        let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_';
+        if !ok { return false; }
+    }
+    return true;
+}
+
+fn encrypt_secret(master_key: const u8[:], key_id: const u8[:],
+                  plaintext: const u8[:], out: u8[>..]&) -> kboot_ddd::DomainError {
+    if master_key.len < 16 {
+        return kboot_ddd::err_invariant("weak_master_key", "encryption master key must be >= 16 bytes");
+    }
+    if !valid_key_id(key_id) {
+        return kboot_ddd::err_validation("key_id", "invalid encryption key_id");
+    }
+    if plaintext.len > 1800 {
+        return kboot_ddd::err_validation("secret", "secret payload exceeds 1800 byte limit");
+    }
+    var nonce: u8[16] = [0; 16];
+    if !random_bytes(nonce[..]) {
+        let s1 = random_seed() ^ (clock_ns() as! u64);
+        let s2 = random_seed() ^ (time_ns() as! u64);
+        for i in 8 {
+            nonce[i] = ((s1 >> ((i * 8) as u64)) & 0xFF) as! u8;
+            nonce[8 + i] = ((s2 >> ((i * 8) as u64)) & 0xFF) as! u8;
+        }
+    }
+    let enc_key = derive_subkey("kk3s-enc-v1:", master_key);
+    let mac_key = derive_subkey("kk3s-mac-v1:", master_key);
+
+    var ct: u8[>..] = [];
+    keystream_xor(enc_key, nonce[..], plaintext, ct);
+
+    var tmp: u8[>..] = [];
+    tmp.append(ENVELOPE_PREFIX);
+    tmp.append(key_id);
+    tmp.push(':');
+    kboot_auth::hex_encode(nonce[..], tmp);
+    tmp.push(':');
+    kboot_auth::hex_encode(ct[..], tmp);
+
+    var mac_hex: u8[>..] = [];
+    compute_envelope_mac(mac_key, tmp[..], mac_hex);
+    tmp.push(':');
+    tmp.append(mac_hex[..]);
+
+    out.clear();
+    out.append(tmp[..]);
+    return kboot_ddd::ok_err();
+}
+
+fn decrypt_secret(master_key: const u8[:], expected_key_id: const u8[:],
+                  envelope: const u8[:], out: u8[>..]&) -> kboot_ddd::DomainError {
+    if master_key.len < 16 || !starts_with(envelope, ENVELOPE_PREFIX) {
+        return kboot_ddd::err_invariant("invalid_envelope", "missing kk3s:enc:v1 envelope prefix");
+    }
+    // Split last ':' for MAC
+    var last_colon: i64 = -1;
+    for i in envelope.len {
+        if envelope[i] == ':' { last_colon = i; }
+    }
+    if last_colon <= ENVELOPE_PREFIX.len {
+        return kboot_ddd::err_invariant("invalid_envelope", "malformed secret envelope");
+    }
+    let signed_part = envelope[..last_colon];
+    let got_mac = envelope[last_colon + 1..];
+    if got_mac.len != 64 {
+        return kboot_ddd::err_invariant("invalid_mac", "secret MAC length invalid");
+    }
+
+    // Encrypt-then-MAC: verify MAC BEFORE touching ciphertext!
+    let mac_key = derive_subkey("kk3s-mac-v1:", master_key);
+    var want_mac: u8[>..] = [];
+    compute_envelope_mac(mac_key, signed_part, want_mac);
+    if !ct_eq(got_mac, want_mac[..]) {
+        return kboot_ddd::err_unauthorized("secret MAC authentication failed (tampered or wrong key)");
+    }
+
+    // Parse key_id : nonce_hex : ct_hex
+    let rest = signed_part[ENVELOPE_PREFIX.len..];
+    let kid, r1, ok1 = split_once(rest, ':');
+    if !ok1 || !valid_key_id(kid) {
+        return kboot_ddd::err_invariant("invalid_envelope", "invalid key_id in envelope");
+    }
+    if expected_key_id.len > 0 && kid != expected_key_id {
+        return kboot_ddd::err_unauthorized("secret key_id mismatch");
+    }
+    let nonce_hex, ct_hex, ok2 = split_once(r1, ':');
+    if !ok2 || nonce_hex.len != 32 || (ct_hex.len % 2) != 0 {
+        return kboot_ddd::err_invariant("invalid_envelope", "invalid nonce or ciphertext hex");
+    }
+    var nonce: u8[>..] = [];
+    if !kboot_auth::hex_decode(nonce_hex, nonce) || nonce.len != 16 {
+        return kboot_ddd::err_invariant("invalid_envelope", "invalid nonce hex");
+    }
+    var ct: u8[>..] = [];
+    if ct_hex.len > 0 && !kboot_auth::hex_decode(ct_hex, ct) {
+        return kboot_ddd::err_invariant("invalid_envelope", "invalid ciphertext hex");
+    }
+
+    let enc_key = derive_subkey("kk3s-enc-v1:", master_key);
+    var pt: u8[>..] = [];
+    keystream_xor(enc_key, nonce[..], ct[..], pt);
+    out.clear();
+    out.append(pt[..]);
+    return kboot_ddd::ok_err();
+}

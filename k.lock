@@ -1,0 +1,62 @@
+KLOCK	1
+project	kk3s	.	0.1.0	978255c48ea95e6f8331391d632d62b2608fee78fe59ea7219697f10325fd3bc
+path	kboot	../kboot/packages/kboot	0.6.0		a805fe45c3cddee21d044389cf9ae43682ca0942f506dde0a697fb4db66d3cfc	
+path	kboot_ddd	../kboot/packages/kboot-ddd	0.5.0		beb63c7899e56d955aae97d8a93622b4e67470a4998b6ff059e5ebb892e41cfa	
+path	kboot_config	../kboot/packages/kboot-config	0.5.0		5da587af54e2a204d812c9145b88412d5c45a3cd5944c7bdd5b1396e1025c395	
+path	kboot_auth	../kboot/packages/kboot-auth	0.5.0		da63ab90665352921e26d3d4fe2472fce31a66195f75b7dad158a1ae9ce025c2	
+path	kboot_validation	../kboot/packages/kboot-validation	0.5.0		41b074ff86c690b8a6ca8d9734a63b0e3b2e8e6fd7b35c9c14974fbd3d57d9f4	
+path	kboot_http	../kboot/packages/kboot-http	0.5.0		921de58776545bb9105d382793e432ae50840a513ef97b1e61f402988942432f	
+path	kboot_orm	../kboot/packages/kboot-orm	0.5.0		420754b73cc2eec364e04e6e5f8819b41fe60c5bcfd68228203e8c118ad02585	
+path	kboot_realtime	../kboot/packages/kboot-realtime	0.5.0		ec98be90948e196003d3ac506f23f91be1524919f131b42e7ea72354cafc85c5	
+path	kboot_queue	../kboot/packages/kboot-queue	0.5.0		4f83ad52b127ae02bde738a9716c6492122407d625bc35f4063c29e915090415	
+path	kboot_workflow	../kboot/packages/kboot-workflow	0.5.0		e17a1b7384da8e4621ca0be35e10d792ed13738f1349b9df82bf2c96c6bd8a68	
+path	kboot_inertia	../kboot/packages/kboot-inertia	0.5.0		dad18d84bd9971621020085767f0d1741ffc0228bcee93a3554db0096741d8db	
+path	kboot_cli	../kboot/packages/kboot-cli	0.6.0		37b11894f5283cf810512f17385c83f48fc4cf9f977c66aac749da4422440c98	
+path	kboot_mesh	../kboot/packages/kboot-mesh	0.6.0		2aedc782f533192d3d5396dc0d98a16ce2620cf5db18708adc5410bf3b9357af	
+edge	0	1	run	
+edge	0	2	run	
+edge	0	3	run	
+edge	0	4	run	
+edge	0	5	run	
+edge	0	6	run	
+edge	0	7	run	
+edge	0	8	run	
+edge	0	9	run	
+edge	0	10	run	
+edge	1	2	run	
+edge	1	3	run	
+edge	1	4	run	
+edge	1	5	run	
+edge	1	6	run	
+edge	1	7	run	
+edge	1	8	run	
+edge	1	9	run	
+edge	1	10	run	
+edge	1	11	run	
+edge	1	12	run	
+edge	1	13	run	
+edge	4	2	run	
+edge	5	2	run	
+edge	6	2	run	
+edge	6	3	run	
+edge	6	5	run	
+edge	7	2	run	
+edge	8	2	run	
+edge	8	6	run	
+edge	9	2	run	
+edge	9	7	run	
+edge	10	2	run	
+edge	10	7	run	
+edge	11	2	run	
+edge	11	6	run	
+edge	11	5	run	
+edge	12	2	run	
+edge	12	3	run	
+edge	12	7	run	
+edge	13	2	run	
+edge	13	3	run	
+edge	13	4	run	
+edge	13	5	run	
+edge	13	6	run	
+edge	13	7	run	
+checksum	859fb4ab4ccc4e3cef53d45344b1426a08b5d6463f3eed23ad236cef0cf1f767

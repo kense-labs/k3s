@@ -1,0 +1,163 @@
+// Bounded Context: Runtime ACL (Kiri Container Runtime Anti-Corruption Layer)
+// Strict DDD Domain Layer: pure naming, ownership, spec translation, and state mapping.
+// Zero Unix socket or HTTP I/O here — infrastructure/kiri_runtime.k executes the wire calls.
+
+namespace runtime_ctx;
+
+import std;
+import json;
+import kboot_ddd;
+import src.domain.workload_ctx;
+
+@kboot_ddd::BoundedContext("runtime", "1.0")
+struct RuntimeContext {}
+
+let MANAGED_BY_KEY: const u8[:] = "kk3s.io/managed-by";
+let MANAGED_BY_VAL: const u8[:] = "kk3s";
+
+// ---------------------------------------------------------------------------
+// Deterministic Kiri Container Naming & Ownership Isolation
+// ---------------------------------------------------------------------------
+
+// Format: kk3s_<namespace>_<podname>_<uid_suffix8>
+// Guarantees uniqueness and zero collision with Kiri user or plugin containers.
+@kboot_ddd::Invariant("kiri_container_isolation")
+fn kiri_container_name(pod: const workload_ctx::PodAggregate&, out: u8[>..]&) -> bool {
+    if pod.ns.len == 0 || pod.name.len == 0 || pod.meta.id.len < 8 { return false; }
+    let uid = pod.meta.id[..];
+    let tail = uid[uid.len - 8..];
+    out.clear();
+    format(out, "kk3s_", pod.ns[..], "_", pod.name[..], "_", tail);
+    return true;
+}
+
+// Guard: KK3s may ONLY manage/stop/delete containers whose name starts with `kk3s_`
+// and are NOT Kiri internal plugin containers (`kiri-plugin-*`).
+fn is_kk3s_owned_container(container_name: const u8[:]) -> bool {
+    var clean = container_name;
+    if clean.len > 0 && clean[0] == '/' { clean = clean[1..]; }
+    if starts_with(clean, "kiri-plugin-") { return false; }
+    return starts_with(clean, "kk3s_");
+}
+
+// ---------------------------------------------------------------------------
+// Kiri Container Create JSON Translation (Docker Engine API v1.44+)
+// ---------------------------------------------------------------------------
+
+fn append_env_object(env_json: const u8[:], out: u8[>..]&, count: i64&) {
+    if env_json.len < 2 || env_json[0] != '{' { return; }
+    var r = json::reader(env_json);
+    var scratch: u8[>..] = [];
+    json::each_member(r) { key =>
+        scratch.clear();
+        let val = json::read_string(r, scratch);
+        if key.len > 0 && !contains(key, '=') {
+            if count > 0 { out.push(','); }
+            var kv: u8[>..] = [];
+            kv.append(key);
+            kv.push('=');
+            kv.append(val);
+            json::format_string(out, kv[..]);
+            count += 1;
+        }
+    }
+}
+
+fn build_kiri_create_body(pod: const workload_ctx::PodAggregate&,
+                          cm_env_json: const u8[:],
+                          sec_env_json: const u8[:],
+                          out: u8[>..]&) -> kboot_ddd::DomainError {
+    if !workload_ctx::image_ref_valid(pod.image[..]) {
+        return kboot_ddd::err_validation("image", "invalid image for Kiri create");
+    }
+    var tmp: u8[>..] = [];
+    tmp.append("{\"Image\":");
+    json::format_string(tmp, pod.image[..]);
+
+    // Command + Args -> Docker Cmd array (split whitespace-free command/args cleanly)
+    if pod.command.len > 0 || pod.args.len > 0 {
+        tmp.append(",\"Cmd\":[");
+        var argc: i64 = 0;
+        if pod.command.len > 0 {
+            json::format_string(tmp, pod.command[..]);
+            argc += 1;
+        }
+        if pod.args.len > 0 {
+            if pod.command[..] == "/bin/sh" || pod.command[..] == "sh" {
+                // Pass "-c" + script body directly to sh
+                if argc > 0 { tmp.push(','); }
+                json::format_string(tmp, "-c");
+                tmp.push(',');
+                json::format_string(tmp, pod.args[..]);
+            } else {
+                let s = pod.args[..];
+                var pos: i64 = 0;
+                while pos < s.len {
+                    while pos < s.len && s[pos] == ' ' { pos += 1; }
+                    let start = pos;
+                    while pos < s.len && s[pos] != ' ' { pos += 1; }
+                    if pos > start {
+                        if argc > 0 { tmp.push(','); }
+                        json::format_string(tmp, s[start..pos]);
+                        argc += 1;
+                    }
+                }
+            }
+        }
+        tmp.push(']');
+    }
+
+    // Env array merging ConfigMap + Secret + Pod explicit env (Pod overrides)
+    tmp.append(",\"Env\":[");
+    var env_count: i64 = 0;
+    append_env_object(cm_env_json, tmp, env_count);
+    append_env_object(sec_env_json, tmp, env_count);
+    append_env_object(pod.env_json[..], tmp, env_count);
+    tmp.push(']');
+
+    // Labels for Kiri/KK3s ownership isolation
+    tmp.append(",\"Labels\":{");
+    tmp.append("\"kk3s.io/managed-by\":\"kk3s\",\"kk3s.io/namespace\":");
+    json::format_string(tmp, pod.ns[..]);
+    tmp.append(",\"kk3s.io/pod\":");
+    json::format_string(tmp, pod.name[..]);
+    tmp.append(",\"kk3s.io/uid\":");
+    json::format_string(tmp, pod.meta.id[..]);
+    tmp.push('}');
+
+    // Optional ExposedPorts & HostConfig.PortBindings
+    if pod.container_port > 0 {
+        format(tmp, ",\"ExposedPorts\":{\"", pod.container_port, "/tcp\":{}}");
+    }
+    tmp.append(",\"HostConfig\":{\"SecurityOpt\":[\"no-new-privileges:true\"]");
+    if pod.container_port > 0 && pod.host_port > 0 {
+        format(tmp, ",\"PortBindings\":{\"", pod.container_port, "/tcp\":[{\"HostIp\":\"127.0.0.1\",\"HostPort\":\"", pod.host_port, "\"}]}");
+    }
+    tmp.append("}}");
+
+    out.clear();
+    out.append(tmp[..]);
+    return kboot_ddd::ok_err();
+}
+
+// ---------------------------------------------------------------------------
+// Kiri Container Status -> Kubernetes Pod Phase Mapping
+// ---------------------------------------------------------------------------
+
+struct KiriContainerState {
+    id: u8[..127] = "",
+    name: u8[..127] = "",
+    status: u8[..31] = "",
+    running: bool = false,
+    exit_code: i64 = 0,
+    ip_address: u8[..63] = "",
+}
+
+fn map_kiri_phase(st: const KiriContainerState&) -> const u8[:] {
+    if st.running || st.status[..] == "running" { return "Running"; }
+    if st.status[..] == "created" || st.status[..] == "restarting" { return "ContainerCreating"; }
+    if st.status[..] == "exited" || st.status[..] == "dead" {
+        return if st.exit_code == 0 { "Succeeded" } else { "Failed" };
+    }
+    return "Pending";
+}

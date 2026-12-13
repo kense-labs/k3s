@@ -1,0 +1,7 @@
+build/
+.k-state/
+*.db
+*.db-wal
+*.db-shm
+*.log
+tmp/
