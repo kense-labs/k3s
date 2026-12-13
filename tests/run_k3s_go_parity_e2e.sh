@@ -162,7 +162,7 @@ run_one_pass() {
   local tok="ga-secret-token-${pass}"
   local kc="$d1/kubeconfig.yaml"
 
-  assert_grep "v1\.37\.4\+k3s1" "$K3S_BIN" --version
+  assert_grep "v1\.37\.5\+k3s1" "$K3S_BIN" --version
   assert_grep "STATUS: pass" "$K3S_BIN" check-config
 
   "$K3S_BIN" server \

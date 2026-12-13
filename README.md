@@ -120,12 +120,12 @@ Raw JSON: [`tests/bench_utm_arm64.json`](tests/bench_utm_arm64.json)
 
 ## 60-Second Quick Start
 
-### Install a Prebuilt Release (`k3s` + bundled `kact v0.3.0`)
+### Install a Prebuilt Release (`k3s v1.37.5` + bundled `kact v0.3.1`)
 
 Download the matching archive (`macos-arm64`, `linux-x64`, or `linux-arm64`) and `SHA256SUMS` from [Releases](https://github.com/kense-labs/k3s/releases/latest):
 
 ```bash
-bundle=k3s-v1.37.4-macos-arm64
+bundle=k3s-v1.37.5-macos-arm64
 grep -F "  $bundle.tar.gz" SHA256SUMS | shasum -a 256 -c -
 tar -xzf "$bundle.tar.gz"
 install -m 755 "$bundle/k3s" "$bundle/kact" "$HOME/.local/bin/"
@@ -142,7 +142,7 @@ k3s version && kact --version && k3s kact --version
 
 ```bash
 make lock audit test build
-# Optional: bundle the independent kact companion CLI (v0.3.0, SHA-256 verified) beside build/k3s
+# Optional: bundle the independent kact companion CLI (v0.3.1, SHA-256 verified) beside build/k3s
 make bundle-kact
 ./build/k3s doctor
 ```
@@ -152,7 +152,7 @@ Once bundled (`build/k3s` + `build/kact`), you can run `kact` either directly (`
 Expected output:
 
 ```text
-k3s doctor — v1.37.4+k3s1 (KBoot DDD Enterprise GA + Native TLS 1.3 + Kiri Runtime)
+k3s doctor — v1.37.5+k3s1 (KBoot DDD Enterprise GA + Native TLS 1.3 + Kiri Runtime)
   [OK]   kiri socket: /Users/roylin/.orbstack/run/docker.sock
   [OK]   kiri runtime: kiri-docker://29.8.2
   [OK]   sqlite3 WAL + KBoot DDD schema migrated
@@ -192,7 +192,7 @@ Output (rendered natively via Server-Side `meta.k8s.io/v1` `Table`):
 
 ```text
 NAME        STATUS   ROLES                  VERSION        RUNTIME
-k3s-srv-1   Ready    control-plane,worker   v1.37.4+k3s1   kiri-docker://29.8.2
+k3s-srv-1   Ready    control-plane,worker   v1.37.5+k3s1   kiri-docker://29.8.2
 ```
 
 ### 4. Deploy a Real App + Service + DNS-over-TCP + L7 Ingress
@@ -385,7 +385,7 @@ Each run starts fresh isolated ports (`https`, `http`, `dns`, `ingress`), a fres
 | Stage | What Is Tested Live Against `kubectl v1.37.0` & Real Containers | Pass Criteria |
 | :---: | :--- | :--- |
 | **1–2** | Kiri wire-protocol proxy + `k3s doctor` + `k3s completion bash` | Proxy ready, `doctor` `[OK]`, completion script emitted |
-| **3–4** | Pure-K RFC 8446 TLS 1.3 `k3s server` + Bearer & `--mtls` kubeconfigs | `kubectl version` (`v1.37.4+k3s1`), `kubectl get nodes` Server-Side Table via **both** Bearer and mTLS (zero external TLS proxy, zero OpenSSL) |
+| **3–4** | Pure-K RFC 8446 TLS 1.3 `k3s server` + Bearer & `--mtls` kubeconfigs | `kubectl version` (`v1.37.5+k3s1`), `kubectl get nodes` Server-Side Table via **both** Bearer and mTLS (zero external TLS proxy, zero OpenSSL) |
 | **5** | Multi-node `k3s token create` + remote `k3s agent` join over verified HTTPS | Both `k3s-srv-<r>` and `k3s-worker-<r>` reach `Ready` |
 | **6** | Security controls: PSA `restricted`, SA `TokenRequest` + Dynamic RBAC, ResourceQuota | Privileged pod rejected; SA JWT `403 ->` bind Role `-> 200 GET / 403 DELETE`; 2nd pod in `hard.pods=1` namespace returns `403` |
 | **7** | Secret encryption-at-rest + Kubernetes Audit Log JSONL | `kubectl get secret` decodes exact value; raw binary scan of `state.db`, `-wal`, `-shm`, and `audit.jsonl` proves **0 plaintext & 0 base64 leaks** + `k3s:enc:v1:k1:` envelope + `audit.k8s.io/v1` events |
@@ -404,6 +404,20 @@ Each run starts fresh isolated ports (`https`, `http`, `dns`, `ingress`), a fres
 | **Run 1/3** | `16441` / `15351` / `18081` | All 14 stages `[OK]` | **0** | **0 / 0** | **223** (incl. `/kiri/wake`) | **PASS** |
 | **Run 2/3** | `16442` / `15352` / `18082` | All 14 stages `[OK]` | **0** | **0 / 0** | **220** (incl. `/kiri/wake`) | **PASS** |
 | **Run 3/3** | `16443` / `15353` / `18083` | All 14 stages `[OK]` | **0** | **0 / 0** | **223** (incl. `/kiri/wake`) | **PASS** |
+
+### 3. Upstream `k3s-go` E2E Functional Parity Suite (`tests/run_k3s_go_parity_e2e.sh` — 8 Suites × 3 Runs)
+
+Runs unmodified upstream `k3s-go` manifests (`clusterip.yaml`, `nodeport.yaml`, `loadbalancer.yaml`, `ingress.yaml`, `daemonset.yaml`, `dnsutils.yaml`, `local-path-provisioner.yaml`, `volume-test.yaml`, `secrets.yaml`, `hardened-ingress.yaml`, `hardened-netpol.yaml`) and Day-2 CLI workflows directly against pure-K `k3s`:
+
+| Suite | Upstream `k3s-go` Scope Verified Against Live `kubectl v1.37.0` & Kiri Containers | Result (3/3 Runs) |
+| :--- | :--- | :---: |
+| **1–2. `validatecluster` + `basics` + `localstorage`** | 2-node cluster (`server` + `agent`), `ClusterIP` proxy, live L4 `NodePort :30096` round-robin across 2 Pods, `LoadBalancer`, L7 `Ingress`, 2/2 `DaemonSet`, native pure-K RFC 6455 WebSocket `kubectl exec` (`v5.channel.k8s.io`), RFC 1035 DNS, `StorageClass` (`local-path`), `PV`/`PVC` persistence across Pod delete & recreate, `k3s kubectl`, `check-config`, `auth can-i` | **3/3 PASS** |
+| **3. `token` + `bootstraptoken`** | `token create --ttl=0|2s|10m`, `list` (`<forever>`/`<never>`), `delete`, auto-expiry GC, custom `<6>.<16>` token, `token rotate` + restart + old-token `401` | **3/3 PASS** |
+| **4. `secretsencryption`** | `secrets.yaml` (5 multiline Secrets, 0 plaintext in SQLite), `status`/`prepare`/`rotate`/`reencrypt`/`rotate-keys`/`disable`/`enable` + restart persistence | **3/3 PASS** |
+| **5. `snapshotrestore`** | `etcd-snapshot save/ls/delete/prune`, path-traversal rejection (`../state.db`), `server --cluster-reset --cluster-reset-restore-path` | **3/3 PASS** |
+| **6. `cacerts` + `certrotation`** | `certificate check`, `rotate` (CA preserved, leaf serial rotated), `rotate-ca` (new CA + re-signed leaves, old CA kubeconfig rejected) | **3/3 PASS** |
+| **7. `hardened`** | PSA `restricted` rejection, JSONL audit log, `hardened-ingress.yaml` (Downward API `$(NODE_IP) $(POD_NAMESPACE)/$(POD_NAME)` + named port `http:8080` + `:30096` + Ingress `example.com`) + `hardened-netpol.yaml` (9 `NetworkPolicy` objects) | **3/3 PASS** |
+| **8. `startup` + `scale`** | `--config <yaml>`, `--with-node-id`, `--node-label`, `--node-taint`, `--node-external-ip`, `--write-kubeconfig`, 3 namespaces × 2 deployments × 2 replicas (12 live pods) + 0 container leaks | **3/3 PASS** |
 
 ---
 
@@ -453,7 +467,7 @@ k3s/
 │   ├── application/            # CQRS handlers, controllers, scheduler, kubelet, remote agent
 │   └── interfaces/             # Cordis CLI (cli.k) + task_scope server, K8s REST routers, auth/RBAC/audit
 ├── scripts/
-│   └── bundle_kact.sh          # Downloads & SHA-256 verifies independent kact v0.3.0 companion binary
+│   └── bundle_kact.sh          # Downloads & SHA-256 verifies independent kact v0.3.1 companion binary
 ├── vendor/
 │   ├── kboot-{ddd,config,validation,auth,http,orm,realtime}/ # Vendored pure-K KBoot packages
 │   ├── cordis/                 # Vendored pure-K declarative Cordis CLI library
@@ -471,9 +485,10 @@ make lock        # Verify dependency lockfile
 make audit       # Enforce 4-layer DDD dependency purity (zero I/O in src/domain/)
 make test        # Run all 4 K unit/integration/live-Kiri test suites (~3.5 s)
 make build       # Compile optimized 100% pure-K native binary -> build/k3s (~1.0 MiB)
-make bundle-kact # Download & SHA-256 verify companion kact v0.3.0 -> build/kact (~1.4 MiB)
+make bundle-kact # Download & SHA-256 verify companion kact v0.3.1 -> build/kact (~1.4 MiB)
 make bundle      # Build k3s + bundle independent kact together
 make e2e         # Run 3-run isolated live multi-node E2E with kubectl + real containers
+make e2e-parity  # Run all 8 upstream k3s-go E2E parity suites against unmodified k3s-go YAMLs
 make verify      # Run all 6 TLA+ specs (base + +1 size + 20/20 mutants + escape-hatch audit)
 make all         # Run everything above end-to-end
 ```
@@ -484,7 +499,7 @@ make all         # Run everything above end-to-end
 
 To keep the binary under 1 MiB and the control plane formally verifiable, the following boundaries are explicit:
 
-1. **No kernel CNI / kube-proxy overlay networking**: Built-in pure-K RFC 1035 DNS-over-TCP (`net_services.k`) and L7 HTTP Ingress resolve Services and route directly to running container IPs. Cross-host VXLAN/WireGuard pod overlays, UDP DNS (pending K `stdlib/net.k` `SOCK_DGRAM`), and `iptables`/`nftables` kube-proxy rules are out of scope.
+1. **No kernel CNI / iptables overlay networking**: Built-in pure-K RFC 1035 DNS-over-TCP, L4 TCP `NodePort`/`LoadBalancer` Service Proxy, and L7 HTTP Ingress (`net_services.k`) route directly to running container IPs. Cross-host Flannel/VXLAN/WireGuard overlays, UDP DNS, and `iptables`/`nftables` kube-proxy rules are out of scope.
 2. **Container runtime on macOS vs Linux**: On macOS, Kiri wire-protocol calls (`/kiri/wake` + `X-Kiri-Op` + Docker Engine API) are verified via a Unix-socket proxy bridged to OrbStack containers; on Linux hosts running Kiri, Docker Engine, or compatible CRI/Engine sockets, pass `--kiri-socket` directly.
 3. **Single-primary SQLite WAL**: Designed for edge, single-primary control plane + multi-worker clusters with online atomic snapshots (`etcd-snapshot`), not multi-master Raft consensus.
 4. **Software Secret encryption**: Uses HMAC-SHA256 CTR + Encrypt-then-MAC (`k3s:enc:v1`) with online key rotation rather than external hardware KMS/HSM providers.

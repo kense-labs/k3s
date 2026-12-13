@@ -120,12 +120,12 @@
 
 ## 60 秒快速上手
 
-### 下载预编译发行版（内置 `k3s` + 独立伴生命令 `kact v0.3.0`）
+### 下载预编译发行版（内置 `k3s v1.37.5` + 独立伴生命令 `kact v0.3.1`）
 
 从 [Releases](https://github.com/kense-labs/k3s/releases/latest) 下载对应平台压缩包（`macos-arm64`、`linux-x64` 或 `linux-arm64`）及 `SHA256SUMS`：
 
 ```bash
-bundle=k3s-v1.37.4-macos-arm64
+bundle=k3s-v1.37.5-macos-arm64
 grep -F "  $bundle.tar.gz" SHA256SUMS | shasum -a 256 -c -
 tar -xzf "$bundle.tar.gz"
 install -m 755 "$bundle/k3s" "$bundle/kact" "$HOME/.local/bin/"
@@ -142,7 +142,7 @@ k3s version && kact --version && k3s kact --version
 
 ```bash
 make lock audit test build
-# 可选：拉取并校验 SHA-256，将独立伴生命令 kact (v0.3.0) 同捆到 build/k3s 同目录
+# 可选：拉取并校验 SHA-256，将独立伴生命令 kact (v0.3.1) 同捆到 build/k3s 同目录
 make bundle-kact
 ./build/k3s doctor
 ```
@@ -152,7 +152,7 @@ make bundle-kact
 实际输出：
 
 ```text
-k3s doctor — v1.37.4+k3s1 (KBoot DDD Enterprise GA + Native TLS 1.3 + Kiri Runtime)
+k3s doctor — v1.37.5+k3s1 (KBoot DDD Enterprise GA + Native TLS 1.3 + Kiri Runtime)
   [OK]   kiri socket: /Users/roylin/.orbstack/run/docker.sock
   [OK]   kiri runtime: kiri-docker://29.8.2
   [OK]   sqlite3 WAL + KBoot DDD schema migrated
@@ -192,7 +192,7 @@ kubectl --kubeconfig kubeconfig-mtls.yaml get nodes
 
 ```text
 NAME        STATUS   ROLES                  VERSION        RUNTIME
-k3s-srv-1   Ready    control-plane,worker   v1.37.4+k3s1   kiri-docker://29.8.2
+k3s-srv-1   Ready    control-plane,worker   v1.37.5+k3s1   kiri-docker://29.8.2
 ```
 
 ### 4. 部署真实应用，验证内置 DNS-over-TCP 与 L7 Ingress
@@ -386,7 +386,7 @@ k3s-data/
 | 阶段 | 真实 `kubectl v1.37.0` + 真实容器验证内容 | 严格验收标准 |
 | :---: | :--- | :--- |
 | **1–2** | Kiri 协议审计代理 + `k3s doctor` + `k3s completion bash` | 代理就绪、`doctor` 输出 `[OK]`、自动补全脚本生成正常 |
-| **3–4** | 纯 K RFC 8446 TLS 1.3 `k3s server` + Bearer 与 `--mtls` Kubeconfig | `kubectl version`（`v1.37.4+k3s1`）、**同时通过 Bearer 与 mTLS** 成功执行 `kubectl get nodes` 服务端表格渲染（无外部代理、零 OpenSSL） |
+| **3–4** | 纯 K RFC 8446 TLS 1.3 `k3s server` + Bearer 与 `--mtls` Kubeconfig | `kubectl version`（`v1.37.5+k3s1`）、**同时通过 Bearer 与 mTLS** 成功执行 `kubectl get nodes` 服务端表格渲染（无外部代理、零 OpenSSL） |
 | **5** | 多节点加入：`k3s token create` + 远程 `k3s agent` 校验 HTTPS 注册 | `k3s-srv-<r>` 与 `k3s-worker-<r>` 双节点同时 `Ready` |
 | **6** | 安全准入与多租户：PSA `restricted`、SA `TokenRequest` + 动态 RBAC、ResourceQuota | 特权 Pod 被拒；SA JWT 从 `403` -> 绑定 Role -> `GET 200 / DELETE 403`；配额 `hard.pods=1` 下第 2 个 Pod 返回 `403` |
 | **7** | Secret 静态加密 + Kubernetes Audit JSONL 审计日志 | `kubectl get secret` 还原正确值；二进制扫描 `state.db` / `-wal` / `-shm` / `audit.jsonl` 验证 **0 明文泄露、0 Base64 泄露**，并含 `k3s:enc:v1:k1:` 密文与 `audit.k8s.io/v1` 审计记录 |
@@ -405,6 +405,20 @@ k3s-data/
 | **Run 1/3** | `16441` / `15351` / `18081` | 14/14 `[OK]` | **0** | **0 / 0** | **223**（含 `/kiri/wake`） | **PASS** |
 | **Run 2/3** | `16442` / `15352` / `18082` | 14/14 `[OK]` | **0** | **0 / 0** | **220**（含 `/kiri/wake`） | **PASS** |
 | **Run 3/3** | `16443` / `15353` / `18083` | 14/14 `[OK]` | **0** | **0 / 0** | **223**（含 `/kiri/wake`） | **PASS** |
+
+### 3. 上游 `k3s-go` 8 大功能 E2E 全量对齐验证（`tests/run_k3s_go_parity_e2e.sh` — 8 套 × 3 轮）
+
+直接基于上游 `k3s-go` 未修改 YAML 清单（`clusterip.yaml`、`nodeport.yaml`、`loadbalancer.yaml`、`ingress.yaml`、`daemonset.yaml`、`dnsutils.yaml`、`local-path-provisioner.yaml`、`volume-test.yaml`、`secrets.yaml`、`hardened-ingress.yaml`、`hardened-netpol.yaml`）与 Day-2 运维命令实测纯 K 版 `k3s`：
+
+| 套件 | 上游 `k3s-go` 对齐范围（真机 `kubectl v1.37.0` + Kiri 容器） | 3 轮结果 |
+| :--- | :--- | :---: |
+| **1–2. `validatecluster` + `basics` + `localstorage`** | 双节点（`server` + `agent`）、`ClusterIP` Service Proxy、纯 K L4 `NodePort :30096` 轮询命中双 Pod、`LoadBalancer`、L7 `Ingress`、2/2 `DaemonSet`、原生纯 K RFC 6455 WebSocket `kubectl exec`（`v5.channel.k8s.io`）、RFC 1035 DNS、`StorageClass`（`local-path`）、`PV`/`PVC` 跨删重建持久化、`k3s kubectl`、`check-config`、`auth can-i` | **3/3 PASS** |
+| **3. `token` + `bootstraptoken`** | `token create --ttl=0|2s|10m`、`list`（`<forever>`/`<never>`）、`delete`、过期自动清理、自定义 `<6>.<16>` 令牌、`token rotate` 重启生效且旧令牌返回 `401` | **3/3 PASS** |
+| **4. `secretsencryption`** | `secrets.yaml`（5 份多行 Secret，SQLite 零明文）、`status`/`prepare`/`rotate`/`reencrypt`/`rotate-keys`/`disable`/`enable` 及重启持久化 | **3/3 PASS** |
+| **5. `snapshotrestore`** | `etcd-snapshot save/ls/delete/prune`、路径穿越拦截（`../state.db`）、`server --cluster-reset --cluster-reset-restore-path` 灾备回滚 | **3/3 PASS** |
+| **6. `cacerts` + `certrotation`** | `certificate check`、`rotate`（保留 CA、轮转叶证书序列号）、`rotate-ca`（替换根 CA 并重签叶证书、旧 CA kubeconfig 被拒） | **3/3 PASS** |
+| **7. `hardened`** | PSA `restricted` 拦截特权 Pod、JSONL 审计日志、`hardened-ingress.yaml`（Downward API `$(NODE_IP) $(POD_NAMESPACE)/$(POD_NAME)` + 命名端口 `http:8080` + `:30096` + `example.com` Ingress）与 `hardened-netpol.yaml`（9 条 `NetworkPolicy`） | **3/3 PASS** |
+| **8. `startup` + `scale`** | `--config <yaml>`、`--with-node-id`、`--node-label`、`--node-taint`、`--node-external-ip`、`--write-kubeconfig`、3 命名空间 × 2 Deployment × 2 副本（12 并发容器）+ 0 残留清理 | **3/3 PASS** |
 
 ---
 
@@ -454,7 +468,7 @@ k3s/
 │   ├── application/            # CQRS 用例、控制器、调度器、本地 Kubelet、远程 Agent
 │   └── interfaces/             # Cordis 声明式 CLI (cli.k) + task_scope 服务、K8s 路由、鉴权/RBAC/审计
 ├── scripts/
-│   └── bundle_kact.sh          # 拉取并校验 SHA-256，同捆独立伴生命令 kact v0.3.0
+│   └── bundle_kact.sh          # 拉取并校验 SHA-256，同捆独立伴生命令 kact v0.3.1
 ├── vendor/
 │   ├── kboot-{ddd,config,validation,auth,http,orm,realtime}/ # 内嵌纯 K KBoot 依赖包
 │   ├── cordis/                 # 内嵌纯 K Cordis CLI 声明式命令行库
@@ -472,9 +486,10 @@ make lock        # 校验依赖锁文件
 make audit       # 强制检查四层 DDD 依赖纯净度（禁止 src/domain/ 出现任何 I/O）
 make test        # 运行全部 4 套 K 单元/集成/Kiri 实测（~3.5 秒）
 make build       # 编译优化后的 100% 纯 K 单文件原生二进制 -> build/k3s（~1.0 MiB）
-make bundle-kact # 拉取并 SHA-256 校验同捆伴生命令 kact v0.3.0 -> build/kact（~1.4 MiB）
+make bundle-kact # 拉取并 SHA-256 校验同捆伴生命令 kact v0.3.1 -> build/kact（~1.4 MiB）
 make bundle      # 一键构建 k3s 并同捆独立 kact
 make e2e         # 运行 3 轮隔离多节点真实容器 + kubectl E2E
+make e2e-parity  # 运行全部 8 套上游 k3s-go 未修改 YAML 端到端对齐验证
 make verify      # 运行 6 份 TLA+ 规约（基础 + +1 规模 + 20/20 变异体 + 逃生舱口审计）
 make all         # 串行执行以上全部门禁
 ```
@@ -485,7 +500,7 @@ make all         # 串行执行以上全部门禁
 
 为了让单二进制控制在 1 MiB 以内且核心控制面可被形式化穷尽验证，以下取舍是有意为之的工程边界：
 
-1. **不含内核态 CNI / kube-proxy 覆盖网络**：内置纯 K RFC 1035 DNS-over-TCP 与 L7 HTTP Ingress 直接解析并转发至运行中容器 IP，不实现跨主机 VXLAN/WireGuard 容器网络、UDP DNS（待 K `stdlib/net.k` 补齐 `SOCK_DGRAM`）或 `iptables`/`nftables` 转发规则。
+1. **不含内核态 CNI / iptables 覆盖网络**：内置纯 K RFC 1035 DNS-over-TCP、L4 TCP `NodePort`/`LoadBalancer` 代理与 L7 HTTP Ingress 直接解析并转发至运行中容器 IP，不实现跨主机 Flannel/VXLAN/WireGuard 覆盖网络、UDP DNS 或 `iptables`/`nftables` 转发规则。
 2. **macOS 与 Linux 运行时差异**：macOS 开发环境下通过 Unix Socket 代理桥接 OrbStack 真实容器来验证 Kiri 线协议（`/kiri/wake` + `X-Kiri-Op` + OCI API）；在原生 Linux 宿主机上直接通过 `--kiri-socket` 连接 Kiri / Docker Engine 即可。
 3. **单主 SQLite WAL 架构**：面向边缘节点与单主多工作节点集群（配合 `etcd-snapshot` 热备恢复），不包含多主 Raft 共识。
 4. **软件级 Secret 加密**：采用 HMAC-SHA256 CTR + Encrypt-then-MAC（`k3s:enc:v1`）与在线密钥轮转，暂未对接外部云厂商 KMS/HSM 硬件加密机。

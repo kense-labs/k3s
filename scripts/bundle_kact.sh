@@ -3,7 +3,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-KACT_VERSION="${KACT_VERSION:-v0.3.0}"
+KACT_VERSION="${KACT_VERSION:-v0.3.1}"
 OUT_DIR="${OUT_DIR:-$ROOT/build}"
 
 mkdir -p "$OUT_DIR"

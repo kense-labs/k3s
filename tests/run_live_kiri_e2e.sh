@@ -170,7 +170,7 @@ PYEOF
     local K=("$KCTL" --kubeconfig "$kc_bearer")
     local KM=("$KCTL" --kubeconfig "$kc_mtls")
 
-    "${K[@]}" version 2>/dev/null | grep -F >/dev/null "v1.37.4+k3s1"
+    "${K[@]}" version 2>/dev/null | grep -F >/dev/null "v1.37.5+k3s1"
     # Verify native Server-Side Table rendering via BOTH Bearer AND mTLS!
     "${K[@]}" get nodes | grep -F >/dev/null "Ready"
     "${KM[@]}" get nodes | grep -F >/dev/null "k3s-srv-${run_id}"
