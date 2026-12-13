@@ -134,7 +134,7 @@ k3s version && kact --version && k3s kact --version
 
 ### 环境要求
 
-- **K 编译器**（`k` 工具链，默认 `/Volumes/GXF-Q-8T/kense/kcl/build/k`，也可通过 `K=/path/to/k` 指定）—— **无需安装 OpenSSL！**
+- **K 编译器**（`>= 0.4.0`，已通过 [K v0.4.1](https://github.com/kense-labs/klang/releases/tag/v0.4.1) 验证；若不在 `PATH` 中可传 `K=/path/to/k`）。所有纯 K 依赖包（`kboot-*`、`cordis_cli`、`k-crypto-tls`）均已内置于 `vendor/`，仓库可完全独立构建 —— **无需安装 OpenSSL！**
 - **容器运行时 Socket**：Kiri 守护进程、Docker Engine，或 macOS 上的 OrbStack（`~/.orbstack/run/docker.sock`）
 - **`kubectl`**（已基于 `kubectl v1.37.0` 全量实测）
 
@@ -453,25 +453,30 @@ k3s/
 │   ├── infrastructure/         # SQLite WAL Schema、Secret 加解密、Kiri 客户端、纯 K PKI/TLS/DNS/Ingress
 │   ├── application/            # CQRS 用例、控制器、调度器、本地 Kubelet、远程 Agent
 │   └── interfaces/             # Cordis 声明式 CLI (cli.k) + task_scope 服务、K8s 路由、鉴权/RBAC/审计
+├── scripts/
+│   └── bundle_kact.sh          # 拉取并校验 SHA-256，同捆独立伴生命令 kact v0.3.0
 ├── vendor/
+│   ├── kboot-{ddd,config,validation,auth,http,orm,realtime}/ # 内嵌纯 K KBoot 依赖包
 │   ├── cordis/                 # 内嵌纯 K Cordis CLI 声明式命令行库
 │   └── k-crypto-tls/           # 内嵌纯 K RFC 8446 TLS 1.3 + X25519 + ECDSA P-256 + X.509v3 密码库
 ├── specs/tla/                  # 6 份 TLA+ 规约、配置、冻结摘要与验证报告
 ├── tests/                      # 4 套 K 测试 + 3 轮 E2E 脚本 + TLA+ 门禁脚本
 ├── ARCHITECTURE.md             # 四层 DDD 边界与并发机制详细架构文档
-└── Makefile                    # lock / audit / test / build / e2e / verify / all
+└── Makefile                    # lock / audit / test / build / bundle-kact / bundle / e2e / verify / all
 ```
 
 一键运行全部本地验证门禁：
 
 ```bash
-make lock      # 校验依赖锁文件
-make audit     # 强制检查四层 DDD 依赖纯净度（禁止 src/domain/ 出现任何 I/O）
-make test      # 运行全部 4 套 K 单元/集成/Kiri 实测（~3.5 秒）
-make build     # 编译优化后的 100% 纯 K 单文件原生二进制 -> build/k3s（~1.0 MiB）
-make e2e       # 运行 3 轮隔离多节点真实容器 + kubectl E2E
-make verify    # 运行 6 份 TLA+ 规约（基础 + +1 规模 + 20/20 变异体 + 逃生舱口审计）
-make all       # 串行执行以上全部门禁
+make lock        # 校验依赖锁文件
+make audit       # 强制检查四层 DDD 依赖纯净度（禁止 src/domain/ 出现任何 I/O）
+make test        # 运行全部 4 套 K 单元/集成/Kiri 实测（~3.5 秒）
+make build       # 编译优化后的 100% 纯 K 单文件原生二进制 -> build/k3s（~1.0 MiB）
+make bundle-kact # 拉取并 SHA-256 校验同捆伴生命令 kact v0.3.0 -> build/kact（~1.4 MiB）
+make bundle      # 一键构建 k3s 并同捆独立 kact
+make e2e         # 运行 3 轮隔离多节点真实容器 + kubectl E2E
+make verify      # 运行 6 份 TLA+ 规约（基础 + +1 规模 + 20/20 变异体 + 逃生舱口审计）
+make all         # 串行执行以上全部门禁
 ```
 
 ---

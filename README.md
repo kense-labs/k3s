@@ -134,7 +134,7 @@ k3s version && kact --version && k3s kact --version
 
 ### Prerequisites
 
-- **K compiler** (`k` toolchain, default `/Volumes/GXF-Q-8T/kense/kcl/build/k` or pass `K=/path/to/k`) — **no OpenSSL required!**
+- **K compiler** (`>= 0.4.0`, tested with [K v0.4.1](https://github.com/kense-labs/klang/releases/tag/v0.4.1); pass `K=/path/to/k` if not on `PATH`). All pure-K dependencies (`kboot-*`, `cordis_cli`, `k-crypto-tls`) are vendored under `vendor/` so the repo builds completely standalone — **no OpenSSL required!**
 - **Container runtime socket**: Kiri daemon socket, Docker Engine, or OrbStack on macOS (`~/.orbstack/run/docker.sock`)
 - **`kubectl`** (verified against `kubectl v1.37.0`)
 
@@ -452,25 +452,30 @@ k3s/
 │   ├── infrastructure/         # SQLite WAL schema, Secret cipher, Kiri client, pure-K PKI/TLS/DNS/Ingress
 │   ├── application/            # CQRS handlers, controllers, scheduler, kubelet, remote agent
 │   └── interfaces/             # Cordis CLI (cli.k) + task_scope server, K8s REST routers, auth/RBAC/audit
+├── scripts/
+│   └── bundle_kact.sh          # Downloads & SHA-256 verifies independent kact v0.3.0 companion binary
 ├── vendor/
+│   ├── kboot-{ddd,config,validation,auth,http,orm,realtime}/ # Vendored pure-K KBoot packages
 │   ├── cordis/                 # Vendored pure-K declarative Cordis CLI library
 │   └── k-crypto-tls/           # Vendored pure-K RFC 8446 TLS 1.3 + X25519 + ECDSA P-256 + X.509v3 library
 ├── specs/tla/                  # 6 code-anchored TLA+ specs, .cfg, .frozen digests & tlc_report.txt
 ├── tests/                      # 4 K test suites + 3-run live E2E harness + verify_tla.sh
 ├── ARCHITECTURE.md             # Deep-dive into 4-layer DDD boundaries & concurrency mechanics
-└── Makefile                    # lock, audit, test, build, e2e, verify, all
+└── Makefile                    # lock, audit, test, build, bundle-kact, bundle, e2e, verify, all
 ```
 
 Run the full verification gate locally:
 
 ```bash
-make lock      # Verify dependency lockfile
-make audit     # Enforce 4-layer DDD dependency purity (zero I/O in src/domain/)
-make test      # Run all 4 K unit/integration/live-Kiri test suites (~3.5 s)
-make build     # Compile optimized 100% pure-K native binary -> build/k3s (~1.0 MiB)
-make e2e       # Run 3-run isolated live multi-node E2E with kubectl + real containers
-make verify    # Run all 6 TLA+ specs (base + +1 size + 20/20 mutants + escape-hatch audit)
-make all       # Run everything above end-to-end
+make lock        # Verify dependency lockfile
+make audit       # Enforce 4-layer DDD dependency purity (zero I/O in src/domain/)
+make test        # Run all 4 K unit/integration/live-Kiri test suites (~3.5 s)
+make build       # Compile optimized 100% pure-K native binary -> build/k3s (~1.0 MiB)
+make bundle-kact # Download & SHA-256 verify companion kact v0.3.0 -> build/kact (~1.4 MiB)
+make bundle      # Build k3s + bundle independent kact together
+make e2e         # Run 3-run isolated live multi-node E2E with kubectl + real containers
+make verify      # Run all 6 TLA+ specs (base + +1 size + 20/20 mutants + escape-hatch audit)
+make all         # Run everything above end-to-end
 ```
 
 ---
