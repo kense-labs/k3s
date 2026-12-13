@@ -11,7 +11,7 @@ case "$PLATFORM" in
   *) echo "Unsupported PLATFORM=$PLATFORM" >&2; exit 1 ;;
 esac
 
-KACT_VERSION="${KACT_VERSION:-v0.3.1}"
+KACT_VERSION="${KACT_VERSION:-v0.3.2}"
 compiler=klang-v0.4.1-$target
 curl -fsSL --retry 3 "https://github.com/kense-labs/klang/releases/download/v0.4.1/$compiler.tar.gz" -o "$work/k.tar.gz"
 echo "$digest  $work/k.tar.gz" | shasum -a 256 -c -

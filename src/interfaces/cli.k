@@ -31,7 +31,7 @@ import src.application.agent_service;
 import src.interfaces.auth_middleware;
 import src.interfaces.k8s_router;
 
-let VERSION: const u8[:] = "v1.37.5+k3s1 (100% Pure-K KBoot DDD + Native Pure-K TLS 1.3/mTLS + Kiri Runtime)";
+let VERSION: const u8[:] = "v1.37.6+k3s1 (100% Pure-K KBoot DDD + Native Pure-K TLS 1.3/mTLS + Kiri Runtime)";
 
 // Command indices (must match `commands` array order in `main_cli`)
 let CMD_ROOT: i64              = 0;

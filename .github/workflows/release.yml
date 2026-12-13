@@ -98,5 +98,5 @@ jobs:
             test -s "k3s-$tag-$platform.tar.gz"
           done
           sha256sum *.tar.gz > SHA256SUMS
-          gh release create "$tag" --target "$GITHUB_SHA" --draft --title "K3s $tag (+ kact v0.3.1)" --generate-notes *.tar.gz SHA256SUMS
+          gh release create "$tag" --target "$GITHUB_SHA" --draft --title "K3s $tag (+ kact v0.3.2)" --generate-notes *.tar.gz SHA256SUMS
           gh release edit "$tag" --draft=false
