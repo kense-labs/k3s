@@ -103,6 +103,7 @@ fn try_parse_http_request(buf: u8[>..]&, req: kboot_http::Request&,
     var consumed: i64 = 0;
     var body_bytes: u8[>..] = [];
 
+    let MAX_HTTP_BODY: i64 = 16 * 1024 * 1024;
     if is_chunked {
         var cp = body_start;
         var done_chunks = false;
@@ -112,6 +113,7 @@ fn try_parse_http_request(buf: u8[>..]&, req: kboot_http::Request&,
             var hex_s = trim_ws(buf[cp..cp + nl]);
             let semi = find(hex_s, ";");
             if semi >= 0 { hex_s = hex_s[..semi]; }
+            if hex_s.len == 0 || hex_s.len > 8 { return -1; }
             var sz: i64 = 0;
             for j in hex_s.len {
                 let c = hex_s[j];
@@ -121,6 +123,7 @@ fn try_parse_http_request(buf: u8[>..]&, req: kboot_http::Request&,
                     else { return -1; };
                 sz = sz * 16 + d;
             }
+            if sz < 0 || sz > MAX_HTTP_BODY || body_bytes.len + sz > MAX_HTTP_BODY { return -1; }
             cp += nl + 2;
             if sz == 0 {
                 if cp + 2 > buf.len { return 0; }
@@ -128,13 +131,14 @@ fn try_parse_http_request(buf: u8[>..]&, req: kboot_http::Request&,
                 done_chunks = true;
                 break;
             }
-            if cp + sz + 2 > buf.len { return 0; }
+            if buf.len - cp < sz + 2 { return 0; }
             body_bytes.append(buf[cp..cp + sz]);
             cp += sz + 2;
         }
         if !done_chunks { return 0; }
     } else {
-        if buf.len < body_start + clen { return 0; }
+        if clen < 0 || clen > MAX_HTTP_BODY { return -1; }
+        if buf.len - body_start < clen { return 0; }
         body_bytes.append(buf[body_start..body_start + clen]);
         consumed = body_start + clen;
     }
@@ -244,6 +248,15 @@ fn dns_lookup_service_ip(db: const kboot_orm::Db&, qname: const u8[:], ip_out: u
         p = e + 1;
     }
     if pc < 1 { return false; }
+    if pc >= 3 {
+        let p2 = qname[parts_s[2]..parts_e[2]];
+        if p2 != "svc" { return false; }
+        if pc == 5 {
+            if qname[parts_s[3]..parts_e[3]] != "cluster" || qname[parts_s[4]..parts_e[4]] != "local" { return false; }
+        } else if pc != 3 {
+            return false;
+        }
+    }
     let svc = qname[parts_s[0]..parts_e[0]];
     let ns: const u8[:] = if pc >= 2 { qname[parts_s[1]..parts_e[1]] } else { "default" };
 
@@ -297,19 +310,20 @@ fn build_dns_response(db: const kboot_orm::Db&, q: const u8[:], resp: u8[>..]&) 
     let qtype = ((q[pos] as i64) << 8) | q[pos + 1];
 
     var ip4: u8[4] = [0; 4];
-    let found = (qtype == 1) && dns_lookup_service_ip(db, qname[..], ip4[..]);
+    let exists = dns_lookup_service_ip(db, qname[..], ip4[..]);
+    let found_a = exists && (qtype == 1);
 
-    // Header (12 bytes)
+    // Header (12 bytes): RFC 4074 — return NOERROR (empty answer) for non-A (e.g. AAAA) queries on existing names
     resp.push(q[0]); resp.push(q[1]); // ID
     resp.push(0x81);                  // QR=1, AA=0, RD=1
-    resp.push(if found { 0x80 } else { 0x83 }); // RA=1, NOERROR(0) or NXDOMAIN(3)
+    resp.push(if exists { 0x80 } else { 0x83 }); // RA=1, NOERROR(0) or NXDOMAIN(3)
     resp.push(0); resp.push(1);       // QDCOUNT=1
-    resp.push(0); resp.push(if found { 1 } else { 0 }); // ANCOUNT
+    resp.push(0); resp.push(if found_a { 1 } else { 0 }); // ANCOUNT
     resp.push(0); resp.push(0);       // NSCOUNT=0
     resp.push(0); resp.push(0);       // ARCOUNT=0
     // Question echo
     resp.append(q[12..q_end]);
-    if found {
+    if found_a {
         // Answer RR: pointer 0xC00C, Type A(1), Class IN(1), TTL 30s, RDLENGTH 4, IPv4
         let rr: u8[12] = [0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 30, 0, 4];
         resp.append(rr[..]);
@@ -419,27 +433,50 @@ async fn handle_ingress_client(fd: i64, db: kboot_orm::Db) {
     if sp1 <= 0 { return; }
     let r2 = rline[sp1 + 1..];
     let sp2 = find(r2, " ");
-    let req_path: const u8[:] = if sp2 > 0 { r2[..sp2] } else { "/" };
+    var req_path_buf: u8[>..] = [];
+    req_path_buf.append(if sp2 > 0 { r2[..sp2] } else { "/" });
 
     var host: u8[>..] = [];
+    var clen: i64 = 0;
+    var fwd_hdrs: u8[>..] = [];
+    fwd_hdrs.append(rline);
+    fwd_hdrs.append("\r\n");
     var hp: i64 = if nl >= 0 { nl + 2 } else { hend };
     while hp < hend {
         var le = hp;
         while le < hend && req_raw[le] != '\r' { le += 1; }
         let ln = req_raw[hp..le];
         let col = find(ln, ":");
-        if col > 0 && ci_eq(trim_ws(ln[..col]), "host") {
+        if col > 0 {
+            let hk = trim_ws(ln[..col]);
             let hv = trim_ws(ln[col + 1..]);
-            let pcol = find(hv, ":");
-            host.append(if pcol > 0 { hv[..pcol] } else { hv });
-            break;
+            if ci_eq(hk, "host") && host.len == 0 {
+                let pcol = find(hv, ":");
+                host.append(if pcol > 0 { hv[..pcol] } else { hv });
+            } else if ci_eq(hk, "content-length") {
+                let pv, ok = parse_int(hv);
+                if ok && pv > 0 && pv <= 16 * 1024 * 1024 { clen = pv; }
+            }
+            if !ci_eq(hk, "connection") {
+                fwd_hdrs.append(ln);
+                fwd_hdrs.append("\r\n");
+            }
         }
         hp = le + 2;
+    }
+    fwd_hdrs.append("Connection: close\r\n\r\n");
+
+    let body_start = hend + 4;
+    while clen > 0 && req_raw.len - body_start < clen {
+        let rem = clen - (req_raw.len - body_start);
+        let take = if rem > 16384 { 16384 } else { rem };
+        let n = await net::read_async(fd, req_raw, take, 3000);
+        if n <= 0 { break; }
     }
 
     var pod_ip: u8[>..] = [];
     var pod_port: i32 = 80;
-    if !resolve_ingress_backend(db, host[..], req_path, pod_ip, pod_port) {
+    if !resolve_ingress_backend(db, host[..], req_path_buf[..], pod_ip, pod_port) {
         let _ = await net::write_async(fd, "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nContent-Length: 27\r\nConnection: close\r\n\r\nk3s ingress: no route/pod\n", 3000);
         return;
     }
@@ -451,7 +488,10 @@ async fn handle_ingress_client(fd: i64, db: kboot_orm::Db) {
     }
     defer net::close(ufd);
 
-    let _ = await net::write_async(ufd, req_raw[..], 5000);
+    let _ = await net::write_async(ufd, fwd_hdrs[..], 5000);
+    if req_raw.len > body_start {
+        let _ = await net::write_async(ufd, req_raw[body_start..], 5000);
+    }
     var chunk: u8[>..] = [];
     for _ in 256 {
         chunk.clear();

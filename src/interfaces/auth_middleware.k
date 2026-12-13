@@ -91,11 +91,14 @@ fn authenticate_full(db: const kboot_orm::Db&, req: const kboot_http::Request&,
 fn authorize_full(db: const kboot_orm::Db&, id: const AuthIdentity&,
                   method: const u8[:], resource: const u8[:], req_ns: const u8[:]) -> bool {
     if !id.authenticated { return false; }
-    // Built-in `system:nodes` role for multi-node `k3s agent` workers
+    // Built-in `system:nodes` role for multi-node `k3s agent` workers (least-privilege)
     if id.role[..] == "system:nodes" {
         if resource == "nodes" && (method == "GET" || method == "POST" || method == "PUT") { return true; }
-        if resource == "pods" && (method == "GET" || method == "PUT" || method == "POST") { return true; }
+        if resource == "pods" && method == "GET" { return true; }
+        if resource == "pods/status" && method == "PUT" { return true; }
+        if resource == "pods/finalize" && method == "POST" { return true; }
         if resource == "configmaps" && method == "GET" { return true; }
+        return false;
     }
     // Static policy (`system:masters`, `viewer`, `editor`)
     if cluster_ctx::policy_can_access(id.role[..], method, resource) {

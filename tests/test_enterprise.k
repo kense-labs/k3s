@@ -2,7 +2,10 @@
 // Job/CronJob, PVC 1-to-1 Binding, CRD/CustomObject, Join Tokens, Secret Key Rotation & Online Snapshots
 
 import std;
+import os;
+import crypto_tls;
 import kboot_ddd;
+import kboot_http;
 import kboot_orm;
 import kboot_realtime;
 import k3s from "..";
@@ -13,9 +16,13 @@ import k3s.src.domain.enterprise_ctx;
 import k3s.src.infrastructure.schema;
 import k3s.src.infrastructure.secret_cipher;
 import k3s.src.infrastructure.tls_pki;
+import k3s.src.infrastructure.net_services;
+import k3s.src.infrastructure.kiri_runtime;
 import k3s.src.application.apiserver_service;
 import k3s.src.application.enterprise_service;
 import k3s.src.application.controller_service;
+import k3s.src.interfaces.auth_middleware;
+import k3s.src.interfaces.k8s_router;
 
 fn main() {
     var db, eopen = kboot_orm::db_open_sqlite(":memory:");
@@ -40,12 +47,14 @@ fn main() {
     var rb = enterprise_ctx::RbacBindingAggregate { .. };
     assert(!kboot_ddd::is_err(enterprise_service::cmd_create_role_binding(db, false, "default", "bind-ci", "pod-reader", "system:serviceaccount:default:ci-bot", rb)));
     assert(enterprise_service::authorize_dynamic_rbac(db, "system:serviceaccount:default:ci-bot", "GET", "pods", "default"));
+    assert(!enterprise_service::authorize_dynamic_rbac(db, "system:serviceaccount:default:ci-bot", "GET", "pods", ""));
+    assert(!enterprise_service::authorize_dynamic_rbac(db, "system:serviceaccount:default:ci-bot", "GET", "pods", "kube-system"));
     assert(!enterprise_service::authorize_dynamic_rbac(db, "system:serviceaccount:default:ci-bot", "DELETE", "pods", "default"));
     assert(!enterprise_service::authorize_dynamic_rbac(db, "system:serviceaccount:default:ci-bot", "GET", "secrets", "default"));
 
-    // 2. ResourceQuota admission guard
+    // 2. ResourceQuota admission guard (hard_pods=2 across 2 nodes, plus multi-quota enforcement)
     var q = enterprise_ctx::ResourceQuotaAggregate { .. };
-    assert(!kboot_ddd::is_err(enterprise_service::cmd_create_quota(db, "default", "lim", 1, 1, 2, 1, q)));
+    assert(!kboot_ddd::is_err(enterprise_service::cmd_create_quota(db, "default", "lim", 2, 1, 2, 1, q)));
     assert(!kboot_ddd::is_err(enterprise_service::check_namespace_quota(db, "default", "pods")));
 
     // 3. Multi-node DaemonSet scheduling (2 Ready nodes -> 2 pinned Pods)
@@ -63,8 +72,20 @@ fn main() {
     assert(ds_pods.len == 2);
     assert(ds_pods[0].node_name[..] != ds_pods[1].node_name[..]);
 
-    // 4. Quota now blocks additional pod in `default` (hard_pods=1, already 2)
+    // 4. Quota now blocks additional pod in `default` (hard_pods=2, already 2) including controller spawns
     assert(kboot_ddd::is_err(enterprise_service::check_namespace_quota(db, "default", "pods")));
+    var qjob = enterprise_ctx::JobAggregate { .. };
+    assert(!kboot_ddd::is_err(enterprise_service::cmd_create_job(db, hub, "default", "blocked-job", "alpine:3.10", "", "", "{}", 1, 1, 1, corr, qjob)));
+    let _ = controller_service::reconcile_controllers_ext(db, hub, "/tmp/k3s-unit-storage", now);
+    var blocked_pods: workload_ctx::PodAggregate[>..] = [];
+    assert(!kboot_ddd::is_err(apiserver_service::qry_list_pods_by_owner(db, qjob.meta.id[..], blocked_pods)));
+    assert(blocked_pods.len == 0);
+    // Stricter second quota in same namespace must also be enforced (q1 allows 2 configmaps, q2 allows 1)
+    var cm1 = config_ctx::ConfigMapAggregate { .. };
+    assert(!kboot_ddd::is_err(apiserver_service::cmd_upsert_configmap(db, hub, "default", "cm-1", "{\"k\":\"v\"}", false, corr, cm1)));
+    var q2 = enterprise_ctx::ResourceQuotaAggregate { .. };
+    assert(!kboot_ddd::is_err(enterprise_service::cmd_create_quota(db, "default", "lim-strict", 10, 10, 1, 10, q2)));
+    assert(kboot_ddd::is_err(enterprise_service::check_namespace_quota(db, "default", "configmaps")));
 
     // 5. Job terminal convergence + CronJob 5-field matcher
     var job = enterprise_ctx::JobAggregate { completions: 2, parallelism: 1, backoff_limit: 2, status: "Active", .. };
@@ -75,6 +96,10 @@ fn main() {
     assert(enterprise_ctx::job_reconcile_evaluate(fjob, 0, 0, 2) == 0 && fjob.status[..] == "Failed");
     assert(enterprise_ctx::cron_matches_epoch_minute("*/5 * * * *", 100));
     assert(!enterprise_ctx::cron_matches_epoch_minute("*/5 * * * *", 101));
+    // DOM & Month matching: epoch minute 0 is 1970-01-01 00:00 UTC (dom=1, month=1)
+    assert(enterprise_ctx::cron_matches_epoch_minute("0 0 1 1 *", 0));
+    assert(!enterprise_ctx::cron_matches_epoch_minute("0 0 1 1 *", 1440));
+    assert(!enterprise_ctx::cron_matches_epoch_minute("0 0 1 1 *", 31 * 1440));
 
     // 6. PVC 1-to-1 exclusive binding invariant
     var evs = kboot_ddd::EventCollector { .. };
@@ -115,6 +140,55 @@ fn main() {
     let ok_new, e_new = apiserver_service::qry_get_secret_decrypted(db, k2, "default", "rot-sec", dec_sec, dec_pt);
     assert(ok_new && !kboot_ddd::is_err(e_new));
     assert(dec_pt[..] == "{\"PW\":\"topsecret\"}");
+
+    // 10. Security Regression Tests: RBAC worker scoping, HTTP chunked overflow, Protobuf varint OOB,
+    //     X.509 EKU/hostname/issuer verification, Kiri container ID validation, atomic snapshot preservation.
+    var node_id = auth_middleware::AuthIdentity { authenticated: true, subject: "system:node:worker-1", role: "system:nodes", .. };
+    assert(auth_middleware::authorize_full(db, node_id, "PUT", "pods/status", "default"));
+    assert(auth_middleware::authorize_full(db, node_id, "POST", "pods/finalize", "default"));
+    assert(!auth_middleware::authorize_full(db, node_id, "POST", "pods", "default"));
+    assert(!auth_middleware::authorize_full(db, node_id, "POST", "pods/exec", "default"));
+
+    var chunk_ovf: u8[>..] = [];
+    chunk_ovf.append("POST /api/v1/namespaces/default/pods HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\n");
+    var parsed_req = kboot_http::Request { .. };
+    var wclose = false;
+    assert(net_services::try_parse_http_request(chunk_ovf, parsed_req, "", "", "", wclose) < 0);
+
+    var bad_pb: u8[>..] = [];
+    bad_pb.append("k8s\x00");
+    // Field 1 length-delimited with negative/huge varint 0xffffffffffffffff
+    let evil_varint: u8[11] = [0x0a, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01];
+    bad_pb.append(evil_varint[..]);
+    var pb_out: u8[>..] = [];
+    assert(!k8s_router::decode_k8s_pb_to_json(bad_pb[..], false, pb_out));
+
+    assert(kiri_runtime::is_safe_container_id("a1b2c3d4e5f6"));
+    assert(!kiri_runtime::is_safe_container_id("../info"));
+    assert(!kiri_runtime::is_safe_container_id("a1b2c3d4e5f6\r\n"));
+    assert(!kiri_runtime::is_safe_container_id("short"));
+
+    let tmp_pki = "/tmp/k3s-test-sec-pki";
+    assert(!kboot_ddd::is_err(tls_pki::ensure_pki(tmp_pki, "", true)));
+    var ca_der: u8[>..] = []; var srv_der: u8[>..] = []; var srv_key: u8[>..] = [];
+    assert(tls_pki::load_pki_der(tmp_pki, ca_der, srv_der, srv_key));
+    var lpub: u8[>..] = []; var lcn: u8[>..] = []; var lorg: u8[>..] = [];
+    // Server cert valid for 127.0.0.1 serverAuth, rejected for wrong host and rejected as clientAuth!
+    assert(crypto_tls::x509_verify_signed_by_ca(srv_der[..], ca_der[..], false, "127.0.0.1", lpub, lcn, lorg));
+    assert(!crypto_tls::x509_verify_signed_by_ca(srv_der[..], ca_der[..], false, "evil.example.com", lpub, lcn, lorg));
+    assert(!crypto_tls::x509_verify_signed_by_ca(srv_der[..], ca_der[..], true, "", lpub, lcn, lorg));
+    var cinfo: u8[>..] = [];
+    assert(!kboot_ddd::is_err(tls_pki::cert_info(str(tmp_pki, "/serving.crt")[..], cinfo)));
+    assert(find(cinfo[..], "issuer=CN=k3s-ca") >= 0);
+    assert(find(cinfo[..], "notBefore=250101000000Z") >= 0);
+
+    // Atomic snapshot preserves destination when source fails
+    let dst_snap = "/tmp/k3s-test-preserve-snap.db";
+    assert(write_file(dst_snap, "EXISTING-GOOD-DB"));
+    assert(kboot_ddd::is_err(tls_pki::sqlite_snapshot("/tmp/does-not-exist-k3s-src.db", dst_snap)));
+    var after_snap: u8[>..] = [];
+    assert(read_file(dst_snap, after_snap) && after_snap[..] == "EXISTING-GOOD-DB");
+    let _ = delete_file(dst_snap);
 
     print("test_enterprise OK");
 }

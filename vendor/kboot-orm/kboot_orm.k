@@ -166,18 +166,24 @@ fn sqlite_open_raw(path: const u8[:], err_out: u8[>..]&) -> u64 {
 fn sqlite_close_raw(db_h: u64) {
     if db_h == 0 || db_h > 256 { return; }
     let idx = (db_h - 1) as i64;
-    if !g_orm_pool[idx].active { return; }
+    orm_lock_acquire();
+    if !g_orm_pool[idx].active {
+        orm_lock_release();
+        return;
+    }
+    var stmts: u64[64] = [0; 64];
     for i in 64 {
-        let st = g_orm_pool[idx].cache[i].stmt;
-        if st != 0 {
-            let _ = raw_sqlite3_finalize(st);
-            g_orm_pool[idx].cache[i].stmt = 0;
-        }
+        stmts[i] = g_orm_pool[idx].cache[i].stmt;
+        g_orm_pool[idx].cache[i].stmt = 0;
     }
     let raw = g_orm_pool[idx].raw_db;
-    orm_lock_acquire();
     g_orm_pool[idx] = SqliteConnSlot { .. };
     orm_lock_release();
+    for i in 64 {
+        if stmts[i] != 0 {
+            let _ = raw_sqlite3_finalize(stmts[i]);
+        }
+    }
     if raw != 0 {
         let _ = raw_sqlite3_close_v2(raw);
     }
@@ -210,11 +216,15 @@ fn sqlite_exec_raw(db_h: u64, sql: const u8[:], err_out: u8[>..]&) -> i32 {
 fn sqlite_prepare_fast(db_h: u64, sql: const u8[:]) -> u64 {
     if db_h == 0 || db_h > 256 || sql.len == 0 { return 0; }
     let idx = (db_h - 1) as i64;
-    if !g_orm_pool[idx].active { return 0; }
-    let raw = g_orm_pool[idx].raw_db;
     let can_cache = sql.len <= 511;
+    let h = if can_cache { sql_fnv1a(sql) } else { 0 };
+    orm_lock_acquire();
+    if !g_orm_pool[idx].active {
+        orm_lock_release();
+        return 0;
+    }
+    let raw = g_orm_pool[idx].raw_db;
     if can_cache {
-        let h = sql_fnv1a(sql);
         for i in 64 {
             if !g_orm_pool[idx].cache[i].in_use &&
                g_orm_pool[idx].cache[i].stmt != 0 &&
@@ -224,43 +234,54 @@ fn sqlite_prepare_fast(db_h: u64, sql: const u8[:]) -> u64 {
                 g_orm_pool[idx].cache[i].lru = g_orm_pool[idx].clock;
                 g_orm_pool[idx].cache[i].in_use = true;
                 g_orm_pool[idx].hits += 1;
-                return g_orm_pool[idx].cache[i].stmt;
+                let cached = g_orm_pool[idx].cache[i].stmt;
+                orm_lock_release();
+                return cached;
             }
         }
     }
+    orm_lock_release();
+
     var csql: u8[>..] = [];
     csql.append(sql);
     csql.push(0);
     var st: u64 = 0;
     let rc = raw_sqlite3_prepare_v2(raw, csql[0], sql.len as! i32, st, 0);
     if rc != SQLITE_OK || st == 0 { return 0; }
-    g_orm_pool[idx].misses += 1;
-    if can_cache {
-        var evict: i64 = -1;
-        var oldest: u64 = 0xFFFFFFFFFFFFFFFF;
-        for i in 64 {
-            if g_orm_pool[idx].cache[i].stmt == 0 {
-                evict = i;
-                break;
+
+    var evicted_stmt: u64 = 0;
+    orm_lock_acquire();
+    if g_orm_pool[idx].active && g_orm_pool[idx].raw_db == raw {
+        g_orm_pool[idx].misses += 1;
+        if can_cache {
+            var evict: i64 = -1;
+            var oldest: u64 = 0xFFFFFFFFFFFFFFFF;
+            for i in 64 {
+                if g_orm_pool[idx].cache[i].stmt == 0 {
+                    evict = i;
+                    break;
+                }
+                if !g_orm_pool[idx].cache[i].in_use && g_orm_pool[idx].cache[i].lru < oldest {
+                    oldest = g_orm_pool[idx].cache[i].lru;
+                    evict = i;
+                }
             }
-            if !g_orm_pool[idx].cache[i].in_use && g_orm_pool[idx].cache[i].lru < oldest {
-                oldest = g_orm_pool[idx].cache[i].lru;
-                evict = i;
+            if evict >= 0 {
+                evicted_stmt = g_orm_pool[idx].cache[evict].stmt;
+                g_orm_pool[idx].clock += 1;
+                g_orm_pool[idx].cache[evict] = StmtCacheSlot {
+                    hash: h,
+                    stmt: st,
+                    lru: g_orm_pool[idx].clock,
+                    in_use: true,
+                    sql: kboot_ddd::clip(sql, 511),
+                };
             }
         }
-        if evict >= 0 {
-            if g_orm_pool[idx].cache[evict].stmt != 0 {
-                let _ = raw_sqlite3_finalize(g_orm_pool[idx].cache[evict].stmt);
-            }
-            g_orm_pool[idx].clock += 1;
-            g_orm_pool[idx].cache[evict] = StmtCacheSlot {
-                hash: sql_fnv1a(sql),
-                stmt: st,
-                lru: g_orm_pool[idx].clock,
-                in_use: true,
-                sql: kboot_ddd::clip(sql, 511),
-            };
-        }
+    }
+    orm_lock_release();
+    if evicted_stmt != 0 {
+        let _ = raw_sqlite3_finalize(evicted_stmt);
     }
     return st;
 }
@@ -351,6 +372,7 @@ fn sqlite_finalize(stmt: u64) {
     if stmt == 0 { return; }
     let raw = raw_sqlite3_db_handle(stmt);
     if raw != 0 {
+        orm_lock_acquire();
         for d in 256 {
             if g_orm_pool[d].active && g_orm_pool[d].raw_db == raw {
                 for i in 64 {
@@ -358,12 +380,14 @@ fn sqlite_finalize(stmt: u64) {
                         let _ = raw_sqlite3_reset(stmt);
                         let _ = raw_sqlite3_clear_bindings(stmt);
                         g_orm_pool[d].cache[i].in_use = false;
+                        orm_lock_release();
                         return;
                     }
                 }
                 break;
             }
         }
+        orm_lock_release();
     }
     let _ = raw_sqlite3_finalize(stmt);
 }

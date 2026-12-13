@@ -44,6 +44,15 @@ fn emit_k8s_event(db: const kboot_orm::Db&, ns: const u8[:], kind: const u8[:],
     kboot_orm::sqlite_finalize(stmt);
 }
 
+fn prune_old_events(db: const kboot_orm::Db&, max_rows: i64) {
+    if max_rows <= 0 { return; }
+    let stmt, err = kboot_orm::db_prepare(db, "DELETE FROM k3s_events WHERE id NOT IN (SELECT id FROM k3s_events ORDER BY created_at_ms DESC LIMIT ?)");
+    if kboot_ddd::is_err(err) { return; }
+    let _ = kboot_orm::sqlite_bind_int(stmt, 1, max_rows);
+    let _ = kboot_orm::sqlite_step(stmt);
+    kboot_orm::sqlite_finalize(stmt);
+}
+
 fn qry_list_events(db: const kboot_orm::Db&, ns: const u8[:],
                    out: enterprise_ctx::K8sEventRecord[>..]&) -> kboot_ddd::DomainError {
     out.clear();
@@ -93,12 +102,11 @@ fn cmd_create_join_token(db: const kboot_orm::Db&, role: const u8[:], ttl_sec: i
     var raw: u8[>..] = [];
     var rbytes: u8[24] = [0; 24];
     var r1: u8[>..] = [];
-    if random_bytes(rbytes[..]) {
-        kboot_auth::hex_encode(rbytes[..], r1);
-        format(raw, "K10", r1[..]);
-    } else {
-        format(raw, "K10", tid.id[..], "_", now);
+    if !random_bytes(rbytes[..]) {
+        return kboot_ddd::err_infra("csprng_failed", "system CSPRNG unavailable for join token");
     }
+    kboot_auth::hex_encode(rbytes[..], r1);
+    format(raw, "K10", r1[..]);
     var thash: u8[>..] = [];
     hash_token_hex(raw[..], thash);
     let r = if role.len > 0 { role } else { "system:nodes" };
@@ -263,8 +271,9 @@ fn cmd_create_service_account(db: const kboot_orm::Db&, ns: const u8[:], name: c
     let _ = kboot_orm::sqlite_bind_int(stmt, 4, rv);
     let _ = kboot_orm::sqlite_bind_int(stmt, 5, meta.created_at_ms);
     let _ = kboot_orm::sqlite_bind_int(stmt, 6, meta.updated_at_ms);
-    let _ = kboot_orm::sqlite_step(stmt);
+    let rc = kboot_orm::sqlite_step(stmt);
     kboot_orm::sqlite_finalize(stmt);
+    if rc != kboot_orm::SQLITE_DONE { return kboot_ddd::err_infra("sa_write_failed", "failed saving service account"); }
     out = enterprise_ctx::ServiceAccountAggregate { meta: meta, ns: kboot_ddd::clip(ns, 63), name: lbl.raw, automount_token: true };
     return kboot_ddd::ok_err();
 }
@@ -340,8 +349,9 @@ fn cmd_create_quota(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:]
     let _ = kboot_orm::sqlite_bind_int(stmt, 8, rv);
     let _ = kboot_orm::sqlite_bind_int(stmt, 9, meta.created_at_ms);
     let _ = kboot_orm::sqlite_bind_int(stmt, 10, meta.updated_at_ms);
-    let _ = kboot_orm::sqlite_step(stmt);
+    let rc = kboot_orm::sqlite_step(stmt);
     kboot_orm::sqlite_finalize(stmt);
+    if rc != kboot_orm::SQLITE_DONE { return kboot_ddd::err_infra("quota_write_failed", "failed saving resource quota"); }
     out = enterprise_ctx::ResourceQuotaAggregate {
         meta: meta, ns: kboot_ddd::clip(ns, 63), name: lbl.raw,
         hard_pods: hard_pods, hard_secrets: hard_secrets, hard_configmaps: hard_configmaps, hard_pvcs: hard_pvcs,
@@ -351,19 +361,19 @@ fn cmd_create_quota(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:]
 
 fn check_namespace_quota(db: const kboot_orm::Db&, ns: const u8[:], resource: const u8[:]) -> kboot_ddd::DomainError {
     let stmt, err = kboot_orm::db_prepare(db, "SELECT hard_pods, hard_secrets, hard_configmaps, hard_pvcs FROM k3s_resource_quotas WHERE namespace = ?");
-    if kboot_ddd::is_err(err) { return kboot_ddd::ok_err(); }
+    if kboot_ddd::is_err(err) { return err; }
     let _ = kboot_orm::sqlite_bind_text(stmt, 1, ns);
-    var has_q = false;
-    var q = enterprise_ctx::ResourceQuotaAggregate { .. };
-    if kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_ROW {
-        has_q = true;
+    var quotas: enterprise_ctx::ResourceQuotaAggregate[>..] = [];
+    while kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_ROW {
+        var q = enterprise_ctx::ResourceQuotaAggregate { .. };
         q.hard_pods = kboot_orm::sqlite_col_int(stmt, 0);
         q.hard_secrets = kboot_orm::sqlite_col_int(stmt, 1);
         q.hard_configmaps = kboot_orm::sqlite_col_int(stmt, 2);
         q.hard_pvcs = kboot_orm::sqlite_col_int(stmt, 3);
+        quotas.push(q);
     }
     kboot_orm::sqlite_finalize(stmt);
-    if !has_q { return kboot_ddd::ok_err(); }
+    if quotas.len == 0 { return kboot_ddd::ok_err(); }
 
     let csql: const u8[:] = if resource == "pods" { "SELECT COUNT(*) FROM k3s_pods WHERE namespace = ? AND deletion_timestamp_ms = 0" }
         else if resource == "secrets" { "SELECT COUNT(*) FROM k3s_secrets WHERE namespace = ?" }
@@ -372,15 +382,17 @@ fn check_namespace_quota(db: const kboot_orm::Db&, ns: const u8[:], resource: co
         else { "" };
     if csql.len == 0 { return kboot_ddd::ok_err(); }
     let cs, cerr = kboot_orm::db_prepare(db, csql);
-    if kboot_ddd::is_err(cerr) { return kboot_ddd::ok_err(); }
+    if kboot_ddd::is_err(cerr) { return cerr; }
     let _ = kboot_orm::sqlite_bind_text(cs, 1, ns);
     var cnt: i64 = 0;
     if kboot_orm::sqlite_step(cs) == kboot_orm::SQLITE_ROW { cnt = kboot_orm::sqlite_col_int(cs, 0); }
     kboot_orm::sqlite_finalize(cs);
 
-    let spec = enterprise_ctx::spec_quota_allows(q, resource, cnt);
-    if !spec.satisfied {
-        return kboot_ddd::err_forbidden(spec.reason[..]);
+    for qi in quotas.len {
+        let spec = enterprise_ctx::spec_quota_allows(quotas[qi], resource, cnt);
+        if !spec.satisfied {
+            return kboot_ddd::err_forbidden(spec.reason[..]);
+        }
     }
     return kboot_ddd::ok_err();
 }
@@ -485,8 +497,9 @@ fn cmd_delete_daemonset(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     let stmt, perr = kboot_orm::db_prepare(db, "DELETE FROM k3s_daemonsets WHERE id = ?");
     if kboot_ddd::is_err(perr) { return perr; }
     let _ = kboot_orm::sqlite_bind_text(stmt, 1, found_id[..]);
-    let _ = kboot_orm::sqlite_step(stmt);
+    let rc = kboot_orm::sqlite_step(stmt);
     kboot_orm::sqlite_finalize(stmt);
+    if rc != kboot_orm::SQLITE_DONE { return kboot_ddd::err_infra("daemonset_delete_failed", "failed deleting daemonset"); }
     return kboot_ddd::ok_err();
 }
 
@@ -589,8 +602,9 @@ fn cmd_delete_job(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     let stmt, perr = kboot_orm::db_prepare(db, "DELETE FROM k3s_jobs WHERE id = ?");
     if kboot_ddd::is_err(perr) { return perr; }
     let _ = kboot_orm::sqlite_bind_text(stmt, 1, found_id[..]);
-    let _ = kboot_orm::sqlite_step(stmt);
+    let rc = kboot_orm::sqlite_step(stmt);
     kboot_orm::sqlite_finalize(stmt);
+    if rc != kboot_orm::SQLITE_DONE { return kboot_ddd::err_infra("job_delete_failed", "failed deleting job"); }
     return kboot_ddd::ok_err();
 }
 
@@ -635,8 +649,9 @@ fn cmd_delete_cronjob(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[
     if kboot_ddd::is_err(perr) { return perr; }
     let _ = kboot_orm::sqlite_bind_text(stmt, 1, ns);
     let _ = kboot_orm::sqlite_bind_text(stmt, 2, name);
-    let _ = kboot_orm::sqlite_step(stmt);
+    let rc = kboot_orm::sqlite_step(stmt);
     kboot_orm::sqlite_finalize(stmt);
+    if rc != kboot_orm::SQLITE_DONE { return kboot_ddd::err_infra("cronjob_delete_failed", "failed deleting cronjob"); }
     return kboot_ddd::ok_err();
 }
 
@@ -773,8 +788,9 @@ fn cmd_create_ingress(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[
     let _ = kboot_orm::sqlite_bind_int(stmt, 8, rv);
     let _ = kboot_orm::sqlite_bind_int(stmt, 9, meta.created_at_ms);
     let _ = kboot_orm::sqlite_bind_int(stmt, 10, meta.updated_at_ms);
-    let _ = kboot_orm::sqlite_step(stmt);
+    let rc = kboot_orm::sqlite_step(stmt);
     kboot_orm::sqlite_finalize(stmt);
+    if rc != kboot_orm::SQLITE_DONE { return kboot_ddd::err_infra("ingress_write_failed", "failed saving ingress"); }
     out = enterprise_ctx::IngressAggregate {
         meta: meta, ns: kboot_ddd::clip(ns, 63), name: lbl.raw,
         host: kboot_ddd::clip(host, 127), path_prefix: kboot_ddd::clip(pp, 127),
@@ -835,8 +851,9 @@ fn cmd_create_crd(db: const kboot_orm::Db&, group_name: const u8[:], api_version
     let _ = kboot_orm::sqlite_bind_int(stmt, 8, rv);
     let _ = kboot_orm::sqlite_bind_int(stmt, 9, meta.created_at_ms);
     let _ = kboot_orm::sqlite_bind_int(stmt, 10, meta.updated_at_ms);
-    let _ = kboot_orm::sqlite_step(stmt);
+    let rc = kboot_orm::sqlite_step(stmt);
     kboot_orm::sqlite_finalize(stmt);
+    if rc != kboot_orm::SQLITE_DONE { return kboot_ddd::err_infra("crd_write_failed", "failed saving CRD"); }
     out = enterprise_ctx::CrdAggregate {
         meta: meta, name: kboot_ddd::clip(full_name[..], 127), group_name: kboot_ddd::clip(group_name, 63),
         api_version: kboot_ddd::clip(ver, 31), plural: kboot_ddd::clip(plural, 63),
@@ -887,6 +904,7 @@ fn cmd_create_custom_object(db: const kboot_orm::Db&, crd: const enterprise_ctx:
     let rv, rerr = schema::next_rv(db);
     if kboot_ddd::is_err(rerr) { return rerr; }
     let sj: const u8[:] = if spec_json.len > 0 { spec_json } else { "{}" };
+    if sj.len > 2047 { return kboot_ddd::err_validation("spec", "custom object spec exceeds 2047 byte limit"); }
     let stmt, perr = kboot_orm::db_prepare(db, "INSERT OR REPLACE INTO k3s_custom_objects (id, group_name, api_version, plural, kind, namespace, name, spec_json, rv, version, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)");
     if kboot_ddd::is_err(perr) { return perr; }
     let _ = kboot_orm::sqlite_bind_text(stmt, 1, meta.id[..]);
@@ -900,8 +918,9 @@ fn cmd_create_custom_object(db: const kboot_orm::Db&, crd: const enterprise_ctx:
     let _ = kboot_orm::sqlite_bind_int(stmt, 9, rv);
     let _ = kboot_orm::sqlite_bind_int(stmt, 10, meta.created_at_ms);
     let _ = kboot_orm::sqlite_bind_int(stmt, 11, meta.updated_at_ms);
-    let _ = kboot_orm::sqlite_step(stmt);
+    let rc = kboot_orm::sqlite_step(stmt);
     kboot_orm::sqlite_finalize(stmt);
+    if rc != kboot_orm::SQLITE_DONE { return kboot_ddd::err_infra("custom_object_write_failed", "failed saving custom object"); }
     out = enterprise_ctx::CustomObjectAggregate {
         meta: meta, group_name: crd.group_name, api_version: crd.api_version,
         plural: crd.plural, kind: crd.kind, ns: kboot_ddd::clip(ns, 63),

@@ -180,6 +180,39 @@ fn cmd_delete_namespace(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         let _ = kboot_orm::db_rollback(db);
         return kboot_ddd::err_concurrency("namespace modified concurrently");
     }
+    // Cascade-mark pods for finalizer cleanup and purge all namespace-scoped rows atomically
+    let now_del = kboot_ddd::now_ms();
+    let up_pods, upe = kboot_orm::db_prepare(db, "UPDATE k3s_pods SET phase = 'Terminating', deletion_timestamp_ms = ? WHERE namespace = ? AND deletion_timestamp_ms = 0");
+    if !kboot_ddd::is_err(upe) {
+        let _ = kboot_orm::sqlite_bind_int(up_pods, 1, now_del);
+        let _ = kboot_orm::sqlite_bind_text(up_pods, 2, name);
+        let _ = kboot_orm::sqlite_step(up_pods);
+        kboot_orm::sqlite_finalize(up_pods);
+    }
+    let ns_tables: const u8[:][14] = [
+        "DELETE FROM k3s_deployments WHERE namespace = ?",
+        "DELETE FROM k3s_services WHERE namespace = ?",
+        "DELETE FROM k3s_endpoints WHERE namespace = ?",
+        "DELETE FROM k3s_configmaps WHERE namespace = ?",
+        "DELETE FROM k3s_secrets WHERE namespace = ?",
+        "DELETE FROM k3s_service_accounts WHERE namespace = ?",
+        "DELETE FROM k3s_rbac_roles WHERE namespace = ? AND cluster_scoped = 0",
+        "DELETE FROM k3s_rbac_bindings WHERE namespace = ? AND cluster_scoped = 0",
+        "DELETE FROM k3s_resource_quotas WHERE namespace = ?",
+        "DELETE FROM k3s_daemonsets WHERE namespace = ?",
+        "DELETE FROM k3s_jobs WHERE namespace = ?",
+        "DELETE FROM k3s_cronjobs WHERE namespace = ?",
+        "DELETE FROM k3s_pvcs WHERE namespace = ?",
+        "DELETE FROM k3s_ingresses WHERE namespace = ?",
+    ];
+    for ti in 14 {
+        let ds, de = kboot_orm::db_prepare(db, ns_tables[ti]);
+        if !kboot_ddd::is_err(de) {
+            let _ = kboot_orm::sqlite_bind_text(ds, 1, name);
+            let _ = kboot_orm::sqlite_step(ds);
+            kboot_orm::sqlite_finalize(ds);
+        }
+    }
     let _ = kboot_ddd::uow_mark_dirty(uow);
     return commit_uow(db, uow, events, hub, "namespaces");
 }

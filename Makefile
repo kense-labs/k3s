@@ -5,10 +5,10 @@ TLA_SKILL ?= /Users/roylin/.gemini/config/plugins/dmoka-skills/skills/model-chec
 .PHONY: lock audit test build bundle-kact bundle e2e verify all clean
 
 lock:
-	@if "$(K)" help 2>&1 | grep -q "  lock "; then "$(K)" lock; fi
+	@if "$(K)" help 2>&1 | grep -qw lock; then "$(K)" lock; fi
 
 audit:
-	@if "$(K)" help 2>&1 | grep -q "  audit "; then "$(K)" audit; fi
+	@if "$(K)" help 2>&1 | grep -qw audit; then "$(K)" audit; fi
 
 test:
 	$(K) test --locked

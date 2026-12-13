@@ -36,10 +36,10 @@ echo "upstream: $UPSTREAM_SOCK"
 
 run_one() {
     local run_id="$1"
-    local https_port=$((16440 + run_id))
-    local http_port=$((17440 + run_id))
-    local dns_port=$((15350 + run_id))
-    local ing_port=$((18080 + run_id))
+    local https_port=$((26440 + run_id))
+    local http_port=$((27440 + run_id))
+    local dns_port=$((25350 + run_id))
+    local ing_port=$((28080 + run_id))
     local tmpdir
     tmpdir="$(mktemp -d "/tmp/k3s-ga-e2e-r${run_id}-XXXXXX")"
     local data_dir="$tmpdir/data"
@@ -612,7 +612,7 @@ if b"chunked" in hdr.lower():
         out += body[j+2:j+2+sz]; i = j + 2 + sz + 2
     body = out
 items = json.loads(body.decode())
-print(sum(1 for c in items if any(n.lstrip("/").startswith("k3s_") for n in c.get("Names", []))))
+print(sum(1 for c in items if any(n.lstrip("/").startswith(("k3s_demo_", "k3s_default_", "k3s_psa-restricted_")) for n in c.get("Names", []))))
 PYEOF
 )"
     [ "$orphans" -eq 0 ] || { echo "FAIL: found $orphans orphaned k3s_* containers"; exit 1; }

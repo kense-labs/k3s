@@ -81,7 +81,7 @@ let CLI_FLAGS: const cordis_cli::Flag[25] = [
     cordis_cli::Flag { name: "kiri-socket", kind: cordis_cli::TEXT, value_name: "PATH", inherit: true, summary: "Kiri / Docker Engine Unix socket path" },
     cordis_cli::Flag { name: "token", short: 't', kind: cordis_cli::TEXT, value_name: "TOKEN", inherit: true, summary: "Cluster admin or agent join bearer token" },
     cordis_cli::Flag { name: "node", short: 'n', kind: cordis_cli::TEXT, value_name: "NAME", inherit: true, summary: "Node name registered in cluster" },
-    cordis_cli::Flag { command: CMD_SERVER, name: "https-listen-port", kind: cordis_cli::INTEGER, value_name: "PORT", default_value: "6443", has_default: true, summary: "Native OpenSSL 3 TLS 1.3 + mTLS HTTPS API port" },
+    cordis_cli::Flag { command: CMD_SERVER, name: "https-listen-port", kind: cordis_cli::INTEGER, value_name: "PORT", default_value: "6443", has_default: true, summary: "Native Pure-K TLS 1.3 + mTLS HTTPS API port" },
     cordis_cli::Flag { command: CMD_SERVER, name: "port", short: 'p', kind: cordis_cli::INTEGER, value_name: "PORT", default_value: "0", has_default: true, summary: "Internal loopback HTTP port (defaults to https-listen-port + 1000)" },
     cordis_cli::Flag { command: CMD_SERVER, name: "enc-key", kind: cordis_cli::TEXT, value_name: "KEY", summary: "Secret encryption-at-rest master key (>=16 bytes)" },
     cordis_cli::Flag { name: "tls-san", kind: cordis_cli::TEXT, value_name: "SAN", inherit: true, summary: "Extra X.509 SAN entry (e.g. DNS:k3s.local,IP:10.0.0.5)" },
@@ -331,8 +331,8 @@ fn cmd_agent(app: cordis_cli::App&, inv: cordis_cli::Invocation&) -> i64 {
     let nd = cordis_cli::get(app, inv, F_NODE);
     let sock = cordis_cli::get(app, inv, F_KIRI_SOCKET);
     let tick, _ = cordis_cli::get_int(app, inv, F_TICK_MS);
-    if srv.len == 0 || tok.len == 0 {
-        write_stderr("k3s agent: --server and --token are required\n");
+    if srv.len == 0 || tok.len == 0 || ca.len == 0 {
+        write_stderr("k3s agent: --server, --token, and --ca-cert are required\n");
         return cordis_cli::USAGE_ERROR;
     }
     var host: u8[>..] = [];
@@ -372,7 +372,8 @@ async fn handle_tls_connection(fd: i64, sctx: k8s_router::ServerCtx, db: kboot_o
         var want_close = false;
         var parsed = net_services::try_parse_http_request(rbuf, req, cli_cn[..], cli_org[..], sctx.tls_internal_secret[..], want_close);
         while parsed == 0 {
-            if !(await crypto_tls::receive_app_async(fd, ch, rbuf, 15000)) {
+            if rbuf.len > 16777216 { return; }
+            if !(await crypto_tls::receive_app_async(fd, ch, rbuf, 5000)) {
                 return;
             }
             parsed = net_services::try_parse_http_request(rbuf, req, cli_cn[..], cli_org[..], sctx.tls_internal_secret[..], want_close);
@@ -400,7 +401,8 @@ async fn handle_plain_http_connection(fd: i64, sctx: k8s_router::ServerCtx, db: 
         var want_close = false;
         var parsed = net_services::try_parse_http_request(rbuf, req, "", "", "", want_close);
         while parsed == 0 {
-            let n = await net::read_async(fd, rbuf, 16384, 15000);
+            if rbuf.len > 16777216 { return; }
+            let n = await net::read_async(fd, rbuf, 16384, 5000);
             if n <= 0 { return; }
             parsed = net_services::try_parse_http_request(rbuf, req, "", "", "", want_close);
         }
@@ -414,7 +416,7 @@ async fn handle_plain_http_connection(fd: i64, sctx: k8s_router::ServerCtx, db: 
     }
 }
 
-async fn tls_accept_task(listen_fd: i64, ch: channel::Channel<i64>) {
+async fn accept_to_channel_task(listen_fd: i64, ch: channel::Channel<i64>) {
     if listen_fd <= 0 {
         while !is_cancelled() { let _ = await delay_ms(200); }
         channel::close(ch);
@@ -439,42 +441,27 @@ async fn tls_worker_task(ch: channel::Channel<i64>, sctx: k8s_router::ServerCtx,
     }
 }
 
-async fn http_accept_task(listen_fd: i64, sctx: k8s_router::ServerCtx, db: kboot_orm::Db) {
-    if listen_fd <= 0 {
-        while !is_cancelled() { let _ = await delay_ms(200); }
-        return;
-    }
-    while !is_cancelled() {
-        let fd = await net::accept_async(listen_fd, 200);
-        if fd > 0 {
-            await handle_plain_http_connection(fd, sctx, db);
-        }
+async fn http_worker_task(ch: channel::Channel<i64>, sctx: k8s_router::ServerCtx, db: kboot_orm::Db) {
+    while true {
+        let fd, ok = await channel::recv_async<i64>(ch);
+        if !ok { break; }
+        await handle_plain_http_connection(fd, sctx, db);
     }
 }
 
-async fn dns_accept_task(listen_fd: i64, db: kboot_orm::Db) {
-    if listen_fd <= 0 {
-        while !is_cancelled() { let _ = await delay_ms(200); }
-        return;
-    }
-    while !is_cancelled() {
-        let fd = await net::accept_async(listen_fd, 200);
-        if fd > 0 {
-            await net_services::handle_dns_tcp_client(fd, db);
-        }
+async fn dns_worker_task(ch: channel::Channel<i64>, db: kboot_orm::Db) {
+    while true {
+        let fd, ok = await channel::recv_async<i64>(ch);
+        if !ok { break; }
+        await net_services::handle_dns_tcp_client(fd, db);
     }
 }
 
-async fn ingress_accept_task(listen_fd: i64, db: kboot_orm::Db) {
-    if listen_fd <= 0 {
-        while !is_cancelled() { let _ = await delay_ms(200); }
-        return;
-    }
-    while !is_cancelled() {
-        let fd = await net::accept_async(listen_fd, 200);
-        if fd > 0 {
-            await net_services::handle_ingress_client(fd, db);
-        }
+async fn ingress_worker_task(ch: channel::Channel<i64>, db: kboot_orm::Db) {
+    while true {
+        let fd, ok = await channel::recv_async<i64>(ch);
+        if !ok { break; }
+        await net_services::handle_ingress_client(fd, db);
     }
 }
 
@@ -489,6 +476,7 @@ async fn reconcile_tick_task(tick_ms: i32, sctx: k8s_router::ServerCtx, db: kboo
         k8s_router::run_reconcile_pass(sctx, db, hub, now, stats);
         let _, _ = kboot_orm::outbox_reclaim_expired(db, now);
         let _ = kboot_orm::cache_prune_expired(db, now);
+        enterprise_service::prune_old_events(db, 2000);
     }
 }
 
@@ -559,8 +547,11 @@ fn cmd_server(app: cordis_cli::App&, inv: cordis_cli::Invocation&) -> i64 {
             return 1;
         }
         var rb: u8[24] = [0; 24];
-        if random_bytes(rb[..]) { kboot_auth::hex_encode(rb[..], tls_sec); }
-        if tls_sec.len == 0 { tls_sec.append("k3s-tls-internal-secret"); }
+        if !random_bytes(rb[..]) {
+            write_stderr("fatal: system CSPRNG unavailable for TLS internal secret\n");
+            return 1;
+        }
+        kboot_auth::hex_encode(rb[..], tls_sec);
         https_fd = net::listen_tcp("127.0.0.1", https_port);
         if https_fd <= 0 {
             write_stderr(str("fatal: failed binding pure-K TLS 1.3 port ", https_port, "\n"));
@@ -622,9 +613,15 @@ fn cmd_server(app: cordis_cli::App&, inv: cordis_cli::Invocation&) -> i64 {
 
     let tls_ch = channel::open<i64>(64);
     defer channel::release(tls_ch);
+    let http_ch = channel::open<i64>(64);
+    defer channel::release(http_ch);
+    let dns_ch = channel::open<i64>(64);
+    defer channel::release(dns_ch);
+    let ing_ch = channel::open<i64>(64);
+    defer channel::release(ing_ch);
 
     task_scope(
-        tls_accept_task(https_fd, tls_ch),
+        accept_to_channel_task(https_fd, tls_ch),
         tls_worker_task(tls_ch, sctx, db, srv_der[..], srv_key[..], ca_der[..]),
         tls_worker_task(tls_ch, sctx, db, srv_der[..], srv_key[..], ca_der[..]),
         tls_worker_task(tls_ch, sctx, db, srv_der[..], srv_key[..], ca_der[..]),
@@ -633,9 +630,29 @@ fn cmd_server(app: cordis_cli::App&, inv: cordis_cli::Invocation&) -> i64 {
         tls_worker_task(tls_ch, sctx, db, srv_der[..], srv_key[..], ca_der[..]),
         tls_worker_task(tls_ch, sctx, db, srv_der[..], srv_key[..], ca_der[..]),
         tls_worker_task(tls_ch, sctx, db, srv_der[..], srv_key[..], ca_der[..]),
-        http_accept_task(http_fd, sctx, db),
-        dns_accept_task(dns_fd, db),
-        ingress_accept_task(ing_fd, db),
+        tls_worker_task(tls_ch, sctx, db, srv_der[..], srv_key[..], ca_der[..]),
+        tls_worker_task(tls_ch, sctx, db, srv_der[..], srv_key[..], ca_der[..]),
+        tls_worker_task(tls_ch, sctx, db, srv_der[..], srv_key[..], ca_der[..]),
+        tls_worker_task(tls_ch, sctx, db, srv_der[..], srv_key[..], ca_der[..]),
+        tls_worker_task(tls_ch, sctx, db, srv_der[..], srv_key[..], ca_der[..]),
+        tls_worker_task(tls_ch, sctx, db, srv_der[..], srv_key[..], ca_der[..]),
+        tls_worker_task(tls_ch, sctx, db, srv_der[..], srv_key[..], ca_der[..]),
+        tls_worker_task(tls_ch, sctx, db, srv_der[..], srv_key[..], ca_der[..]),
+        accept_to_channel_task(http_fd, http_ch),
+        http_worker_task(http_ch, sctx, db),
+        http_worker_task(http_ch, sctx, db),
+        http_worker_task(http_ch, sctx, db),
+        http_worker_task(http_ch, sctx, db),
+        accept_to_channel_task(dns_fd, dns_ch),
+        dns_worker_task(dns_ch, db),
+        dns_worker_task(dns_ch, db),
+        dns_worker_task(dns_ch, db),
+        dns_worker_task(dns_ch, db),
+        accept_to_channel_task(ing_fd, ing_ch),
+        ingress_worker_task(ing_ch, db),
+        ingress_worker_task(ing_ch, db),
+        ingress_worker_task(ing_ch, db),
+        ingress_worker_task(ing_ch, db),
         reconcile_tick_task(tick_ms, sctx, db),
     ) { scope =>
         scope.join();

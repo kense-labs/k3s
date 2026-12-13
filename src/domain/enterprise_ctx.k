@@ -64,8 +64,10 @@ fn http_method_to_verb(method: const u8[:], is_list: bool) -> const u8[:] {
 @kboot_ddd::Policy("rbac_dynamic_evaluation", "enterprise")
 fn rbac_role_allows(role: const RbacRoleAggregate&, method: const u8[:],
                     resource: const u8[:], req_ns: const u8[:]) -> bool {
-    if !role.cluster_scoped && role.ns.len > 0 && req_ns.len > 0 && role.ns[..] != req_ns {
-        return false;
+    if !role.cluster_scoped {
+        if role.ns.len == 0 || req_ns.len == 0 || role.ns[..] != req_ns {
+            return false;
+        }
     }
     if !csv_contains_or_star(role.resources_csv[..], resource) { return false; }
     let v_get = http_method_to_verb(method, false);
@@ -274,12 +276,30 @@ fn cron_field_matches(field: const u8[:], value: i64) -> bool {
     return ok && value == exact;
 }
 
+// Compute UTC calendar (year, month 1..12, day 1..31) from days since 1970-01-01 (Howard Hinnant algorithm).
+fn civil_from_days(z_in: i64, y_out: i64&, m_out: i64&, d_out: i64&) {
+    let z = z_in + 719468;
+    let era = (if z >= 0 { z } else { z - 146096 }) / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + (if mp < 10 { 3 } else { -9 });
+    y_out = y + (if m <= 2 { 1 } else { 0 });
+    m_out = m;
+    d_out = d;
+}
+
 // Evaluate 5-field cron expression ("min hour dom month dow") against epoch minute (UTC).
 fn cron_matches_epoch_minute(expr: const u8[:], epoch_min: i64) -> bool {
     let min_val = epoch_min % 60;
     let hr_val = (epoch_min / 60) % 24;
     let day_num = epoch_min / 1440;
     let dow_val = (day_num + 4) % 7; // 1970-01-01 was Thursday (4)
+    var yr_val: i64 = 1970; var mon_val: i64 = 1; var dom_val: i64 = 1;
+    civil_from_days(day_num, yr_val, mon_val, dom_val);
     var parts: u8[..31][5] = ["*", "*", "*", "*", "*"];
     var p_idx: i64 = 0;
     var pos: i64 = 0;
@@ -295,6 +315,8 @@ fn cron_matches_epoch_minute(expr: const u8[:], epoch_min: i64) -> bool {
     if p_idx < 5 { return false; }
     if !cron_field_matches(parts[0][..], min_val) { return false; }
     if !cron_field_matches(parts[1][..], hr_val) { return false; }
+    if !cron_field_matches(parts[2][..], dom_val) { return false; }
+    if !cron_field_matches(parts[3][..], mon_val) { return false; }
     if !cron_field_matches(parts[4][..], dow_val) { return false; }
     return true;
 }

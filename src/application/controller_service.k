@@ -117,11 +117,19 @@ fn reconcile_deployments(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&
             let posture = workload_ctx::PodSecurityPosture { .. };
             for _ in delta {
                 if !kboot_orm::lock_fence_check(db, lock, now_ms) { break; }
+                let qerr = enterprise_service::check_namespace_quota(db, dep.ns[..], "pods");
+                if kboot_ddd::is_err(qerr) {
+                    enterprise_service::emit_k8s_event(db, dep.ns[..], "Deployment", dep.name[..], "FailedCreate", qerr.message[..], "Warning");
+                    break;
+                }
                 let tid = kboot_ddd::fast_trace_id_trc();
                 var suf = tid[..];
                 if suf.len > 6 { suf = suf[suf.len - 6..]; }
+                var pfx = dep.name[..];
+                if pfx.len > 55 { pfx = pfx[..55]; }
+                while pfx.len > 0 && pfx[pfx.len - 1] == '-' { pfx = pfx[..pfx.len - 1]; }
                 var pname: u8[>..] = [];
-                format(pname, dep.name[..], "-", suf);
+                format(pname, pfx, "-", suf);
                 var created = workload_ctx::PodAggregate { .. };
                 let cerr = apiserver_service::cmd_create_pod_ext(
                     db, hub, dep.ns[..], pname[..], dep.image[..],
@@ -186,12 +194,15 @@ fn reconcile_endpoints(db: const kboot_orm::Db&, now_ms: i64) -> i64 {
                     continue;
                 }
                 if label_matches(p.labels_json[..], svc.selector_key[..], svc.selector_val[..]) {
-                    if ac > 0 { addrs.push(','); }
-                    addrs.append("{\"ip\":");
-                    json::format_string(addrs, p.pod_ip[..]);
-                    addrs.append(",\"pod\":");
-                    json::format_string(addrs, p.name[..]);
-                    addrs.push('}');
+                    var ent: u8[>..] = [];
+                    if ac > 0 { ent.push(','); }
+                    ent.append("{\"ip\":");
+                    json::format_string(ent, p.pod_ip[..]);
+                    ent.append(",\"pod\":");
+                    json::format_string(ent, p.name[..]);
+                    ent.push('}');
+                    if addrs.len + ent.len + 1 > 1023 { break; }
+                    addrs.append(ent[..]);
                     ac += 1;
                 }
             }
@@ -199,7 +210,7 @@ fn reconcile_endpoints(db: const kboot_orm::Db&, now_ms: i64) -> i64 {
         addrs.push(']');
 
         let ep_id = str("ep_", svc.ns[..], "_", svc.name[..]);
-        let stmt, perr = kboot_orm::db_prepare(db, "INSERT INTO k3s_endpoints (id, namespace, name, addresses_json, port, rv, version, updated_at_ms) VALUES (?, ?, ?, ?, ?, 1, 1, ?) ON CONFLICT(namespace, name) DO UPDATE SET addresses_json = excluded.addresses_json, port = excluded.port, version = version + 1, updated_at_ms = excluded.updated_at_ms");
+        let stmt, perr = kboot_orm::db_prepare(db, "INSERT INTO k3s_endpoints (id, namespace, name, addresses_json, port, rv, version, updated_at_ms) VALUES (?, ?, ?, ?, ?, 1, 1, ?) ON CONFLICT(namespace, name) DO UPDATE SET addresses_json = excluded.addresses_json, port = excluded.port, version = version + 1, updated_at_ms = excluded.updated_at_ms WHERE addresses_json != excluded.addresses_json OR port != excluded.port");
         if !kboot_ddd::is_err(perr) {
             let _ = kboot_orm::sqlite_bind_text(stmt, 1, ep_id[..]);
             let _ = kboot_orm::sqlite_bind_text(stmt, 2, svc.ns[..]);
@@ -207,7 +218,7 @@ fn reconcile_endpoints(db: const kboot_orm::Db&, now_ms: i64) -> i64 {
             let _ = kboot_orm::sqlite_bind_text(stmt, 4, addrs[..]);
             let _ = kboot_orm::sqlite_bind_int(stmt, 5, svc.target_port);
             let _ = kboot_orm::sqlite_bind_int(stmt, 6, now_ms);
-            if kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_DONE { updated += 1; }
+            if kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_DONE && kboot_orm::sqlite_changes(db.handle) > 0 { updated += 1; }
             kboot_orm::sqlite_finalize(stmt);
         }
     }
@@ -245,9 +256,15 @@ fn reconcile_daemonsets(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                 }
             }
             if !has_pod {
+                let qerr = enterprise_service::check_namespace_quota(db, ds.ns[..], "pods");
+                if kboot_ddd::is_err(qerr) {
+                    enterprise_service::emit_k8s_event(db, ds.ns[..], "DaemonSet", ds.name[..], "FailedCreate", qerr.message[..], "Warning");
+                    continue;
+                }
                 var pname: u8[>..] = [];
                 format(pname, ds.name[..], "-", nd.name[..]);
                 if pname.len > 60 { pname.resize(60, 0); }
+                while pname.len > 1 && pname[pname.len - 1] == '-' { pname.pop(); }
                 var lbl: u8[>..] = [];
                 lbl.push('{'); json::format_string(lbl, ds.selector_key[..]); lbl.push(':'); json::format_string(lbl, ds.selector_val[..]); lbl.push('}');
                 var created = workload_ctx::PodAggregate { .. };
@@ -298,11 +315,19 @@ fn reconcile_jobs(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         }
         let to_spawn = enterprise_ctx::job_reconcile_evaluate(job, act, suc, fl);
         for _ in to_spawn {
+            let qerr = enterprise_service::check_namespace_quota(db, job.ns[..], "pods");
+            if kboot_ddd::is_err(qerr) {
+                enterprise_service::emit_k8s_event(db, job.ns[..], "Job", job.name[..], "FailedCreate", qerr.message[..], "Warning");
+                break;
+            }
             let tid = kboot_ddd::fast_trace_id_trc();
             var suf = tid[..];
             if suf.len > 6 { suf = suf[suf.len - 6..]; }
+            var jpfx = job.name[..];
+            if jpfx.len > 55 { jpfx = jpfx[..55]; }
+            while jpfx.len > 0 && jpfx[jpfx.len - 1] == '-' { jpfx = jpfx[..jpfx.len - 1]; }
             var pname: u8[>..] = [];
-            format(pname, job.name[..], "-", suf);
+            format(pname, jpfx, "-", suf);
             var created = workload_ctx::PodAggregate { .. };
             if !kboot_ddd::is_err(apiserver_service::cmd_create_pod(
                 db, hub, job.ns[..], pname[..], job.image[..], job.command[..], job.args[..],
@@ -339,8 +364,11 @@ fn reconcile_cronjobs(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         let cj = cjs[ci];
         if cj.suspend || cj.last_schedule_minute >= cur_min { continue; }
         if !enterprise_ctx::cron_matches_epoch_minute(cj.schedule[..], cur_min) { continue; }
+        var cpfx = cj.name[..];
+        if cpfx.len > 56 { cpfx = cpfx[..56]; }
+        while cpfx.len > 0 && cpfx[cpfx.len - 1] == '-' { cpfx = cpfx[..cpfx.len - 1]; }
         var jname: u8[>..] = [];
-        format(jname, cj.name[..], "-", cur_min % 100000);
+        format(jname, cpfx, "-", cur_min % 100000);
         var j_out = enterprise_ctx::JobAggregate { .. };
         if !kboot_ddd::is_err(enterprise_service::cmd_create_job(
             db, hub, cj.ns[..], jname[..], cj.image[..], cj.command[..], cj.args[..], "{}", 1, 1, 1, corr, j_out,

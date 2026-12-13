@@ -117,6 +117,36 @@ fn extract_container_spec(c0: json::Node?, img_out: u8[>..]&, cmd_out: u8[>..]&,
     if args_s.len > 0 { args_out.append(args_s[..]); }
 }
 
+fn is_valid_container_id(s: const u8[:]) -> bool {
+    if s.len < 12 || s.len > 64 { return false; }
+    for i in s.len {
+        let c = s[i];
+        let hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+        if !hex { return false; }
+    }
+    return true;
+}
+
+fn is_valid_pod_ip(s: const u8[:]) -> bool {
+    if s.len < 7 || s.len > 45 { return false; }
+    var dots: i64 = 0;
+    var val: i64 = 0;
+    var dig: i64 = 0;
+    for i in s.len {
+        let c = s[i];
+        if c == '.' {
+            if dig == 0 || val > 255 || dots >= 3 { return false; }
+            dots += 1; val = 0; dig = 0;
+        } else if c >= '0' && c <= '9' {
+            val = val * 10 + (c - '0'); dig += 1;
+            if dig > 3 { return false; }
+        } else {
+            return false;
+        }
+    }
+    return dots == 3 && dig > 0 && val <= 255;
+}
+
 // Returns true if handled, false to fall through.
 fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                        admin_tok: const u8[:], jwt_sec: const u8[:], tls_sec: const u8[:],
@@ -127,13 +157,21 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         let ns = kboot_http::req_param(req, "ns");
         let name = kboot_http::req_param(req, "name");
         var id = auth_middleware::AuthIdentity { .. };
-        if !check_auth(db, req, resp, admin_tok, jwt_sec, tls_sec, audit_log, "pods", ns, id) { return true; }
+        if !check_auth(db, req, resp, admin_tok, jwt_sec, tls_sec, audit_log, "pods/status", ns, id) { return true; }
         var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
         let root, perr = json::parse(req.body[..], nodes, buf);
         if perr.len > 0 { reply_err(resp, kboot_ddd::err_validation("body", perr)); return true; }
         let ph = jstr(root, "phase");
         let cid = jstr(root, "containerID");
         let pip = jstr(root, "podIP");
+        if cid.len > 0 && !is_valid_container_id(cid) {
+            reply_err(resp, kboot_ddd::err_validation("containerID", "invalid hex container ID"));
+            return true;
+        }
+        if pip.len > 0 && !is_valid_pod_ip(pip) {
+            reply_err(resp, kboot_ddd::err_validation("podIP", "invalid IPv4 podIP"));
+            return true;
+        }
         let ec = jint(root, "exitCode", 0);
         let msg = jstr(root, "message");
         let exp_v = jint(root, "expectedVersion", 0);
@@ -150,7 +188,7 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         let ns = kboot_http::req_param(req, "ns");
         let name = kboot_http::req_param(req, "name");
         var id = auth_middleware::AuthIdentity { .. };
-        if !check_auth(db, req, resp, admin_tok, jwt_sec, tls_sec, audit_log, "pods", ns, id) { return true; }
+        if !check_auth(db, req, resp, admin_tok, jwt_sec, tls_sec, audit_log, "pods/finalize", ns, id) { return true; }
         let corr = kboot_ddd::correlation_new("agent", id.subject[..], ns);
         let err = apiserver_service::cmd_finalize_pod(db, hub, ns, name, corr);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return true; }
@@ -191,7 +229,7 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         let ns = kboot_http::req_param(req, "ns");
         let name = kboot_http::req_param(req, "name");
         var id = auth_middleware::AuthIdentity { .. };
-        if !check_auth(db, req, resp, admin_tok, jwt_sec, tls_sec, audit_log, "serviceaccounts", ns, id) { return true; }
+        if !check_auth(db, req, resp, admin_tok, jwt_sec, tls_sec, audit_log, "serviceaccounts/token", ns, id) { return true; }
         var ttl: i64 = 3600;
         if req.body.len >= 2 {
             var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
@@ -214,7 +252,7 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         let is_cluster = req.path[..] == "/apis/rbac.authorization.k8s.io/v1/clusterroles";
         let ns: const u8[:] = if is_cluster { "" } else { kboot_http::req_param(req, "ns") };
         var id = auth_middleware::AuthIdentity { .. };
-        if !check_auth(db, req, resp, admin_tok, jwt_sec, tls_sec, audit_log, "roles", ns, id) { return true; }
+        if !check_auth(db, req, resp, admin_tok, jwt_sec, tls_sec, audit_log, if is_cluster { "clusterroles" } else { "roles" }, ns, id) { return true; }
         var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
         let root, perr = json::parse(req.body[..], nodes, buf);
         if perr.len > 0 { reply_err(resp, kboot_ddd::err_validation("body", perr)); return true; }
@@ -244,7 +282,7 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         let is_cluster = req.path[..] == "/apis/rbac.authorization.k8s.io/v1/clusterrolebindings";
         let ns: const u8[:] = if is_cluster { "" } else { kboot_http::req_param(req, "ns") };
         var id = auth_middleware::AuthIdentity { .. };
-        if !check_auth(db, req, resp, admin_tok, jwt_sec, tls_sec, audit_log, "rolebindings", ns, id) { return true; }
+        if !check_auth(db, req, resp, admin_tok, jwt_sec, tls_sec, audit_log, if is_cluster { "clusterrolebindings" } else { "rolebindings" }, ns, id) { return true; }
         var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
         let root, perr = json::parse(req.body[..], nodes, buf);
         if perr.len > 0 { reply_err(resp, kboot_ddd::err_validation("body", perr)); return true; }

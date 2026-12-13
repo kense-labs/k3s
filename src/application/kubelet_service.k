@@ -271,7 +271,9 @@ fn kubelet_sync_once(db: const kboot_orm::Db&, rt: const kiri_runtime::KiriClien
     for i in pods.len {
         var pod = pods[i];
         if pod.deletion_timestamp_ms > 0 {
-            if cleanup_terminating_pod(db, rt, hub, pod, corr) { ops += 1; }
+            if pod.node_name.len == 0 || pod.node_name[..] == node_name {
+                if cleanup_terminating_pod(db, rt, hub, pod, corr) { ops += 1; }
+            }
         } else if pod.phase[..] == "Scheduled" && pod.node_name[..] == node_name {
             if rt.socket_path.len > 0 && start_scheduled_pod(db, rt, hub, pod, master_key, corr) { ops += 1; }
         } else if pod.phase[..] == "Running" && pod.node_name[..] == node_name {

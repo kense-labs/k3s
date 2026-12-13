@@ -76,12 +76,7 @@ fn encrypt_secret(master_key: const u8[:], key_id: const u8[:],
     }
     var nonce: u8[16] = [0; 16];
     if !random_bytes(nonce[..]) {
-        let s1 = random_seed() ^ (clock_ns() as! u64);
-        let s2 = random_seed() ^ (time_ns() as! u64);
-        for i in 8 {
-            nonce[i] = ((s1 >> ((i * 8) as u64)) & 0xFF) as! u8;
-            nonce[8 + i] = ((s2 >> ((i * 8) as u64)) & 0xFF) as! u8;
-        }
+        return kboot_ddd::err_infra("csprng_failed", "system CSPRNG unavailable for secret nonce");
     }
     let enc_key = derive_subkey("k3s-enc-v1:", master_key);
     let mac_key = derive_subkey("k3s-mac-v1:", master_key);

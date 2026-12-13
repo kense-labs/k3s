@@ -975,7 +975,7 @@ fn x509_parse_p256(der: const u8[:], tbs_start: i64&, tbs_end: i64&,
     var tbs = Span { .. };
     var sigalg = Span { .. };
     var sigbit = Span { .. };
-    if !tlv(der, outer, 48, tbs) || !tlv(der, outer, 48, sigalg) || !tlv(der, outer, 3, sigbit) { return false; }
+    if !tlv(der, outer, 48, tbs) || !tlv(der, outer, 48, sigalg) || !tlv(der, outer, 3, sigbit) || outer.pos != outer.end { return false; }
     if sigbit.end - sigbit.first < 9 || der[sigbit.first] != 0 { return false; }
     tbs_start = t0;
     tbs_end = tbs.end;
@@ -1037,7 +1037,127 @@ fn x509_parse_p256(der: const u8[:], tbs_start: i64&, tbs_end: i64&,
     return true;
 }
 
+fn x509_dn_extract_cn_o(dn: const u8[:], cn_out: u8[>..]&, org_out: u8[>..]&) {
+    cn_out.clear();
+    org_out.clear();
+    let oid_cn: u8[3] = [85, 4, 3];
+    let oid_o: u8[3] = [85, 4, 10];
+    var sp = Span { 0, 0, dn.len };
+    while sp.pos < sp.end {
+        var rdn = Span { .. };
+        if !tlv(dn, sp, 49, rdn) { break; }
+        while rdn.pos < rdn.end {
+            var atv = Span { .. };
+            if !tlv(dn, rdn, 48, atv) { break; }
+            var oid = Span { .. };
+            if !tlv(dn, atv, 6, oid) { break; }
+            if atv.pos + 2 > atv.end { break; }
+            let vtag = dn[atv.pos];
+            var val = Span { .. };
+            if !tlv(dn, atv, vtag, val) { break; }
+            if dn[oid.first..oid.end] == oid_cn[..] && cn_out.len == 0 {
+                cn_out.append(dn[val.first..val.end]);
+            } else if dn[oid.first..oid.end] == oid_o[..] && org_out.len == 0 {
+                org_out.append(dn[val.first..val.end]);
+            }
+        }
+    }
+}
+
+fn x509_has_bytes(hay: const u8[:], needle: const u8[:]) -> bool {
+    if needle.len == 0 || hay.len < needle.len { return false; }
+    for i in hay.len - needle.len + 1 {
+        var ok = true;
+        for j in needle.len {
+            if hay[i + j] != needle[j] { ok = false; break; }
+        }
+        if ok { return true; }
+    }
+    return false;
+}
+
+fn x509_extract_issuer_subject(der: const u8[:], issuer_out: u8[>..]&, subject_out: u8[>..]&,
+                               exts_out: u8[>..]&, not_before: u8[>..]&, not_after: u8[>..]&) -> bool {
+    issuer_out.clear(); subject_out.clear(); exts_out.clear(); not_before.clear(); not_after.clear();
+    var doc = Span { 0, 0, der.len };
+    var outer = Span { .. };
+    if !tlv(der, doc, 48, outer) || doc.pos != doc.end { return false; }
+    var tbs = Span { .. };
+    if !tlv(der, outer, 48, tbs) { return false; }
+    var part = Span { .. };
+    if tbs.pos < tbs.end && der[tbs.pos] == 160 {
+        if !tlv(der, tbs, 160, part) { return false; }
+    }
+    var ser = Span { .. };
+    var issuer = Span { .. };
+    var validity = Span { .. };
+    var subject = Span { .. };
+    var spki = Span { .. };
+    if !tlv(der, tbs, 2, ser) || !tlv(der, tbs, 48, part) || !tlv(der, tbs, 48, issuer) || !tlv(der, tbs, 48, validity) || !tlv(der, tbs, 48, subject) || !tlv(der, tbs, 48, spki) {
+        return false;
+    }
+    issuer_out.append(der[issuer.first..issuer.end]);
+    subject_out.append(der[subject.first..subject.end]);
+    var t_nb = Span { .. };
+    var t_na = Span { .. };
+    if validity.pos < validity.end {
+        let tag1 = der[validity.pos];
+        if (tag1 == 23 || tag1 == 24) && tlv(der, validity, tag1, t_nb) {
+            not_before.append(der[t_nb.first..t_nb.end]);
+        }
+        if validity.pos < validity.end {
+            let tag2 = der[validity.pos];
+            if (tag2 == 23 || tag2 == 24) && tlv(der, validity, tag2, t_na) {
+                not_after.append(der[t_na.first..t_na.end]);
+            }
+        }
+    }
+    while tbs.pos < tbs.end {
+        if der[tbs.pos] == 163 {
+            var e3 = Span { .. };
+            if tlv(der, tbs, 163, e3) {
+                exts_out.append(der[e3.first..e3.end]);
+            }
+            break;
+        }
+        let tg = der[tbs.pos];
+        if !tlv(der, tbs, tg, part) { break; }
+    }
+    return true;
+}
+
+fn x509_host_matches(exts: const u8[:], cn: const u8[:], host: const u8[:]) -> bool {
+    if host.len == 0 { return true; }
+    // Check IPv4 SAN (tag 0x87 len 4)
+    var ip4: u8[4] = [0; 4];
+    var oct: i64 = 0; var val: i64 = 0; var dig: i64 = 0; var is_ip = true;
+    for i in host.len {
+        let c = host[i];
+        if c == '.' {
+            if dig == 0 || val > 255 || oct >= 3 { is_ip = false; break; }
+            ip4[oct] = val as! u8; oct += 1; val = 0; dig = 0;
+        } else if c >= '0' && c <= '9' {
+            val = val * 10 + (c - '0'); dig += 1;
+        } else { is_ip = false; break; }
+    }
+    if is_ip && oct == 3 && dig > 0 && val <= 255 {
+        ip4[3] = val as! u8;
+        let ip_pat: u8[6] = [0x87, 0x04, ip4[0], ip4[1], ip4[2], ip4[3]];
+        if x509_has_bytes(exts, ip_pat[..]) { return true; }
+    }
+    // Check DNS SAN (tag 0x82 + len + host)
+    if host.len < 128 {
+        var dns_pat: u8[>..] = [];
+        dns_pat.push(0x82);
+        dns_pat.push(host.len as! u8);
+        dns_pat.append(host);
+        if x509_has_bytes(exts, dns_pat[..]) { return true; }
+    }
+    return cn == host;
+}
+
 fn x509_verify_signed_by_ca(leaf_der: const u8[:], ca_der: const u8[:],
+                            want_client_auth: bool, expected_host: const u8[:],
                             leaf_pub_out: u8[>..]&, cn_out: u8[>..]&, org_out: u8[>..]&) -> bool {
     var ca_t0: i64 = 0; var ca_t1: i64 = 0;
     var ca_sig: u8[>..] = []; var ca_pub: u8[>..] = []; var ca_ser: u8[>..] = [];
@@ -1047,6 +1167,28 @@ fn x509_verify_signed_by_ca(leaf_der: const u8[:], ca_der: const u8[:],
     var lf_t0: i64 = 0; var lf_t1: i64 = 0;
     var lf_sig: u8[>..] = []; var lf_ser: u8[>..] = [];
     if !x509_parse_p256(leaf_der, lf_t0, lf_t1, lf_sig, leaf_pub_out, lf_ser, cn_out, org_out) { return false; }
+
+    var ca_iss: u8[>..] = []; var ca_sub: u8[>..] = []; var ca_exts: u8[>..] = []; var ca_nb: u8[>..] = []; var ca_na: u8[>..] = [];
+    var lf_iss: u8[>..] = []; var lf_sub: u8[>..] = []; var lf_exts: u8[>..] = []; var lf_nb: u8[>..] = []; var lf_na: u8[>..] = [];
+    if !x509_extract_issuer_subject(ca_der, ca_iss, ca_sub, ca_exts, ca_nb, ca_na) { return false; }
+    if !x509_extract_issuer_subject(leaf_der, lf_iss, lf_sub, lf_exts, lf_nb, lf_na) { return false; }
+
+    // 1. Issuer DN must match CA Subject DN
+    if lf_iss.len == 0 || lf_iss[..] != ca_sub[..] { return false; }
+    // 2. BasicConstraints: CA must be CA:TRUE, leaf must NOT be CA:TRUE
+    let bc_ca_true: u8[5] = [0x30, 0x03, 0x01, 0x01, 0xff];
+    if !x509_has_bytes(ca_exts[..], bc_ca_true[..]) { return false; }
+    if x509_has_bytes(lf_exts[..], bc_ca_true[..]) { return false; }
+    // 3. EKU enforcement (clientAuth vs serverAuth)
+    let eku_srv: u8[8] = [0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01];
+    let eku_cli: u8[8] = [0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x02];
+    if want_client_auth {
+        if !x509_has_bytes(lf_exts[..], eku_cli[..]) { return false; }
+    } else {
+        if !x509_has_bytes(lf_exts[..], eku_srv[..]) { return false; }
+        if expected_host.len > 0 && !x509_host_matches(lf_exts[..], cn_out[..], expected_host) { return false; }
+    }
+    // 4. Cryptographic ECDSA P-256 signature verification
     return ecdsa_verify_p256(ca_pub[..], leaf_der[lf_t0..lf_t1], lf_sig[..]);
 }
 
@@ -1216,7 +1358,11 @@ async fn tls13_server_handshake_async(fd: i64, srv_cert_der: const u8[:], srv_se
     ch_msg.append(rec[5..]);
     if ch_msg.len < 4 || ch_msg[0] != 1 { return false; }
     let ch_total = 4 + big(ch_msg, 1, 3);
+    if ch_total > 16384 { return false; }
+    var ch_recs: i32 = 0;
     while ch_msg.len < ch_total {
+        if ch_recs >= 16 { return false; }
+        ch_recs += 1;
         if !(await receive_record_async(fd, rec, timeout_ms)) || rec[0] != 22 { return false; }
         ch_msg.append(rec[5..]);
     }
@@ -1294,8 +1440,8 @@ async fn tls13_server_handshake_async(fd: i64, srv_cert_der: const u8[:], srv_se
     // 2. Optional CertificateRequest (mTLS when ca_cert_der provided)
     let want_mtls = ca_cert_der.len > 0;
     if want_mtls {
-        // context(0) + ext_len(12) + sig_algs(0x000d, len 8, list 6: 0403, 0807, 0804)
-        let cr: u8[19] = [13, 0, 0, 15, 0, 0, 12, 0, 13, 0, 8, 0, 6, 4, 3, 8, 7, 8, 4];
+        // context(0) + ext_len(8) + sig_algs(0x000d, len 4, list 2: 0403 ecdsa_secp256r1_sha256)
+        let cr: u8[15] = [13, 0, 0, 11, 0, 0, 8, 0, 13, 0, 4, 0, 2, 4, 3];
         sflight.append(cr[..]);
     }
     // 3. Certificate
@@ -1388,7 +1534,7 @@ async fn tls13_server_handshake_async(fd: i64, srv_cert_der: const u8[:], srv_se
                     let cert_len = big(msg, e_off, 3);
                     if e_off + 3 + cert_len > msg.len { return false; }
                     let cli_der = msg[e_off + 3..e_off + 3 + cert_len];
-                    if !x509_verify_signed_by_ca(cli_der, ca_cert_der, cli_pub, cand_cn, cand_org) { return false; }
+                    if !x509_verify_signed_by_ca(cli_der, ca_cert_der, true, "", cli_pub, cand_cn, cand_org) { return false; }
                     got_cv = false;
                 }
                 transcript.append(msg);
@@ -1540,10 +1686,9 @@ fn tls13_client_handshake(fd: i64, host: const u8[:], ca_cert_der: const u8[:], 
                 let srv_der = msg[elen_off + 3..elen_off + 3 + clen];
                 var scn: u8[>..] = []; var sorg: u8[>..] = [];
                 if ca_cert_der.len > 0 {
-                    if !x509_verify_signed_by_ca(srv_der, ca_cert_der, srv_cert_pub, scn, sorg) { return false; }
+                    if !x509_verify_signed_by_ca(srv_der, ca_cert_der, false, host, srv_cert_pub, scn, sorg) { return false; }
                 } else {
-                    var t0: i64 = 0; var t1: i64 = 0; var s1: u8[>..] = []; var s2: u8[>..] = [];
-                    if !x509_parse_p256(srv_der, t0, t1, s1, srv_cert_pub, s2, scn, sorg) { return false; }
+                    return false;
                 }
                 transcript.append(msg);
                 got_cert = true;

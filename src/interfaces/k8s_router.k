@@ -57,7 +57,8 @@ fn extract_ns_from_path(path: const u8[:]) -> const u8[:] {
     if idx < 0 { return ""; }
     let rest = path[idx + 12..];
     let sl = find(rest, "/");
-    return if sl >= 0 { rest[..sl] } else { rest };
+    // `/api/v1/namespaces/<name>` targets the cluster-scoped Namespace resource itself -> req_ns = ""
+    return if sl > 0 { rest[..sl] } else { "" };
 }
 
 fn wants_table(req: const kboot_http::Request&) -> bool {
@@ -164,7 +165,11 @@ fn pb_varint(buf: const u8[:], pos: i64&) -> u64 {
 fn pb_skip(buf: const u8[:], pos: i64&, wtype: u64) {
     if wtype == 0 { let _ = pb_varint(buf, pos); }
     else if wtype == 1 { pos += 8; }
-    else if wtype == 2 { let n = pb_varint(buf, pos) as i64; pos += n; }
+    else if wtype == 2 {
+        let un = pb_varint(buf, pos);
+        if un > (buf.len - pos) as! u64 { pos = buf.len; }
+        else { pos += un as! i64; }
+    }
     else if wtype == 5 { pos += 4; }
     else { pos = buf.len; }
     if pos > buf.len { pos = buf.len; }
@@ -177,8 +182,9 @@ fn pb_read_kv(entry: const u8[:], k_out: u8[>..]&, v_out: u8[>..]&) {
         let tag = pb_varint(entry, p);
         let fnum = tag >> 3; let wt = tag & 7;
         if wt == 2 {
-            let ln = pb_varint(entry, p) as i64;
-            if p + ln > entry.len { break; }
+            let uln = pb_varint(entry, p);
+            if uln > (entry.len - p) as! u64 { break; }
+            let ln = uln as! i64;
             if fnum == 1 { k_out.append(entry[p..p + ln]); }
             else if fnum == 2 { v_out.append(entry[p..p + ln]); }
             p += ln;
@@ -196,8 +202,8 @@ fn decode_k8s_pb_to_json(raw: const u8[:], is_secret: bool, out: u8[>..]&) -> bo
         let tag = pb_varint(raw, p);
         let fnum = tag >> 3; let wt = tag & 7;
         if fnum == 2 && wt == 2 {
-            let ln = pb_varint(raw, p) as i64;
-            if p + ln <= raw.len { inner_s = p; inner_e = p + ln; }
+            let uln = pb_varint(raw, p);
+            if uln <= (raw.len - p) as! u64 { inner_s = p; inner_e = p + (uln as! i64); }
             break;
         }
         pb_skip(raw, p, wt);
@@ -215,34 +221,38 @@ fn decode_k8s_pb_to_json(raw: const u8[:], is_secret: bool, out: u8[>..]&) -> bo
         let tag = pb_varint(msg, p);
         let fnum = tag >> 3; let wt = tag & 7;
         if fnum == 1 && wt == 2 {
-            let ln = pb_varint(msg, p) as i64;
-            if p + ln > msg.len { break; }
+            let uln = pb_varint(msg, p);
+            if uln > (msg.len - p) as! u64 { break; }
+            let ln = uln as! i64;
             let meta = msg[p..p + ln];
             var mp: i64 = 0;
             while mp < meta.len {
                 let mt = pb_varint(meta, mp);
                 let mf = mt >> 3; let mw = mt & 7;
                 if mf == 1 && mw == 2 {
-                    let mln = pb_varint(meta, mp) as i64;
-                    if mp + mln <= meta.len { name.clear(); name.append(meta[mp..mp + mln]); }
+                    let umln = pb_varint(meta, mp);
+                    if umln > (meta.len - mp) as! u64 { break; }
+                    let mln = umln as! i64;
+                    name.clear(); name.append(meta[mp..mp + mln]);
                     mp += mln;
                 } else if mf == 11 && mw == 2 {
-                    let mln = pb_varint(meta, mp) as i64;
-                    if mp + mln <= meta.len {
-                        pb_read_kv(meta[mp..mp + mln], kbuf, vbuf);
-                        if kbuf.len > 0 {
-                            if lbl_cnt > 0 { labels_j.push(','); }
-                            json::format_string(labels_j, kbuf[..]); labels_j.push(':'); json::format_string(labels_j, vbuf[..]);
-                            lbl_cnt += 1;
-                        }
+                    let umln = pb_varint(meta, mp);
+                    if umln > (meta.len - mp) as! u64 { break; }
+                    let mln = umln as! i64;
+                    pb_read_kv(meta[mp..mp + mln], kbuf, vbuf);
+                    if kbuf.len > 0 {
+                        if lbl_cnt > 0 { labels_j.push(','); }
+                        json::format_string(labels_j, kbuf[..]); labels_j.push(':'); json::format_string(labels_j, vbuf[..]);
+                        lbl_cnt += 1;
                     }
                     mp += mln;
                 } else { pb_skip(meta, mp, mw); }
             }
             p += ln;
         } else if (fnum == 2 || (is_secret && fnum == 4)) && wt == 2 {
-            let ln = pb_varint(msg, p) as i64;
-            if p + ln > msg.len { break; }
+            let uln = pb_varint(msg, p);
+            if uln > (msg.len - p) as! u64 { break; }
+            let ln = uln as! i64;
             pb_read_kv(msg[p..p + ln], kbuf, vbuf);
             if kbuf.len > 0 {
                 if data_cnt > 0 { data_j.push(','); }
@@ -251,8 +261,10 @@ fn decode_k8s_pb_to_json(raw: const u8[:], is_secret: bool, out: u8[>..]&) -> bo
             }
             p += ln;
         } else if is_secret && fnum == 3 && wt == 2 {
-            let ln = pb_varint(msg, p) as i64;
-            if p + ln <= msg.len { stype.clear(); stype.append(msg[p..p + ln]); }
+            let uln = pb_varint(msg, p);
+            if uln > (msg.len - p) as! u64 { break; }
+            let ln = uln as! i64;
+            stype.clear(); stype.append(msg[p..p + ln]);
             p += ln;
         } else if !is_secret && fnum == 4 && wt == 0 {
             imm = pb_varint(msg, p) != 0;
@@ -806,7 +818,7 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     }
     if kboot_http::match_route("POST", "/api/v1/namespaces/{ns}/pods/{name}/exec", req) {
         var id = auth_middleware::AuthIdentity { .. };
-        if !require_access(ctx, db, req, resp, "pods", id) { return; }
+        if !require_access(ctx, db, req, resp, "pods/exec", id) { return; }
         let ns = kboot_http::req_param(req, "ns");
         let name = kboot_http::req_param(req, "name");
         var pod = workload_ctx::PodAggregate { .. };
@@ -991,11 +1003,15 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                 if ca { var a0 .= ca.first; if a0 { let s0, ok0 = json::as_string(a0); if ok0 { new_args = kboot_ddd::clip(s0, 511); } } }
             }
         }
-        let err = if new_img.len > 0 {
-            apiserver_service::cmd_update_deployment_image(db, hub, ns, name, new_img[..], new_args[..], exp_v, corr, updated)
+        var err = kboot_ddd::ok_err();
+        if new_img.len > 0 {
+            err = apiserver_service::cmd_update_deployment_image(db, hub, ns, name, new_img[..], new_args[..], exp_v, corr, updated);
+            if !kboot_ddd::is_err(err) && json::member(json::member(root, "spec"), "replicas") {
+                err = apiserver_service::cmd_scale_deployment(db, hub, ns, name, reps, updated.meta.version, corr, updated);
+            }
         } else {
-            apiserver_service::cmd_scale_deployment(db, hub, ns, name, reps, exp_v, corr, updated)
-        };
+            err = apiserver_service::cmd_scale_deployment(db, hub, ns, name, reps, exp_v, corr, updated);
+        }
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
         var out: u8[>..] = [];
         k8s_format::format_deployment(updated, out);
@@ -1045,6 +1061,8 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         var id = auth_middleware::AuthIdentity { .. };
         if !require_access(ctx, db, req, resp, "configmaps", id) { return; }
         let ns = kboot_http::req_param(req, "ns");
+        let qerr = enterprise_service::check_namespace_quota(db, ns, "configmaps");
+        if kboot_ddd::is_err(qerr) { reply_err(resp, qerr); return; }
         var pb_json: u8[>..] = [];
         let body_slice = if decode_k8s_pb_to_json(req.body[..], false, pb_json) { pb_json[..] } else { req.body[..] };
         var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
@@ -1094,7 +1112,7 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
             var sec = config_ctx::SecretAggregate { .. };
             var pt: u8[>..] = [];
             let _, derr = apiserver_service::qry_get_secret_decrypted(db, ctx.enc_master_key[..], items[i].ns[..], items[i].name[..], sec, pt);
-            if kboot_ddd::is_err(derr) { pt.clear(); pt.append("{}"); }
+            if kboot_ddd::is_err(derr) { reply_err(resp, derr); return; }
             k8s_format::format_secret(items[i], pt[..], out);
         }
         out.append("]}");
@@ -1105,6 +1123,8 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         var id = auth_middleware::AuthIdentity { .. };
         if !require_access(ctx, db, req, resp, "secrets", id) { return; }
         let ns = kboot_http::req_param(req, "ns");
+        let qerr = enterprise_service::check_namespace_quota(db, ns, "secrets");
+        if kboot_ddd::is_err(qerr) { reply_err(resp, qerr); return; }
         var pb_json: u8[>..] = [];
         let body_slice = if decode_k8s_pb_to_json(req.body[..], true, pb_json) { pb_json[..] } else { req.body[..] };
         var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
@@ -1115,7 +1135,7 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         let stype = jstr(root, "type");
         var data_s: u8[>..] = [];
         let data_node = json::member(root, "data");
-        if data_node { serialize_b64_str_map(data_node, data_s); }
+        if data_node && data_node.first { serialize_b64_str_map(data_node, data_s); }
         else { serialize_str_map(json::member(root, "stringData"), data_s); }
         let corr = kboot_ddd::correlation_new("user", id.subject[..], ns);
         var sec = config_ctx::SecretAggregate { .. };

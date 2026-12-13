@@ -69,17 +69,19 @@ fn sqlite_snapshot(src_db: const u8[:], dst_file: const u8[:]) -> kboot_ddd::Dom
     if !file_exists(src_db) {
         return kboot_ddd::err_infra("snapshot_failed", "source database does not exist");
     }
-    let _ = delete_file(dst_file);
     var db, oerr = kboot_orm::db_open_sqlite(src_db);
     if kboot_ddd::is_err(oerr) {
         return kboot_ddd::err_infra("snapshot_failed", "failed to open source sqlite database");
     }
     defer kboot_orm::db_close(db);
 
+    let tmp_dst = str(dst_file, ".snapshot.tmp");
+    let _ = delete_file(tmp_dst[..]);
+
     var sql: u8[>..] = [];
     sql.append("VACUUM INTO '");
-    for i in dst_file.len {
-        let c = dst_file[i];
+    for i in tmp_dst.len {
+        let c = tmp_dst[i];
         if c == '\'' { sql.push('\''); }
         sql.push(c);
     }
@@ -87,7 +89,15 @@ fn sqlite_snapshot(src_db: const u8[:], dst_file: const u8[:]) -> kboot_ddd::Dom
 
     let eerr = kboot_orm::db_exec(db, sql[..]);
     if kboot_ddd::is_err(eerr) {
+        let _ = delete_file(tmp_dst[..]);
         return kboot_ddd::err_infra("snapshot_failed", "SQLite online VACUUM INTO snapshot failed");
+    }
+    // Remove stale WAL/SHM sidecars before atomically swapping the destination DB file
+    let _ = delete_file(str(dst_file, "-wal")[..]);
+    let _ = delete_file(str(dst_file, "-shm")[..]);
+    if !rename_file(tmp_dst[..], dst_file) {
+        let _ = delete_file(tmp_dst[..]);
+        return kboot_ddd::err_infra("snapshot_failed", "failed atomically replacing target sqlite database");
     }
     return kboot_ddd::ok_err();
 }
@@ -445,9 +455,17 @@ fn cert_info(cert_path: const u8[:], out: u8[>..]&) -> kboot_ddd::DomainError {
     if !crypto_tls::x509_parse_p256(der[..], t0, t1, sig, pub, ser, cn, org) {
         return kboot_ddd::err_infra("cert_parse", "invalid X.509v3 P-256 DER certificate");
     }
+    var iss_der: u8[>..] = []; var subj_der: u8[>..] = []; var exts_der: u8[>..] = [];
+    var nb: u8[>..] = []; var na: u8[>..] = [];
+    var iss_cn: u8[>..] = []; var iss_org: u8[>..] = [];
+    if crypto_tls::x509_extract_issuer_subject(der[..], iss_der, subj_der, exts_der, nb, na) {
+        crypto_tls::x509_dn_extract_cn_o(iss_der[..], iss_cn, iss_org);
+    }
     format(out, "subject=CN=", cn[..]);
     if org.len > 0 { format(out, ",O=", org[..]); }
-    format(out, "\nissuer=CN=k3s-ca\nserial=", ser[..], "\nalgorithm=ECDSA-P256-SHA256\nnotBefore=2025-01-01T00:00:00Z\nnotAfter=2036-12-31T23:59:59Z\n");
+    format(out, "\nissuer=CN=", if iss_cn.len > 0 { iss_cn[..] } else { "unknown" });
+    if iss_org.len > 0 { format(out, ",O=", iss_org[..]); }
+    format(out, "\nserial=", ser[..], "\nalgorithm=ECDSA-P256-SHA256\nnotBefore=", if nb.len > 0 { nb[..] } else { "unknown" }, "\nnotAfter=", if na.len > 0 { na[..] } else { "unknown" }, "\n");
     return kboot_ddd::ok_err();
 }
 

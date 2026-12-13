@@ -39,9 +39,9 @@ curl -fsSL --retry 3 "${base_url}/${bundle}.tar.gz" -o "$work/${bundle}.tar.gz"
 (
     cd "$work"
     if command -v shasum >/dev/null 2>&1; then
-        grep -F "  ${bundle}.tar.gz" SHA256SUMS | shasum -a 256 -c -
+        grep -E "  ${bundle}\.tar\.gz$" SHA256SUMS | shasum -a 256 -c -
     else
-        grep -F "  ${bundle}.tar.gz" SHA256SUMS | sha256sum -c -
+        grep -E "  ${bundle}\.tar\.gz$" SHA256SUMS | sha256sum -c -
     fi
 )
 

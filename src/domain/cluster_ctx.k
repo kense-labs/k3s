@@ -234,11 +234,11 @@ fn spec_node_schedulable(node: const NodeAggregate&, active_pods: i64, now_ms: i
 @kboot_ddd::Policy("k8s_resource", "access")
 fn policy_can_access(role: const u8[:], method: const u8[:], resource: const u8[:]) -> bool {
     if role == "system:masters" || role == "admin" { return true; }
-    if role == "system:node" {
-        return resource == "nodes" || resource == "pods" || resource == "configmaps" || resource == "secrets";
-    }
     if role == "viewer" {
         return method == "GET" && resource != "secrets";
     }
-    return kboot_auth::scopes_allow(role, resource);
+    if role == "editor" {
+        return resource != "secrets" && resource != "roles" && resource != "clusterroles" && resource != "rolebindings" && resource != "clusterrolebindings";
+    }
+    return false;
 }

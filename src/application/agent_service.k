@@ -115,14 +115,18 @@ fn sync_agent_once(cfg: const AgentConfig&, rt: const kiri_runtime::KiriClient&)
             }
 
             if p_del.len > 0 || p_phase == "Terminating" {
+                var rm_ok = true;
                 if cid_raw.len > 0 {
-                    let _ = kiri_runtime::kiri_stop_and_remove(rt, cid_raw[..]);
+                    let rerr = kiri_runtime::kiri_stop_and_remove(rt, cid_raw[..]);
+                    if kboot_ddd::is_err(rerr) { rm_ok = false; }
                 }
-                var fpath: u8[>..] = [];
-                format(fpath, "/api/v1/namespaces/", p_ns, "/pods/", p_name, "/finalize");
-                var fst: i32 = 0; var fresp: u8[>..] = [];
-                let _ = tls_pki::https_request(cfg.server_host[..], cfg.server_port, cfg.ca_cert_path[..], "POST", fpath[..], cfg.token[..], "{}", fst, fresp);
-                ops += 1;
+                if rm_ok {
+                    var fpath: u8[>..] = [];
+                    format(fpath, "/api/v1/namespaces/", p_ns, "/pods/", p_name, "/finalize");
+                    var fst: i32 = 0; var fresp: u8[>..] = [];
+                    let _ = tls_pki::https_request(cfg.server_host[..], cfg.server_port, cfg.ca_cert_path[..], "POST", fpath[..], cfg.token[..], "{}", fst, fresp);
+                    ops += 1;
+                }
             } else if p_phase == "Scheduled" {
                 var img: u8[..255] = "";
                 var cmd: u8[..255] = "";
@@ -144,6 +148,7 @@ fn sync_agent_once(cfg: const AgentConfig&, rt: const kiri_runtime::KiriClient&)
                         image: img,
                         command: cmd,
                         args: args,
+                        node_name: cfg.node_name,
                     };
                     var cname: u8[>..] = [];
                     var cbody: u8[>..] = [];

@@ -134,6 +134,28 @@ fn header_is_chunked(hdrs: const u8[:]) -> bool {
     return find(low[..], "transfer-encoding:") >= 0 && find(low[..], "chunked") >= 0;
 }
 
+fn header_content_length(hdrs: const u8[:]) -> i64 {
+    var pos: i64 = 0;
+    while pos < hdrs.len {
+        var end = pos;
+        while end < hdrs.len && hdrs[end] != '\n' { end += 1; }
+        let line = hdrs[pos..end];
+        if line.len > 15 {
+            var low: u8[15] = [0; 15];
+            for j in 15 {
+                let c = line[j];
+                low[j] = if c >= 'A' && c <= 'Z' { c + 32 } else { c };
+            }
+            if low[..] == "content-length:" {
+                let v, ok = parse_int(trim(line[15..]));
+                if ok && v >= 0 { return v; }
+            }
+        }
+        pos = end + 1;
+    }
+    return -1;
+}
+
 fn kiri_request(rt: const KiriClient&, method: const u8[:], target: const u8[:],
                 op_name: const u8[:], body: const u8[:],
                 status_out: i32&, resp_body_out: u8[>..]&) -> kboot_ddd::DomainError {
@@ -163,15 +185,37 @@ fn kiri_request(rt: const KiriClient&, method: const u8[:], target: const u8[:],
     }
 
     var raw: u8[>..] = [];
+    var sep: i64 = -1;
+    var clen: i64 = -1;
+    var is_chunked = false;
+    var no_body = false;
     loop {
         if raw.len >= 4194304 { break; }
         let n = net::read(fd, raw, 16384);
         if n < 0 {
+            if sep >= 12 { break; }
             return kboot_ddd::err_infra("kiri_read_failed", "failed reading response from Kiri Unix socket");
         }
         if n == 0 { break; }
+        if sep < 0 {
+            sep = find(raw[..], "\r\n\r\n");
+            if sep >= 12 {
+                let h = raw[..sep];
+                let sp = find(h, " ");
+                if sp > 0 && sp + 4 <= h.len {
+                    let code_s = h[sp + 1..sp + 4];
+                    if code_s == "204" || code_s == "304" { no_body = true; }
+                }
+                clen = header_content_length(h);
+                is_chunked = header_is_chunked(h);
+            }
+        }
+        if sep >= 12 {
+            if no_body { break; }
+            if clen >= 0 && raw.len >= sep + 4 + clen { break; }
+            if is_chunked && raw.len >= sep + 9 && raw[raw.len - 5..] == "0\r\n\r\n" { break; }
+        }
     }
-    let sep = find(raw[..], "\r\n\r\n");
     if sep < 12 {
         return kboot_ddd::err_infra("kiri_bad_http", "malformed HTTP response from Kiri daemon");
     }
@@ -367,8 +411,28 @@ fn demux_docker_stream(raw: const u8[:], out: u8[>..]&) {
     }
 }
 
+fn is_safe_container_id(cid: const u8[:]) -> bool {
+    if cid.len < 12 || cid.len > 64 { return false; }
+    for i in cid.len {
+        let c = cid[i];
+        let hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+        if !hex { return false; }
+    }
+    return true;
+}
+
 fn kiri_container_logs(rt: const KiriClient&, container_id: const u8[:],
                        out: u8[>..]&) -> kboot_ddd::DomainError {
+    if !is_safe_container_id(container_id) {
+        return kboot_ddd::err_validation("container_id", "invalid hex container ID");
+    }
+    var info = runtime_ctx::KiriContainerState { .. };
+    let exists, ierr = kiri_inspect_container(rt, container_id, info);
+    if kboot_ddd::is_err(ierr) { return ierr; }
+    if !exists { return kboot_ddd::err_not_found("container", container_id); }
+    if !runtime_ctx::is_k3s_owned_container(info.name[..]) {
+        return kboot_ddd::err_forbidden("refusing to read logs of non-k3s container");
+    }
     var target: u8[>..] = [];
     format(target, "/containers/", container_id, "/logs?stdout=1&stderr=1&tail=200");
     var st: i32 = 0;
@@ -385,6 +449,16 @@ fn kiri_container_logs(rt: const KiriClient&, container_id: const u8[:],
 fn kiri_exec_container(rt: const KiriClient&, container_id: const u8[:], cmd_str: const u8[:],
                        out: u8[>..]&) -> kboot_ddd::DomainError {
     if cmd_str.len == 0 { return kboot_ddd::err_validation("cmd", "exec command required"); }
+    if !is_safe_container_id(container_id) {
+        return kboot_ddd::err_validation("container_id", "invalid hex container ID");
+    }
+    var info = runtime_ctx::KiriContainerState { .. };
+    let exists, ierr = kiri_inspect_container(rt, container_id, info);
+    if kboot_ddd::is_err(ierr) { return ierr; }
+    if !exists { return kboot_ddd::err_not_found("container", container_id); }
+    if !runtime_ctx::is_k3s_owned_container(info.name[..]) {
+        return kboot_ddd::err_forbidden("refusing to exec inside non-k3s container");
+    }
     var target: u8[>..] = [];
     format(target, "/containers/", container_id, "/exec");
     var req_body: u8[>..] = [];
@@ -428,7 +502,7 @@ fn kiri_stop_and_remove(rt: const KiriClient&, container_id: const u8[:]) -> kbo
     }
 
     var stop_t: u8[>..] = [];
-    format(stop_t, "/containers/", container_id, "/stop?t=2");
+    format(stop_t, "/containers/", container_id, "/stop?t=1");
     var st: i32 = 0;
     var body: u8[>..] = [];
     let _ = kiri_request(rt, "POST", stop_t[..], "k3s-stop", "", st, body);
