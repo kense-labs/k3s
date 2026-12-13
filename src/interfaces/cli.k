@@ -47,6 +47,7 @@ let CMD_SNAPSHOT_SAVE: i64    = 13;
 let CMD_SNAPSHOT_RESTORE: i64 = 14;
 let CMD_DOCTOR: i64           = 15;
 let CMD_VERSION: i64          = 16;
+let CMD_KACT: i64             = 17;
 
 // Flag indices (must match `CLI_FLAGS` array order)
 let F_DATA_DIR: i64      = 0;
@@ -110,6 +111,71 @@ fn resolve_db_path(app: cordis_cli::App&, inv: cordis_cli::Invocation&, out: u8[
     format(out, d[..], "/state.db");
 }
 
+fn resolve_kact_bin(out: u8[>..]&) -> bool {
+    out.clear();
+    var cand: u8[>..] = [];
+    if env("K3S_KACT_BIN", cand) && cand.len > 0 && file_exists(cand[..]) {
+        out.append(cand[..]);
+        return true;
+    }
+    var exe_dir: u8[>..] = [];
+    if resource_dir(exe_dir) && exe_dir.len > 0 {
+        let bundled = str(exe_dir[..], "kact");
+        if file_exists(bundled[..]) {
+            out.append(bundled[..]);
+            return true;
+        }
+        let sibling = str(exe_dir[..], "../../kact/build/kact");
+        if file_exists(sibling[..]) {
+            out.append(sibling[..]);
+            return true;
+        }
+    }
+    var path_env: u8[>..] = [];
+    if env("PATH", path_env) && path_env.len > 0 {
+        var pos: i64 = 0;
+        while pos <= path_env.len {
+            var end = pos;
+            while end < path_env.len && path_env[end] != ':' { end += 1; }
+            if end > pos {
+                let p = str(path_env[pos..end], "/kact");
+                if file_exists(p[..]) {
+                    out.append(p[..]);
+                    return true;
+                }
+            }
+            pos = end + 1;
+        }
+    }
+    return false;
+}
+
+fn cmd_kact(pass_args: const u8[:][:]) -> i64 {
+    var kact_bin: u8[>..] = [];
+    if !resolve_kact_bin(kact_bin) {
+        write_stderr("k3s kact: bundled 'kact' binary not found beside k3s or on PATH.\n");
+        write_stderr("  Run 'make bundle-kact' (or download from https://github.com/kense-labs/kact/releases/latest)\n");
+        write_stderr("  or set K3S_KACT_BIN=/path/to/kact.\n");
+        return 127;
+    }
+    var argv_nul: u8[>..] = [];
+    argv_nul.append(kact_bin[..]);
+    argv_nul.push(0);
+    for i in pass_args.len {
+        argv_nul.append(pass_args[i]);
+        argv_nul.push(0);
+    }
+    argv_nul.push(0);
+    let pid = spawn(argv_nul[..], "", "", 0);
+    if pid < 0 {
+        write_stderr(str("k3s kact: failed to execute ", kact_bin[..], "\n"));
+        return 126;
+    }
+    let rc = wait(pid as! u64);
+    child_close(pid as! u64);
+    return rc as i64;
+}
+
 fn cmd_doctor(app: cordis_cli::App&, inv: cordis_cli::Invocation&) -> i64 {
     print("k3s doctor — ", VERSION);
     let sock = cordis_cli::get(app, inv, F_KIRI_SOCKET);
@@ -134,6 +200,12 @@ fn cmd_doctor(app: cordis_cli::App&, inv: cordis_cli::Invocation&) -> i64 {
     defer kboot_orm::db_close(db);
     let _ = schema::migrate_all(db);
     print("  [OK]   sqlite3 WAL + KBoot DDD schema migrated");
+    var kact_bin: u8[>..] = [];
+    if resolve_kact_bin(kact_bin) {
+        print("  [OK]   bundled kact: ", kact_bin[..]);
+    } else {
+        print("  [INFO] bundled kact: not found (optional; run 'make bundle-kact')");
+    }
     return 0;
 }
 
@@ -607,9 +679,13 @@ fn main_cli() -> i64 {
         cordis_cli::Command { name: "restore", parent: CMD_SNAPSHOT, summary: "Restore cluster datastore from a snapshot file." },
         cordis_cli::Command { name: "doctor", summary: "Verify Kiri container runtime socket and SQLite WAL readiness." },
         cordis_cli::Command { name: "version", summary: "Print K3s version and architecture info." },
+        cordis_cli::Command { name: "kact", summary: "Run the bundled independent kact CLI (kact.kcl dev loop & Actions runner)." },
     ];
     var app = cordis_cli::App { commands: commands[..], flags: CLI_FLAGS[..], version: VERSION };
     let argv = args();
+    if argv.len >= 2 && argv[1] == "kact" {
+        return cmd_kact(argv[2..]);
+    }
     var inv = cordis_cli::Invocation {};
     if !cordis_cli::parse(app, argv[1..], inv) { return cordis_cli::report(app, inv); }
     if inv.action != cordis_cli::EXECUTE { return cordis_cli::render_action(app, inv); }

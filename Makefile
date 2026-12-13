@@ -2,7 +2,7 @@ K ?= /Volumes/GXF-Q-8T/kense/kcl/build/k
 JAVA_BIN ?= /opt/homebrew/opt/openjdk/bin
 TLA_SKILL ?= /Users/roylin/.gemini/config/plugins/dmoka-skills/skills/model-check-design
 
-.PHONY: lock audit test build e2e verify all clean
+.PHONY: lock audit test build bundle-kact bundle e2e verify all clean
 
 lock:
 	$(K) lock
@@ -16,6 +16,11 @@ test:
 build:
 	@mkdir -p build
 	$(K) build main.k -O2 -o build/k3s
+
+bundle-kact:
+	bash scripts/bundle_kact.sh
+
+bundle: build bundle-kact
 
 e2e: build
 	bash tests/run_live_kiri_e2e.sh

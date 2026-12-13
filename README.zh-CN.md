@@ -130,8 +130,12 @@
 
 ```bash
 make lock audit test build
+# 可选：拉取并校验 SHA-256，将独立伴生命令 kact (v0.3.0) 同捆到 build/k3s 同目录
+make bundle-kact
 ./build/k3s doctor
 ```
+
+同捆后（`build/k3s` + `build/kact`），既可以直接使用独立的 `kact` 命令（`./build/kact up` / `./build/kact down`），也可以通过 `./build/k3s kact ...` 透传全部参数调用（如 `./build/k3s kact up`、`./build/k3s kact --version`）。
 
 实际输出：
 

@@ -130,8 +130,12 @@ Raw JSON: [`tests/bench_utm_arm64.json`](tests/bench_utm_arm64.json)
 
 ```bash
 make lock audit test build
+# Optional: bundle the independent kact companion CLI (v0.3.0, SHA-256 verified) beside build/k3s
+make bundle-kact
 ./build/k3s doctor
 ```
+
+Once bundled (`build/k3s` + `build/kact`), you can run `kact` either directly (`./build/kact up` / `./build/kact down`) or through K3s (`./build/k3s kact up` / `./build/k3s kact --version`, passing all flags transparently).
 
 Expected output:
 
