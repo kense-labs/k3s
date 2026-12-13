@@ -5,10 +5,10 @@ TLA_SKILL ?= /Users/roylin/.gemini/config/plugins/dmoka-skills/skills/model-chec
 .PHONY: lock audit test build bundle-kact bundle e2e e2e-parity verify all clean
 
 lock:
-	@if "$(K)" help 2>&1 | grep -qw lock; then "$(K)" lock; fi
+	@if "$(K)" help 2>&1 | grep -Eq '^[[:space:]]+lock([[:space:]]|$$)'; then "$(K)" lock; fi
 
 audit:
-	@if "$(K)" help 2>&1 | grep -qw audit; then "$(K)" audit; fi
+	@if "$(K)" help 2>&1 | grep -Eq '^[[:space:]]+audit([[:space:]]|$$)'; then "$(K)" audit; fi
 
 test:
 	$(K) test --locked
