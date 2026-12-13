@@ -31,7 +31,7 @@ import src.application.agent_service;
 import src.interfaces.auth_middleware;
 import src.interfaces.k8s_router;
 
-let VERSION: const u8[:] = "v1.37.6+k3s1 (100% Pure-K KBoot DDD + Native Pure-K TLS 1.3/mTLS + Kiri Runtime)";
+let VERSION: const u8[:] = "v1.37.7+k3s1 (100% Pure-K KBoot DDD + Native Pure-K TLS 1.3/mTLS + Kiri Runtime)";
 
 // Command indices (must match `commands` array order in `main_cli`)
 let CMD_ROOT: i64              = 0;
@@ -247,7 +247,7 @@ fn exec_passthrough(bin: const u8[:], prefix_args: const u8[:][:], pass_args: co
 fn cmd_kact(pass_args: const u8[:][:]) -> i64 {
     var kact_bin: u8[>..] = [];
     if !resolve_kact_bin(kact_bin) {
-        write_stderr("k3s kact: bundled 'kact' binary not found beside k3s or on PATH.\n");
+        write_stderr("k3s kact: 'kact' binary not found on PATH (install kact from https://github.com/kense-labs/kact).\n");
         return 127;
     }
     var empty: (const u8[:])[>..] = [];
@@ -313,8 +313,7 @@ fn cmd_doctor(app: cordis_cli::App&, inv: cordis_cli::Invocation&, check_config_
         return 0;
     }
     var kact_bin: u8[>..] = [];
-    if resolve_kact_bin(kact_bin) { print("  [OK]   bundled kact: ", kact_bin[..]); }
-    else { print("  [INFO] bundled kact: not found (optional; run 'make bundle-kact')"); }
+    if resolve_kact_bin(kact_bin) { print("  [OK]   kact CLI: ", kact_bin[..]); }
     return 0;
 }
 

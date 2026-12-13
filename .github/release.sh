@@ -11,7 +11,6 @@ case "$PLATFORM" in
   *) echo "Unsupported PLATFORM=$PLATFORM" >&2; exit 1 ;;
 esac
 
-KACT_VERSION="${KACT_VERSION:-v0.3.2}"
 compiler=klang-v0.4.1-$target
 curl -fsSL --retry 3 "https://github.com/kense-labs/klang/releases/download/v0.4.1/$compiler.tar.gz" -o "$work/k.tar.gz"
 echo "$digest  $work/k.tar.gz" | shasum -a 256 -c -
@@ -40,18 +39,13 @@ for t in tests/test_domain.k tests/test_application.k tests/test_enterprise.k; d
   "$K" test "$t"
 done
 
-# Bundle the matching independent kact companion binary (SHA-256 verified)
-PLATFORM="$PLATFORM" KACT_VERSION="$KACT_VERSION" OUT_DIR="$PWD/build" bash scripts/bundle_kact.sh
-
-# Smoke-test both standalone binaries and k3s -> kact passthrough
+# Smoke-test standalone k3s binary
 ./build/k3s version
-./build/kact --version
-./build/k3s kact --version
 
 tag="v$(sed -n 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' k.kcl | head -1)"
 bundle="k3s-${tag}-${PLATFORM}"
 mkdir -p "$work/$bundle"
-cp build/k3s build/kact README.md README.zh-CN.md LICENSE "$work/$bundle/"
+cp build/k3s README.md README.zh-CN.md LICENSE "$work/$bundle/"
 for notice in LICENSE LICENSE-APACHE NOTICE; do
   if [ -f "$work/$compiler/$notice" ]; then
     cp "$work/$compiler/$notice" "$work/$bundle/K-$notice"

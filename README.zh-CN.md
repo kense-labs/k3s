@@ -120,17 +120,19 @@
 
 ## 60 秒快速上手
 
-### 下载预编译发行版（内置 `k3s v1.37.6` + 独立伴生命令 `kact v0.3.2`）
+### 下载独立预编译发行版（`k3s v1.37.7`）
 
 从 [Releases](https://github.com/kense-labs/k3s/releases/latest) 下载对应平台压缩包（`macos-arm64`、`linux-x64` 或 `linux-arm64`）及 `SHA256SUMS`：
 
 ```bash
-bundle=k3s-v1.37.6-macos-arm64
+bundle=k3s-v1.37.7-macos-arm64
 grep -F "  $bundle.tar.gz" SHA256SUMS | shasum -a 256 -c -
 tar -xzf "$bundle.tar.gz"
-install -m 755 "$bundle/k3s" "$bundle/kact" "$HOME/.local/bin/"
-k3s version && kact --version && k3s kact --version
+install -m 755 "$bundle/k3s" "$HOME/.local/bin/"
+k3s version
 ```
+
+> **需要一体化本地开发 + K3s 控制面面板 + CI 调度工作台？** 可直接安装 [`kense-labs/kact`](https://github.com/kense-labs/kact/releases/latest)，其发行包已默认在底层同捆 `k3s`。
 
 ### 环境要求
 
@@ -142,17 +144,13 @@ k3s version && kact --version && k3s kact --version
 
 ```bash
 make lock audit test build
-# 可选：拉取并校验 SHA-256，将独立伴生命令 kact (v0.3.2) 同捆到 build/k3s 同目录
-make bundle-kact
 ./build/k3s doctor
 ```
-
-同捆后（`build/k3s` + `build/kact`），既可以直接使用独立的 `kact` 命令（`./build/kact up` / `./build/kact down`），也可以通过 `./build/k3s kact ...` 透传全部参数调用（如 `./build/k3s kact up`、`./build/k3s kact --version`）。
 
 实际输出：
 
 ```text
-k3s doctor — v1.37.6+k3s1 (KBoot DDD Enterprise GA + Native TLS 1.3 + Kiri Runtime)
+k3s doctor — v1.37.7+k3s1 (KBoot DDD Enterprise GA + Native TLS 1.3 + Kiri Runtime)
   [OK]   kiri socket: /Users/roylin/.orbstack/run/docker.sock
   [OK]   kiri runtime: kiri-docker://29.8.2
   [OK]   sqlite3 WAL + KBoot DDD schema migrated
@@ -192,7 +190,7 @@ kubectl --kubeconfig kubeconfig-mtls.yaml get nodes
 
 ```text
 NAME        STATUS   ROLES                  VERSION        RUNTIME
-k3s-srv-1   Ready    control-plane,worker   v1.37.6+k3s1   kiri-docker://29.8.2
+k3s-srv-1   Ready    control-plane,worker   v1.37.7+k3s1   kiri-docker://29.8.2
 ```
 
 ### 4. 部署真实应用，验证内置 DNS-over-TCP 与 L7 Ingress
@@ -386,7 +384,7 @@ k3s-data/
 | 阶段 | 真实 `kubectl v1.37.0` + 真实容器验证内容 | 严格验收标准 |
 | :---: | :--- | :--- |
 | **1–2** | Kiri 协议审计代理 + `k3s doctor` + `k3s completion bash` | 代理就绪、`doctor` 输出 `[OK]`、自动补全脚本生成正常 |
-| **3–4** | 纯 K RFC 8446 TLS 1.3 `k3s server` + Bearer 与 `--mtls` Kubeconfig | `kubectl version`（`v1.37.6+k3s1`）、**同时通过 Bearer 与 mTLS** 成功执行 `kubectl get nodes` 服务端表格渲染（无外部代理、零 OpenSSL） |
+| **3–4** | 纯 K RFC 8446 TLS 1.3 `k3s server` + Bearer 与 `--mtls` Kubeconfig | `kubectl version`（`v1.37.7+k3s1`）、**同时通过 Bearer 与 mTLS** 成功执行 `kubectl get nodes` 服务端表格渲染（无外部代理、零 OpenSSL） |
 | **5** | 多节点加入：`k3s token create` + 远程 `k3s agent` 校验 HTTPS 注册 | `k3s-srv-<r>` 与 `k3s-worker-<r>` 双节点同时 `Ready` |
 | **6** | 安全准入与多租户：PSA `restricted`、SA `TokenRequest` + 动态 RBAC、ResourceQuota | 特权 Pod 被拒；SA JWT 从 `403` -> 绑定 Role -> `GET 200 / DELETE 403`；配额 `hard.pods=1` 下第 2 个 Pod 返回 `403` |
 | **7** | Secret 静态加密 + Kubernetes Audit JSONL 审计日志 | `kubectl get secret` 还原正确值；二进制扫描 `state.db` / `-wal` / `-shm` / `audit.jsonl` 验证 **0 明文泄露、0 Base64 泄露**，并含 `k3s:enc:v1:k1:` 密文与 `audit.k8s.io/v1` 审计记录 |
@@ -467,8 +465,6 @@ k3s/
 │   ├── infrastructure/         # SQLite WAL Schema、Secret 加解密、Kiri 客户端、纯 K PKI/TLS/DNS/Ingress
 │   ├── application/            # CQRS 用例、控制器、调度器、本地 Kubelet、远程 Agent
 │   └── interfaces/             # Cordis 声明式 CLI (cli.k) + task_scope 服务、K8s 路由、鉴权/RBAC/审计
-├── scripts/
-│   └── bundle_kact.sh          # 拉取并校验 SHA-256，同捆独立伴生命令 kact v0.3.2
 ├── vendor/
 │   ├── kboot-{ddd,config,validation,auth,http,orm,realtime}/ # 内嵌纯 K KBoot 依赖包
 │   ├── cordis/                 # 内嵌纯 K Cordis CLI 声明式命令行库
@@ -476,7 +472,7 @@ k3s/
 ├── specs/tla/                  # 6 份 TLA+ 规约、配置、冻结摘要与验证报告
 ├── tests/                      # 4 套 K 测试 + 3 轮 E2E 脚本 + TLA+ 门禁脚本
 ├── ARCHITECTURE.md             # 四层 DDD 边界与并发机制详细架构文档
-└── Makefile                    # lock / audit / test / build / bundle-kact / bundle / e2e / verify / all
+└── Makefile                    # lock / audit / test / build / e2e / verify / all
 ```
 
 一键运行全部本地验证门禁：
@@ -486,8 +482,6 @@ make lock        # 校验依赖锁文件
 make audit       # 强制检查四层 DDD 依赖纯净度（禁止 src/domain/ 出现任何 I/O）
 make test        # 运行全部 4 套 K 单元/集成/Kiri 实测（~3.5 秒）
 make build       # 编译优化后的 100% 纯 K 单文件原生二进制 -> build/k3s（~1.0 MiB）
-make bundle-kact # 拉取并 SHA-256 校验同捆伴生命令 kact v0.3.2 -> build/kact（~1.4 MiB）
-make bundle      # 一键构建 k3s 并同捆独立 kact
 make e2e         # 运行 3 轮隔离多节点真实容器 + kubectl E2E
 make e2e-parity  # 运行全部 8 套上游 k3s-go 未修改 YAML 端到端对齐验证
 make verify      # 运行 6 份 TLA+ 规约（基础 + +1 规模 + 20/20 变异体 + 逃生舱口审计）

@@ -120,17 +120,19 @@ Raw JSON: [`tests/bench_utm_arm64.json`](tests/bench_utm_arm64.json)
 
 ## 60-Second Quick Start
 
-### Install a Prebuilt Release (`k3s v1.37.6` + bundled `kact v0.3.2`)
+### Install a Prebuilt Standalone Release (`k3s v1.37.7`)
 
 Download the matching archive (`macos-arm64`, `linux-x64`, or `linux-arm64`) and `SHA256SUMS` from [Releases](https://github.com/kense-labs/k3s/releases/latest):
 
 ```bash
-bundle=k3s-v1.37.6-macos-arm64
+bundle=k3s-v1.37.7-macos-arm64
 grep -F "  $bundle.tar.gz" SHA256SUMS | shasum -a 256 -c -
 tar -xzf "$bundle.tar.gz"
-install -m 755 "$bundle/k3s" "$bundle/kact" "$HOME/.local/bin/"
-k3s version && kact --version && k3s kact --version
+install -m 755 "$bundle/k3s" "$HOME/.local/bin/"
+k3s version
 ```
+
+> **Looking for the all-in-one Dev + K3s Control Plane Dashboard + CI Workbench?** Install [`kense-labs/kact`](https://github.com/kense-labs/kact/releases/latest), which bundles `k3s` underneath out of the box.
 
 ### Prerequisites
 
@@ -142,17 +144,13 @@ k3s version && kact --version && k3s kact --version
 
 ```bash
 make lock audit test build
-# Optional: bundle the independent kact companion CLI (v0.3.2, SHA-256 verified) beside build/k3s
-make bundle-kact
 ./build/k3s doctor
 ```
-
-Once bundled (`build/k3s` + `build/kact`), you can run `kact` either directly (`./build/kact up` / `./build/kact down`) or through K3s (`./build/k3s kact up` / `./build/k3s kact --version`, passing all flags transparently).
 
 Expected output:
 
 ```text
-k3s doctor — v1.37.6+k3s1 (KBoot DDD Enterprise GA + Native TLS 1.3 + Kiri Runtime)
+k3s doctor — v1.37.7+k3s1 (KBoot DDD Enterprise GA + Native TLS 1.3 + Kiri Runtime)
   [OK]   kiri socket: /Users/roylin/.orbstack/run/docker.sock
   [OK]   kiri runtime: kiri-docker://29.8.2
   [OK]   sqlite3 WAL + KBoot DDD schema migrated
@@ -192,7 +190,7 @@ Output (rendered natively via Server-Side `meta.k8s.io/v1` `Table`):
 
 ```text
 NAME        STATUS   ROLES                  VERSION        RUNTIME
-k3s-srv-1   Ready    control-plane,worker   v1.37.6+k3s1   kiri-docker://29.8.2
+k3s-srv-1   Ready    control-plane,worker   v1.37.7+k3s1   kiri-docker://29.8.2
 ```
 
 ### 4. Deploy a Real App + Service + DNS-over-TCP + L7 Ingress
@@ -385,7 +383,7 @@ Each run starts fresh isolated ports (`https`, `http`, `dns`, `ingress`), a fres
 | Stage | What Is Tested Live Against `kubectl v1.37.0` & Real Containers | Pass Criteria |
 | :---: | :--- | :--- |
 | **1–2** | Kiri wire-protocol proxy + `k3s doctor` + `k3s completion bash` | Proxy ready, `doctor` `[OK]`, completion script emitted |
-| **3–4** | Pure-K RFC 8446 TLS 1.3 `k3s server` + Bearer & `--mtls` kubeconfigs | `kubectl version` (`v1.37.6+k3s1`), `kubectl get nodes` Server-Side Table via **both** Bearer and mTLS (zero external TLS proxy, zero OpenSSL) |
+| **3–4** | Pure-K RFC 8446 TLS 1.3 `k3s server` + Bearer & `--mtls` kubeconfigs | `kubectl version` (`v1.37.7+k3s1`), `kubectl get nodes` Server-Side Table via **both** Bearer and mTLS (zero external TLS proxy, zero OpenSSL) |
 | **5** | Multi-node `k3s token create` + remote `k3s agent` join over verified HTTPS | Both `k3s-srv-<r>` and `k3s-worker-<r>` reach `Ready` |
 | **6** | Security controls: PSA `restricted`, SA `TokenRequest` + Dynamic RBAC, ResourceQuota | Privileged pod rejected; SA JWT `403 ->` bind Role `-> 200 GET / 403 DELETE`; 2nd pod in `hard.pods=1` namespace returns `403` |
 | **7** | Secret encryption-at-rest + Kubernetes Audit Log JSONL | `kubectl get secret` decodes exact value; raw binary scan of `state.db`, `-wal`, `-shm`, and `audit.jsonl` proves **0 plaintext & 0 base64 leaks** + `k3s:enc:v1:k1:` envelope + `audit.k8s.io/v1` events |
@@ -466,8 +464,6 @@ k3s/
 │   ├── infrastructure/         # SQLite WAL schema, Secret cipher, Kiri client, pure-K PKI/TLS/DNS/Ingress
 │   ├── application/            # CQRS handlers, controllers, scheduler, kubelet, remote agent
 │   └── interfaces/             # Cordis CLI (cli.k) + task_scope server, K8s REST routers, auth/RBAC/audit
-├── scripts/
-│   └── bundle_kact.sh          # Downloads & SHA-256 verifies independent kact v0.3.2 companion binary
 ├── vendor/
 │   ├── kboot-{ddd,config,validation,auth,http,orm,realtime}/ # Vendored pure-K KBoot packages
 │   ├── cordis/                 # Vendored pure-K declarative Cordis CLI library
@@ -475,7 +471,7 @@ k3s/
 ├── specs/tla/                  # 6 code-anchored TLA+ specs, .cfg, .frozen digests & tlc_report.txt
 ├── tests/                      # 4 K test suites + 3-run live E2E harness + verify_tla.sh
 ├── ARCHITECTURE.md             # Deep-dive into 4-layer DDD boundaries & concurrency mechanics
-└── Makefile                    # lock, audit, test, build, bundle-kact, bundle, e2e, verify, all
+└── Makefile                    # lock, audit, test, build, e2e, verify, all
 ```
 
 Run the full verification gate locally:
@@ -485,8 +481,6 @@ make lock        # Verify dependency lockfile
 make audit       # Enforce 4-layer DDD dependency purity (zero I/O in src/domain/)
 make test        # Run all 4 K unit/integration/live-Kiri test suites (~3.5 s)
 make build       # Compile optimized 100% pure-K native binary -> build/k3s (~1.0 MiB)
-make bundle-kact # Download & SHA-256 verify companion kact v0.3.2 -> build/kact (~1.4 MiB)
-make bundle      # Build k3s + bundle independent kact together
 make e2e         # Run 3-run isolated live multi-node E2E with kubectl + real containers
 make e2e-parity  # Run all 8 upstream k3s-go E2E parity suites against unmodified k3s-go YAMLs
 make verify      # Run all 6 TLA+ specs (base + +1 size + 20/20 mutants + escape-hatch audit)

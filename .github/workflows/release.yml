@@ -58,7 +58,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Build, test, and bundle k3s + kact
+      - name: Build and test standalone k3s
         run: bash .github/release.sh
       - uses: actions/upload-artifact@v4
         with:
@@ -77,7 +77,7 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: Publish tested k3s + kact release archives
+      - name: Publish tested standalone k3s release archives
         working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}
@@ -98,5 +98,5 @@ jobs:
             test -s "k3s-$tag-$platform.tar.gz"
           done
           sha256sum *.tar.gz > SHA256SUMS
-          gh release create "$tag" --target "$GITHUB_SHA" --draft --title "K3s $tag (+ kact v0.3.2)" --generate-notes *.tar.gz SHA256SUMS
+          gh release create "$tag" --target "$GITHUB_SHA" --draft --title "K3s $tag" --generate-notes *.tar.gz SHA256SUMS
           gh release edit "$tag" --draft=false

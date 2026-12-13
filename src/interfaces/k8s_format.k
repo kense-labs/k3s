@@ -630,7 +630,7 @@ fn format_nodes_table(items: const cluster_ctx::NodeAggregate[:], rv: i64, out: 
         json::format_string(out, n.name[..]); out.push(',');
         json::format_string(out, if n.ready { "Ready" } else { "NotReady" }); out.push(',');
         json::format_string(out, "control-plane,worker"); out.push(',');
-        json::format_string(out, "v1.37.6+k3s1"); out.push(',');
+        json::format_string(out, "v1.37.7+k3s1"); out.push(',');
         json::format_string(out, n.runtime_version[..]);
         out.append("],\"object\":");
         format_node(n, out);

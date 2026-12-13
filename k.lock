@@ -1,5 +1,5 @@
 KLOCK	1
-project	k3s	.	1.37.6	6de3707347f2bb6c856d4389131b45cedb457550984e1637128874c7cfedce35
+project	k3s	.	1.37.7	0d347b32f4c9440cb0851999e1d87332c119f40570f8cc52b133c082a0ce76a1
 path	kboot_ddd	vendor/kboot-ddd	0.5.0		a26f09351e01ef6779ff8198b83e426a4fde2b30333423dd8e2b4c30cf3ae99b	
 path	kboot_config	vendor/kboot-config	0.5.0		f7471c4412181426b260dee64f237de22978ae01d17eb40e40d1e8b351ef4ce5	
 path	kboot_validation	vendor/kboot-validation	0.5.0		60e8df6b38c1fbbd46e2c0da5e15932a2adee3cc226c85a549f2fd45578052bd	
@@ -26,4 +26,4 @@ edge	5	3	run
 edge	6	1	run	
 edge	7	1	run	
 edge	7	5	run	
-checksum	b4c6ac419fdcc13ff10f653f77832ff04d99b36b003107d856e8a43df77abe48
+checksum	374b19d0798c2c066342fc94a50420fb28e395ee24458d3ad76a05a84d040638
