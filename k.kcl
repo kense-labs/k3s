@@ -1,8 +1,8 @@
 package {
-    name = "kk3s"
-    version = "0.1.0"
-    license = "MIT"
-    description = "K-language K3s built on KBoot DDD architecture with Kiri container runtime."
+    name = "k3s"
+    version = "1.37.4"
+    license = "Apache-2.0"
+    description = "Enterprise GA K-language K3s built on KBoot 4-layer DDD architecture with native TLS/mTLS and Kiri container runtime."
     edition = "2026"
 }
 toolchain { version = ">=0.4.0" }
@@ -17,6 +17,8 @@ dependencies {
     kboot_realtime = { path = "../kboot/packages/kboot-realtime" }
     kboot_queue = { path = "../kboot/packages/kboot-queue" }
     kboot_workflow = { path = "../kboot/packages/kboot-workflow" }
+    cordis_cli = { path = "vendor/cordis" }
+    k3s_native = { path = "packages/k3s-native" }
 }
 dev_dependencies {}
 build { entry = "main.k" output = "build" }

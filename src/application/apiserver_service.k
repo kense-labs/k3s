@@ -60,7 +60,7 @@ fn col_str(stmt: u64, col: i32, out: u8[>..]&) {
 @kboot_ddd::QueryHandler("GetNamespace")
 fn qry_get_namespace(db: const kboot_orm::Db&, name: const u8[:],
                      out: cluster_ctx::NamespaceAggregate&) -> bool, kboot_ddd::DomainError {
-    let stmt, err = kboot_orm::db_prepare(db, "SELECT id, name, phase, psa_enforce, version, created_at_ms, updated_at_ms FROM kk3s_namespaces WHERE name = ?");
+    let stmt, err = kboot_orm::db_prepare(db, "SELECT id, name, phase, psa_enforce, version, created_at_ms, updated_at_ms FROM k3s_namespaces WHERE name = ?");
     if kboot_ddd::is_err(err) { return false, err; }
     let _ = kboot_orm::sqlite_bind_text(stmt, 1, name);
     let rc = kboot_orm::sqlite_step(stmt);
@@ -87,7 +87,7 @@ fn qry_get_namespace(db: const kboot_orm::Db&, name: const u8[:],
 
 @kboot_ddd::QueryHandler("ListNamespaces")
 fn qry_list_namespaces(db: const kboot_orm::Db&, out: cluster_ctx::NamespaceAggregate[>..]&) -> kboot_ddd::DomainError {
-    let stmt, err = kboot_orm::db_prepare(db, "SELECT id, name, phase, psa_enforce, version, created_at_ms, updated_at_ms FROM kk3s_namespaces ORDER BY name ASC");
+    let stmt, err = kboot_orm::db_prepare(db, "SELECT id, name, phase, psa_enforce, version, created_at_ms, updated_at_ms FROM k3s_namespaces ORDER BY name ASC");
     if kboot_ddd::is_err(err) { return err; }
     while kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_ROW {
         var id: u8[>..] = []; col_str(stmt, 0, id);
@@ -130,7 +130,7 @@ fn cmd_create_namespace(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     let rv, rerr = schema::next_rv(db);
     if kboot_ddd::is_err(rerr) { let _ = kboot_orm::db_rollback(db); return rerr; }
 
-    let stmt, perr = kboot_orm::db_prepare(db, "INSERT INTO kk3s_namespaces (id, name, phase, psa_enforce, rv, version, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+    let stmt, perr = kboot_orm::db_prepare(db, "INSERT INTO k3s_namespaces (id, name, phase, psa_enforce, rv, version, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
     if kboot_ddd::is_err(perr) { let _ = kboot_orm::db_rollback(db); return perr; }
     let _ = kboot_orm::sqlite_bind_text(stmt, 1, ns.meta.id[..]);
     let _ = kboot_orm::sqlite_bind_text(stmt, 2, ns.name[..]);
@@ -170,7 +170,7 @@ fn cmd_delete_namespace(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     let eb = kboot_orm::db_begin(db);
     if kboot_ddd::is_err(eb) { return eb; }
 
-    let stmt, perr = kboot_orm::db_prepare(db, "DELETE FROM kk3s_namespaces WHERE id = ? AND version = ?");
+    let stmt, perr = kboot_orm::db_prepare(db, "DELETE FROM k3s_namespaces WHERE id = ? AND version = ?");
     if kboot_ddd::is_err(perr) { let _ = kboot_orm::db_rollback(db); return perr; }
     let _ = kboot_orm::sqlite_bind_text(stmt, 1, ns.meta.id[..]);
     let _ = kboot_orm::sqlite_bind_int(stmt, 2, ns.meta.loaded_version);
@@ -221,7 +221,7 @@ fn hydrate_node(stmt: u64) -> cluster_ctx::NodeAggregate {
 @kboot_ddd::QueryHandler("GetNode")
 fn qry_get_node(db: const kboot_orm::Db&, name: const u8[:],
                 out: cluster_ctx::NodeAggregate&) -> bool, kboot_ddd::DomainError {
-    let stmt, err = kboot_orm::db_prepare(db, "SELECT id, name, internal_ip, runtime_version, kubelet_version, os_image, arch, ready, schedulable, capacity_pods, lease_expires_at_ms, version, created_at_ms, updated_at_ms FROM kk3s_nodes WHERE name = ?");
+    let stmt, err = kboot_orm::db_prepare(db, "SELECT id, name, internal_ip, runtime_version, kubelet_version, os_image, arch, ready, schedulable, capacity_pods, lease_expires_at_ms, version, created_at_ms, updated_at_ms FROM k3s_nodes WHERE name = ?");
     if kboot_ddd::is_err(err) { return false, err; }
     let _ = kboot_orm::sqlite_bind_text(stmt, 1, name);
     if kboot_orm::sqlite_step(stmt) != kboot_orm::SQLITE_ROW {
@@ -235,7 +235,7 @@ fn qry_get_node(db: const kboot_orm::Db&, name: const u8[:],
 
 @kboot_ddd::QueryHandler("ListNodes")
 fn qry_list_nodes(db: const kboot_orm::Db&, out: cluster_ctx::NodeAggregate[>..]&) -> kboot_ddd::DomainError {
-    let stmt, err = kboot_orm::db_prepare(db, "SELECT id, name, internal_ip, runtime_version, kubelet_version, os_image, arch, ready, schedulable, capacity_pods, lease_expires_at_ms, version, created_at_ms, updated_at_ms FROM kk3s_nodes ORDER BY name ASC");
+    let stmt, err = kboot_orm::db_prepare(db, "SELECT id, name, internal_ip, runtime_version, kubelet_version, os_image, arch, ready, schedulable, capacity_pods, lease_expires_at_ms, version, created_at_ms, updated_at_ms FROM k3s_nodes ORDER BY name ASC");
     if kboot_ddd::is_err(err) { return err; }
     while kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_ROW {
         out.push(hydrate_node(stmt));
@@ -245,7 +245,7 @@ fn qry_list_nodes(db: const kboot_orm::Db&, out: cluster_ctx::NodeAggregate[>..]
 }
 
 fn qry_count_node_pods(db: const kboot_orm::Db&, node_name: const u8[:]) -> i64 {
-    let stmt, err = kboot_orm::db_prepare(db, "SELECT COUNT(*) FROM kk3s_pods WHERE node_name = ? AND deletion_timestamp_ms = 0 AND phase != 'Succeeded' AND phase != 'Failed'");
+    let stmt, err = kboot_orm::db_prepare(db, "SELECT COUNT(*) FROM k3s_pods WHERE node_name = ? AND deletion_timestamp_ms = 0 AND phase != 'Succeeded' AND phase != 'Failed'");
     if kboot_ddd::is_err(err) { return 0; }
     let _ = kboot_orm::sqlite_bind_text(stmt, 1, node_name);
     var cnt: i64 = 0;
@@ -279,7 +279,7 @@ fn cmd_register_or_renew_node(db: const kboot_orm::Db&, hub: kboot_realtime::Wak
         let lerr = cluster_ctx::node_renew_lease(existing, lease_ttl_ms, now_ms);
         if kboot_ddd::is_err(lerr) { let _ = kboot_orm::db_rollback(db); return lerr; }
         if runtime_ver.len > 0 { existing.runtime_version = kboot_ddd::clip(runtime_ver, 63); }
-        let stmt, perr = kboot_orm::db_prepare(db, "UPDATE kk3s_nodes SET ready = 1, runtime_version = ?, lease_expires_at_ms = ?, rv = ?, version = ?, updated_at_ms = ? WHERE id = ? AND version = ?");
+        let stmt, perr = kboot_orm::db_prepare(db, "UPDATE k3s_nodes SET ready = 1, runtime_version = ?, lease_expires_at_ms = ?, rv = ?, version = ?, updated_at_ms = ? WHERE id = ? AND version = ?");
         if kboot_ddd::is_err(perr) { let _ = kboot_orm::db_rollback(db); return perr; }
         let _ = kboot_orm::sqlite_bind_text(stmt, 1, existing.runtime_version[..]);
         let _ = kboot_orm::sqlite_bind_int(stmt, 2, existing.lease_expires_at_ms);
@@ -305,7 +305,7 @@ fn cmd_register_or_renew_node(db: const kboot_orm::Db&, hub: kboot_realtime::Wak
     let node, nerr = cluster_ctx::node_register(name, ip, runtime_ver, arch, lease_ttl_ms, now_ms, events, corr);
     if kboot_ddd::is_err(nerr) { let _ = kboot_orm::db_rollback(db); return nerr; }
 
-    let stmt, perr = kboot_orm::db_prepare(db, "INSERT INTO kk3s_nodes (id, name, internal_ip, runtime_version, kubelet_version, os_image, arch, ready, schedulable, capacity_pods, lease_expires_at_ms, rv, version, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?, ?, ?)");
+    let stmt, perr = kboot_orm::db_prepare(db, "INSERT INTO k3s_nodes (id, name, internal_ip, runtime_version, kubelet_version, os_image, arch, ready, schedulable, capacity_pods, lease_expires_at_ms, rv, version, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?, ?, ?)");
     if kboot_ddd::is_err(perr) { let _ = kboot_orm::db_rollback(db); return perr; }
     let _ = kboot_orm::sqlite_bind_text(stmt, 1, node.meta.id[..]);
     let _ = kboot_orm::sqlite_bind_text(stmt, 2, node.name[..]);
@@ -364,6 +364,11 @@ fn hydrate_pod(stmt: u64) -> workload_ctx::PodAggregate {
     let ver = kboot_orm::sqlite_col_int(stmt, 23);
     let c_at = kboot_orm::sqlite_col_int(stmt, 24);
     let u_at = kboot_orm::sqlite_col_int(stmt, 25);
+    var pvc: u8[>..] = []; col_str(stmt, 26, pvc);
+    var mp: u8[>..] = []; col_str(stmt, 27, mp);
+    var th: u8[>..] = []; col_str(stmt, 28, th);
+    var liv: u8[>..] = []; col_str(stmt, 29, liv);
+    let bko = kboot_orm::sqlite_col_int(stmt, 30);
     return workload_ctx::PodAggregate {
         meta: kboot_ddd::aggregate_reconstitute(id[..], ver, c_at, u_at, 0),
         ns: kboot_ddd::clip(ns[..], 63),
@@ -388,10 +393,15 @@ fn hydrate_pod(stmt: u64) -> workload_ctx::PodAggregate {
         restart_count: rcnt,
         exit_code: ecode,
         message: kboot_ddd::clip(msg[..], 255),
+        pvc_name: kboot_ddd::clip(pvc[..], 63),
+        mount_path: kboot_ddd::clip(mp[..], 127),
+        template_hash: kboot_ddd::clip(th[..], 31),
+        liveness_cmd: kboot_ddd::clip(liv[..], 255),
+        backoff_until_ms: bko,
     };
 }
 
-let POD_SELECT_COLS: const u8[:] = "SELECT id, namespace, name, image, command, args, env_json, labels_json, configmap_ref, secret_ref, container_port, host_port, restart_policy, phase, node_name, kiri_container_id, pod_ip, owner_uid, finalizer, deletion_timestamp_ms, restart_count, exit_code, message, version, created_at_ms, updated_at_ms FROM kk3s_pods";
+let POD_SELECT_COLS: const u8[:] = "SELECT id, namespace, name, image, command, args, env_json, labels_json, configmap_ref, secret_ref, container_port, host_port, restart_policy, phase, node_name, kiri_container_id, pod_ip, owner_uid, finalizer, deletion_timestamp_ms, restart_count, exit_code, message, version, created_at_ms, updated_at_ms, pvc_name, mount_path, template_hash, liveness_cmd, backoff_until_ms FROM k3s_pods";
 
 @kboot_ddd::QueryHandler("GetPod")
 fn qry_get_pod(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:],
@@ -441,15 +451,18 @@ fn qry_list_pods_by_owner(db: const kboot_orm::Db&, owner_uid: const u8[:],
     return kboot_ddd::ok_err();
 }
 
-@kboot_ddd::CommandHandler("CreatePod")
-fn cmd_create_pod(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
-                  ns_name: const u8[:], name: const u8[:], image: const u8[:],
-                  command: const u8[:], args: const u8[:], env_json: const u8[:],
-                  labels_json: const u8[:], cm_ref: const u8[:], sec_ref: const u8[:],
-                  container_port: i64, host_port: i64, restart_policy: const u8[:],
-                  owner_uid: const u8[:], posture: const workload_ctx::PodSecurityPosture&,
-                  corr: const kboot_ddd::CorrelationContext&,
-                  out: workload_ctx::PodAggregate&) -> kboot_ddd::DomainError {
+@kboot_ddd::CommandHandler("CreatePodExt")
+fn cmd_create_pod_ext(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
+                      ns_name: const u8[:], name: const u8[:], image: const u8[:],
+                      command: const u8[:], args: const u8[:], env_json: const u8[:],
+                      labels_json: const u8[:], cm_ref: const u8[:], sec_ref: const u8[:],
+                      container_port: i64, host_port: i64, restart_policy: const u8[:],
+                      owner_uid: const u8[:], pvc_name: const u8[:], mount_path: const u8[:],
+                      template_hash: const u8[:], liveness_cmd: const u8[:],
+                      target_node: const u8[:],
+                      posture: const workload_ctx::PodSecurityPosture&,
+                      corr: const kboot_ddd::CorrelationContext&,
+                      out: workload_ctx::PodAggregate&) -> kboot_ddd::DomainError {
     var ns = cluster_ctx::NamespaceAggregate { .. };
     let found_ns, nerr = qry_get_namespace(db, ns_name, ns);
     if kboot_ddd::is_err(nerr) { return nerr; }
@@ -461,11 +474,20 @@ fn cmd_create_pod(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     if dup { return kboot_ddd::err_conflict("pod_exists", name); }
 
     var events = kboot_ddd::EventCollector { .. };
-    let pod, perr = workload_ctx::pod_create(
+    var pod, perr = workload_ctx::pod_create(
         ns, name, image, command, args, env_json, labels_json, cm_ref, sec_ref,
         container_port, host_port, restart_policy, owner_uid, posture, events, corr,
     );
     if kboot_ddd::is_err(perr) { return perr; }
+    pod.pvc_name = kboot_ddd::clip(pvc_name, 63);
+    pod.mount_path = kboot_ddd::clip(mount_path, 127);
+    pod.template_hash = kboot_ddd::clip(template_hash, 31);
+    pod.liveness_cmd = kboot_ddd::clip(liveness_cmd, 255);
+    if target_node.len > 0 {
+        pod.node_name = kboot_ddd::clip(target_node, 63);
+        pod.phase = "Scheduled";
+        pod.message = "pinned by daemonset";
+    }
 
     var uow = kboot_ddd::UnitOfWork { .. };
     let _ = kboot_ddd::uow_begin(uow);
@@ -475,7 +497,7 @@ fn cmd_create_pod(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     let rv, rerr = schema::next_rv(db);
     if kboot_ddd::is_err(rerr) { let _ = kboot_orm::db_rollback(db); return rerr; }
 
-    let stmt, serr = kboot_orm::db_prepare(db, "INSERT INTO kk3s_pods (id, namespace, name, image, command, args, env_json, labels_json, configmap_ref, secret_ref, container_port, host_port, restart_policy, phase, node_name, kiri_container_id, pod_ip, owner_uid, finalizer, deletion_timestamp_ms, restart_count, exit_code, message, rv, version, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+    let stmt, serr = kboot_orm::db_prepare(db, "INSERT INTO k3s_pods (id, namespace, name, image, command, args, env_json, labels_json, configmap_ref, secret_ref, container_port, host_port, restart_policy, phase, node_name, kiri_container_id, pod_ip, owner_uid, finalizer, deletion_timestamp_ms, restart_count, exit_code, message, pvc_name, mount_path, template_hash, liveness_cmd, backoff_until_ms, rv, version, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)");
     if kboot_ddd::is_err(serr) { let _ = kboot_orm::db_rollback(db); return serr; }
     let _ = kboot_orm::sqlite_bind_text(stmt, 1, pod.meta.id[..]);
     let _ = kboot_orm::sqlite_bind_text(stmt, 2, pod.ns[..]);
@@ -500,10 +522,14 @@ fn cmd_create_pod(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     let _ = kboot_orm::sqlite_bind_int(stmt, 21, pod.restart_count);
     let _ = kboot_orm::sqlite_bind_int(stmt, 22, pod.exit_code);
     let _ = kboot_orm::sqlite_bind_text(stmt, 23, pod.message[..]);
-    let _ = kboot_orm::sqlite_bind_int(stmt, 24, rv);
-    let _ = kboot_orm::sqlite_bind_int(stmt, 25, pod.meta.version);
-    let _ = kboot_orm::sqlite_bind_int(stmt, 26, pod.meta.created_at_ms);
-    let _ = kboot_orm::sqlite_bind_int(stmt, 27, pod.meta.updated_at_ms);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 24, pod.pvc_name[..]);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 25, pod.mount_path[..]);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 26, pod.template_hash[..]);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 27, pod.liveness_cmd[..]);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 28, rv);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 29, pod.meta.version);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 30, pod.meta.created_at_ms);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 31, pod.meta.updated_at_ms);
     let rc = kboot_orm::sqlite_step(stmt);
     kboot_orm::sqlite_finalize(stmt);
     if rc != kboot_orm::SQLITE_DONE {
@@ -515,6 +541,102 @@ fn cmd_create_pod(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     if kboot_ddd::is_err(ec) { return ec; }
     out = pod;
     return kboot_ddd::ok_err();
+}
+
+@kboot_ddd::CommandHandler("CreatePod")
+fn cmd_create_pod(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
+                  ns_name: const u8[:], name: const u8[:], image: const u8[:],
+                  command: const u8[:], args: const u8[:], env_json: const u8[:],
+                  labels_json: const u8[:], cm_ref: const u8[:], sec_ref: const u8[:],
+                  container_port: i64, host_port: i64, restart_policy: const u8[:],
+                  owner_uid: const u8[:], posture: const workload_ctx::PodSecurityPosture&,
+                  corr: const kboot_ddd::CorrelationContext&,
+                  out: workload_ctx::PodAggregate&) -> kboot_ddd::DomainError {
+    return cmd_create_pod_ext(db, hub, ns_name, name, image, command, args, env_json, labels_json,
+                              cm_ref, sec_ref, container_port, host_port, restart_policy, owner_uid,
+                              "", "", "", "", "", posture, corr, out);
+}
+
+// Remote worker `k3s agent` status update (CAS-guarded, prevents zombie Running on Terminating pod!)
+@kboot_ddd::CommandHandler("UpdatePodStatus")
+fn cmd_update_pod_status(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
+                         ns: const u8[:], name: const u8[:], phase: const u8[:],
+                         container_id: const u8[:], pod_ip: const u8[:],
+                         exit_code: i64, msg: const u8[:], expected_ver: i64,
+                         out: workload_ctx::PodAggregate&) -> kboot_ddd::DomainError {
+    var pod = workload_ctx::PodAggregate { .. };
+    let found, qerr = qry_get_pod(db, ns, name, pod);
+    if kboot_ddd::is_err(qerr) { return qerr; }
+    if !found { return kboot_ddd::err_not_found("pod", name); }
+    if pod.deletion_timestamp_ms > 0 {
+        return kboot_ddd::err_concurrency("pod is terminating; refusing zombie status update");
+    }
+    if expected_ver > 0 && pod.meta.loaded_version != expected_ver {
+        return kboot_ddd::err_concurrency("pod version mismatch (CAS 409)");
+    }
+    pod.phase = kboot_ddd::clip(phase, 31);
+    if container_id.len > 0 { pod.kiri_container_id = kboot_ddd::clip(container_id, 127); }
+    if pod_ip.len > 0 { pod.pod_ip = kboot_ddd::clip(pod_ip, 63); }
+    pod.exit_code = exit_code;
+    pod.message = kboot_ddd::clip(msg, 255);
+    kboot_ddd::aggregate_touch(pod.meta);
+
+    let eb = kboot_orm::db_begin(db);
+    if kboot_ddd::is_err(eb) { return eb; }
+    let rv, rerr = schema::next_rv(db);
+    if kboot_ddd::is_err(rerr) { let _ = kboot_orm::db_rollback(db); return rerr; }
+    let stmt, perr = kboot_orm::db_prepare(db, "UPDATE k3s_pods SET phase = ?, kiri_container_id = ?, pod_ip = ?, exit_code = ?, message = ?, rv = ?, version = ?, updated_at_ms = ? WHERE id = ? AND version = ? AND deletion_timestamp_ms = 0");
+    if kboot_ddd::is_err(perr) { let _ = kboot_orm::db_rollback(db); return perr; }
+    let _ = kboot_orm::sqlite_bind_text(stmt, 1, pod.phase[..]);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 2, pod.kiri_container_id[..]);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 3, pod.pod_ip[..]);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 4, pod.exit_code);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 5, pod.message[..]);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 6, rv);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 7, pod.meta.version);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 8, pod.meta.updated_at_ms);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 9, pod.meta.id[..]);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 10, pod.meta.loaded_version);
+    let rc = kboot_orm::sqlite_step(stmt);
+    kboot_orm::sqlite_finalize(stmt);
+    if rc != kboot_orm::SQLITE_DONE || kboot_orm::sqlite_changes(db.handle) == 0 {
+        let _ = kboot_orm::db_rollback(db);
+        return kboot_ddd::err_concurrency("pod status update lost CAS race");
+    }
+    let ec = kboot_orm::db_commit(db);
+    if kboot_ddd::is_err(ec) { return ec; }
+    let _ = kboot_realtime::hub_publish(hub, "pods", "workload.pod.status", "{}");
+    out = pod;
+    return kboot_ddd::ok_err();
+}
+
+// Remote worker `k3s agent` finalizer completion & Pod purge after container removal!
+@kboot_ddd::CommandHandler("FinalizePod")
+fn cmd_finalize_pod(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
+                    ns: const u8[:], name: const u8[:],
+                    corr: const kboot_ddd::CorrelationContext&) -> kboot_ddd::DomainError {
+    var pod = workload_ctx::PodAggregate { .. };
+    let found, qerr = qry_get_pod(db, ns, name, pod);
+    if kboot_ddd::is_err(qerr) { return qerr; }
+    if !found { return kboot_ddd::ok_err(); }
+    var events = kboot_ddd::EventCollector { .. };
+    let cleaned, cerr = workload_ctx::pod_complete_cleanup(pod, true, events, corr);
+    if kboot_ddd::is_err(cerr) || !cleaned || !workload_ctx::pod_can_purge(pod) {
+        return kboot_ddd::err_invariant("finalizer_blocked", "pod cannot be purged before termination");
+    }
+    let eb = kboot_orm::db_begin(db);
+    if kboot_ddd::is_err(eb) { return eb; }
+    let _, rerr = schema::next_rv(db);
+    if kboot_ddd::is_err(rerr) { let _ = kboot_orm::db_rollback(db); return rerr; }
+    let stmt, perr = kboot_orm::db_prepare(db, "DELETE FROM k3s_pods WHERE id = ? AND deletion_timestamp_ms > 0");
+    if kboot_ddd::is_err(perr) { let _ = kboot_orm::db_rollback(db); return perr; }
+    let _ = kboot_orm::sqlite_bind_text(stmt, 1, pod.meta.id[..]);
+    let _ = kboot_orm::sqlite_step(stmt);
+    kboot_orm::sqlite_finalize(stmt);
+    var uow = kboot_ddd::UnitOfWork { .. };
+    let _ = kboot_ddd::uow_begin(uow);
+    let _ = kboot_ddd::uow_mark_dirty(uow);
+    return commit_uow(db, uow, events, hub, "pods");
 }
 
 // Marks Pod Terminating (preserving finalizer until Kubelet removes the Kiri container!).
@@ -544,7 +666,7 @@ fn cmd_delete_pod(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     let rv, rerr = schema::next_rv(db);
     if kboot_ddd::is_err(rerr) { let _ = kboot_orm::db_rollback(db); return rerr; }
 
-    let stmt, perr = kboot_orm::db_prepare(db, "UPDATE kk3s_pods SET phase = 'Terminating', deletion_timestamp_ms = ?, message = ?, rv = ?, version = ?, updated_at_ms = ? WHERE id = ? AND version = ?");
+    let stmt, perr = kboot_orm::db_prepare(db, "UPDATE k3s_pods SET phase = 'Terminating', deletion_timestamp_ms = ?, message = ?, rv = ?, version = ?, updated_at_ms = ? WHERE id = ? AND version = ?");
     if kboot_ddd::is_err(perr) { let _ = kboot_orm::db_rollback(db); return perr; }
     let _ = kboot_orm::sqlite_bind_int(stmt, 1, pod.deletion_timestamp_ms);
     let _ = kboot_orm::sqlite_bind_text(stmt, 2, pod.message[..]);
@@ -591,6 +713,7 @@ fn hydrate_deployment(stmt: u64) -> workload_ctx::DeploymentAggregate {
     let ver = kboot_orm::sqlite_col_int(stmt, 16);
     let c_at = kboot_orm::sqlite_col_int(stmt, 17);
     let u_at = kboot_orm::sqlite_col_int(stmt, 18);
+    var th: u8[>..] = []; col_str(stmt, 19, th);
     return workload_ctx::DeploymentAggregate {
         meta: kboot_ddd::aggregate_reconstitute(id[..], ver, c_at, u_at, 0),
         ns: kboot_ddd::clip(ns[..], 63),
@@ -608,10 +731,11 @@ fn hydrate_deployment(stmt: u64) -> workload_ctx::DeploymentAggregate {
         generation: gen,
         observed_generation: ogen,
         ready_replicas: rrep,
+        template_hash: kboot_ddd::clip(if th.len > 0 { th[..] } else { "v1" }, 31),
     };
 }
 
-let DEP_SELECT_COLS: const u8[:] = "SELECT id, namespace, name, replicas, image, command, args, env_json, configmap_ref, secret_ref, container_port, selector_key, selector_val, generation, observed_generation, ready_replicas, version, created_at_ms, updated_at_ms FROM kk3s_deployments";
+let DEP_SELECT_COLS: const u8[:] = "SELECT id, namespace, name, replicas, image, command, args, env_json, configmap_ref, secret_ref, container_port, selector_key, selector_val, generation, observed_generation, ready_replicas, version, created_at_ms, updated_at_ms, template_hash FROM k3s_deployments";
 
 @kboot_ddd::QueryHandler("GetDeployment")
 fn qry_get_deployment(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:],
@@ -681,7 +805,7 @@ fn cmd_create_deployment(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&
     let rv, rerr = schema::next_rv(db);
     if kboot_ddd::is_err(rerr) { let _ = kboot_orm::db_rollback(db); return rerr; }
 
-    let stmt, perr = kboot_orm::db_prepare(db, "INSERT INTO kk3s_deployments (id, namespace, name, replicas, image, command, args, env_json, configmap_ref, secret_ref, container_port, selector_key, selector_val, generation, observed_generation, ready_replicas, rv, version, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+    let stmt, perr = kboot_orm::db_prepare(db, "INSERT INTO k3s_deployments (id, namespace, name, replicas, image, command, args, env_json, configmap_ref, secret_ref, container_port, selector_key, selector_val, generation, observed_generation, ready_replicas, rv, version, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
     if kboot_ddd::is_err(perr) { let _ = kboot_orm::db_rollback(db); return perr; }
     let _ = kboot_orm::sqlite_bind_text(stmt, 1, dep.meta.id[..]);
     let _ = kboot_orm::sqlite_bind_text(stmt, 2, dep.ns[..]);
@@ -741,7 +865,7 @@ fn cmd_scale_deployment(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     let rv, rerr = schema::next_rv(db);
     if kboot_ddd::is_err(rerr) { let _ = kboot_orm::db_rollback(db); return rerr; }
 
-    let stmt, perr = kboot_orm::db_prepare(db, "UPDATE kk3s_deployments SET replicas = ?, generation = ?, rv = ?, version = ?, updated_at_ms = ? WHERE id = ? AND version = ?");
+    let stmt, perr = kboot_orm::db_prepare(db, "UPDATE k3s_deployments SET replicas = ?, generation = ?, rv = ?, version = ?, updated_at_ms = ? WHERE id = ? AND version = ?");
     if kboot_ddd::is_err(perr) { let _ = kboot_orm::db_rollback(db); return perr; }
     let _ = kboot_orm::sqlite_bind_int(stmt, 1, dep.replicas);
     let _ = kboot_orm::sqlite_bind_int(stmt, 2, dep.generation);
@@ -750,6 +874,55 @@ fn cmd_scale_deployment(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     let _ = kboot_orm::sqlite_bind_int(stmt, 5, dep.meta.updated_at_ms);
     let _ = kboot_orm::sqlite_bind_text(stmt, 6, dep.meta.id[..]);
     let _ = kboot_orm::sqlite_bind_int(stmt, 7, dep.meta.loaded_version);
+    let rc = kboot_orm::sqlite_step(stmt);
+    kboot_orm::sqlite_finalize(stmt);
+    if rc != kboot_orm::SQLITE_DONE || kboot_orm::sqlite_changes(db.handle) == 0 {
+        let _ = kboot_orm::db_rollback(db);
+        return kboot_ddd::err_concurrency("deployment modified concurrently");
+    }
+    kboot_ddd::aggregate_mark_persisted(dep.meta);
+    let _ = kboot_ddd::uow_mark_dirty(uow);
+    let ec = commit_uow(db, uow, events, hub, "deployments");
+    if kboot_ddd::is_err(ec) { return ec; }
+    out = dep;
+    return kboot_ddd::ok_err();
+}
+
+@kboot_ddd::CommandHandler("RolloutDeployment")
+fn cmd_update_deployment_image(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
+                               ns: const u8[:], name: const u8[:],
+                               new_image: const u8[:], new_args: const u8[:],
+                               expected_version: i64, corr: const kboot_ddd::CorrelationContext&,
+                               out: workload_ctx::DeploymentAggregate&) -> kboot_ddd::DomainError {
+    var dep = workload_ctx::DeploymentAggregate { .. };
+    let found, qerr = qry_get_deployment(db, ns, name, dep);
+    if kboot_ddd::is_err(qerr) { return qerr; }
+    if !found { return kboot_ddd::err_not_found("deployment", name); }
+    if expected_version > 0 && dep.meta.loaded_version != expected_version {
+        return kboot_ddd::err_concurrency("deployment resourceVersion mismatch (CAS 409)");
+    }
+    var events = kboot_ddd::EventCollector { .. };
+    let derr = workload_ctx::deployment_update_image(dep, new_image, new_args, events, corr);
+    if kboot_ddd::is_err(derr) { return derr; }
+
+    var uow = kboot_ddd::UnitOfWork { .. };
+    let _ = kboot_ddd::uow_begin(uow);
+    let eb = kboot_orm::db_begin(db);
+    if kboot_ddd::is_err(eb) { return eb; }
+    let rv, rerr = schema::next_rv(db);
+    if kboot_ddd::is_err(rerr) { let _ = kboot_orm::db_rollback(db); return rerr; }
+
+    let stmt, perr = kboot_orm::db_prepare(db, "UPDATE k3s_deployments SET image = ?, args = ?, generation = ?, template_hash = ?, rv = ?, version = ?, updated_at_ms = ? WHERE id = ? AND version = ?");
+    if kboot_ddd::is_err(perr) { let _ = kboot_orm::db_rollback(db); return perr; }
+    let _ = kboot_orm::sqlite_bind_text(stmt, 1, dep.image[..]);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 2, dep.args[..]);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 3, dep.generation);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 4, dep.template_hash[..]);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 5, rv);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 6, dep.meta.version);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 7, dep.meta.updated_at_ms);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 8, dep.meta.id[..]);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 9, dep.meta.loaded_version);
     let rc = kboot_orm::sqlite_step(stmt);
     kboot_orm::sqlite_finalize(stmt);
     if rc != kboot_orm::SQLITE_DONE || kboot_orm::sqlite_changes(db.handle) == 0 {
@@ -781,7 +954,7 @@ fn cmd_delete_deployment(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&
         let _ = cmd_delete_pod(db, hub, owned[i].ns[..], owned[i].name[..], now_ms, corr, dummy);
     }
 
-    let stmt, perr = kboot_orm::db_prepare(db, "DELETE FROM kk3s_deployments WHERE id = ?");
+    let stmt, perr = kboot_orm::db_prepare(db, "DELETE FROM k3s_deployments WHERE id = ?");
     if kboot_ddd::is_err(perr) { return perr; }
     let _ = kboot_orm::sqlite_bind_text(stmt, 1, dep.meta.id[..]);
     let _ = kboot_orm::sqlite_step(stmt);
@@ -796,7 +969,7 @@ fn cmd_delete_deployment(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&
 @kboot_ddd::QueryHandler("GetConfigMap")
 fn qry_get_configmap(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:],
                      out: config_ctx::ConfigMapAggregate&) -> bool, kboot_ddd::DomainError {
-    let stmt, err = kboot_orm::db_prepare(db, "SELECT id, namespace, name, data_json, immutable, version, created_at_ms, updated_at_ms FROM kk3s_configmaps WHERE namespace = ? AND name = ?");
+    let stmt, err = kboot_orm::db_prepare(db, "SELECT id, namespace, name, data_json, immutable, version, created_at_ms, updated_at_ms FROM k3s_configmaps WHERE namespace = ? AND name = ?");
     if kboot_ddd::is_err(err) { return false, err; }
     let _ = kboot_orm::sqlite_bind_text(stmt, 1, ns);
     let _ = kboot_orm::sqlite_bind_text(stmt, 2, name);
@@ -827,9 +1000,9 @@ fn qry_get_configmap(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:
 fn qry_list_configmaps(db: const kboot_orm::Db&, ns: const u8[:],
                        out: config_ctx::ConfigMapAggregate[>..]&) -> kboot_ddd::DomainError {
     let sql = if ns.len > 0 {
-        "SELECT id, namespace, name, data_json, immutable, version, created_at_ms, updated_at_ms FROM kk3s_configmaps WHERE namespace = ? ORDER BY name ASC"
+        "SELECT id, namespace, name, data_json, immutable, version, created_at_ms, updated_at_ms FROM k3s_configmaps WHERE namespace = ? ORDER BY name ASC"
     } else {
-        "SELECT id, namespace, name, data_json, immutable, version, created_at_ms, updated_at_ms FROM kk3s_configmaps ORDER BY namespace ASC, name ASC"
+        "SELECT id, namespace, name, data_json, immutable, version, created_at_ms, updated_at_ms FROM k3s_configmaps ORDER BY namespace ASC, name ASC"
     };
     let stmt, err = kboot_orm::db_prepare(db, sql);
     if kboot_ddd::is_err(err) { return err; }
@@ -877,7 +1050,7 @@ fn cmd_upsert_configmap(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     if found {
         let uerr = config_ctx::configmap_update(existing, data_json, immutable, events, corr);
         if kboot_ddd::is_err(uerr) { let _ = kboot_orm::db_rollback(db); return uerr; }
-        let stmt, perr = kboot_orm::db_prepare(db, "UPDATE kk3s_configmaps SET data_json = ?, immutable = ?, rv = ?, version = ?, updated_at_ms = ? WHERE id = ? AND version = ?");
+        let stmt, perr = kboot_orm::db_prepare(db, "UPDATE k3s_configmaps SET data_json = ?, immutable = ?, rv = ?, version = ?, updated_at_ms = ? WHERE id = ? AND version = ?");
         if kboot_ddd::is_err(perr) { let _ = kboot_orm::db_rollback(db); return perr; }
         let _ = kboot_orm::sqlite_bind_text(stmt, 1, existing.data_json[..]);
         let _ = kboot_orm::sqlite_bind_int(stmt, 2, if existing.immutable { 1 } else { 0 });
@@ -908,7 +1081,7 @@ fn cmd_upsert_configmap(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     let cm, cerr = config_ctx::configmap_create(ns, name, data_json, immutable, events, corr);
     if kboot_ddd::is_err(cerr) { let _ = kboot_orm::db_rollback(db); return cerr; }
 
-    let stmt, perr = kboot_orm::db_prepare(db, "INSERT INTO kk3s_configmaps (id, namespace, name, data_json, immutable, rv, version, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+    let stmt, perr = kboot_orm::db_prepare(db, "INSERT INTO k3s_configmaps (id, namespace, name, data_json, immutable, rv, version, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
     if kboot_ddd::is_err(perr) { let _ = kboot_orm::db_rollback(db); return perr; }
     let _ = kboot_orm::sqlite_bind_text(stmt, 1, cm.meta.id[..]);
     let _ = kboot_orm::sqlite_bind_text(stmt, 2, cm.ns[..]);
@@ -964,7 +1137,7 @@ fn cmd_create_secret(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     let rv, rerr = schema::next_rv(db);
     if kboot_ddd::is_err(rerr) { let _ = kboot_orm::db_rollback(db); return rerr; }
 
-    let stmt, perr = kboot_orm::db_prepare(db, "INSERT INTO kk3s_secrets (id, namespace, name, secret_type, encrypted_blob, key_id, rv, version, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+    let stmt, perr = kboot_orm::db_prepare(db, "INSERT INTO k3s_secrets (id, namespace, name, secret_type, encrypted_blob, key_id, rv, version, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
     if kboot_ddd::is_err(perr) { let _ = kboot_orm::db_rollback(db); return perr; }
     let _ = kboot_orm::sqlite_bind_text(stmt, 1, sec.meta.id[..]);
     let _ = kboot_orm::sqlite_bind_text(stmt, 2, sec.ns[..]);
@@ -994,7 +1167,7 @@ fn qry_get_secret_decrypted(db: const kboot_orm::Db&, master_key: const u8[:],
                             ns: const u8[:], name: const u8[:],
                             meta_out: config_ctx::SecretAggregate&,
                             plaintext_out: u8[>..]&) -> bool, kboot_ddd::DomainError {
-    let stmt, err = kboot_orm::db_prepare(db, "SELECT id, namespace, name, secret_type, encrypted_blob, key_id, version, created_at_ms, updated_at_ms FROM kk3s_secrets WHERE namespace = ? AND name = ?");
+    let stmt, err = kboot_orm::db_prepare(db, "SELECT id, namespace, name, secret_type, encrypted_blob, key_id, version, created_at_ms, updated_at_ms FROM k3s_secrets WHERE namespace = ? AND name = ?");
     if kboot_ddd::is_err(err) { return false, err; }
     let _ = kboot_orm::sqlite_bind_text(stmt, 1, ns);
     let _ = kboot_orm::sqlite_bind_text(stmt, 2, name);
@@ -1030,9 +1203,9 @@ fn qry_get_secret_decrypted(db: const kboot_orm::Db&, master_key: const u8[:],
 fn qry_list_secrets(db: const kboot_orm::Db&, ns: const u8[:],
                     out: config_ctx::SecretAggregate[>..]&) -> kboot_ddd::DomainError {
     let sql = if ns.len > 0 {
-        "SELECT id, namespace, name, secret_type, encrypted_blob, key_id, version, created_at_ms, updated_at_ms FROM kk3s_secrets WHERE namespace = ? ORDER BY name ASC"
+        "SELECT id, namespace, name, secret_type, encrypted_blob, key_id, version, created_at_ms, updated_at_ms FROM k3s_secrets WHERE namespace = ? ORDER BY name ASC"
     } else {
-        "SELECT id, namespace, name, secret_type, encrypted_blob, key_id, version, created_at_ms, updated_at_ms FROM kk3s_secrets ORDER BY namespace ASC, name ASC"
+        "SELECT id, namespace, name, secret_type, encrypted_blob, key_id, version, created_at_ms, updated_at_ms FROM k3s_secrets ORDER BY namespace ASC, name ASC"
     };
     let stmt, err = kboot_orm::db_prepare(db, sql);
     if kboot_ddd::is_err(err) { return err; }
@@ -1068,7 +1241,7 @@ fn alloc_free_cluster_ip(db: const kboot_orm::Db&, out: u8[>..]&) -> bool {
     for slot in 1..2048 {
         var cand: u8[>..] = [];
         if !config_ctx::cluster_ip_for_slot(slot, cand) { return false; }
-        let stmt, err = kboot_orm::db_prepare(db, "SELECT 1 FROM kk3s_services WHERE cluster_ip = ?");
+        let stmt, err = kboot_orm::db_prepare(db, "SELECT 1 FROM k3s_services WHERE cluster_ip = ?");
         if kboot_ddd::is_err(err) { return false; }
         let _ = kboot_orm::sqlite_bind_text(stmt, 1, cand[..]);
         let used = kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_ROW;
@@ -1086,9 +1259,9 @@ fn alloc_free_cluster_ip(db: const kboot_orm::Db&, out: u8[>..]&) -> bool {
 fn qry_list_services(db: const kboot_orm::Db&, ns: const u8[:],
                      out: config_ctx::ServiceAggregate[>..]&) -> kboot_ddd::DomainError {
     let sql = if ns.len > 0 {
-        "SELECT id, namespace, name, service_type, cluster_ip, port, target_port, selector_key, selector_val, version, created_at_ms, updated_at_ms FROM kk3s_services WHERE namespace = ? ORDER BY name ASC"
+        "SELECT id, namespace, name, service_type, cluster_ip, port, target_port, selector_key, selector_val, version, created_at_ms, updated_at_ms FROM k3s_services WHERE namespace = ? ORDER BY name ASC"
     } else {
-        "SELECT id, namespace, name, service_type, cluster_ip, port, target_port, selector_key, selector_val, version, created_at_ms, updated_at_ms FROM kk3s_services ORDER BY namespace ASC, name ASC"
+        "SELECT id, namespace, name, service_type, cluster_ip, port, target_port, selector_key, selector_val, version, created_at_ms, updated_at_ms FROM k3s_services ORDER BY namespace ASC, name ASC"
     };
     let stmt, err = kboot_orm::db_prepare(db, sql);
     if kboot_ddd::is_err(err) { return err; }
@@ -1151,7 +1324,7 @@ fn cmd_create_service(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     let rv, rerr = schema::next_rv(db);
     if kboot_ddd::is_err(rerr) { let _ = kboot_orm::db_rollback(db); return rerr; }
 
-    let stmt, perr = kboot_orm::db_prepare(db, "INSERT INTO kk3s_services (id, namespace, name, service_type, cluster_ip, port, target_port, selector_key, selector_val, rv, version, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+    let stmt, perr = kboot_orm::db_prepare(db, "INSERT INTO k3s_services (id, namespace, name, service_type, cluster_ip, port, target_port, selector_key, selector_val, rv, version, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
     if kboot_ddd::is_err(perr) { let _ = kboot_orm::db_rollback(db); return perr; }
     let _ = kboot_orm::sqlite_bind_text(stmt, 1, svc.meta.id[..]);
     let _ = kboot_orm::sqlite_bind_text(stmt, 2, svc.ns[..]);
@@ -1192,9 +1365,9 @@ struct EndpointRecord {
 fn qry_list_endpoints(db: const kboot_orm::Db&, ns: const u8[:],
                       out: EndpointRecord[>..]&) -> kboot_ddd::DomainError {
     let sql = if ns.len > 0 {
-        "SELECT id, namespace, name, addresses_json, port, version FROM kk3s_endpoints WHERE namespace = ? ORDER BY name ASC"
+        "SELECT id, namespace, name, addresses_json, port, version FROM k3s_endpoints WHERE namespace = ? ORDER BY name ASC"
     } else {
-        "SELECT id, namespace, name, addresses_json, port, version FROM kk3s_endpoints ORDER BY namespace ASC, name ASC"
+        "SELECT id, namespace, name, addresses_json, port, version FROM k3s_endpoints ORDER BY namespace ASC, name ASC"
     };
     let stmt, err = kboot_orm::db_prepare(db, sql);
     if kboot_ddd::is_err(err) { return err; }

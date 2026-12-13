@@ -21,7 +21,7 @@ fn schedule_pending_pods(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&
     if kboot_ddd::is_err(apiserver_service::qry_list_pods(db, "", pods)) {
         return 0;
     }
-    let corr = kboot_ddd::correlation_new("controller", "kk3s-scheduler", "cluster");
+    let corr = kboot_ddd::correlation_new("controller", "k3s-scheduler", "cluster");
     var scheduled_count: i64 = 0;
 
     for pi in pods.len {
@@ -54,7 +54,7 @@ fn schedule_pending_pods(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&
         if kboot_ddd::is_err(rerr) { let _ = kboot_orm::db_rollback(db); continue; }
 
         // Atomic CAS binding: guarantees single node binding even under concurrent schedulers
-        let stmt, perr = kboot_orm::db_prepare(db, "UPDATE kk3s_pods SET phase = 'Scheduled', node_name = ?, message = ?, rv = ?, version = ?, updated_at_ms = ? WHERE id = ? AND version = ? AND phase = 'Pending' AND deletion_timestamp_ms = 0");
+        let stmt, perr = kboot_orm::db_prepare(db, "UPDATE k3s_pods SET phase = 'Scheduled', node_name = ?, message = ?, rv = ?, version = ?, updated_at_ms = ? WHERE id = ? AND version = ? AND phase = 'Pending' AND deletion_timestamp_ms = 0");
         if kboot_ddd::is_err(perr) { let _ = kboot_orm::db_rollback(db); continue; }
         let _ = kboot_orm::sqlite_bind_text(stmt, 1, pod.node_name[..]);
         let _ = kboot_orm::sqlite_bind_text(stmt, 2, pod.message[..]);

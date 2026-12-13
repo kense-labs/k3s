@@ -1,6 +1,6 @@
 // Application Layer: K3s Agent / Kubelet driving the Kiri Container Runtime
 // Reconciles Scheduled -> Running, Running -> Succeeded/Failed, Terminating -> Finalizer Release -> Purge,
-// and safe kk3s_*-only Orphan Garbage Collection.
+// and safe k3s_*-only Orphan Garbage Collection.
 
 namespace kubelet_service;
 
@@ -12,9 +12,11 @@ import src.domain.cluster_ctx;
 import src.domain.workload_ctx;
 import src.domain.config_ctx;
 import src.domain.runtime_ctx;
+import src.domain.enterprise_ctx;
 import src.infrastructure.schema;
 import src.infrastructure.kiri_runtime;
 import src.application.apiserver_service;
+import src.application.enterprise_service;
 
 fn register_local_node(db: const kboot_orm::Db&, rt: const kiri_runtime::KiriClient&,
                        hub: kboot_realtime::WakeHub&, node_name: const u8[:],
@@ -50,10 +52,21 @@ fn start_scheduled_pod(db: const kboot_orm::Db&, rt: const kiri_runtime::KiriCli
         if kboot_ddd::is_err(err) || !ok { sec_env.clear(); }
     }
 
+    var bind_host_path: u8[>..] = [];
+    if pod.pvc_name.len > 0 {
+        var pvc = enterprise_ctx::PvcAggregate { .. };
+        let ok_pvc, perr_pvc = enterprise_service::qry_get_pvc(db, pod.ns[..], pod.pvc_name[..], pvc);
+        if kboot_ddd::is_err(perr_pvc) || !ok_pvc || pvc.phase[..] != "Bound" || pvc.host_path.len == 0 {
+            // Wait until local-path provisioner binds the PVC!
+            return false;
+        }
+        bind_host_path.append(pvc.host_path[..]);
+    }
+
     var cname: u8[>..] = [];
     if !runtime_ctx::kiri_container_name(pod, cname) { return false; }
     var create_body: u8[>..] = [];
-    if kboot_ddd::is_err(runtime_ctx::build_kiri_create_body(pod, cm_env[..], sec_env[..], create_body)) {
+    if kboot_ddd::is_err(runtime_ctx::build_kiri_create_body_with_bind(pod, cm_env[..], sec_env[..], bind_host_path[..], create_body)) {
         return false;
     }
 
@@ -93,7 +106,7 @@ fn start_scheduled_pod(db: const kboot_orm::Db&, rt: const kiri_runtime::KiriCli
     }
 
     // Strict CAS guard: refuses transition if Pod was deleted concurrently while Kiri started!
-    let stmt, perr = kboot_orm::db_prepare(db, "UPDATE kk3s_pods SET phase = 'Running', kiri_container_id = ?, pod_ip = ?, message = ?, rv = ?, version = ?, updated_at_ms = ? WHERE id = ? AND version = ? AND phase = 'Scheduled' AND deletion_timestamp_ms = 0");
+    let stmt, perr = kboot_orm::db_prepare(db, "UPDATE k3s_pods SET phase = 'Running', kiri_container_id = ?, pod_ip = ?, message = ?, rv = ?, version = ?, updated_at_ms = ? WHERE id = ? AND version = ? AND phase = 'Scheduled' AND deletion_timestamp_ms = 0");
     if kboot_ddd::is_err(perr) {
         let _ = kboot_orm::db_rollback(db);
         let _ = kiri_runtime::kiri_stop_and_remove(rt, cid[..]);
@@ -120,6 +133,7 @@ fn start_scheduled_pod(db: const kboot_orm::Db&, rt: const kiri_runtime::KiriCli
         let _ = kiri_runtime::kiri_stop_and_remove(rt, cid[..]);
         return false;
     }
+    enterprise_service::emit_k8s_event(db, pod.ns[..], "Pod", pod.name[..], "Started", str("Started container ", cname[..], " in Kiri")[..], "Normal");
     return true;
 }
 
@@ -146,7 +160,7 @@ fn inspect_running_pod(db: const kboot_orm::Db&, rt: const kiri_runtime::KiriCli
     if new_phase == pod.phase[..] {
         // Update IP if newly populated
         if st.ip_address.len > 0 && st.ip_address[..] != pod.pod_ip[..] {
-            let s2, p2 = kboot_orm::db_prepare(db, "UPDATE kk3s_pods SET pod_ip = ? WHERE id = ? AND version = ?");
+            let s2, p2 = kboot_orm::db_prepare(db, "UPDATE k3s_pods SET pod_ip = ? WHERE id = ? AND version = ?");
             if !kboot_ddd::is_err(p2) {
                 let _ = kboot_orm::sqlite_bind_text(s2, 1, st.ip_address[..]);
                 let _ = kboot_orm::sqlite_bind_text(s2, 2, pod.meta.id[..]);
@@ -159,7 +173,7 @@ fn inspect_running_pod(db: const kboot_orm::Db&, rt: const kiri_runtime::KiriCli
     }
 
     let _ = workload_ctx::pod_mark_exited(pod, ecode, msg);
-    let stmt, perr = kboot_orm::db_prepare(db, "UPDATE kk3s_pods SET phase = ?, exit_code = ?, message = ?, version = ?, updated_at_ms = ? WHERE id = ? AND version = ? AND deletion_timestamp_ms = 0");
+    let stmt, perr = kboot_orm::db_prepare(db, "UPDATE k3s_pods SET phase = ?, exit_code = ?, message = ?, version = ?, updated_at_ms = ? WHERE id = ? AND version = ? AND deletion_timestamp_ms = 0");
     if kboot_ddd::is_err(perr) { return false; }
     let _ = kboot_orm::sqlite_bind_text(stmt, 1, pod.phase[..]);
     let _ = kboot_orm::sqlite_bind_int(stmt, 2, pod.exit_code);
@@ -197,7 +211,7 @@ fn cleanup_terminating_pod(db: const kboot_orm::Db&, rt: const kiri_runtime::Kir
     let _, rerr = schema::next_rv(db);
     if kboot_ddd::is_err(rerr) { let _ = kboot_orm::db_rollback(db); return false; }
 
-    let stmt, perr = kboot_orm::db_prepare(db, "DELETE FROM kk3s_pods WHERE id = ? AND version = ? AND deletion_timestamp_ms > 0");
+    let stmt, perr = kboot_orm::db_prepare(db, "DELETE FROM k3s_pods WHERE id = ? AND version = ? AND deletion_timestamp_ms > 0");
     if kboot_ddd::is_err(perr) { let _ = kboot_orm::db_rollback(db); return false; }
     let _ = kboot_orm::sqlite_bind_text(stmt, 1, pod.meta.id[..]);
     let _ = kboot_orm::sqlite_bind_int(stmt, 2, pod.meta.loaded_version);
@@ -211,7 +225,7 @@ fn cleanup_terminating_pod(db: const kboot_orm::Db&, rt: const kiri_runtime::Kir
     return !kboot_ddd::is_err(apiserver_service::commit_uow(db, uow, events, hub, "pods"));
 }
 
-// Garbage-collect ONLY orphaned `kk3s_*` containers that have no matching Pod row.
+// Garbage-collect ONLY orphaned `k3s_*` containers that have no matching Pod row.
 fn gc_orphan_kiri_containers(db: const kboot_orm::Db&, rt: const kiri_runtime::KiriClient&) -> i64 {
     var ids: u8[..127][>..] = [];
     var names: u8[..127][>..] = [];

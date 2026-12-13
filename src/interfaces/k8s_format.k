@@ -9,6 +9,7 @@ import kboot_ddd;
 import src.domain.cluster_ctx;
 import src.domain.workload_ctx;
 import src.domain.config_ctx;
+import src.domain.enterprise_ctx;
 import src.application.apiserver_service;
 
 fn format_k8s_status(code: i32, reason: const u8[:], message: const u8[:], out: u8[>..]&) {
@@ -38,26 +39,81 @@ fn format_api_discovery(port: i32, out: u8[>..]&) {
 
 fn format_core_v1_resources(out: u8[>..]&) {
     out.append("{\"kind\":\"APIResourceList\",\"groupVersion\":\"v1\",\"resources\":[");
-    out.append("{\"name\":\"namespaces\",\"singularName\":\"namespace\",\"namespaced\":false,\"kind\":\"Namespace\",\"verbs\":[\"get\",\"list\",\"create\",\"delete\"]},");
-    out.append("{\"name\":\"nodes\",\"singularName\":\"node\",\"namespaced\":false,\"kind\":\"Node\",\"verbs\":[\"get\",\"list\",\"create\",\"update\"]},");
-    out.append("{\"name\":\"pods\",\"singularName\":\"pod\",\"namespaced\":true,\"kind\":\"Pod\",\"verbs\":[\"get\",\"list\",\"create\",\"delete\",\"watch\"]},");
+    out.append("{\"name\":\"namespaces\",\"singularName\":\"namespace\",\"shortNames\":[\"ns\"],\"namespaced\":false,\"kind\":\"Namespace\",\"verbs\":[\"get\",\"list\",\"create\",\"delete\"]},");
+    out.append("{\"name\":\"nodes\",\"singularName\":\"node\",\"shortNames\":[\"no\"],\"namespaced\":false,\"kind\":\"Node\",\"verbs\":[\"get\",\"list\",\"create\",\"update\"]},");
+    out.append("{\"name\":\"pods\",\"singularName\":\"pod\",\"shortNames\":[\"po\"],\"namespaced\":true,\"kind\":\"Pod\",\"verbs\":[\"get\",\"list\",\"create\",\"update\",\"patch\",\"delete\",\"watch\"]},");
     out.append("{\"name\":\"pods/log\",\"singularName\":\"\",\"namespaced\":true,\"kind\":\"Pod\",\"verbs\":[\"get\"]},");
     out.append("{\"name\":\"pods/status\",\"singularName\":\"\",\"namespaced\":true,\"kind\":\"Pod\",\"verbs\":[\"get\",\"update\"]},");
-    out.append("{\"name\":\"configmaps\",\"singularName\":\"configmap\",\"namespaced\":true,\"kind\":\"ConfigMap\",\"verbs\":[\"get\",\"list\",\"create\",\"update\",\"delete\"]},");
+    out.append("{\"name\":\"configmaps\",\"singularName\":\"configmap\",\"shortNames\":[\"cm\"],\"namespaced\":true,\"kind\":\"ConfigMap\",\"verbs\":[\"get\",\"list\",\"create\",\"update\",\"patch\",\"delete\"]},");
     out.append("{\"name\":\"secrets\",\"singularName\":\"secret\",\"namespaced\":true,\"kind\":\"Secret\",\"verbs\":[\"get\",\"list\",\"create\",\"delete\"]},");
-    out.append("{\"name\":\"services\",\"singularName\":\"service\",\"namespaced\":true,\"kind\":\"Service\",\"verbs\":[\"get\",\"list\",\"create\",\"delete\"]},");
-    out.append("{\"name\":\"endpoints\",\"singularName\":\"endpoints\",\"namespaced\":true,\"kind\":\"Endpoints\",\"verbs\":[\"get\",\"list\"]}");
+    out.append("{\"name\":\"services\",\"singularName\":\"service\",\"shortNames\":[\"svc\"],\"namespaced\":true,\"kind\":\"Service\",\"verbs\":[\"get\",\"list\",\"create\",\"delete\"]},");
+    out.append("{\"name\":\"endpoints\",\"singularName\":\"endpoints\",\"shortNames\":[\"ep\"],\"namespaced\":true,\"kind\":\"Endpoints\",\"verbs\":[\"get\",\"list\"]},");
+    out.append("{\"name\":\"serviceaccounts\",\"singularName\":\"serviceaccount\",\"shortNames\":[\"sa\"],\"namespaced\":true,\"kind\":\"ServiceAccount\",\"verbs\":[\"get\",\"list\",\"create\",\"delete\"]},");
+    out.append("{\"name\":\"serviceaccounts/token\",\"singularName\":\"\",\"namespaced\":true,\"group\":\"authentication.k8s.io\",\"version\":\"v1\",\"kind\":\"TokenRequest\",\"verbs\":[\"create\"]},");
+    out.append("{\"name\":\"persistentvolumeclaims\",\"singularName\":\"persistentvolumeclaim\",\"shortNames\":[\"pvc\"],\"namespaced\":true,\"kind\":\"PersistentVolumeClaim\",\"verbs\":[\"get\",\"list\",\"create\",\"delete\"]},");
+    out.append("{\"name\":\"resourcequotas\",\"singularName\":\"resourcequota\",\"shortNames\":[\"quota\"],\"namespaced\":true,\"kind\":\"ResourceQuota\",\"verbs\":[\"get\",\"list\",\"create\",\"delete\"]},");
+    out.append("{\"name\":\"events\",\"singularName\":\"event\",\"shortNames\":[\"ev\"],\"namespaced\":true,\"kind\":\"Event\",\"verbs\":[\"get\",\"list\"]}");
+    out.append("]}");
+}
+
+fn format_apis_groups_with_crds(crds: const enterprise_ctx::CrdAggregate[:], out: u8[>..]&) {
+    out.append("{\"kind\":\"APIGroupList\",\"apiVersion\":\"v1\",\"groups\":[");
+    out.append("{\"name\":\"apps\",\"versions\":[{\"groupVersion\":\"apps/v1\",\"version\":\"v1\"}],\"preferredVersion\":{\"groupVersion\":\"apps/v1\",\"version\":\"v1\"}},");
+    out.append("{\"name\":\"batch\",\"versions\":[{\"groupVersion\":\"batch/v1\",\"version\":\"v1\"}],\"preferredVersion\":{\"groupVersion\":\"batch/v1\",\"version\":\"v1\"}},");
+    out.append("{\"name\":\"networking.k8s.io\",\"versions\":[{\"groupVersion\":\"networking.k8s.io/v1\",\"version\":\"v1\"}],\"preferredVersion\":{\"groupVersion\":\"networking.k8s.io/v1\",\"version\":\"v1\"}},");
+    out.append("{\"name\":\"rbac.authorization.k8s.io\",\"versions\":[{\"groupVersion\":\"rbac.authorization.k8s.io/v1\",\"version\":\"v1\"}],\"preferredVersion\":{\"groupVersion\":\"rbac.authorization.k8s.io/v1\",\"version\":\"v1\"}},");
+    out.append("{\"name\":\"apiextensions.k8s.io\",\"versions\":[{\"groupVersion\":\"apiextensions.k8s.io/v1\",\"version\":\"v1\"}],\"preferredVersion\":{\"groupVersion\":\"apiextensions.k8s.io/v1\",\"version\":\"v1\"}}");
+    for i in crds.len {
+        let g = crds[i].group_name[..];
+        let v = crds[i].api_version[..];
+        out.append(",{\"name\":"); json::format_string(out, g);
+        out.append(",\"versions\":[{\"groupVersion\":"); json::format_string(out, str(g, "/", v)[..]);
+        out.append(",\"version\":"); json::format_string(out, v);
+        out.append("}],\"preferredVersion\":{\"groupVersion\":"); json::format_string(out, str(g, "/", v)[..]);
+        out.append(",\"version\":"); json::format_string(out, v);
+        out.append("}}");
+    }
     out.append("]}");
 }
 
 fn format_apis_groups(out: u8[>..]&) {
-    out.append("{\"kind\":\"APIGroupList\",\"apiVersion\":\"v1\",\"groups\":[{\"name\":\"apps\",\"versions\":[{\"groupVersion\":\"apps/v1\",\"version\":\"v1\"}],\"preferredVersion\":{\"groupVersion\":\"apps/v1\",\"version\":\"v1\"}}]}");
+    var empty: enterprise_ctx::CrdAggregate[>..] = [];
+    format_apis_groups_with_crds(empty[..], out);
 }
 
 fn format_apps_v1_resources(out: u8[>..]&) {
     out.append("{\"kind\":\"APIResourceList\",\"apiVersion\":\"v1\",\"groupVersion\":\"apps/v1\",\"resources\":[");
-    out.append("{\"name\":\"deployments\",\"singularName\":\"deployment\",\"namespaced\":true,\"kind\":\"Deployment\",\"verbs\":[\"get\",\"list\",\"create\",\"update\",\"patch\",\"delete\"]},");
-    out.append("{\"name\":\"deployments/scale\",\"singularName\":\"\",\"namespaced\":true,\"group\":\"autoscaling\",\"version\":\"v1\",\"kind\":\"Scale\",\"verbs\":[\"get\",\"update\",\"patch\"]}");
+    out.append("{\"name\":\"deployments\",\"singularName\":\"deployment\",\"shortNames\":[\"deploy\"],\"namespaced\":true,\"kind\":\"Deployment\",\"verbs\":[\"get\",\"list\",\"create\",\"update\",\"patch\",\"delete\"]},");
+    out.append("{\"name\":\"deployments/scale\",\"singularName\":\"\",\"namespaced\":true,\"group\":\"autoscaling\",\"version\":\"v1\",\"kind\":\"Scale\",\"verbs\":[\"get\",\"update\",\"patch\"]},");
+    out.append("{\"name\":\"daemonsets\",\"singularName\":\"daemonset\",\"shortNames\":[\"ds\"],\"namespaced\":true,\"kind\":\"DaemonSet\",\"verbs\":[\"get\",\"list\",\"create\",\"delete\"]}");
+    out.append("]}");
+}
+
+fn format_batch_v1_resources(out: u8[>..]&) {
+    out.append("{\"kind\":\"APIResourceList\",\"apiVersion\":\"v1\",\"groupVersion\":\"batch/v1\",\"resources\":[");
+    out.append("{\"name\":\"jobs\",\"singularName\":\"job\",\"namespaced\":true,\"kind\":\"Job\",\"verbs\":[\"get\",\"list\",\"create\",\"delete\"]},");
+    out.append("{\"name\":\"cronjobs\",\"singularName\":\"cronjob\",\"shortNames\":[\"cj\"],\"namespaced\":true,\"kind\":\"CronJob\",\"verbs\":[\"get\",\"list\",\"create\",\"delete\"]}");
+    out.append("]}");
+}
+
+fn format_networking_v1_resources(out: u8[>..]&) {
+    out.append("{\"kind\":\"APIResourceList\",\"apiVersion\":\"v1\",\"groupVersion\":\"networking.k8s.io/v1\",\"resources\":[");
+    out.append("{\"name\":\"ingresses\",\"singularName\":\"ingress\",\"shortNames\":[\"ing\"],\"namespaced\":true,\"kind\":\"Ingress\",\"verbs\":[\"get\",\"list\",\"create\",\"delete\"]}");
+    out.append("]}");
+}
+
+fn format_rbac_v1_resources(out: u8[>..]&) {
+    out.append("{\"kind\":\"APIResourceList\",\"apiVersion\":\"v1\",\"groupVersion\":\"rbac.authorization.k8s.io/v1\",\"resources\":[");
+    out.append("{\"name\":\"roles\",\"singularName\":\"role\",\"namespaced\":true,\"kind\":\"Role\",\"verbs\":[\"get\",\"list\",\"create\",\"delete\"]},");
+    out.append("{\"name\":\"clusterroles\",\"singularName\":\"clusterrole\",\"namespaced\":false,\"kind\":\"ClusterRole\",\"verbs\":[\"get\",\"list\",\"create\",\"delete\"]},");
+    out.append("{\"name\":\"rolebindings\",\"singularName\":\"rolebinding\",\"namespaced\":true,\"kind\":\"RoleBinding\",\"verbs\":[\"get\",\"list\",\"create\",\"delete\"]},");
+    out.append("{\"name\":\"clusterrolebindings\",\"singularName\":\"clusterrolebinding\",\"namespaced\":false,\"kind\":\"ClusterRoleBinding\",\"verbs\":[\"get\",\"list\",\"create\",\"delete\"]}");
+    out.append("]}");
+}
+
+fn format_apiext_v1_resources(out: u8[>..]&) {
+    out.append("{\"kind\":\"APIResourceList\",\"apiVersion\":\"v1\",\"groupVersion\":\"apiextensions.k8s.io/v1\",\"resources\":[");
+    out.append("{\"name\":\"customresourcedefinitions\",\"singularName\":\"customresourcedefinition\",\"shortNames\":[\"crd\",\"crds\"],\"namespaced\":false,\"kind\":\"CustomResourceDefinition\",\"verbs\":[\"get\",\"list\",\"create\",\"delete\"]}");
     out.append("]}");
 }
 
@@ -89,7 +145,7 @@ fn format_node(n: const cluster_ctx::NodeAggregate&, out: u8[>..]&) {
     json::format_string(out, n.meta.id[..]);
     format(out, ",\"resourceVersion\":\"", n.meta.version, "\",\"creationTimestamp\":\"2026-12-13T00:00:00Z\",\"labels\":{\"kubernetes.io/os\":\"linux\",\"kubernetes.io/arch\":");
     json::format_string(out, n.arch[..]);
-    out.append(",\"node-role.kubernetes.io/control-plane\":\"true\",\"kk3s.io/runtime\":\"kiri\"}}");
+    out.append(",\"node-role.kubernetes.io/control-plane\":\"true\",\"k3s.io/runtime\":\"kiri\"}}");
     out.append(",\"spec\":{\"unschedulable\":");
     out.append(if n.schedulable { "false" } else { "true" });
     out.append("},\"status\":{\"conditions\":[{\"type\":\"Ready\",\"status\":");
@@ -149,6 +205,8 @@ fn format_pod(p: const workload_ctx::PodAggregate&, out: u8[>..]&) {
     json::format_string(out, p.restart_policy[..]);
     out.append(",\"containers\":[{\"name\":\"main\",\"image\":");
     json::format_string(out, p.image[..]);
+    if p.command.len > 0 { out.append(",\"k3sCommand\":"); json::format_string(out, p.command[..]); }
+    if p.args.len > 0 { out.append(",\"k3sArgs\":"); json::format_string(out, p.args[..]); }
     if p.container_port > 0 {
         format(out, ",\"ports\":[{\"containerPort\":", p.container_port, "}]");
     }
@@ -312,6 +370,242 @@ fn format_endpoints_list(items: const apiserver_service::EndpointRecord[:], rv: 
     for i in items.len {
         if i > 0 { out.push(','); }
         format_endpoints(items[i], out);
+    }
+    out.append("]}");
+}
+
+// ---------------------------------------------------------------------------
+// Enterprise Resource Formatters (DaemonSet, Job, CronJob, PVC, Ingress, SA, RBAC, CRD, Event)
+// ---------------------------------------------------------------------------
+
+fn format_daemonset(d: const enterprise_ctx::DaemonSetAggregate&, out: u8[>..]&) {
+    out.append("{\"apiVersion\":\"apps/v1\",\"kind\":\"DaemonSet\",\"metadata\":{\"name\":");
+    json::format_string(out, d.name[..]);
+    out.append(",\"namespace\":"); json::format_string(out, d.ns[..]);
+    out.append(",\"uid\":"); json::format_string(out, d.meta.id[..]);
+    format(out, ",\"resourceVersion\":\"", d.meta.version, "\",\"creationTimestamp\":\"2026-12-13T00:00:00Z\"},\"status\":{\"desiredNumberScheduled\":", d.desired_scheduled, ",\"currentNumberScheduled\":", d.desired_scheduled, ",\"numberReady\":", d.ready_count, "}}");
+}
+
+fn format_daemonset_list(items: const enterprise_ctx::DaemonSetAggregate[:], rv: i64, out: u8[>..]&) {
+    format(out, "{\"apiVersion\":\"apps/v1\",\"kind\":\"DaemonSetList\",\"metadata\":{\"resourceVersion\":\"", rv, "\"},\"items\":[");
+    for i in items.len { if i > 0 { out.push(','); } format_daemonset(items[i], out); }
+    out.append("]}");
+}
+
+fn format_job(j: const enterprise_ctx::JobAggregate&, out: u8[>..]&) {
+    out.append("{\"apiVersion\":\"batch/v1\",\"kind\":\"Job\",\"metadata\":{\"name\":");
+    json::format_string(out, j.name[..]);
+    out.append(",\"namespace\":"); json::format_string(out, j.ns[..]);
+    out.append(",\"uid\":"); json::format_string(out, j.meta.id[..]);
+    format(out, ",\"resourceVersion\":\"", j.meta.version, "\",\"creationTimestamp\":\"2026-12-13T00:00:00Z\"},\"spec\":{\"completions\":", j.completions, ",\"parallelism\":", j.parallelism, ",\"backoffLimit\":", j.backoff_limit, "},\"status\":{\"active\":", j.active, ",\"succeeded\":", j.succeeded, ",\"failed\":", j.failed);
+    if j.status[..] == "Complete" { out.append(",\"conditions\":[{\"type\":\"Complete\",\"status\":\"True\"}]"); }
+    else if j.status[..] == "Failed" { out.append(",\"conditions\":[{\"type\":\"Failed\",\"status\":\"True\"}]"); }
+    out.append("}}");
+}
+
+fn format_job_list(items: const enterprise_ctx::JobAggregate[:], rv: i64, out: u8[>..]&) {
+    format(out, "{\"apiVersion\":\"batch/v1\",\"kind\":\"JobList\",\"metadata\":{\"resourceVersion\":\"", rv, "\"},\"items\":[");
+    for i in items.len { if i > 0 { out.push(','); } format_job(items[i], out); }
+    out.append("]}");
+}
+
+fn format_cronjob(c: const enterprise_ctx::CronJobAggregate&, out: u8[>..]&) {
+    out.append("{\"apiVersion\":\"batch/v1\",\"kind\":\"CronJob\",\"metadata\":{\"name\":");
+    json::format_string(out, c.name[..]);
+    out.append(",\"namespace\":"); json::format_string(out, c.ns[..]);
+    out.append(",\"uid\":"); json::format_string(out, c.meta.id[..]);
+    format(out, ",\"resourceVersion\":\"", c.meta.version, "\",\"creationTimestamp\":\"2026-12-13T00:00:00Z\"},\"spec\":{\"schedule\":");
+    json::format_string(out, c.schedule[..]);
+    out.append(",\"suspend\":"); out.append(if c.suspend { "true" } else { "false" });
+    out.append("}}");
+}
+
+fn format_cronjob_list(items: const enterprise_ctx::CronJobAggregate[:], rv: i64, out: u8[>..]&) {
+    format(out, "{\"apiVersion\":\"batch/v1\",\"kind\":\"CronJobList\",\"metadata\":{\"resourceVersion\":\"", rv, "\"},\"items\":[");
+    for i in items.len { if i > 0 { out.push(','); } format_cronjob(items[i], out); }
+    out.append("]}");
+}
+
+fn format_pvc(p: const enterprise_ctx::PvcAggregate&, out: u8[>..]&) {
+    out.append("{\"apiVersion\":\"v1\",\"kind\":\"PersistentVolumeClaim\",\"metadata\":{\"name\":");
+    json::format_string(out, p.name[..]);
+    out.append(",\"namespace\":"); json::format_string(out, p.ns[..]);
+    out.append(",\"uid\":"); json::format_string(out, p.meta.id[..]);
+    format(out, ",\"resourceVersion\":\"", p.meta.version, "\",\"creationTimestamp\":\"2026-12-13T00:00:00Z\"},\"spec\":{\"storageClassName\":");
+    json::format_string(out, p.storage_class[..]);
+    out.append(",\"volumeName\":"); json::format_string(out, p.volume_name[..]);
+    out.append(",\"accessModes\":[\"ReadWriteOnce\"]},\"status\":{\"phase\":");
+    json::format_string(out, p.phase[..]);
+    format(out, ",\"capacity\":{\"storage\":\"", p.capacity_mb, "Mi\"}}}");
+}
+
+fn format_pvc_list(items: const enterprise_ctx::PvcAggregate[:], rv: i64, out: u8[>..]&) {
+    format(out, "{\"apiVersion\":\"v1\",\"kind\":\"PersistentVolumeClaimList\",\"metadata\":{\"resourceVersion\":\"", rv, "\"},\"items\":[");
+    for i in items.len { if i > 0 { out.push(','); } format_pvc(items[i], out); }
+    out.append("]}");
+}
+
+fn format_ingress(ing: const enterprise_ctx::IngressAggregate&, out: u8[>..]&) {
+    out.append("{\"apiVersion\":\"networking.k8s.io/v1\",\"kind\":\"Ingress\",\"metadata\":{\"name\":");
+    json::format_string(out, ing.name[..]);
+    out.append(",\"namespace\":"); json::format_string(out, ing.ns[..]);
+    out.append(",\"uid\":"); json::format_string(out, ing.meta.id[..]);
+    format(out, ",\"resourceVersion\":\"", ing.meta.version, "\",\"creationTimestamp\":\"2026-12-13T00:00:00Z\"},\"spec\":{\"ingressClassName\":");
+    json::format_string(out, ing.ingress_class[..]);
+    out.append(",\"rules\":[{\"host\":"); json::format_string(out, ing.host[..]);
+    out.append(",\"http\":{\"paths\":[{\"path\":"); json::format_string(out, ing.path_prefix[..]);
+    out.append(",\"pathType\":\"Prefix\",\"backend\":{\"service\":{\"name\":"); json::format_string(out, ing.service_name[..]);
+    format(out, ",\"port\":{\"number\":", ing.service_port, "}}}}]}}]},\"status\":{\"loadBalancer\":{\"ingress\":[{\"ip\":\"127.0.0.1\"}]}}}");
+}
+
+fn format_ingress_list(items: const enterprise_ctx::IngressAggregate[:], rv: i64, out: u8[>..]&) {
+    format(out, "{\"apiVersion\":\"networking.k8s.io/v1\",\"kind\":\"IngressList\",\"metadata\":{\"resourceVersion\":\"", rv, "\"},\"items\":[");
+    for i in items.len { if i > 0 { out.push(','); } format_ingress(items[i], out); }
+    out.append("]}");
+}
+
+fn format_sa(sa: const enterprise_ctx::ServiceAccountAggregate&, out: u8[>..]&) {
+    out.append("{\"apiVersion\":\"v1\",\"kind\":\"ServiceAccount\",\"metadata\":{\"name\":");
+    json::format_string(out, sa.name[..]);
+    out.append(",\"namespace\":"); json::format_string(out, sa.ns[..]);
+    out.append(",\"uid\":"); json::format_string(out, sa.meta.id[..]);
+    format(out, ",\"resourceVersion\":\"", sa.meta.version, "\",\"creationTimestamp\":\"2026-12-13T00:00:00Z\"}}");
+}
+
+fn format_sa_list(items: const enterprise_ctx::ServiceAccountAggregate[:], rv: i64, out: u8[>..]&) {
+    format(out, "{\"apiVersion\":\"v1\",\"kind\":\"ServiceAccountList\",\"metadata\":{\"resourceVersion\":\"", rv, "\"},\"items\":[");
+    for i in items.len { if i > 0 { out.push(','); } format_sa(items[i], out); }
+    out.append("]}");
+}
+
+fn format_crd(c: const enterprise_ctx::CrdAggregate&, out: u8[>..]&) {
+    out.append("{\"apiVersion\":\"apiextensions.k8s.io/v1\",\"kind\":\"CustomResourceDefinition\",\"metadata\":{\"name\":");
+    json::format_string(out, c.name[..]);
+    out.append(",\"uid\":"); json::format_string(out, c.meta.id[..]);
+    format(out, ",\"resourceVersion\":\"", c.meta.version, "\",\"creationTimestamp\":\"2026-12-13T00:00:00Z\"},\"spec\":{\"group\":");
+    json::format_string(out, c.group_name[..]);
+    out.append(",\"scope\":"); json::format_string(out, c.scope[..]);
+    out.append(",\"names\":{\"plural\":"); json::format_string(out, c.plural[..]);
+    out.append(",\"kind\":"); json::format_string(out, c.kind[..]);
+    out.append("},\"versions\":[{\"name\":"); json::format_string(out, c.api_version[..]);
+    out.append(",\"served\":true,\"storage\":true}]}}");
+}
+
+fn format_crd_list(items: const enterprise_ctx::CrdAggregate[:], rv: i64, out: u8[>..]&) {
+    format(out, "{\"apiVersion\":\"apiextensions.k8s.io/v1\",\"kind\":\"CustomResourceDefinitionList\",\"metadata\":{\"resourceVersion\":\"", rv, "\"},\"items\":[");
+    for i in items.len { if i > 0 { out.push(','); } format_crd(items[i], out); }
+    out.append("]}");
+}
+
+fn format_custom_obj(o: const enterprise_ctx::CustomObjectAggregate&, out: u8[>..]&) {
+    out.append("{\"apiVersion\":"); json::format_string(out, str(o.group_name[..], "/", o.api_version[..])[..]);
+    out.append(",\"kind\":"); json::format_string(out, o.kind[..]);
+    out.append(",\"metadata\":{\"name\":"); json::format_string(out, o.name[..]);
+    out.append(",\"namespace\":"); json::format_string(out, o.ns[..]);
+    out.append(",\"uid\":"); json::format_string(out, o.meta.id[..]);
+    format(out, ",\"resourceVersion\":\"", o.meta.version, "\",\"creationTimestamp\":\"2026-12-13T00:00:00Z\"},\"spec\":");
+    if o.spec_json.len >= 2 && o.spec_json[0] == '{' { out.append(o.spec_json[..]); } else { out.append("{}"); }
+    out.push('}');
+}
+
+fn format_event_list(items: const enterprise_ctx::K8sEventRecord[:], rv: i64, out: u8[>..]&) {
+    format(out, "{\"apiVersion\":\"v1\",\"kind\":\"EventList\",\"metadata\":{\"resourceVersion\":\"", rv, "\"},\"items\":[");
+    for i in items.len {
+        if i > 0 { out.push(','); }
+        let e = items[i];
+        out.append("{\"apiVersion\":\"v1\",\"kind\":\"Event\",\"metadata\":{\"name\":");
+        json::format_string(out, e.id[..]);
+        out.append(",\"namespace\":"); json::format_string(out, e.ns[..]);
+        out.append("},\"involvedObject\":{\"kind\":"); json::format_string(out, e.involved_kind[..]);
+        out.append(",\"name\":"); json::format_string(out, e.involved_name[..]);
+        out.append("},\"reason\":"); json::format_string(out, e.reason[..]);
+        out.append(",\"message\":"); json::format_string(out, e.message[..]);
+        out.append(",\"type\":"); json::format_string(out, e.event_type[..]);
+        format(out, ",\"count\":", e.count, "}");
+    }
+    out.append("]}");
+}
+
+// ---------------------------------------------------------------------------
+// Server-Side `meta.k8s.io/v1` Table Formatters (native `kubectl get` columns!)
+// ---------------------------------------------------------------------------
+
+fn format_pods_table(items: const workload_ctx::PodAggregate[:], rv: i64, out: u8[>..]&) {
+    format(out, "{\"kind\":\"Table\",\"apiVersion\":\"meta.k8s.io/v1\",\"metadata\":{\"resourceVersion\":\"", rv, "\"},\"columnDefinitions\":[");
+    out.append("{\"name\":\"Name\",\"type\":\"string\"},{\"name\":\"Ready\",\"type\":\"string\"},{\"name\":\"Status\",\"type\":\"string\"},{\"name\":\"Restarts\",\"type\":\"integer\"},{\"name\":\"IP\",\"type\":\"string\"},{\"name\":\"Node\",\"type\":\"string\"}],\"rows\":[");
+    for i in items.len {
+        if i > 0 { out.push(','); }
+        let p = items[i];
+        let rdy: const u8[:] = if p.phase[..] == "Running" && p.deletion_timestamp_ms == 0 { "1/1" } else { "0/1" };
+        out.append("{\"cells\":[");
+        json::format_string(out, p.name[..]); out.push(',');
+        json::format_string(out, rdy); out.push(',');
+        json::format_string(out, p.phase[..]); out.push(',');
+        format(out, p.restart_count, ",");
+        json::format_string(out, if p.pod_ip.len > 0 { p.pod_ip[..] } else { "<none>" }); out.push(',');
+        json::format_string(out, if p.node_name.len > 0 { p.node_name[..] } else { "<none>" });
+        out.append("],\"object\":");
+        format_pod(p, out);
+        out.push('}');
+    }
+    out.append("]}");
+}
+
+fn format_nodes_table(items: const cluster_ctx::NodeAggregate[:], rv: i64, out: u8[>..]&) {
+    format(out, "{\"kind\":\"Table\",\"apiVersion\":\"meta.k8s.io/v1\",\"metadata\":{\"resourceVersion\":\"", rv, "\"},\"columnDefinitions\":[");
+    out.append("{\"name\":\"Name\",\"type\":\"string\"},{\"name\":\"Status\",\"type\":\"string\"},{\"name\":\"Roles\",\"type\":\"string\"},{\"name\":\"Version\",\"type\":\"string\"},{\"name\":\"Runtime\",\"type\":\"string\"}],\"rows\":[");
+    for i in items.len {
+        if i > 0 { out.push(','); }
+        let n = items[i];
+        out.append("{\"cells\":[");
+        json::format_string(out, n.name[..]); out.push(',');
+        json::format_string(out, if n.ready { "Ready" } else { "NotReady" }); out.push(',');
+        json::format_string(out, "control-plane,worker"); out.push(',');
+        json::format_string(out, "v1.37.4+k3s1"); out.push(',');
+        json::format_string(out, n.runtime_version[..]);
+        out.append("],\"object\":");
+        format_node(n, out);
+        out.push('}');
+    }
+    out.append("]}");
+}
+
+fn format_deployments_table(items: const workload_ctx::DeploymentAggregate[:], rv: i64, out: u8[>..]&) {
+    format(out, "{\"kind\":\"Table\",\"apiVersion\":\"meta.k8s.io/v1\",\"metadata\":{\"resourceVersion\":\"", rv, "\"},\"columnDefinitions\":[");
+    out.append("{\"name\":\"Name\",\"type\":\"string\"},{\"name\":\"Ready\",\"type\":\"string\"},{\"name\":\"Generation\",\"type\":\"integer\"},{\"name\":\"Image\",\"type\":\"string\"}],\"rows\":[");
+    for i in items.len {
+        if i > 0 { out.push(','); }
+        let d = items[i];
+        var rdy: u8[>..] = []; format(rdy, d.ready_replicas, "/", d.replicas);
+        out.append("{\"cells\":[");
+        json::format_string(out, d.name[..]); out.push(',');
+        json::format_string(out, rdy[..]); out.push(',');
+        format(out, d.generation, ",");
+        json::format_string(out, d.image[..]);
+        out.append("],\"object\":");
+        format_deployment(d, out);
+        out.push('}');
+    }
+    out.append("]}");
+}
+
+fn format_events_table(items: const enterprise_ctx::K8sEventRecord[:], rv: i64, out: u8[>..]&) {
+    format(out, "{\"kind\":\"Table\",\"apiVersion\":\"meta.k8s.io/v1\",\"metadata\":{\"resourceVersion\":\"", rv, "\"},\"columnDefinitions\":[");
+    out.append("{\"name\":\"Type\",\"type\":\"string\"},{\"name\":\"Reason\",\"type\":\"string\"},{\"name\":\"Object\",\"type\":\"string\"},{\"name\":\"Message\",\"type\":\"string\"}],\"rows\":[");
+    for i in items.len {
+        if i > 0 { out.push(','); }
+        let e = items[i];
+        var obj_ref: u8[>..] = [];
+        format(obj_ref, e.involved_kind[..], "/", e.involved_name[..]);
+        out.append("{\"cells\":[");
+        json::format_string(out, e.event_type[..]); out.push(',');
+        json::format_string(out, e.reason[..]); out.push(',');
+        json::format_string(out, obj_ref[..]); out.push(',');
+        json::format_string(out, e.message[..]);
+        out.append("],\"object\":{\"apiVersion\":\"v1\",\"kind\":\"Event\",\"metadata\":{\"name\":");
+        json::format_string(out, e.id[..]);
+        out.append(",\"namespace\":"); json::format_string(out, e.ns[..]);
+        out.append("}}}");
     }
     out.append("]}");
 }

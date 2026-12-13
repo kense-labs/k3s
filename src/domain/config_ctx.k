@@ -120,8 +120,8 @@ fn secret_create_encrypted(ns: const cluster_ctx::NamespaceAggregate&, name: con
     if !secret_type_valid(st) {
         return SecretAggregate { .. }, kboot_ddd::err_validation("type", "unsupported Secret type");
     }
-    if !starts_with(encrypted_blob, "kk3s:enc:v1:") || encrypted_blob.len > 4095 {
-        return SecretAggregate { .. }, kboot_ddd::err_invariant("secret_must_be_encrypted", "Secret payload must carry authenticated kk3s:enc:v1 envelope");
+    if !starts_with(encrypted_blob, "k3s:enc:v1:") || encrypted_blob.len > 4095 {
+        return SecretAggregate { .. }, kboot_ddd::err_invariant("secret_must_be_encrypted", "Secret payload must carry authenticated k3s:enc:v1 envelope");
     }
     let sec = SecretAggregate {
         meta: kboot_ddd::aggregate_create("sec"),

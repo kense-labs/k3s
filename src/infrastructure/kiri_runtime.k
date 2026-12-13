@@ -148,7 +148,7 @@ fn kiri_request(rt: const KiriClient&, method: const u8[:], target: const u8[:],
     let _ = net::set_timeout(fd, rt.timeout_ms, rt.timeout_ms);
 
     var req: u8[>..] = [];
-    format(req, method, " ", target, " HTTP/1.1\r\nHost: localhost\r\nUser-Agent: kk3s/0.1.0\r\nConnection: close\r\n");
+    format(req, method, " ", target, " HTTP/1.1\r\nHost: localhost\r\nUser-Agent: k3s/0.1.0\r\nConnection: close\r\n");
     if op_name.len > 0 {
         format(req, "X-Kiri-Op: ", op_name, "\r\n");
     }
@@ -208,20 +208,20 @@ fn kiri_wake(rt: const KiriClient&) {
     if !rt.is_kiri_daemon { return; }
     var st: i32 = 0;
     var body: u8[>..] = [];
-    let _ = kiri_request(rt, "POST", "/kiri/wake", "kk3s-wake", "", st, body);
+    let _ = kiri_request(rt, "POST", "/kiri/wake", "k3s-wake", "", st, body);
 }
 
 fn kiri_ping(rt: const KiriClient&) -> bool {
     var st: i32 = 0;
     var body: u8[>..] = [];
-    let err = kiri_request(rt, "GET", "/_ping", "kk3s-ping", "", st, body);
+    let err = kiri_request(rt, "GET", "/_ping", "k3s-ping", "", st, body);
     return !kboot_ddd::is_err(err) && st == 200;
 }
 
 fn kiri_version(rt: const KiriClient&, version_out: u8[>..]&) -> kboot_ddd::DomainError {
     var st: i32 = 0;
     var body: u8[>..] = [];
-    let err = kiri_request(rt, "GET", "/version", "kk3s-version", "", st, body);
+    let err = kiri_request(rt, "GET", "/version", "k3s-version", "", st, body);
     if kboot_ddd::is_err(err) { return err; }
     if st != 200 {
         return kboot_ddd::err_infra("kiri_version_failed", body[..]);
@@ -244,15 +244,15 @@ fn kiri_version(rt: const KiriClient&, version_out: u8[>..]&) -> kboot_ddd::Doma
 
 fn kiri_create_container(rt: const KiriClient&, name: const u8[:], create_json: const u8[:],
                          id_out: u8[>..]&) -> kboot_ddd::DomainError {
-    if !runtime_ctx::is_kk3s_owned_container(name) {
-        return kboot_ddd::err_forbidden("refusing to create container outside kk3s_ namespace");
+    if !runtime_ctx::is_k3s_owned_container(name) {
+        return kboot_ddd::err_forbidden("refusing to create container outside k3s_ namespace");
     }
     kiri_wake(rt);
     var target: u8[>..] = [];
     format(target, "/containers/create?name=", name);
     var st: i32 = 0;
     var body: u8[>..] = [];
-    let err = kiri_request(rt, "POST", target[..], "kk3s-create", create_json, st, body);
+    let err = kiri_request(rt, "POST", target[..], "k3s-create", create_json, st, body);
     if kboot_ddd::is_err(err) { return err; }
     if st != 201 && st != 200 {
         return kboot_ddd::err_infra("kiri_create_failed", body[..]);
@@ -277,7 +277,7 @@ fn kiri_start_container(rt: const KiriClient&, container_id: const u8[:]) -> kbo
     format(target, "/containers/", container_id, "/start");
     var st: i32 = 0;
     var body: u8[>..] = [];
-    let err = kiri_request(rt, "POST", target[..], "kk3s-start", "", st, body);
+    let err = kiri_request(rt, "POST", target[..], "k3s-start", "", st, body);
     if kboot_ddd::is_err(err) { return err; }
     if st == 204 || st == 304 || st == 200 { return kboot_ddd::ok_err(); }
     return kboot_ddd::err_infra("kiri_start_failed", body[..]);
@@ -289,7 +289,7 @@ fn kiri_inspect_container(rt: const KiriClient&, container_id: const u8[:],
     format(target, "/containers/", container_id, "/json");
     var st: i32 = 0;
     var body: u8[>..] = [];
-    let err = kiri_request(rt, "GET", target[..], "kk3s-inspect", "", st, body);
+    let err = kiri_request(rt, "GET", target[..], "k3s-inspect", "", st, body);
     if kboot_ddd::is_err(err) { return false, err; }
     if st == 404 { return false, kboot_ddd::ok_err(); }
     if st != 200 { return false, kboot_ddd::err_infra("kiri_inspect_failed", body[..]); }
@@ -373,7 +373,7 @@ fn kiri_container_logs(rt: const KiriClient&, container_id: const u8[:],
     format(target, "/containers/", container_id, "/logs?stdout=1&stderr=1&tail=200");
     var st: i32 = 0;
     var body: u8[>..] = [];
-    let err = kiri_request(rt, "GET", target[..], "kk3s-logs", "", st, body);
+    let err = kiri_request(rt, "GET", target[..], "k3s-logs", "", st, body);
     if kboot_ddd::is_err(err) { return err; }
     if st == 404 { return kboot_ddd::err_not_found("container", container_id); }
     if st != 200 { return kboot_ddd::err_infra("kiri_logs_failed", body[..]); }
@@ -393,7 +393,7 @@ fn kiri_exec_container(rt: const KiriClient&, container_id: const u8[:], cmd_str
     req_body.append("]}");
     var st: i32 = 0;
     var body: u8[>..] = [];
-    let err = kiri_request(rt, "POST", target[..], "kk3s-exec-create", req_body[..], st, body);
+    let err = kiri_request(rt, "POST", target[..], "k3s-exec-create", req_body[..], st, body);
     if kboot_ddd::is_err(err) { return err; }
     if st != 201 && st != 200 { return kboot_ddd::err_infra("kiri_exec_create_failed", body[..]); }
 
@@ -407,7 +407,7 @@ fn kiri_exec_container(rt: const KiriClient&, container_id: const u8[:], cmd_str
     var start_target: u8[>..] = [];
     format(start_target, "/exec/", eid, "/start");
     var start_body: u8[>..] = [];
-    let serr = kiri_request(rt, "POST", start_target[..], "kk3s-exec-start", "{\"Detach\":false,\"Tty\":false}", st, start_body);
+    let serr = kiri_request(rt, "POST", start_target[..], "k3s-exec-start", "{\"Detach\":false,\"Tty\":false}", st, start_body);
     if kboot_ddd::is_err(serr) { return serr; }
     if st != 200 { return kboot_ddd::err_infra("kiri_exec_start_failed", start_body[..]); }
     out.clear();
@@ -423,29 +423,29 @@ fn kiri_stop_and_remove(rt: const KiriClient&, container_id: const u8[:]) -> kbo
     let exists, ierr = kiri_inspect_container(rt, container_id, info);
     if kboot_ddd::is_err(ierr) { return ierr; }
     if !exists { return kboot_ddd::ok_err(); }
-    if !runtime_ctx::is_kk3s_owned_container(info.name[..]) {
-        return kboot_ddd::err_forbidden("refusing to remove non-kk3s container in Kiri");
+    if !runtime_ctx::is_k3s_owned_container(info.name[..]) {
+        return kboot_ddd::err_forbidden("refusing to remove non-k3s container in Kiri");
     }
 
     var stop_t: u8[>..] = [];
     format(stop_t, "/containers/", container_id, "/stop?t=2");
     var st: i32 = 0;
     var body: u8[>..] = [];
-    let _ = kiri_request(rt, "POST", stop_t[..], "kk3s-stop", "", st, body);
+    let _ = kiri_request(rt, "POST", stop_t[..], "k3s-stop", "", st, body);
 
     var del_t: u8[>..] = [];
     format(del_t, "/containers/", container_id, "?force=true&v=true");
-    let derr = kiri_request(rt, "DELETE", del_t[..], "kk3s-rm", "", st, body);
+    let derr = kiri_request(rt, "DELETE", del_t[..], "k3s-rm", "", st, body);
     if kboot_ddd::is_err(derr) { return derr; }
     if st == 204 || st == 200 || st == 404 { return kboot_ddd::ok_err(); }
     return kboot_ddd::err_infra("kiri_rm_failed", body[..]);
 }
 
-// List ONLY kk3s-managed containers in Kiri (for safe orphan garbage collection).
+// List ONLY k3s-managed containers in Kiri (for safe orphan garbage collection).
 fn kiri_list_managed(rt: const KiriClient&, ids_out: u8[..127][>..]&, names_out: u8[..127][>..]&) -> kboot_ddd::DomainError {
     var st: i32 = 0;
     var body: u8[>..] = [];
-    let err = kiri_request(rt, "GET", "/containers/json?all=true", "kk3s-ps", "", st, body);
+    let err = kiri_request(rt, "GET", "/containers/json?all=true", "k3s-ps", "", st, body);
     if kboot_ddd::is_err(err) { return err; }
     if st != 200 { return kboot_ddd::err_infra("kiri_ps_failed", body[..]); }
 
@@ -466,7 +466,7 @@ fn kiri_list_managed(rt: const KiriClient&, ids_out: u8[..127][>..]&, names_out:
                     if ok_n { cname = kboot_ddd::clip(n0, 127); }
                 }
             }
-            if ok_id && cid.len > 0 && runtime_ctx::is_kk3s_owned_container(cname[..]) {
+            if ok_id && cid.len > 0 && runtime_ctx::is_k3s_owned_container(cname[..]) {
                 ids_out.push(kboot_ddd::clip(cid, 127));
                 names_out.push(cname);
             }

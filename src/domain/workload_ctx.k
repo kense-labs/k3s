@@ -11,7 +11,7 @@ import src.domain.cluster_ctx;
 @kboot_ddd::BoundedContext("workload", "1.0")
 struct WorkloadContext {}
 
-let FINALIZER_KIRI: const u8[:] = "kk3s.io/kiri-cleanup";
+let FINALIZER_KIRI: const u8[:] = "k3s.io/kiri-cleanup";
 
 // ---------------------------------------------------------------------------
 // Value Objects & PodSecurity Admission Policy
@@ -111,11 +111,16 @@ struct PodAggregate {
     kiri_container_id: u8[..127] = "",
     pod_ip: u8[..63] = "",
     owner_uid: u8[..63] = "",
-    finalizer: u8[..63] = "kk3s.io/kiri-cleanup",
+    finalizer: u8[..63] = "k3s.io/kiri-cleanup",
     deletion_timestamp_ms: i64 = 0,
     restart_count: i64 = 0,
     exit_code: i64 = 0,
     message: u8[..255] = "",
+    pvc_name: u8[..63] = "",
+    mount_path: u8[..127] = "",
+    template_hash: u8[..31] = "",
+    liveness_cmd: u8[..255] = "",
+    backoff_until_ms: i64 = 0,
 }
 
 fn pod_create(ns: const cluster_ctx::NamespaceAggregate&, name: const u8[:],
@@ -326,6 +331,7 @@ struct DeploymentAggregate {
     generation: i64 = 1,
     observed_generation: i64 = 0,
     ready_replicas: i64 = 0,
+    template_hash: u8[..31] = "v1",
 }
 
 fn deployment_create(ns: const cluster_ctx::NamespaceAggregate&, name: const u8[:],
@@ -400,6 +406,29 @@ fn deployment_scale(dep: DeploymentAggregate&, new_replicas: i64,
     json::format_int(payload, dep.replicas);
     payload.push('}');
     let _ = kboot_ddd::collector_record(events, "workload.deployment.scaled", "Deployment", dep.meta, corr, payload[..]);
+    return kboot_ddd::ok_err();
+}
+
+fn deployment_update_image(dep: DeploymentAggregate&, new_image: const u8[:],
+                           new_args: const u8[:],
+                           events: kboot_ddd::EventCollector&,
+                           corr: const kboot_ddd::CorrelationContext&) -> kboot_ddd::DomainError {
+    if !image_ref_valid(new_image) {
+        return kboot_ddd::err_validation("image", "invalid container image reference");
+    }
+    dep.image = kboot_ddd::clip(new_image, 255);
+    if new_args.len > 0 { dep.args = kboot_ddd::clip(new_args, 511); }
+    dep.generation += 1;
+    var th: u8[>..] = [];
+    format(th, "gen-", dep.generation);
+    dep.template_hash = kboot_ddd::clip(th[..], 31);
+    kboot_ddd::aggregate_touch(dep.meta);
+    var payload: u8[>..] = [];
+    payload.append("{\"namespace\":"); json::format_string(payload, dep.ns[..]);
+    payload.append(",\"name\":"); json::format_string(payload, dep.name[..]);
+    payload.append(",\"image\":"); json::format_string(payload, dep.image[..]);
+    payload.push('}');
+    let _ = kboot_ddd::collector_record(events, "workload.deployment.rolled", "Deployment", dep.meta, corr, payload[..]);
     return kboot_ddd::ok_err();
 }
 

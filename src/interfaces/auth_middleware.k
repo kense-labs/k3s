@@ -1,4 +1,5 @@
-// Interfaces Layer: Bearer Token / HS256 JWT Auth, RBAC Gate & Kubeconfig Generator
+// Interfaces Layer: Enterprise Auth (Native mTLS, Bearer Token, Join Token, ServiceAccount JWT),
+// Dynamic RBAC Evaluation, Kubeconfig Rendering & Immutable Audit Logging
 
 namespace auth_middleware;
 
@@ -7,12 +8,16 @@ import json;
 import kboot_ddd;
 import kboot_auth;
 import kboot_http;
+import kboot_orm;
 import src.domain.cluster_ctx;
+import src.infrastructure.tls_pki;
+import src.application.enterprise_service;
 
 struct AuthIdentity {
     authenticated: bool = false,
-    subject: u8[..63] = "",
+    subject: u8[..127] = "",
     role: u8[..63] = "",
+    method: u8[..31] = "", // mtls | token | join-token | jwt
 }
 
 fn ct_str_eq(a: const u8[:], b: const u8[:]) -> bool {
@@ -22,17 +27,45 @@ fn ct_str_eq(a: const u8[:], b: const u8[:]) -> bool {
     return diff == 0;
 }
 
-fn authenticate(req: const kboot_http::Request&, admin_token: const u8[:],
-                jwt_secret: const u8[:], now_sec: i64) -> AuthIdentity {
+fn authenticate_full(db: const kboot_orm::Db&, req: const kboot_http::Request&,
+                     admin_token: const u8[:], jwt_secret: const u8[:],
+                     tls_internal_secret: const u8[:], now_sec: i64) -> AuthIdentity {
+    // 1. Native OpenSSL 3 mTLS Client Certificate (trusted ONLY with matching internal TLS secret!)
+    if tls_internal_secret.len > 0 {
+        let sec_hdr = trim(kboot_http::req_header(req, "X-K3s-TLS-Secret"));
+        if sec_hdr.len > 0 && ct_str_eq(sec_hdr, tls_internal_secret) {
+            let cn = trim(kboot_http::req_header(req, "X-K3s-Client-CN"));
+            let org = trim(kboot_http::req_header(req, "X-K3s-Client-Org"));
+            if cn.len > 0 {
+                return AuthIdentity {
+                    authenticated: true,
+                    subject: kboot_ddd::clip(cn, 127),
+                    role: kboot_ddd::clip(if org.len > 0 { org } else { "viewer" }, 63),
+                    method: "mtls",
+                };
+            }
+        }
+    }
+
     let tok = kboot_http::req_bearer(req);
     if tok.len == 0 {
         return AuthIdentity { .. };
     }
-    // 1. Static K3s admin bearer token (constant-time compare)
+    // 2. Static K3s admin bearer token (constant-time compare)
     if admin_token.len > 0 && ct_str_eq(tok, admin_token) {
-        return AuthIdentity { authenticated: true, subject: "system:admin", role: "system:masters" };
+        return AuthIdentity { authenticated: true, subject: "system:admin", role: "system:masters", method: "token" };
     }
-    // 2. HS256 JWT signed with cluster jwt_secret
+    // 3. Cluster Join Token (hashed in k3s_join_tokens — grants system:nodes for `k3s agent`!)
+    var jt_role: u8[>..] = [];
+    if enterprise_service::qry_verify_join_token(db, tok, now_sec * 1000, jt_role) {
+        return AuthIdentity {
+            authenticated: true,
+            subject: "system:node-bootstrapper",
+            role: kboot_ddd::clip(if jt_role.len > 0 { jt_role[..] } else { "system:nodes" }, 63),
+            method: "join-token",
+        };
+    }
+    // 4. HS256 JWT (including Kubernetes ServiceAccount TokenRequest JWTs!)
     if jwt_secret.len > 0 {
         var claims: u8[>..] = [];
         if kboot_auth::jwt_verify_hs256(tok, jwt_secret, now_sec, claims) {
@@ -44,8 +77,9 @@ fn authenticate(req: const kboot_http::Request&, admin_token: const u8[:],
                 let role, _ = json::as_string(json::member(root, "role"));
                 return AuthIdentity {
                     authenticated: true,
-                    subject: kboot_ddd::clip(if sub.len > 0 { sub } else { "jwt-user" }, 63),
+                    subject: kboot_ddd::clip(if sub.len > 0 { sub } else { "jwt-user" }, 127),
                     role: kboot_ddd::clip(if role.len > 0 { role } else { "viewer" }, 63),
+                    method: "jwt",
                 };
             }
         }
@@ -53,9 +87,41 @@ fn authenticate(req: const kboot_http::Request&, admin_token: const u8[:],
     return AuthIdentity { .. };
 }
 
-fn authorize(id: const AuthIdentity&, method: const u8[:], resource: const u8[:]) -> bool {
+// Authorize using static cluster roles + `system:nodes` + dynamic SQLite RBAC Role/RoleBinding!
+fn authorize_full(db: const kboot_orm::Db&, id: const AuthIdentity&,
+                  method: const u8[:], resource: const u8[:], req_ns: const u8[:]) -> bool {
     if !id.authenticated { return false; }
-    return cluster_ctx::policy_can_access(id.role[..], method, resource);
+    // Built-in `system:nodes` role for multi-node `k3s agent` workers
+    if id.role[..] == "system:nodes" {
+        if resource == "nodes" && (method == "GET" || method == "POST" || method == "PUT") { return true; }
+        if resource == "pods" && (method == "GET" || method == "PUT" || method == "POST") { return true; }
+        if resource == "configmaps" && method == "GET" { return true; }
+    }
+    // Static policy (`system:masters`, `viewer`, `editor`)
+    if cluster_ctx::policy_can_access(id.role[..], method, resource) {
+        return true;
+    }
+    // Dynamic SQLite RBAC (`Role`/`ClusterRole` + `RoleBinding`/`ClusterRoleBinding`)
+    return enterprise_service::authorize_dynamic_rbac(db, id.subject[..], method, resource, req_ns);
+}
+
+fn write_audit_event(audit_path: const u8[:], id: const AuthIdentity&,
+                     method: const u8[:], path: const u8[:], resource: const u8[:],
+                     code: i32) {
+    if audit_path.len == 0 { return; }
+    var line: u8[>..] = [];
+    format(line, "{\"kind\":\"Event\",\"apiVersion\":\"audit.k8s.io/v1\",\"stage\":\"ResponseComplete\",\"timestampMs\":", kboot_ddd::now_ms(), ",\"user\":");
+    json::format_string(line, if id.authenticated { id.subject[..] } else { "system:anonymous" });
+    line.append(",\"authMethod\":");
+    json::format_string(line, id.method[..]);
+    line.append(",\"verb\":");
+    json::format_string(line, method);
+    line.append(",\"resource\":");
+    json::format_string(line, resource);
+    line.append(",\"requestURI\":");
+    json::format_string(line, path);
+    format(line, ",\"responseStatus\":{\"code\":", code, "}}\n");
+    let _ = tls_pki::append_file(audit_path, line[..]);
 }
 
 fn render_kubeconfig(server_url: const u8[:], token: const u8[:], ca_data: const u8[:], out: u8[>..]&) {
@@ -64,6 +130,16 @@ fn render_kubeconfig(server_url: const u8[:], token: const u8[:], ca_data: const
     if ca_data.len > 0 {
         format(out, "\n    certificate-authority-data: ", ca_data);
     }
-    format(out, "\n  name: kk3s\ncontexts:\n- context:\n    cluster: kk3s\n    user: kk3s-admin\n  name: kk3s\ncurrent-context: kk3s\nusers:\n- name: kk3s-admin\n  user:\n    token: ",
+    format(out, "\n  name: k3s\ncontexts:\n- context:\n    cluster: k3s\n    user: k3s-admin\n  name: k3s\ncurrent-context: k3s\nusers:\n- name: k3s-admin\n  user:\n    token: ",
            token, "\n");
+}
+
+fn render_kubeconfig_mtls(server_url: const u8[:], ca_data: const u8[:],
+                          client_cert_data: const u8[:], client_key_data: const u8[:],
+                          out: u8[>..]&) {
+    out.clear();
+    format(out, "apiVersion: v1\nkind: Config\nclusters:\n- cluster:\n    server: ", server_url,
+           "\n    certificate-authority-data: ", ca_data,
+           "\n  name: k3s\ncontexts:\n- context:\n    cluster: k3s\n    user: k3s-admin-mtls\n  name: k3s\ncurrent-context: k3s\nusers:\n- name: k3s-admin-mtls\n  user:\n    client-certificate-data: ",
+           client_cert_data, "\n    client-key-data: ", client_key_data, "\n");
 }

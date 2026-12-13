@@ -15,7 +15,7 @@ test:
 
 build:
 	@mkdir -p build
-	$(K) build main.k -O2 -o build/kk3s
+	$(K) build main.k -O2 -o build/k3s
 
 e2e: build
 	bash tests/run_live_kiri_e2e.sh

@@ -4,14 +4,14 @@ import std;
 import kboot_ddd;
 import kboot_orm;
 import kboot_realtime;
-import kk3s from "..";
-import kk3s.src.domain.cluster_ctx;
-import kk3s.src.domain.workload_ctx;
-import kk3s.src.domain.config_ctx;
-import kk3s.src.infrastructure.schema;
-import kk3s.src.application.apiserver_service;
-import kk3s.src.application.scheduler_service;
-import kk3s.src.application.controller_service;
+import k3s from "..";
+import k3s.src.domain.cluster_ctx;
+import k3s.src.domain.workload_ctx;
+import k3s.src.domain.config_ctx;
+import k3s.src.infrastructure.schema;
+import k3s.src.application.apiserver_service;
+import k3s.src.application.scheduler_service;
+import k3s.src.application.controller_service;
 
 fn main() {
     var db, eopen = kboot_orm::db_open_sqlite(":memory:");
@@ -59,10 +59,10 @@ fn main() {
     }
     assert(term_cnt == 1 && active_cnt == 1);
 
-    let mkey = "kk3s-test-master-key-32-bytes!!!";
+    let mkey = "k3s-test-master-key-32-bytes!!!";
     var sec = config_ctx::SecretAggregate { .. };
     assert(!kboot_ddd::is_err(apiserver_service::cmd_create_secret(db, hub, mkey, "k1", "work", "db-creds", "Opaque", "{\"PASS\":\"topsecret777\"}", corr, sec)));
-    assert(find(sec.encrypted_blob[..], "topsecret777") < 0 && starts_with(sec.encrypted_blob[..], "kk3s:enc:v1:k1:"));
+    assert(find(sec.encrypted_blob[..], "topsecret777") < 0 && starts_with(sec.encrypted_blob[..], "k3s:enc:v1:k1:"));
 
     var sec_meta = config_ctx::SecretAggregate { .. };
     var dec: u8[>..] = [];

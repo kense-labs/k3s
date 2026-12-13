@@ -1,16 +1,16 @@
-// Unit Tests: KK3s Pure DDD Domain Layer & Authenticated Secret Cipher
+// Unit Tests: K3s Pure DDD Domain Layer & Authenticated Secret Cipher
 
 import std;
 import kboot_ddd;
-import kk3s from "..";
-import kk3s.src.domain.cluster_ctx;
-import kk3s.src.domain.workload_ctx;
-import kk3s.src.domain.config_ctx;
-import kk3s.src.domain.runtime_ctx;
-import kk3s.src.infrastructure.secret_cipher;
+import k3s from "..";
+import k3s.src.domain.cluster_ctx;
+import k3s.src.domain.workload_ctx;
+import k3s.src.domain.config_ctx;
+import k3s.src.domain.runtime_ctx;
+import k3s.src.infrastructure.secret_cipher;
 
 fn test_cluster_ctx() {
-    assert(cluster_ctx::dns_label_valid("kk3s-node-1"));
+    assert(cluster_ctx::dns_label_valid("k3s-node-1"));
     assert(!cluster_ctx::dns_label_valid("-bad"));
     assert(!cluster_ctx::dns_label_valid("BAD"));
     assert(!cluster_ctx::dns_label_valid(""));
@@ -90,7 +90,7 @@ fn test_config_and_secret_cipher() {
     let pt = "{\"API_KEY\":\"super-secret-value-42\"}";
     var env_blob: u8[>..] = [];
     assert(!kboot_ddd::is_err(secret_cipher::encrypt_secret(key, "k1", pt, env_blob)));
-    assert(starts_with(env_blob[..], "kk3s:enc:v1:k1:"));
+    assert(starts_with(env_blob[..], "k3s:enc:v1:k1:"));
     assert(find(env_blob[..], "super-secret-value-42") < 0);
 
     var tampered = str(env_blob[..]);
@@ -120,16 +120,16 @@ fn test_runtime_ctx() {
 
     var cname: u8[>..] = [];
     assert(runtime_ctx::kiri_container_name(pod, cname));
-    assert(starts_with(cname[..], "kk3s_demo_api_"));
-    assert(runtime_ctx::is_kk3s_owned_container(cname[..]));
-    assert(!runtime_ctx::is_kk3s_owned_container("my-user-nginx"));
-    assert(!runtime_ctx::is_kk3s_owned_container("kiri-plugin-dns"));
+    assert(starts_with(cname[..], "k3s_demo_api_"));
+    assert(runtime_ctx::is_k3s_owned_container(cname[..]));
+    assert(!runtime_ctx::is_k3s_owned_container("my-user-nginx"));
+    assert(!runtime_ctx::is_k3s_owned_container("kiri-plugin-dns"));
 
     var body: u8[>..] = [];
     assert(!kboot_ddd::is_err(runtime_ctx::build_kiri_create_body(pod, "{\"CM\":\"yes\"}", "{\"SEC\":\"ok\"}", body)));
     assert(find(body[..], "\"Image\":\"alpine:3.10\"") >= 0);
     assert(find(body[..], "\"CM=yes\"") >= 0 && find(body[..], "\"SEC=ok\"") >= 0 && find(body[..], "\"A=1\"") >= 0);
-    assert(find(body[..], "\"kk3s.io/managed-by\":\"kk3s\"") >= 0);
+    assert(find(body[..], "\"k3s.io/managed-by\":\"k3s\"") >= 0);
     assert(find(body[..], "\"HostPort\":\"18080\"") >= 0);
 }
 

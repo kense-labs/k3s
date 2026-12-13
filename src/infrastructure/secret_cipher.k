@@ -1,5 +1,5 @@
 // Infrastructure: Authenticated Secret Encryption-at-Rest (Pure K)
-// Format: kk3s:enc:v1:<key_id>:<32-hex-nonce>:<hex-ciphertext>:<64-hex-hmac>
+// Format: k3s:enc:v1:<key_id>:<32-hex-nonce>:<hex-ciphertext>:<64-hex-hmac>
 // Uses SHA-256 CTR keystream + Encrypt-then-MAC HMAC-SHA256 with constant-time verify.
 
 namespace secret_cipher;
@@ -9,7 +9,7 @@ import os;
 import kboot_ddd;
 import kboot_auth;
 
-let ENVELOPE_PREFIX: const u8[:] = "kk3s:enc:v1:";
+let ENVELOPE_PREFIX: const u8[:] = "k3s:enc:v1:";
 
 fn ct_eq(a: const u8[:], b: const u8[:]) -> bool {
     if a.len != b.len { return false; }
@@ -83,8 +83,8 @@ fn encrypt_secret(master_key: const u8[:], key_id: const u8[:],
             nonce[8 + i] = ((s2 >> ((i * 8) as u64)) & 0xFF) as! u8;
         }
     }
-    let enc_key = derive_subkey("kk3s-enc-v1:", master_key);
-    let mac_key = derive_subkey("kk3s-mac-v1:", master_key);
+    let enc_key = derive_subkey("k3s-enc-v1:", master_key);
+    let mac_key = derive_subkey("k3s-mac-v1:", master_key);
 
     var ct: u8[>..] = [];
     keystream_xor(enc_key, nonce[..], plaintext, ct);
@@ -110,7 +110,7 @@ fn encrypt_secret(master_key: const u8[:], key_id: const u8[:],
 fn decrypt_secret(master_key: const u8[:], expected_key_id: const u8[:],
                   envelope: const u8[:], out: u8[>..]&) -> kboot_ddd::DomainError {
     if master_key.len < 16 || !starts_with(envelope, ENVELOPE_PREFIX) {
-        return kboot_ddd::err_invariant("invalid_envelope", "missing kk3s:enc:v1 envelope prefix");
+        return kboot_ddd::err_invariant("invalid_envelope", "missing k3s:enc:v1 envelope prefix");
     }
     // Split last ':' for MAC
     var last_colon: i64 = -1;
@@ -127,7 +127,7 @@ fn decrypt_secret(master_key: const u8[:], expected_key_id: const u8[:],
     }
 
     // Encrypt-then-MAC: verify MAC BEFORE touching ciphertext!
-    let mac_key = derive_subkey("kk3s-mac-v1:", master_key);
+    let mac_key = derive_subkey("k3s-mac-v1:", master_key);
     var want_mac: u8[>..] = [];
     compute_envelope_mac(mac_key, signed_part, want_mac);
     if !ct_eq(got_mac, want_mac[..]) {
@@ -156,10 +156,22 @@ fn decrypt_secret(master_key: const u8[:], expected_key_id: const u8[:],
         return kboot_ddd::err_invariant("invalid_envelope", "invalid ciphertext hex");
     }
 
-    let enc_key = derive_subkey("kk3s-enc-v1:", master_key);
+    let enc_key = derive_subkey("k3s-enc-v1:", master_key);
     var pt: u8[>..] = [];
     keystream_xor(enc_key, nonce[..], ct[..], pt);
     out.clear();
     out.append(pt[..]);
     return kboot_ddd::ok_err();
+}
+
+// Multi-key decrypt for zero-downtime key rotation: tries primary key, then optional previous key.
+fn decrypt_secret_with_fallback(primary_key: const u8[:], primary_kid: const u8[:],
+                                prev_key: const u8[:], prev_kid: const u8[:],
+                                envelope: const u8[:], out: u8[>..]&) -> kboot_ddd::DomainError {
+    let e1 = decrypt_secret(primary_key, primary_kid, envelope, out);
+    if !kboot_ddd::is_err(e1) { return e1; }
+    if prev_key.len >= 16 {
+        return decrypt_secret(prev_key, prev_kid, envelope, out);
+    }
+    return e1;
 }

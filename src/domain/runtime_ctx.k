@@ -12,14 +12,14 @@ import src.domain.workload_ctx;
 @kboot_ddd::BoundedContext("runtime", "1.0")
 struct RuntimeContext {}
 
-let MANAGED_BY_KEY: const u8[:] = "kk3s.io/managed-by";
-let MANAGED_BY_VAL: const u8[:] = "kk3s";
+let MANAGED_BY_KEY: const u8[:] = "k3s.io/managed-by";
+let MANAGED_BY_VAL: const u8[:] = "k3s";
 
 // ---------------------------------------------------------------------------
 // Deterministic Kiri Container Naming & Ownership Isolation
 // ---------------------------------------------------------------------------
 
-// Format: kk3s_<namespace>_<podname>_<uid_suffix8>
+// Format: k3s_<namespace>_<podname>_<uid_suffix8>
 // Guarantees uniqueness and zero collision with Kiri user or plugin containers.
 @kboot_ddd::Invariant("kiri_container_isolation")
 fn kiri_container_name(pod: const workload_ctx::PodAggregate&, out: u8[>..]&) -> bool {
@@ -27,17 +27,17 @@ fn kiri_container_name(pod: const workload_ctx::PodAggregate&, out: u8[>..]&) ->
     let uid = pod.meta.id[..];
     let tail = uid[uid.len - 8..];
     out.clear();
-    format(out, "kk3s_", pod.ns[..], "_", pod.name[..], "_", tail);
+    format(out, "k3s_", pod.ns[..], "_", pod.name[..], "_", tail);
     return true;
 }
 
-// Guard: KK3s may ONLY manage/stop/delete containers whose name starts with `kk3s_`
+// Guard: K3s may ONLY manage/stop/delete containers whose name starts with `k3s_`
 // and are NOT Kiri internal plugin containers (`kiri-plugin-*`).
-fn is_kk3s_owned_container(container_name: const u8[:]) -> bool {
+fn is_k3s_owned_container(container_name: const u8[:]) -> bool {
     var clean = container_name;
     if clean.len > 0 && clean[0] == '/' { clean = clean[1..]; }
     if starts_with(clean, "kiri-plugin-") { return false; }
-    return starts_with(clean, "kk3s_");
+    return starts_with(clean, "k3s_");
 }
 
 // ---------------------------------------------------------------------------
@@ -63,10 +63,11 @@ fn append_env_object(env_json: const u8[:], out: u8[>..]&, count: i64&) {
     }
 }
 
-fn build_kiri_create_body(pod: const workload_ctx::PodAggregate&,
-                          cm_env_json: const u8[:],
-                          sec_env_json: const u8[:],
-                          out: u8[>..]&) -> kboot_ddd::DomainError {
+fn build_kiri_create_body_with_bind(pod: const workload_ctx::PodAggregate&,
+                                    cm_env_json: const u8[:],
+                                    sec_env_json: const u8[:],
+                                    host_bind_path: const u8[:],
+                                    out: u8[>..]&) -> kboot_ddd::DomainError {
     if !workload_ctx::image_ref_valid(pod.image[..]) {
         return kboot_ddd::err_validation("image", "invalid image for Kiri create");
     }
@@ -84,7 +85,6 @@ fn build_kiri_create_body(pod: const workload_ctx::PodAggregate&,
         }
         if pod.args.len > 0 {
             if pod.command[..] == "/bin/sh" || pod.command[..] == "sh" {
-                // Pass "-c" + script body directly to sh
                 if argc > 0 { tmp.push(','); }
                 json::format_string(tmp, "-c");
                 tmp.push(',');
@@ -115,17 +115,16 @@ fn build_kiri_create_body(pod: const workload_ctx::PodAggregate&,
     append_env_object(pod.env_json[..], tmp, env_count);
     tmp.push(']');
 
-    // Labels for Kiri/KK3s ownership isolation
+    // Labels for Kiri/K3s ownership isolation
     tmp.append(",\"Labels\":{");
-    tmp.append("\"kk3s.io/managed-by\":\"kk3s\",\"kk3s.io/namespace\":");
+    tmp.append("\"k3s.io/managed-by\":\"k3s\",\"k3s.io/namespace\":");
     json::format_string(tmp, pod.ns[..]);
-    tmp.append(",\"kk3s.io/pod\":");
+    tmp.append(",\"k3s.io/pod\":");
     json::format_string(tmp, pod.name[..]);
-    tmp.append(",\"kk3s.io/uid\":");
+    tmp.append(",\"k3s.io/uid\":");
     json::format_string(tmp, pod.meta.id[..]);
     tmp.push('}');
 
-    // Optional ExposedPorts & HostConfig.PortBindings
     if pod.container_port > 0 {
         format(tmp, ",\"ExposedPorts\":{\"", pod.container_port, "/tcp\":{}}");
     }
@@ -133,11 +132,25 @@ fn build_kiri_create_body(pod: const workload_ctx::PodAggregate&,
     if pod.container_port > 0 && pod.host_port > 0 {
         format(tmp, ",\"PortBindings\":{\"", pod.container_port, "/tcp\":[{\"HostIp\":\"127.0.0.1\",\"HostPort\":\"", pod.host_port, "\"}]}");
     }
+    if host_bind_path.len > 0 && pod.mount_path.len > 0 {
+        var bind_spec: u8[>..] = [];
+        format(bind_spec, host_bind_path, ":", pod.mount_path[..]);
+        tmp.append(",\"Binds\":[");
+        json::format_string(tmp, bind_spec[..]);
+        tmp.push(']');
+    }
     tmp.append("}}");
 
     out.clear();
     out.append(tmp[..]);
     return kboot_ddd::ok_err();
+}
+
+fn build_kiri_create_body(pod: const workload_ctx::PodAggregate&,
+                          cm_env_json: const u8[:],
+                          sec_env_json: const u8[:],
+                          out: u8[>..]&) -> kboot_ddd::DomainError {
+    return build_kiri_create_body_with_bind(pod, cm_env_json, sec_env_json, "", out);
 }
 
 // ---------------------------------------------------------------------------

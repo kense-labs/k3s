@@ -14,22 +14,29 @@ import kboot_realtime;
 import src.domain.cluster_ctx;
 import src.domain.workload_ctx;
 import src.domain.config_ctx;
+import src.domain.enterprise_ctx;
 import src.infrastructure.schema;
 import src.infrastructure.kiri_runtime;
 import src.application.apiserver_service;
+import src.application.enterprise_service;
 import src.application.scheduler_service;
 import src.application.controller_service;
 import src.application.kubelet_service;
 import src.interfaces.k8s_format;
 import src.interfaces.auth_middleware;
+import src.interfaces.enterprise_router;
 
 struct ServerCtx {
     port: i32 = 6443,
-    node_name: u8[..63] = "kk3s-node-1",
-    admin_token: u8[..127] = "kk3s-dev-admin-token",
-    jwt_secret: u8[..127] = "kk3s-dev-jwt-secret",
-    enc_master_key: u8[..127] = "kk3s-default-32byte-master-key!!",
+    https_port: i32 = 6443,
+    node_name: u8[..63] = "k3s-node-1",
+    admin_token: u8[..127] = "k3s-dev-admin-token",
+    jwt_secret: u8[..127] = "k3s-dev-jwt-secret",
+    enc_master_key: u8[..127] = "k3s-default-32byte-master-key!!",
     enc_key_id: u8[..31] = "k1",
+    storage_dir: u8[..255] = "/tmp/k3s-storage",
+    tls_internal_secret: u8[..63] = "",
+    audit_log_path: u8[..255] = "",
     kiri: kiri_runtime::KiriClient = kiri_runtime::KiriClient { .. },
 }
 
@@ -46,17 +53,34 @@ fn reply_auth_err(resp: kboot_http::Response&, code: i32, msg: const u8[:]) {
     kboot_http::resp_json(resp, code, out[..]);
 }
 
-fn require_access(ctx: const ServerCtx&, req: const kboot_http::Request&, resp: kboot_http::Response&,
+fn extract_ns_from_path(path: const u8[:]) -> const u8[:] {
+    let idx = find(path, "/namespaces/");
+    if idx < 0 { return ""; }
+    let rest = path[idx + 12..];
+    let sl = find(rest, "/");
+    return if sl >= 0 { rest[..sl] } else { rest };
+}
+
+fn wants_table(req: const kboot_http::Request&) -> bool {
+    let acc = kboot_http::req_header(req, "Accept");
+    return find(acc, "as=Table") >= 0;
+}
+
+fn require_access(ctx: const ServerCtx&, db: const kboot_orm::Db&, req: const kboot_http::Request&, resp: kboot_http::Response&,
                   resource: const u8[:], id_out: auth_middleware::AuthIdentity&) -> bool {
-    let id = auth_middleware::authenticate(req, ctx.admin_token[..], ctx.jwt_secret[..], kboot_ddd::now_sec());
+    let id = auth_middleware::authenticate_full(db, req, ctx.admin_token[..], ctx.jwt_secret[..], ctx.tls_internal_secret[..], kboot_ddd::now_sec());
     if !id.authenticated {
-        reply_auth_err(resp, 401, "missing or invalid bearer token");
+        auth_middleware::write_audit_event(ctx.audit_log_path[..], id, req.method[..], req.path[..], resource, 401);
+        reply_auth_err(resp, 401, "missing or invalid credentials");
         return false;
     }
-    if !auth_middleware::authorize(id, req.method[..], resource) {
+    let req_ns = extract_ns_from_path(req.path[..]);
+    if !auth_middleware::authorize_full(db, id, req.method[..], resource, req_ns) {
+        auth_middleware::write_audit_event(ctx.audit_log_path[..], id, req.method[..], req.path[..], resource, 403);
         reply_auth_err(resp, 403, "RBAC policy denied access to resource");
         return false;
     }
+    auth_middleware::write_audit_event(ctx.audit_log_path[..], id, req.method[..], req.path[..], resource, 200);
     id_out = id;
     return true;
 }
@@ -425,10 +449,9 @@ fn parse_pod_request(body: const u8[:], name_out: u8[>..]&, img_out: u8[>..]&,
 fn run_reconcile_pass(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                       hub: kboot_realtime::WakeHub&, now_ms: i64,
                       out_json: u8[>..]&) {
-    let c_ops = controller_service::reconcile_controllers_once(db, hub, now_ms);
+    let c_ops = controller_service::reconcile_controllers_ext(db, hub, ctx.storage_dir[..], now_ms);
     let s_ops = scheduler_service::schedule_pending_pods(db, hub, now_ms);
     let k_ops = kubelet_service::kubelet_sync_once(db, ctx.kiri, hub, ctx.node_name[..], ctx.enc_master_key[..], now_ms);
-    // Run a second fast endpoints sync so newly Running pod IPs appear immediately in Endpoints!
     let e_ops = controller_service::reconcile_endpoints(db, now_ms);
     format(out_json, "{\"controller_ops\":", c_ops, ",\"scheduled\":", s_ops, ",\"kubelet_ops\":", k_ops, ",\"endpoints_synced\":", e_ops, "}");
 }
@@ -440,7 +463,7 @@ fn run_reconcile_pass(ctx: const ServerCtx&, db: const kboot_orm::Db&,
 fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
             hub: kboot_realtime::WakeHub&, metrics: kboot_config::Metrics&,
             req: kboot_http::Request&, resp: kboot_http::Response&) {
-    kboot_config::metric_inc(metrics, "kk3s_apiserver_requests_total", 1);
+    kboot_config::metric_inc(metrics, "k3s_apiserver_requests_total", 1);
 
     // 1. Unauthenticated Health & Discovery endpoints (kubectl compatibility)
     if kboot_http::match_route("GET", "/healthz", req) || kboot_http::match_route("GET", "/livez", req) || kboot_http::match_route("GET", "/readyz", req) {
@@ -448,7 +471,7 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         return;
     }
     if kboot_http::match_route("GET", "/version", req) {
-        kboot_http::resp_json(resp, 200, "{\"major\":\"1\",\"minor\":\"37\",\"gitVersion\":\"v1.37.4+kk3s1\",\"platform\":\"kk3s/kiri\"}");
+        kboot_http::resp_json(resp, 200, "{\"major\":\"1\",\"minor\":\"37\",\"gitVersion\":\"v1.37.4+k3s1\",\"platform\":\"k3s/kiri\"}");
         return;
     }
     if kboot_http::match_route("GET", "/api", req) {
@@ -464,8 +487,10 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         return;
     }
     if kboot_http::match_route("GET", "/apis", req) {
+        var crds: enterprise_ctx::CrdAggregate[>..] = [];
+        let _ = enterprise_service::qry_list_crds(db, crds);
         var out: u8[>..] = [];
-        k8s_format::format_apis_groups(out);
+        k8s_format::format_apis_groups_with_crds(crds[..], out);
         kboot_http::resp_json(resp, 200, out[..]);
         return;
     }
@@ -475,15 +500,52 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         kboot_http::resp_json(resp, 200, out[..]);
         return;
     }
+    if kboot_http::match_route("GET", "/apis/batch/v1", req) {
+        var out: u8[>..] = [];
+        k8s_format::format_batch_v1_resources(out);
+        kboot_http::resp_json(resp, 200, out[..]);
+        return;
+    }
+    if kboot_http::match_route("GET", "/apis/networking.k8s.io/v1", req) {
+        var out: u8[>..] = [];
+        k8s_format::format_networking_v1_resources(out);
+        kboot_http::resp_json(resp, 200, out[..]);
+        return;
+    }
+    if kboot_http::match_route("GET", "/apis/rbac.authorization.k8s.io/v1", req) {
+        var out: u8[>..] = [];
+        k8s_format::format_rbac_v1_resources(out);
+        kboot_http::resp_json(resp, 200, out[..]);
+        return;
+    }
+    if kboot_http::match_route("GET", "/apis/apiextensions.k8s.io/v1", req) {
+        var out: u8[>..] = [];
+        k8s_format::format_apiext_v1_resources(out);
+        kboot_http::resp_json(resp, 200, out[..]);
+        return;
+    }
+    if kboot_http::match_route("GET", "/openapi/v2", req) {
+        if find(kboot_http::req_header(req, "Accept"), "protobuf") >= 0 {
+            var pb: u8[5] = [0x0a, 0x03, '2', '.', '0'];
+            kboot_http::resp_bytes(resp, 200, "application/octet-stream", pb[..]);
+            return;
+        }
+        kboot_http::resp_json(resp, 200, "{\"swagger\":\"2.0\",\"info\":{\"title\":\"Kubernetes\",\"version\":\"v1.37.4+k3s1\"},\"paths\":{},\"definitions\":{}}");
+        return;
+    }
+    if kboot_http::match_route("GET", "/openapi/v3", req) {
+        kboot_http::resp_json(resp, 200, "{\"paths\":{}}");
+        return;
+    }
     if kboot_http::match_route("GET", "/metrics", req) {
         var out: u8[>..] = [];
         kboot_config::metrics_render_prometheus(metrics, out);
         kboot_http::resp_bytes(resp, 200, "text/plain; version=0.0.4", out[..]);
         return;
     }
-    if kboot_http::match_route("GET", "/kk3s/ddd", req) {
+    if kboot_http::match_route("GET", "/k3s/ddd", req) {
         var out: u8[>..] = [];
-        out.append("{\"architecture\":\"KBoot-DDD-4-Layer\",\"runtime\":\"kiri\",\"bounded_contexts\":[\"cluster\",\"workload\",\"configuration\",\"runtime\"],\"kiri_socket\":");
+        out.append("{\"architecture\":\"KBoot-DDD-4-Layer\",\"edition\":\"Enterprise-GA\",\"runtime\":\"kiri\",\"bounded_contexts\":[\"cluster\",\"workload\",\"configuration\",\"runtime\",\"enterprise\"],\"kiri_socket\":");
         json::format_string(out, ctx.kiri.socket_path[..]);
         out.append(",\"kiri_alive\":");
         out.append(if ctx.kiri.socket_path.len > 0 && kiri_runtime::kiri_ping(ctx.kiri) { "true" } else { "false" });
@@ -493,9 +555,9 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     }
 
     // 2. Manual reconcile endpoint (authenticated admin)
-    if kboot_http::match_route("POST", "/kk3s/reconcile", req) {
+    if kboot_http::match_route("POST", "/k3s/reconcile", req) {
         var id = auth_middleware::AuthIdentity { .. };
-        if !require_access(ctx, req, resp, "pods", id) { return; }
+        if !require_access(ctx, db, req, resp, "pods", id) { return; }
         var out: u8[>..] = [];
         run_reconcile_pass(ctx, db, hub, kboot_ddd::now_ms(), out);
         kboot_http::resp_json(resp, 200, out[..]);
@@ -505,7 +567,7 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     // 3. Namespaces
     if kboot_http::match_route("GET", "/api/v1/namespaces", req) {
         var id = auth_middleware::AuthIdentity { .. };
-        if !require_access(ctx, req, resp, "namespaces", id) { return; }
+        if !require_access(ctx, db, req, resp, "namespaces", id) { return; }
         var items: cluster_ctx::NamespaceAggregate[>..] = [];
         let err = apiserver_service::qry_list_namespaces(db, items);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
@@ -516,7 +578,7 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     }
     if kboot_http::match_route("POST", "/api/v1/namespaces", req) {
         var id = auth_middleware::AuthIdentity { .. };
-        if !require_access(ctx, req, resp, "namespaces", id) { return; }
+        if !require_access(ctx, db, req, resp, "namespaces", id) { return; }
         var pb_json: u8[>..] = [];
         let body_slice = if decode_k8s_pb_to_json(req.body[..], false, pb_json) { pb_json[..] } else { req.body[..] };
         var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
@@ -538,7 +600,7 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     }
     if kboot_http::match_route("GET", "/api/v1/namespaces/{name}", req) {
         var id = auth_middleware::AuthIdentity { .. };
-        if !require_access(ctx, req, resp, "namespaces", id) { return; }
+        if !require_access(ctx, db, req, resp, "namespaces", id) { return; }
         let name = kboot_http::req_param(req, "name");
         var ns = cluster_ctx::NamespaceAggregate { .. };
         let found, err = apiserver_service::qry_get_namespace(db, name, ns);
@@ -551,7 +613,7 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     }
     if kboot_http::match_route("DELETE", "/api/v1/namespaces/{name}", req) {
         var id = auth_middleware::AuthIdentity { .. };
-        if !require_access(ctx, req, resp, "namespaces", id) { return; }
+        if !require_access(ctx, db, req, resp, "namespaces", id) { return; }
         let name = kboot_http::req_param(req, "name");
         let corr = kboot_ddd::correlation_new("user", id.subject[..], "cluster");
         let err = apiserver_service::cmd_delete_namespace(db, hub, name, corr);
@@ -560,21 +622,47 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         return;
     }
 
-    // 4. Nodes
+    // 4. Nodes (GET list with Table support, POST agent registration/heartbeat, GET single)
     if kboot_http::match_route("GET", "/api/v1/nodes", req) {
         var id = auth_middleware::AuthIdentity { .. };
-        if !require_access(ctx, req, resp, "nodes", id) { return; }
+        if !require_access(ctx, db, req, resp, "nodes", id) { return; }
         var items: cluster_ctx::NodeAggregate[>..] = [];
         let err = apiserver_service::qry_list_nodes(db, items);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
         var out: u8[>..] = [];
-        k8s_format::format_node_list(items[..], schema::current_rv(db), out);
+        if wants_table(req) { k8s_format::format_nodes_table(items[..], schema::current_rv(db), out); }
+        else { k8s_format::format_node_list(items[..], schema::current_rv(db), out); }
+        kboot_http::resp_json(resp, 200, out[..]);
+        return;
+    }
+    if kboot_http::match_route("POST", "/api/v1/nodes", req) {
+        var id = auth_middleware::AuthIdentity { .. };
+        if !require_access(ctx, db, req, resp, "nodes", id) { return; }
+        var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
+        let root, perr = json::parse(req.body[..], nodes, buf);
+        if perr.len > 0 { reply_err(resp, kboot_ddd::err_validation("body", perr)); return; }
+        var nm = jstr(json::member(root, "metadata"), "name");
+        if nm.len == 0 { nm = jstr(root, "name"); }
+        let ip = jstr(root, "ip");
+        let rtver = jstr(root, "runtimeVersion");
+        let arch = jstr(root, "arch");
+        let lease_ms = jint(root, "leaseMs", 30000);
+        let corr = kboot_ddd::correlation_new("agent", id.subject[..], "cluster");
+        var nd = cluster_ctx::NodeAggregate { .. };
+        let err = apiserver_service::cmd_register_or_renew_node(
+            db, hub, nm, if ip.len > 0 { ip } else { "127.0.0.1" },
+            if rtver.len > 0 { rtver } else { "kiri://agent" },
+            if arch.len > 0 { arch } else { "arm64" }, lease_ms, kboot_ddd::now_ms(), corr, nd,
+        );
+        if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
+        var out: u8[>..] = [];
+        k8s_format::format_node(nd, out);
         kboot_http::resp_json(resp, 200, out[..]);
         return;
     }
     if kboot_http::match_route("GET", "/api/v1/nodes/{name}", req) {
         var id = auth_middleware::AuthIdentity { .. };
-        if !require_access(ctx, req, resp, "nodes", id) { return; }
+        if !require_access(ctx, db, req, resp, "nodes", id) { return; }
         let name = kboot_http::req_param(req, "name");
         var node = cluster_ctx::NodeAggregate { .. };
         let found, err = apiserver_service::qry_get_node(db, name, node);
@@ -589,7 +677,7 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     // 5. Pods (list all / list ns / create / get / delete / log / exec / watch)
     if kboot_http::match_route("GET", "/api/v1/pods", req) {
         var id = auth_middleware::AuthIdentity { .. };
-        if !require_access(ctx, req, resp, "pods", id) { return; }
+        if !require_access(ctx, db, req, resp, "pods", id) { return; }
         var items: workload_ctx::PodAggregate[>..] = [];
         let err = apiserver_service::qry_list_pods(db, "", items);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
@@ -600,7 +688,7 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     }
     if kboot_http::match_route("GET", "/api/v1/watch/namespaces/{ns}/pods", req) {
         var id = auth_middleware::AuthIdentity { .. };
-        if !require_access(ctx, req, resp, "pods", id) { return; }
+        if !require_access(ctx, db, req, resp, "pods", id) { return; }
         let ns = kboot_http::req_param(req, "ns");
         var items: workload_ctx::PodAggregate[>..] = [];
         let err = apiserver_service::qry_list_pods(db, ns, items);
@@ -619,7 +707,7 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     }
     if kboot_http::match_route("GET", "/api/v1/namespaces/{ns}/pods", req) {
         var id = auth_middleware::AuthIdentity { .. };
-        if !require_access(ctx, req, resp, "pods", id) { return; }
+        if !require_access(ctx, db, req, resp, "pods", id) { return; }
         let ns = kboot_http::req_param(req, "ns");
         var items: workload_ctx::PodAggregate[>..] = [];
         let err = apiserver_service::qry_list_pods(db, ns, items);
@@ -637,14 +725,17 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
             kboot_http::resp_bytes(resp, 200, "application/json", out[..]);
             return;
         }
-        k8s_format::format_pod_list(items[..], schema::current_rv(db), out);
+        if wants_table(req) { k8s_format::format_pods_table(items[..], schema::current_rv(db), out); }
+        else { k8s_format::format_pod_list(items[..], schema::current_rv(db), out); }
         kboot_http::resp_json(resp, 200, out[..]);
         return;
     }
     if kboot_http::match_route("POST", "/api/v1/namespaces/{ns}/pods", req) {
         var id = auth_middleware::AuthIdentity { .. };
-        if !require_access(ctx, req, resp, "pods", id) { return; }
+        if !require_access(ctx, db, req, resp, "pods", id) { return; }
         let ns = kboot_http::req_param(req, "ns");
+        let qerr = enterprise_service::check_namespace_quota(db, ns, "pods");
+        if kboot_ddd::is_err(qerr) { reply_err(resp, qerr); return; }
         var nm: u8[>..] = []; var img: u8[>..] = []; var cmd: u8[>..] = []; var args: u8[>..] = [];
         var envj: u8[>..] = []; var lblj: u8[>..] = []; var cmr: u8[>..] = []; var secr: u8[>..] = [];
         var rp: u8[>..] = []; var cp: i64 = 0; var hp: i64 = 0;
@@ -653,11 +744,41 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
             reply_err(resp, kboot_ddd::err_validation("body", "invalid Pod JSON"));
             return;
         }
+        // Extract optional PVC claimName & mountPath for local-path volume mounts
+        var pvc_nm: u8[..63] = "";
+        var mnt_p: u8[..127] = "";
+        var pnodes: json::Node[>..] = []; var pbuf: u8[>..] = [];
+        let proot, pperr = json::parse(req.body[..], pnodes, pbuf);
+        if pperr.len == 0 {
+            let pspec = json::member(proot, "spec");
+            let vols = json::member(pspec, "volumes");
+            if vols {
+                var v0 .= vols.first;
+                if v0 {
+                    let cn = jstr(json::member(v0, "persistentVolumeClaim"), "claimName");
+                    if cn.len > 0 { pvc_nm = kboot_ddd::clip(cn, 63); }
+                }
+            }
+            let ctrs = json::member(pspec, "containers");
+            if ctrs {
+                var c0 .= ctrs.first;
+                if c0 {
+                    let vms = json::member(c0, "volumeMounts");
+                    if vms {
+                        var vm0 .= vms.first;
+                        if vm0 {
+                            let mp = jstr(vm0, "mountPath");
+                            if mp.len > 0 { mnt_p = kboot_ddd::clip(mp, 127); }
+                        }
+                    }
+                }
+            }
+        }
         let corr = kboot_ddd::correlation_new("user", id.subject[..], ns);
         var created = workload_ctx::PodAggregate { .. };
-        let err = apiserver_service::cmd_create_pod(
+        let err = apiserver_service::cmd_create_pod_ext(
             db, hub, ns, nm[..], img[..], cmd[..], args[..], envj[..], lblj[..],
-            cmr[..], secr[..], cp, hp, rp[..], "", posture, corr, created,
+            cmr[..], secr[..], cp, hp, rp[..], "", pvc_nm[..], mnt_p[..], "", "", "", posture, corr, created,
         );
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
         var out: u8[>..] = [];
@@ -667,7 +788,7 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     }
     if kboot_http::match_route("GET", "/api/v1/namespaces/{ns}/pods/{name}/log", req) {
         var id = auth_middleware::AuthIdentity { .. };
-        if !require_access(ctx, req, resp, "pods", id) { return; }
+        if !require_access(ctx, db, req, resp, "pods", id) { return; }
         let ns = kboot_http::req_param(req, "ns");
         let name = kboot_http::req_param(req, "name");
         var pod = workload_ctx::PodAggregate { .. };
@@ -686,7 +807,7 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     }
     if kboot_http::match_route("POST", "/api/v1/namespaces/{ns}/pods/{name}/exec", req) {
         var id = auth_middleware::AuthIdentity { .. };
-        if !require_access(ctx, req, resp, "pods", id) { return; }
+        if !require_access(ctx, db, req, resp, "pods", id) { return; }
         let ns = kboot_http::req_param(req, "ns");
         let name = kboot_http::req_param(req, "name");
         var pod = workload_ctx::PodAggregate { .. };
@@ -713,7 +834,7 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     }
     if kboot_http::match_route("GET", "/api/v1/namespaces/{ns}/pods/{name}", req) {
         var id = auth_middleware::AuthIdentity { .. };
-        if !require_access(ctx, req, resp, "pods", id) { return; }
+        if !require_access(ctx, db, req, resp, "pods", id) { return; }
         let ns = kboot_http::req_param(req, "ns");
         let name = kboot_http::req_param(req, "name");
         var pod = workload_ctx::PodAggregate { .. };
@@ -727,7 +848,7 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     }
     if kboot_http::match_route("DELETE", "/api/v1/namespaces/{ns}/pods/{name}", req) {
         var id = auth_middleware::AuthIdentity { .. };
-        if !require_access(ctx, req, resp, "pods", id) { return; }
+        if !require_access(ctx, db, req, resp, "pods", id) { return; }
         let ns = kboot_http::req_param(req, "ns");
         let name = kboot_http::req_param(req, "name");
         let corr = kboot_ddd::correlation_new("user", id.subject[..], ns);
@@ -743,7 +864,7 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     // 6. Deployments (apps/v1)
     if kboot_http::match_route("GET", "/apis/apps/v1/deployments", req) {
         var id = auth_middleware::AuthIdentity { .. };
-        if !require_access(ctx, req, resp, "deployments", id) { return; }
+        if !require_access(ctx, db, req, resp, "deployments", id) { return; }
         var items: workload_ctx::DeploymentAggregate[>..] = [];
         let err = apiserver_service::qry_list_deployments(db, "", items);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
@@ -754,19 +875,20 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     }
     if kboot_http::match_route("GET", "/apis/apps/v1/namespaces/{ns}/deployments", req) {
         var id = auth_middleware::AuthIdentity { .. };
-        if !require_access(ctx, req, resp, "deployments", id) { return; }
+        if !require_access(ctx, db, req, resp, "deployments", id) { return; }
         let ns = kboot_http::req_param(req, "ns");
         var items: workload_ctx::DeploymentAggregate[>..] = [];
         let err = apiserver_service::qry_list_deployments(db, ns, items);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
         var out: u8[>..] = [];
-        k8s_format::format_deployment_list(items[..], schema::current_rv(db), out);
+        if wants_table(req) { k8s_format::format_deployments_table(items[..], schema::current_rv(db), out); }
+        else { k8s_format::format_deployment_list(items[..], schema::current_rv(db), out); }
         kboot_http::resp_json(resp, 200, out[..]);
         return;
     }
     if kboot_http::match_route("POST", "/apis/apps/v1/namespaces/{ns}/deployments", req) {
         var id = auth_middleware::AuthIdentity { .. };
-        if !require_access(ctx, req, resp, "deployments", id) { return; }
+        if !require_access(ctx, db, req, resp, "deployments", id) { return; }
         let ns = kboot_http::req_param(req, "ns");
         var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
         let root, perr = json::parse(req.body[..], nodes, buf);
@@ -847,7 +969,7 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     }
     if kboot_http::match_route("PUT", "/apis/apps/v1/namespaces/{ns}/deployments/{name}/scale", req) || kboot_http::match_route("PATCH", "/apis/apps/v1/namespaces/{ns}/deployments/{name}/scale", req) || kboot_http::match_route("PATCH", "/apis/apps/v1/namespaces/{ns}/deployments/{name}", req) {
         var id = auth_middleware::AuthIdentity { .. };
-        if !require_access(ctx, req, resp, "deployments", id) { return; }
+        if !require_access(ctx, db, req, resp, "deployments", id) { return; }
         let ns = kboot_http::req_param(req, "ns");
         let name = kboot_http::req_param(req, "name");
         var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
@@ -857,7 +979,24 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         let exp_v = jint(root, "expectedVersion", 0);
         let corr = kboot_ddd::correlation_new("user", id.subject[..], ns);
         var updated = workload_ctx::DeploymentAggregate { .. };
-        let err = apiserver_service::cmd_scale_deployment(db, hub, ns, name, reps, exp_v, corr, updated);
+        // Check if PATCH carries a rolling-update container image change
+        var new_img: u8[..255] = "";
+        var new_args: u8[..511] = "";
+        let tmpl_ctrs = json::member(json::member(json::member(json::member(root, "spec"), "template"), "spec"), "containers");
+        if tmpl_ctrs {
+            var tc0 .= tmpl_ctrs.first;
+            if tc0 {
+                let ci = jstr(tc0, "image");
+                if ci.len > 0 { new_img = kboot_ddd::clip(ci, 255); }
+                let ca = json::member(tc0, "args");
+                if ca { var a0 .= ca.first; if a0 { let s0, ok0 = json::as_string(a0); if ok0 { new_args = kboot_ddd::clip(s0, 511); } } }
+            }
+        }
+        let err = if new_img.len > 0 {
+            apiserver_service::cmd_update_deployment_image(db, hub, ns, name, new_img[..], new_args[..], exp_v, corr, updated)
+        } else {
+            apiserver_service::cmd_scale_deployment(db, hub, ns, name, reps, exp_v, corr, updated)
+        };
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
         var out: u8[>..] = [];
         k8s_format::format_deployment(updated, out);
@@ -866,7 +1005,7 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     }
     if kboot_http::match_route("GET", "/apis/apps/v1/namespaces/{ns}/deployments/{name}", req) {
         var id = auth_middleware::AuthIdentity { .. };
-        if !require_access(ctx, req, resp, "deployments", id) { return; }
+        if !require_access(ctx, db, req, resp, "deployments", id) { return; }
         let ns = kboot_http::req_param(req, "ns");
         let name = kboot_http::req_param(req, "name");
         var dep = workload_ctx::DeploymentAggregate { .. };
@@ -880,7 +1019,7 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     }
     if kboot_http::match_route("DELETE", "/apis/apps/v1/namespaces/{ns}/deployments/{name}", req) {
         var id = auth_middleware::AuthIdentity { .. };
-        if !require_access(ctx, req, resp, "deployments", id) { return; }
+        if !require_access(ctx, db, req, resp, "deployments", id) { return; }
         let ns = kboot_http::req_param(req, "ns");
         let name = kboot_http::req_param(req, "name");
         let corr = kboot_ddd::correlation_new("user", id.subject[..], ns);
@@ -893,7 +1032,7 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     // 7. ConfigMaps
     if kboot_http::match_route("GET", "/api/v1/namespaces/{ns}/configmaps", req) {
         var id = auth_middleware::AuthIdentity { .. };
-        if !require_access(ctx, req, resp, "configmaps", id) { return; }
+        if !require_access(ctx, db, req, resp, "configmaps", id) { return; }
         let ns = kboot_http::req_param(req, "ns");
         var items: config_ctx::ConfigMapAggregate[>..] = [];
         let err = apiserver_service::qry_list_configmaps(db, ns, items);
@@ -905,7 +1044,7 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     }
     if kboot_http::match_route("POST", "/api/v1/namespaces/{ns}/configmaps", req) {
         var id = auth_middleware::AuthIdentity { .. };
-        if !require_access(ctx, req, resp, "configmaps", id) { return; }
+        if !require_access(ctx, db, req, resp, "configmaps", id) { return; }
         let ns = kboot_http::req_param(req, "ns");
         var pb_json: u8[>..] = [];
         let body_slice = if decode_k8s_pb_to_json(req.body[..], false, pb_json) { pb_json[..] } else { req.body[..] };
@@ -928,7 +1067,7 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     }
     if kboot_http::match_route("GET", "/api/v1/namespaces/{ns}/configmaps/{name}", req) {
         var id = auth_middleware::AuthIdentity { .. };
-        if !require_access(ctx, req, resp, "configmaps", id) { return; }
+        if !require_access(ctx, db, req, resp, "configmaps", id) { return; }
         let ns = kboot_http::req_param(req, "ns");
         let name = kboot_http::req_param(req, "name");
         var cm = config_ctx::ConfigMapAggregate { .. };
@@ -944,7 +1083,7 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     // 8. Secrets (Encrypted-at-Rest in SQLite!)
     if kboot_http::match_route("GET", "/api/v1/namespaces/{ns}/secrets", req) {
         var id = auth_middleware::AuthIdentity { .. };
-        if !require_access(ctx, req, resp, "secrets", id) { return; }
+        if !require_access(ctx, db, req, resp, "secrets", id) { return; }
         let ns = kboot_http::req_param(req, "ns");
         var items: config_ctx::SecretAggregate[>..] = [];
         let err = apiserver_service::qry_list_secrets(db, ns, items);
@@ -965,7 +1104,7 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     }
     if kboot_http::match_route("POST", "/api/v1/namespaces/{ns}/secrets", req) {
         var id = auth_middleware::AuthIdentity { .. };
-        if !require_access(ctx, req, resp, "secrets", id) { return; }
+        if !require_access(ctx, db, req, resp, "secrets", id) { return; }
         let ns = kboot_http::req_param(req, "ns");
         var pb_json: u8[>..] = [];
         let body_slice = if decode_k8s_pb_to_json(req.body[..], true, pb_json) { pb_json[..] } else { req.body[..] };
@@ -990,7 +1129,7 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     }
     if kboot_http::match_route("GET", "/api/v1/namespaces/{ns}/secrets/{name}", req) {
         var id = auth_middleware::AuthIdentity { .. };
-        if !require_access(ctx, req, resp, "secrets", id) { return; }
+        if !require_access(ctx, db, req, resp, "secrets", id) { return; }
         let ns = kboot_http::req_param(req, "ns");
         let name = kboot_http::req_param(req, "name");
         var sec = config_ctx::SecretAggregate { .. };
@@ -1007,7 +1146,7 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     // 9. Services & Endpoints
     if kboot_http::match_route("GET", "/api/v1/services", req) {
         var id = auth_middleware::AuthIdentity { .. };
-        if !require_access(ctx, req, resp, "services", id) { return; }
+        if !require_access(ctx, db, req, resp, "services", id) { return; }
         var items: config_ctx::ServiceAggregate[>..] = [];
         let err = apiserver_service::qry_list_services(db, "", items);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
@@ -1018,7 +1157,7 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     }
     if kboot_http::match_route("GET", "/api/v1/namespaces/{ns}/services", req) {
         var id = auth_middleware::AuthIdentity { .. };
-        if !require_access(ctx, req, resp, "services", id) { return; }
+        if !require_access(ctx, db, req, resp, "services", id) { return; }
         let ns = kboot_http::req_param(req, "ns");
         var items: config_ctx::ServiceAggregate[>..] = [];
         let err = apiserver_service::qry_list_services(db, ns, items);
@@ -1028,9 +1167,28 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         kboot_http::resp_json(resp, 200, out[..]);
         return;
     }
+    if kboot_http::match_route("GET", "/api/v1/namespaces/{ns}/services/{name}", req) {
+        var id = auth_middleware::AuthIdentity { .. };
+        if !require_access(ctx, db, req, resp, "services", id) { return; }
+        let ns = kboot_http::req_param(req, "ns");
+        let name = kboot_http::req_param(req, "name");
+        var items: config_ctx::ServiceAggregate[>..] = [];
+        let err = apiserver_service::qry_list_services(db, ns, items);
+        if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
+        for i in items.len {
+            if items[i].name[..] == name {
+                var out: u8[>..] = [];
+                k8s_format::format_service(items[i], out);
+                kboot_http::resp_json(resp, 200, out[..]);
+                return;
+            }
+        }
+        reply_err(resp, kboot_ddd::err_not_found("service", name));
+        return;
+    }
     if kboot_http::match_route("POST", "/api/v1/namespaces/{ns}/services", req) {
         var id = auth_middleware::AuthIdentity { .. };
-        if !require_access(ctx, req, resp, "services", id) { return; }
+        if !require_access(ctx, db, req, resp, "services", id) { return; }
         let ns = kboot_http::req_param(req, "ns");
         var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
         let root, perr = json::parse(req.body[..], nodes, buf);
@@ -1070,7 +1228,7 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     }
     if kboot_http::match_route("GET", "/api/v1/namespaces/{ns}/endpoints", req) {
         var id = auth_middleware::AuthIdentity { .. };
-        if !require_access(ctx, req, resp, "endpoints", id) { return; }
+        if !require_access(ctx, db, req, resp, "endpoints", id) { return; }
         let ns = kboot_http::req_param(req, "ns");
         var items: apiserver_service::EndpointRecord[>..] = [];
         let err = apiserver_service::qry_list_endpoints(db, ns, items);
@@ -1082,7 +1240,7 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     }
     if kboot_http::match_route("GET", "/api/v1/namespaces/{ns}/endpoints/{name}", req) {
         var id = auth_middleware::AuthIdentity { .. };
-        if !require_access(ctx, req, resp, "endpoints", id) { return; }
+        if !require_access(ctx, db, req, resp, "endpoints", id) { return; }
         let ns = kboot_http::req_param(req, "ns");
         let name = kboot_http::req_param(req, "name");
         var items: apiserver_service::EndpointRecord[>..] = [];
@@ -1097,6 +1255,11 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
             }
         }
         reply_err(resp, kboot_ddd::err_not_found("endpoints", name));
+        return;
+    }
+
+    // 10. Enterprise routes (DaemonSet, Job, CronJob, PVC, Ingress, SA/TokenRequest, RBAC, Quota, Events, CRDs, Agent Status)
+    if enterprise_router::dispatch_enterprise(db, hub, ctx.admin_token[..], ctx.jwt_secret[..], ctx.tls_internal_secret[..], ctx.audit_log_path[..], req, resp) {
         return;
     }
 
