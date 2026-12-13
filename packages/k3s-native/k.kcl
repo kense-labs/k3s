@@ -1,7 +1,7 @@
 package {
     name = "k3s_native"
     version = "1.37.4"
-    license = "Apache-2.0"
+    license = "MIT"
     description = "Native OpenSSL 3 TLS 1.3/mTLS, PKI, UDP DNS, L7 Ingress & SQLite online snapshot shim for K3s."
     edition = "2026"
 }

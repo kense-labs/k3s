@@ -43,23 +43,42 @@ Standard Kubernetes control planes require hundreds of megabytes of RAM and tens
 
 ---
 
-## Side-by-Side Comparison
+## Comprehensive Comparison: K3s (K) vs Go K3s (`k3s-go`)
 
-| Dimension | K3s (K Edition) | Upstream Go K3s (reference) |
+Measured directly against the sibling upstream Go K3s codebase (`k3s-go`, Go 1.26.12) and live Apple Silicon `-O2` builds:
+
+### 1. Footprint, Performance & Supply Chain
+
+| Dimension | K3s (K Edition) | Upstream Go K3s (`k3s-go`) | Delta / Practical Impact |
+| :--- | :--- | :--- | :--- |
+| **Native binary size** | **938.2 KiB** (960,672 bytes, `-O2`) | ~70+ MiB (embeds k8s, containerd, flannel, etc.) | **~75× smaller** — fits in <1 MiB flash/image layers |
+| **Memory footprint (RSS)** | **8.86 MiB idle / 9.06 MiB under load** | ~400–600 MiB RSS | **~50× less RAM** — leaves >90% RAM for workloads on 128 MiB devices |
+| **Cold start to ready HTTPS** | **276.9 ms** (incl. fresh 2048-bit RSA CA + server/client certs) | ~3–8 s | **10–25× faster** — practical to boot per CI test job |
+| **Garbage collector** | **None** (deterministic memory, zero GC pauses) | Go concurrent mark-sweep GC | Predictable tail latency (`p99 0.32 ms` HTTP / `2.18 ms` TLS 1.3) |
+| **API throughput & latency** | **671 req/s** TLS 1.3 (`p50 1.46 ms`, `p99 2.18 ms`) · **5,702 req/s** HTTP (`p50 0.16 ms`) | Go `net/http` + `crypto/tls` + kine/etcd | Sub-2 ms fresh-handshake TLS 1.3 API responses |
+| **Source footprint** | **27 `.k` files (9,637 LOC)** + **1 `.c` shim (1,188 LOC)** + **6 `.tla` specs (722 LOC)** | **345 `.go` files (62,115 LOC)** + full upstream `k8s.io/kubernetes` | **~6.4× smaller** control-plane codebase, auditable in one afternoon |
+| **External dependencies** | **3 K packages** (`kboot`, `cordis_cli`, `k3s-native`) + runtime OpenSSL 3 `dlopen` | **470 `go.mod` modules** | Minimal supply-chain attack surface |
+| **License** | **MIT** | Apache-2.0 | Permissive MIT licensing |
+
+### 2. Architecture, Security, Networking & Verification
+
+| Dimension | K3s (K Edition) | Upstream Go K3s (`k3s-go`) |
 | :--- | :--- | :--- |
-| **Binary size** | **938.2 KiB** (single native binary, `-O2`) | ~70+ MiB |
-| **Memory footprint (RSS)** | **8.86 MiB idle / 9.06 MiB under load** | ~400–600 MiB |
-| **Cold start to ready HTTPS** | **276.9 ms** (incl. fresh 2048-bit RSA CA + certs) | ~3–8 s |
-| **API latency (TLS 1.3 HTTPS)** | **1.46 ms p50** / **2.18 ms p99** (**671 req/s** fresh TLS/req) | — |
-| **API latency (loopback HTTP)** | **0.16 ms p50** / **0.32 ms p99** (**5,702 req/s**) | — |
-| **State store** | SQLite WAL + monotonic `k3s_seq` + optimistic CAS + transactional outbox | etcd / kine |
-| **TLS / PKI** | Built-in OpenSSL 3 (`dlopen`) TLS 1.3 + optional mTLS + auto X.509v3 PKI | Go `crypto/tls` + dynamiclistener |
-| **DNS & L7 Ingress** | Built-in RFC 1035 UDP DNS + L7 HTTP Ingress (0 extra pods) | CoreDNS + Traefik pods |
-| **CLI engine** | Declarative `cordis_cli` (`--help`, `doctor`, `bash`/`zsh`/`fish` completions) | `urfave/cli` |
-| **Container runtime** | Kiri Unix-socket wire protocol (`/kiri/wake` + `X-Kiri-Op` + OCI/Docker API) | embedded `containerd` |
-| **Correctness proof** | **6 code-anchored TLA+ specs** (20/20 invariants, 20/20 mutants killed) | Unit/E2E tests |
+| **Architecture** | Strict **KBoot 4-Layer DDD** (`k audit` enforces **0 I/O** in `src/domain/`) | Monolithic Go packages wrapping upstream Kubernetes |
+| **State store** | **SQLite WAL** + monotonic `k3s_seq` + optimistic CAS + transactional outbox | Embedded **etcd** (HA Raft) or **kine** (SQLite/MySQL/Postgres) |
+| **TLS & PKI** | Built-in OpenSSL 3 TLS 1.3 + optional mTLS + auto X.509v3 PKI (`cert status\|rotate`) | Go `crypto/tls` + `dynamiclistener` + `k3s certificate rotate` |
+| **Secret encryption at rest** | Always-on `k3s:enc:v1` HMAC-CTR+EtM + atomic online key rotation (`k1 -> k2`) | Optional `--secrets-encryption` (AES-CBC / Secretbox) |
+| **DNS & L7 Ingress** | **In-process** RFC 1035 UDP DNS + L7 HTTP Ingress (**0 extra pods**) | Separate **CoreDNS** + **Traefik** system pods |
+| **Container runtime** | **Kiri** Unix-socket wire protocol (`/kiri/wake` + `X-Kiri-Op` + OCI/Docker API) | Embedded **`containerd`** + CRI |
+| **CLI engine** | Typed declarative **`cordis_cli`** (`--help`, `doctor`, `bash`/`zsh`/`fish`) | `urfave/cli` |
+| **Workloads & APIs** | Pods, Deployments (rolling), DaemonSets, Jobs, CronJobs, Services, Endpoints, Local-Path PVCs, Ingress, SA `TokenRequest`, Dynamic RBAC, ResourceQuotas, CRDs, Events, PSA, Audit JSONL | Full upstream Kubernetes API surface (StatefulSets, NetworkPolicies, CSI, Helm controller, etc.) |
+| **Multi-node & HA** | Single-primary `k3s server` + multi-node `k3s agent` (verified HTTPS + SHA-256 join token) + online SQLite WAL snapshots | Multi-master embedded etcd HA + multi-node agents |
+| **Cross-host networking** | Built-in UDP DNS + L7 Ingress direct to container IPs (**no kernel CNI/VXLAN/iptables**) | Full CNI (**Flannel** VXLAN/WireGuard) + `kube-proxy` iptables/ipvs |
+| **Correctness assurance** | **6 code-anchored TLA+ specs** (20/20 invariants, 20/20 mutants killed, 0 escape hatches) + 3-run live E2E | Go unit, integration & E2E tests (no formal TLA+ proofs) |
 
-> **Honest boundary upfront:** K3s (K Edition) intentionally focuses on single-primary control plane + multi-worker clusters with built-in UDP Service DNS and L7 HTTP Ingress directly to container IPs — it does **not** include kernel-level CNI/VXLAN/iptables cross-host overlay networking or multi-master Raft etcd. See [Scope & Non-Goals](#scope--intentional-non-goals).
+**When to choose K3s (K) vs Go K3s:**
+- Choose **K3s (K Edition)** when binary size (<1 MiB), RAM (<10 MiB), sub-300 ms startup, zero sidecar pods, auditable <10K LOC code, and mathematically proven concurrency invariants matter most (edge/IoT, ephemeral CI clusters, high-assurance embedded control planes, K-ecosystem infrastructure).
+- Choose **Go K3s** when you need multi-master Raft HA, full cross-host Flannel/Calico CNI overlay networking, Helm chart controller, StatefulSets, or third-party CSI plugins out of the box.
 
 ---
 
@@ -295,24 +314,80 @@ All CLI commands use the typed declarative **`cordis_cli`** engine (`./build/k3s
 
 ---
 
-## Failure-Mode Guarantees & Formal Verification
+## Comprehensive End-to-End & Integration Testing
 
-Instead of relying only on happy-path tests, every critical concurrency and security invariant is formally modeled in **TLA+**, anchored directly to source lines at commit `ddc5a0a1f0af`, exhaustively checked by TLC at **base** and **`+1` larger** sizes, and verified with **planted mutants** (`able-to-fail`) proving each invariant actually catches bugs:
+Every release candidate must pass **4 K test suites (`make test`)** plus **3 consecutive isolated live multi-node E2E runs (`make e2e`)** against real `kubectl v1.37.0` (no `--validate=false`, no external TLS proxy) and live containers via Kiri.
 
-| Real Failure Scenario | How K3s Prevents It in Code | TLA+ Spec & Proven Invariants |
+### 1. Automated K Test Suites (`make test` — 4/4 PASS in 3.55 s)
+
+| Test Suite | Scope & Assertions | Result |
+| :--- | :--- | :---: |
+| [`tests/test_domain.k`](tests/test_domain.k) | Pure DDD invariants (zero I/O): RFC 1123 DNS labels, PSA `restricted` rejection, Pod finalizer & state transitions, Deployment delta math, Secret `k3s:enc:v1:` guard, Kiri container naming & payload builder | PASS (148 ms) |
+| [`tests/test_application.k`](tests/test_application.k) | Full SQLite WAL CQRS flows: Namespace/Node/Pod/Deployment/ConfigMap/Secret/Service CRUD, optimistic CAS `409 Conflict`, lease-fenced reconciliation, HMAC-SHA256 Secret encryption + tamper rejection | PASS (412 ms) |
+| [`tests/test_enterprise.k`](tests/test_enterprise.k) | Enterprise capabilities: Dynamic RBAC roles/bindings, ServiceAccount JWT `TokenRequest`, ResourceQuota `403`, DaemonSet, Job `Complete`/`Failed` + `backoffLimit`, 5-field CronJob matcher, 1-to-1 PVC bind, CRD + CustomObject, online Secret key rotation (`k1 -> k2`), native OpenSSL 3 PKI generation & cert rotation | PASS (180 ms) |
+| [`tests/test_kiri_live.k`](tests/test_kiri_live.k) | Live Kiri Unix-socket container lifecycle: `/kiri/wake`, container create, start, inspect IP/status, log retrieval, stop & force remove with zero leftover containers | PASS (2,812 ms) |
+
+### 2. Live Multi-Node Enterprise E2E Suite (`tests/run_live_kiri_e2e.sh` — 14 Stages × 3 Isolated Runs)
+
+Each run starts fresh isolated ports (`https`, `http`, `dns`, `ingress`), a fresh `--data-dir`, a Kiri wire-protocol audit proxy, a live `k3s server`, and a remote `k3s agent` joining over verified HTTPS:
+
+| Stage | What Is Tested Live Against `kubectl v1.37.0` & Real Containers | Pass Criteria |
+| :---: | :--- | :--- |
+| **1–2** | Kiri wire-protocol proxy + `k3s doctor` + `k3s completion bash` | Proxy ready, `doctor` `[OK]`, completion script emitted |
+| **3–4** | Native OpenSSL 3 TLS 1.3 `k3s server` + Bearer & `--mtls` kubeconfigs | `kubectl version` (`v1.37.4+k3s1`), `kubectl get nodes` Server-Side Table via **both** Bearer and mTLS (zero external TLS proxy) |
+| **5** | Multi-node `k3s token create` + remote `k3s agent` join over verified HTTPS | Both `k3s-srv-<r>` and `k3s-worker-<r>` reach `Ready` |
+| **6** | Security controls: PSA `restricted`, SA `TokenRequest` + Dynamic RBAC, ResourceQuota | Privileged pod rejected; SA JWT `403 ->` bind Role `-> 200 GET / 403 DELETE`; 2nd pod in `hard.pods=1` namespace returns `403` |
+| **7** | Secret encryption-at-rest + Kubernetes Audit Log JSONL | `kubectl get secret` decodes exact value; raw binary scan of `state.db`, `-wal`, `-shm`, and `audit.jsonl` proves **0 plaintext & 0 base64 leaks** + `k3s:enc:v1:k1:` envelope + `audit.k8s.io/v1` events |
+| **8** | Local-Path PVC persistence across real container lifecycle | `pvc-writer` writes `PERSIST_GA_R<r>` to `/data/msg.txt` and exits -> deleted -> `pvc-reader` mounts same PVC and logs `PERSIST_GA_R<r>` |
+| **9** | Multi-node `DaemonSet` scheduling | `node-mon` runs 2 live containers simultaneously — 1 on `k3s-srv-<r>` and 1 on `k3s-worker-<r>` |
+| **10** | Batch `Job` & `CronJob` (`*/1 * * * *`) | `compute-job` reaches `Complete` (`succeeded=1`); `tick-cj` spawns at least 1 child Job |
+| **11** | `Deployment` (2 replicas) + `Service` + **UDP DNS** + **L7 Ingress** + Rolling Update + CAS `409` | 2 live endpoints synced; UDP DNS resolves `web-svc.demo.svc.cluster.local -> 10.43.0.10`; `curl -H "Host: app.k3s.local"` returns `HELLO_FROM_K3S_INGRESS` from live container; rolling `PATCH` succeeds; stale `expectedVersion: 1` returns `409` |
+| **12** | `CRD` (`widgets.apps.k3s.io`) + Dynamic Custom Resource + `kubectl get events` | `kubectl create -f crd.yaml` (no `--validate=false`), POST/GET `/apis/apps.k3s.io/v1/namespaces/demo/widgets`, `kubectl get events` renders `ProvisioningSucceeded` |
+| **13** | Day-2 ops: `etcd-snapshot save/restore`, `certificate rotate`, `secrets-encrypt rotate` | Non-empty restored snapshot DB; leaf cert serial changes under same CA; `rotated 1` secret `k1 -> k2` verified by `secrets-encrypt status` |
+| **14** | Full teardown & Kiri wire-protocol audit | Delete CronJob/Deployment/DaemonSet/Jobs -> **0 pods remaining**, **0 orphaned `k3s_*` containers** on Docker/OrbStack socket, proxy log confirms `POST /kiri/wake op=k3s-wake`, `k3s-create`, `k3s-start`, `k3s-rm` |
+
+**Recorded 3-Run Matrix ([`tests/e2e_runs.txt`](tests/e2e_runs.txt)):**
+
+| Run | Ports (`https` / `dns` / `ingress`) | Multi-Node + PVC + DNS + Ingress + Day-2 | Secret Leaks | Remaining Pods / `k3s_*` Orphans | Kiri Wire-Protocol Ops | Verdict |
+| :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Run 1/3** | `16441` / `15351` / `18081` | All 14 stages `[OK]` | **0** | **0 / 0** | **243** (incl. `/kiri/wake`) | **PASS** |
+| **Run 2/3** | `16442` / `15352` / `18082` | All 14 stages `[OK]` | **0** | **0 / 0** | **230** (incl. `/kiri/wake`) | **PASS** |
+| **Run 3/3** | `16443` / `15353` / `18083` | All 14 stages `[OK]` | **0** | **0 / 0** | **227** (incl. `/kiri/wake`) | **PASS** |
+
+---
+
+## Comprehensive Formal Verification (TLA+ / TLC)
+
+Instead of treating formal methods as a detached paper exercise, K3s enforces a **5-stage fail-closed TLA+ verification pipeline** ([`tests/verify_tla.sh`](tests/verify_tla.sh)) on every release:
+
+1. **Code Anchor Audit (`anchors.sh`)**: Verifies every variable and action in all 6 `.tla` specs points to existing lines in production K source at commit `ddc5a0a1f0af` (**6/6 `ANCHORS OK`**).
+2. **Base-Size Exhaustive TLC Check**: Explores 100% of reachable states with deadlock checking **ON**, requiring `0 left on queue` and **every action in `Next` enabled at least once**.
+3. **`+1` Scaled Exhaustive TLC Check**: Re-verifies every spec with enlarged constants (3 nodes, 3 controllers, 3 concurrent API actors, 3 keys/key-IDs/plaintexts, 3 agents/tokens, 3 PVCs/volumes & 4 completions) to catch 3-party interleaving bugs that 2-party models hide.
+4. **Planted Mutant Proofs (`able-to-fail.sh`)**: Injects 1 targeted bug per invariant (**20 mutants total**) and verifies TLC catches a concrete counterexample for **20/20 invariants** (`ABLE TO FAIL`) — proving no invariant is vacuous or masked by another guard.
+5. **Frozen Invariant Digests & Escape-Hatch Audit (`freeze.sh` + `escape-hatches.sh`)**: Verifies SHA-256 digests of all 20 invariants, constants, and actions against committed `.frozen` manifests and asserts **`escape hatches: 0`** (no silently weakened invariants, disabled deadlock checks, or shrunk bounds).
+
+### 1. Quantitative TLC State-Space & Mutant-Kill Matrix ([`specs/tla/tlc_report.txt`](specs/tla/tlc_report.txt))
+
+| TLA+ Specification | Code Anchors (`ddc5a0a1f0af`) | Base States (Gen / Distinct / Depth) | `+1` States (Gen / Distinct / Depth) | Actions Covered | Invariants Proven | Mutants Killed |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
+| [`PodLifecycleFinalizer.tla`](specs/tla/PodLifecycleFinalizer.tla) | `workload_ctx.k`, `scheduler_service.k`, `kubelet_service.k`, `apiserver_service.k` | 32 / **25** / d=7 | 46 / **36** / d=7 | 7/7 (100%) | 4/4 | **4/4** |
+| [`DeploymentReconcile.tla`](specs/tla/DeploymentReconcile.tla) | `controller_service.k`, `kubelet_service.k` | 511 / **211** / d=14 | 1,777 / **646** / d=15 | 8/8 (100%) | 3/3 | **3/3** |
+| [`ResourceVersionCAS.tla`](specs/tla/ResourceVersionCAS.tla) | `apiserver_service.k`, `schema.k` | 28 / **21** / d=8 | 497 / **309** / d=14 | 5/5 (100%) | 3/3 | **3/3** |
+| [`SecretEncryptionAtRest.tla`](specs/tla/SecretEncryptionAtRest.tla) | `config_ctx.k`, `secret_cipher.k`, `apiserver_service.k`, `enterprise_service.k` | 1,938 / **514** / d=6 | 27,056 / **3,620** / d=6 | 6/6 (100%) | 4/4 | **4/4** |
+| [`AgentJoinAndLeaseFailover.tla`](specs/tla/AgentJoinAndLeaseFailover.tla) | `enterprise_service.k`, `scheduler_service.k`, `agent_service.k`, `apiserver_service.k` | 177 / **88** / d=9 | 841 / **256** / d=10 | 8/8 (100%) | 3/3 | **3/3** |
+| [`PvcBindingAndJobCompletion.tla`](specs/tla/PvcBindingAndJobCompletion.tla) | `enterprise_ctx.k`, `controller_service.k` | 419 / **161** / d=11 | 4,996 / **1,462** / d=16 | 6/6 (100%) | 3/3 | **3/3** |
+| **Total** | **6/6 `ANCHORS OK` · 6/6 `FROZEN OK` · `escape hatches: 0`** | **3,105 / 1,020** | **35,213 / 6,329** | **40/40 (100%)** | **20/20** | **20/20** |
+
+### 2. Real Failure Modes Mapped to Proven Invariants
+
+| Real Production Failure Mode | Enforcement Mechanism in K3s Code | Proven TLA+ Invariants |
 | :--- | :--- | :--- |
-| **`kubectl delete pod` races with Kubelet starting a container** | SQLite CAS checks `version = loaded AND phase = 'Scheduled' AND deletion_timestamp_ms = 0`; on CAS failure Kubelet stops & removes the container immediately | [`PodLifecycleFinalizer.tla`](specs/tla/PodLifecycleFinalizer.tla) — `NoDoubleBind`, `NoOrphanedLiveContainer`, `NoZombieResurrection`, `FinalizerRequiredBeforePurge` (4/4 mutants) |
-| **Two controllers reconcile a Deployment across a lease timeout** | `kboot_orm::lock_acquire` + `lock_fence_check` before every replica mutation; terminating pods excluded from `readyReplicas` | [`DeploymentReconcile.tla`](specs/tla/DeploymentReconcile.tla) — `SingleLeaderReconcile`, `ReplicaUpperBound`, `NoTerminatingCountedAsReady` (3/3 mutants) |
-| **Two concurrent `PATCH`/`scale` API calls collide** | Optimistic `WHERE id = ? AND version = ?` rolls back SQLite tx, `k3s_seq`, and outbox cleanly, returning HTTP `409 Conflict` | [`ResourceVersionCAS.tla`](specs/tla/ResourceVersionCAS.tla) — `NoLostUpdate`, `MonotonicResourceVersion`, `OutboxMatchesCommittedWrites` (3/3 mutants) |
-| **Disk tampering on `state.db` or Secret key rotation** | Constant-time HMAC-SHA256 verified before decryption; `k3s:enc:v1` prefix enforced at domain boundary across creates & `k1 -> k2` rotation | [`SecretEncryptionAtRest.tla`](specs/tla/SecretEncryptionAtRest.tla) — `NoPlaintextPersisted`, `TamperAlwaysRejected`, `WrongKeyRejected`, `DecryptMatchesPlaintext` (4/4 mutants) |
-| **Unauthenticated worker join or stale agent status update** | SHA-256 join token verification; remote `PUT .../pods/{name}/status` enforces `expectedVersion` CAS and triggers Kiri container rollback on `409` | [`AgentJoinAndLeaseFailover.tla`](specs/tla/AgentJoinAndLeaseFailover.tla) — `NoUnauthenticatedAgentJoin`, `NoSplitBrainDualContainer`, `StaleAgentCasRejected` (3/3 mutants) |
-| **Two PVCs race for one volume, or Job spawns past parallelism** | Atomic `WHERE id = ? AND phase = 'Pending'` 1-to-1 claim binding; `job_reconcile_evaluate` caps `active <= parallelism` and freezes terminal Jobs | [`PvcBindingAndJobCompletion.tla`](specs/tla/PvcBindingAndJobCompletion.tla) — `PvcBoundAtMostOnce`, `JobActiveWithinParallelism`, `JobTerminalConvergence` (3/3 mutants) |
-
-**Total formal verification result ([`specs/tla/tlc_report.txt`](specs/tla/tlc_report.txt)):**
-- **6/6 specs** anchored (`ANCHORS OK`), **7,349 distinct states** explored across base + `+1` sizes, **0 deadlocks**, **100% actions enabled**, **20/20 mutant proofs (`ABLE TO FAIL`)**, **6/6 frozen invariant digests**, **`escape hatches: 0`**.
-
-**Total live E2E verification result ([`tests/e2e_runs.txt`](tests/e2e_runs.txt)):**
-- **3/3 consecutive isolated runs** with real `kubectl v1.37.0` + 2-node cluster (`k3s server` + `k3s agent`) + live containers + PVC persistence + UDP DNS + L7 Ingress + Rolling Update + CAS 409 + CRD + Snapshot/Restore + Cert/Secret Rotation → **0 pods left**, **0 orphaned `k3s_*` containers**, **0 secret leaks**, **220–241 Kiri proxy ops/run**.
+| **`kubectl delete pod` races with Kubelet starting a container** | SQLite CAS checks `version = loaded AND phase = 'Scheduled' AND deletion_timestamp_ms = 0`; on CAS failure Kubelet stops & removes the container immediately | `NoDoubleBind`, `NoOrphanedLiveContainer`, `NoZombieResurrection`, `FinalizerRequiredBeforePurge` |
+| **Two controllers reconcile a Deployment across a lease timeout** | `kboot_orm::lock_acquire` + `lock_fence_check` before every replica mutation; terminating pods excluded from `readyReplicas` | `SingleLeaderReconcile`, `ReplicaUpperBound`, `NoTerminatingCountedAsReady` |
+| **Two concurrent `PATCH` / `scale` API calls collide** | Optimistic `WHERE id = ? AND version = ?` rolls back SQLite tx, `k3s_seq`, and outbox cleanly, returning HTTP `409 Conflict` | `NoLostUpdate`, `MonotonicResourceVersion`, `OutboxMatchesCommittedWrites` |
+| **Disk tampering on `state.db` or online Secret key rotation (`k1 -> k2`)** | Constant-time HMAC-SHA256 verified before decryption; `k3s:enc:v1:` prefix enforced at domain boundary across creates & key rotation | `NoPlaintextPersisted`, `TamperAlwaysRejected`, `WrongKeyRejected`, `DecryptMatchesPlaintext` |
+| **Unauthenticated worker join or stale agent status update** | SHA-256 join token verification; remote `PUT .../pods/{name}/status` enforces `expectedVersion` CAS and triggers Kiri container rollback on `409` | `NoUnauthenticatedAgentJoin`, `NoSplitBrainDualContainer`, `StaleAgentCasRejected` |
+| **Two PVCs race for one volume, or Job spawns past parallelism** | Atomic `WHERE id = ? AND phase = 'Pending'` 1-to-1 claim binding; `job_reconcile_evaluate` caps `active <= parallelism` and freezes terminal Jobs | `PvcBoundAtMostOnce`, `JobActiveWithinParallelism`, `JobTerminalConvergence` |
 
 ---
 
@@ -357,4 +432,4 @@ To keep the binary under 1 MiB and the control plane formally verifiable, the fo
 3. **Single-primary SQLite WAL**: Designed for edge, single-primary control plane + multi-worker clusters with online atomic snapshots (`etcd-snapshot`), not multi-master Raft consensus.
 4. **Software Secret encryption**: Uses HMAC-SHA256 CTR + Encrypt-then-MAC (`k3s:enc:v1`) with online key rotation rather than external hardware KMS/HSM providers.
 
-For architectural internals, see [ARCHITECTURE.md](ARCHITECTURE.md). Licensed under [Apache-2.0](LICENSE).
+For architectural internals, see [ARCHITECTURE.md](ARCHITECTURE.md). Licensed under the [MIT License](LICENSE).

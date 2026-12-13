@@ -1,7 +1,7 @@
 package {
     name = "k3s"
     version = "1.37.4"
-    license = "Apache-2.0"
+    license = "MIT"
     description = "Enterprise GA K-language K3s built on KBoot 4-layer DDD architecture with native TLS/mTLS and Kiri container runtime."
     edition = "2026"
 }
