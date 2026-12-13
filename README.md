@@ -1,31 +1,65 @@
-# K3s (K Edition)
+# K3s
 
 **English** | [简体中文](README.zh-CN.md)
 
-**A lightweight, single-binary Kubernetes distribution written in the [K language](https://github.com/kense-labs) — 938 KiB binary, ~9 MiB RAM, 277 ms cold start (including X.509 PKI), native OpenSSL 3 TLS 1.3 & mTLS, SQLite WAL, and the Kiri container runtime.**
+**A lightweight, single-binary Kubernetes distribution based on K.**
 
-No garbage collector. No etcd cluster. No external TLS proxy. Point standard `kubectl` directly at `:6443` and run real containers.
+> **938 KiB binary · 8.9 MiB RAM · 277 ms cold start · Native TLS 1.3 & mTLS · Formally verified in TLA+ · Zero GC**
+
+Standard Kubernetes control planes require hundreds of megabytes of RAM and tens of megabytes of binaries before running a single workload. **K3s** is built from first principles on the **K language**, **KBoot 4-Layer DDD**, **SQLite WAL**, **OpenSSL 3**, and **Kiri** — delivering a single native binary that speaks standard `kubectl`, boots with native TLS 1.3 & mTLS in **277 ms**, and mathematically proves its concurrency safety with **6 code-anchored TLA+ specifications**.
 
 ---
 
-## Why K3s in K? (First-Principles Comparison)
+## Core Value
 
-Traditional Kubernetes distributions carry tens of megabytes of Go runtime, embedded etcd, and background GC overhead even on a 1-node or edge cluster. K3s (K Edition) rebuilds the control plane and worker agent from first principles on **KBoot 4-Layer DDD**, **SQLite WAL**, **OpenSSL 3**, and **Kiri**:
+### 1. 75× Smaller, 50× Lighter — Real Kubernetes Where Go K3s Cannot Even Boot
+- **938 KiB** single native binary & **8.86 MiB RSS** (zero runtime GC pauses), compared to ~70+ MiB binary and 400–600 MiB RAM for upstream Go K3s.
+- **276.9 ms cold start** from an empty directory to a live TLS 1.3 API server (including generating a fresh 2048-bit RSA CA, server leaf cert, and admin mTLS cert).
+- **Result:** Run a real `kubectl`-compatible cluster on **64–128 MiB edge gateways, industrial boxes, dense multi-tenant dev hosts, or per-test CI sandboxes** without OOMs or multi-second startup waits.
+
+### 2. Mathematically Proven Safety — Not Just Happy-Path Tests
+- Control-plane bugs live in rare races: `kubectl delete` colliding with Kubelet startup, dual controllers reconciling across a lease timeout, concurrent `PATCH` lost updates, stale worker status creating zombie containers, or Secret leaks on disk.
+- Every critical state machine is **formally verified in TLA+**, anchored directly to source lines (`ddc5a0a1f0af`), checked exhaustively at base + `+1` scales, and validated with **20/20 planted mutants (`able-to-fail`)** and **0 escape hatches**.
+- **Result:** Hard guarantees against orphaned containers, split-brain replicas, lost updates, and plaintext Secret leaks — verified by model checking, not hope.
+
+### 3. True All-in-One Binary — Zero Sidecar Tax
+- No etcd cluster. No external TLS reverse proxy. No CoreDNS pod burning 50 MiB. No Ingress controller pod burning 150 MiB.
+- One binary natively embeds **OpenSSL 3 TLS 1.3 + mTLS**, **auto X.509v3 PKI & cert rotation**, **encrypted-at-rest Secrets (`k1 -> k2` online key rotation)**, **RFC 1035 UDP Service DNS**, **L7 HTTP Ingress**, **Local-Path PVCs**, **multi-node `k3s agent`**, and **crash-consistent online SQLite WAL snapshots** inside a single `--data-dir`.
+- **Result:** Copy one <1 MiB binary, run one command, get a complete cluster with Day-2 operations built in.
+
+### 4. Readable, Auditable, Compiler-Enforced Architecture
+- Only **9,637 LOC of K** (+ 1,188 LOC C native shim) organized into strict **KBoot 4-Layer DDD** — `k audit` enforces **zero I/O** in `src/domain/` on every build.
+- Built with idiomatic declarative **`cordis_cli`** and native **Kiri** container runtime integration (`/kiri/wake` + `X-Kiri-Op`).
+- **Result:** A systems engineer can read, audit, formally verify, and safely extend the entire Kubernetes control plane in an afternoon instead of months.
+
+### Best-Fit Use Cases
+
+| Scenario | Why K3s (K Edition) Wins |
+| :--- | :--- |
+| **Edge / IoT / Industrial Hardware (64–256 MiB RAM)** | Leaves >90% of device memory for actual workloads instead of the control plane. |
+| **Ephemeral CI & Integration Test Clusters** | Spins up an isolated, TLS 1.3 + mTLS multi-node cluster in **277 ms** and tears down with **0 orphan containers**. |
+| **Security-Sensitive & Auditable Deployments** | Native mTLS, zero-plaintext-at-rest Secrets, append-only Audit JSONL, and TLA+-proven invariants in <10K LOC. |
+| **K-Ecosystem Production Reference** | End-to-end blueprint combining K language, KBoot 4-Layer DDD, Cordis CLI, and Kiri container runtime. |
+
+---
+
+## Side-by-Side Comparison
 
 | Dimension | K3s (K Edition) | Upstream Go K3s (reference) |
 | :--- | :--- | :--- |
 | **Binary size** | **938.2 KiB** (single native binary, `-O2`) | ~70+ MiB |
 | **Memory footprint (RSS)** | **8.86 MiB idle / 9.06 MiB under load** | ~400–600 MiB |
-| **Cold start to ready HTTPS** | **276.9 ms** (incl. generating 2048-bit RSA CA + server/client certs) | ~3–8 s |
-| **API latency (TLS 1.3 HTTPS)** | **1.46 ms p50** / **2.18 ms p99** (**671 req/s** fresh TLS per req) | — |
+| **Cold start to ready HTTPS** | **276.9 ms** (incl. fresh 2048-bit RSA CA + certs) | ~3–8 s |
+| **API latency (TLS 1.3 HTTPS)** | **1.46 ms p50** / **2.18 ms p99** (**671 req/s** fresh TLS/req) | — |
 | **API latency (loopback HTTP)** | **0.16 ms p50** / **0.32 ms p99** (**5,702 req/s**) | — |
 | **State store** | SQLite WAL + monotonic `k3s_seq` + optimistic CAS + transactional outbox | etcd / kine |
 | **TLS / PKI** | Built-in OpenSSL 3 (`dlopen`) TLS 1.3 + optional mTLS + auto X.509v3 PKI | Go `crypto/tls` + dynamiclistener |
+| **DNS & L7 Ingress** | Built-in RFC 1035 UDP DNS + L7 HTTP Ingress (0 extra pods) | CoreDNS + Traefik pods |
 | **CLI engine** | Declarative `cordis_cli` (`--help`, `doctor`, `bash`/`zsh`/`fish` completions) | `urfave/cli` |
 | **Container runtime** | Kiri Unix-socket wire protocol (`/kiri/wake` + `X-Kiri-Op` + OCI/Docker API) | embedded `containerd` |
 | **Correctness proof** | **6 code-anchored TLA+ specs** (20/20 invariants, 20/20 mutants killed) | Unit/E2E tests |
 
-> **Honest boundary upfront:** K3s (K Edition) includes built-in UDP Service DNS and L7 HTTP Ingress routing directly to container IPs, but intentionally does **not** implement kernel-level CNI/VXLAN/iptables cross-host overlay networking or multi-master Raft etcd. See [Scope & Non-Goals](#scope--intentional-non-goals) for the full trade-off list.
+> **Honest boundary upfront:** K3s (K Edition) intentionally focuses on single-primary control plane + multi-worker clusters with built-in UDP Service DNS and L7 HTTP Ingress directly to container IPs — it does **not** include kernel-level CNI/VXLAN/iptables cross-host overlay networking or multi-master Raft etcd. See [Scope & Non-Goals](#scope--intentional-non-goals).
 
 ---
 
