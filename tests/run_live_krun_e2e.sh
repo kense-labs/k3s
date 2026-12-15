@@ -3,6 +3,9 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 K3S_BIN="${K3S_BIN:-$ROOT/build/k3s}"
+release=$(awk -F'"' '/^[[:space:]]*version[[:space:]]*=/ {print $2; exit}' "$ROOT/k.kcl")
+[[ "$release" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]] || { echo "Invalid k.kcl version" >&2; exit 1; }
+expected_version="v${release}+k3s1"
 RUNS="${RUNS:-3}"
 : "${K3S_TEST_CRI:?start this suite through run_cri_e2e.py}"
 
@@ -99,7 +102,7 @@ run_one() (
     local K=("$KCTL" --kubeconfig "$kc_bearer")
     local KM=("$KCTL" --kubeconfig "$kc_mtls")
 
-    "${K[@]}" version 2>/dev/null | grep -F >/dev/null "v1.37.8+k3s1"
+    "${K[@]}" version 2>/dev/null | grep -F >/dev/null "$expected_version"
     [ "$("${KM[@]}" auth can-i get pods)" = "yes" ]
     # Verify native Server-Side Table rendering via BOTH Bearer AND mTLS!
     "${K[@]}" get nodes | grep -F >/dev/null "Ready"

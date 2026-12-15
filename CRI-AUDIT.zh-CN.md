@@ -347,7 +347,33 @@ Service 转发、日志和命令执行将节点 UID 传至 CRI 容器及沙箱�
 
 [回归测试](tests/volume_reclaim.py)覆盖入队失败、重启、同名重建、损坏记录、确认失败和符号链接。64 个卷每卷嵌套 16 层，其中一个根目录被临时换成链接。其余 63 个卷正常回收，恢复原目录后队列清空。旧版已遗留且没有队列记录的目录不会自动清理。目录列表以换行符分隔，含换行符的文件名会使该卷保留待重试。测试未覆盖宿主机上其他进程并发替换目录。
 
-Linux ARM64 的 Alpine 用例连续通过 3 次。macOS 当前 knix 加载 Alpine 时退出 126。另用 Zig 将 [静态客体](tests/volume_guest.c) 编译为 aarch64-linux-musl 静态 PIE，设置 K3S_GUEST_ELF 指向该文件，运行 `python3 -B tests/run_cri_e2e.py python3 -B tests/volume_reclaim.py --static`。macOS 通过卷读写、恢复和批量回收，最后的根目录断言仍失败。
+Linux ARM64 的 Alpine 用例连续通过 3 次。macOS ARM64 的 v1.37.8 发布包在加载 Alpine 时退出 126，静态客体列举根目录时遗漏挂载点。下文记录 v1.37.9 的修复与复测范围。
+
+<a id="darwin-elf"></a>
+#### macOS ARM64 客体执行
+
+Alpine 3.10 的 BusyBox 和 musl 将指令与只读数据放入同一可执行段。原实现将两者一起解码，因数据字碰巧匹配受限指令而拒绝整个映像。修复后，knix 根据 ELF 节范围收窄可执行页面。末页共用代码和数据时，原页保留只读数据，末段代码重定位到单独校验的只读可执行页。缺少可用节表时继续校验整个段。运行时保持写入和执行权限互斥。未向客体声明的部分可选 CPU 指令以未定义指令替代，实际执行会触发 SIGILL。
+
+Linux 程序会使用 Darwin 保留的 x18。当前实现对已识别的整数运算、访存和条件分支保存客体寄存器值。解释器和文件映射的共享库也需要独立处理。支持范围受指令形式、分支距离、每映像 32 KiB 辅助代码空间以及 16 个并发共享库映射记录限制。没有验证任意 glibc 发行版、多线程程序或所有 Linux ABI。macOS 上的完整 Linux 集群套件仍未验证。
+
+托管模式下强制终止 server 后，原 krun 会异步退出。在旧套接字消失之前立即启动另一个 server 可能因独占检查而失败。回归测试等待清理完成后再重启。
+
+根目录枚举合并快照、直接挂载点和可写层，过滤重复项。缓冲区不足时保留下一条目录项。加载器按客体挂载路径解析末级符号链接。测试采用未改动的 ARM64 Alpine 3.10 镜像、静态 musl 客体以及 Ubuntu glibc 2.43。Alpine Shell 连续执行 500 次，最小 glibc 程序连续启动 100 次，共享库完成 25 轮加载、调用和卸载。以上是本机测试。
+
+从 k3s 目录构建后运行以下命令。需 Python 3.12、Zig 和 kubectl v1.32.0。真实 Alpine 测试需设置 K3S_ALPINE_TAR 指向 ARM64 镜像归档。可选的 K3S_GLIBC_LIB 指向包含 ld-linux-aarch64.so.1 和 aarch64-linux-gnu/libc.so.6 的 Linux ARM64 目录。
+
+```sh
+export KRUN_BIN="$PWD/build/runtime/krun" KRUN_KNIX_BIN="$PWD/build/runtime/knix"
+export K3S_GUEST_ELF="$PWD/build/volume.elf"
+zig cc -target aarch64-linux-musl -static -fPIE -pie -O2 tests/volume_guest.c -o "$K3S_GUEST_ELF"
+python3.12 -B tests/darwin_elf.py
+python3.12 -B tests/run_cri_e2e.py python3.12 -B tests/volume_reclaim.py --static
+python3.12 -B tests/run_cri_e2e.py python3.12 -B tests/volume_reclaim.py
+python3.12 -B tests/volume_reclaim.py --managed
+python3.12 -B tests/verify_darwin_elf.py
+```
+
+Z3 检查分支位移、ADR/ADRP 编码和寄存器字段替换的位向量性质。knix 的 CBMC 检查覆盖现有指令分类等契约。这些结论不构成对整个加载器、汇编切换或共享库语义的证明。
 
 [升级回归](tests/upgrade_roundtrip.py)在旧版建卷，经过升级、降级、再次升级和恢复旧数据库快照，检查 UID、卷内文件和最终回收。数据目录在测试中始终保留，数据库快照不包含卷文件。Linux 与 macOS 均已使用默认 SQLite 通过。原版在 macOS 上无法只读打开已关闭且无辅助文件的 WAL 数据库。保存快照时若只读查询返回 SQLITE_CANTOPEN，新版用禁止创建数据库的辅助连接开启 query_only，让 SQLite 自行建立 WAL 辅助文件。VACUUM INTO 仍由只读连接执行。恢复时不启用辅助连接。在线测试覆盖尚未检查点写回的已提交记录，以及并发事务中的未提交记录。离线测试核对主数据库字节未变，SQLite 可能保留空 WAL 和共享内存文件。
 

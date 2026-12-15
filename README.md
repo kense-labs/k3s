@@ -10,7 +10,7 @@ This K implementation stores desired state in SQLite WAL (SQLite 3.35 or later) 
 
 - Start with a fresh data directory. Protect credentials, database files and backups. The database contains both encrypted Secrets and their keys.
 - The server rejects databases missing the new identity columns. Reapply the original manifests in a new directory. Container settings override Pod defaults. A non-root request requires an explicit positive UID. Restricted namespaces require both `runAsNonRoot: true` and `allowPrivilegeEscalation: false`. See [execution identity](ARCHITECTURE.md) for the supported subset.
-- The Alpine example below targets Linux ARM64. macOS ARM64 passed a static ELF test. The Alpine BusyBox executable failed knix validation on that platform.
+- The Alpine example targets Linux ARM64. On macOS ARM64, v1.37.9 passes the Alpine 3.10 BusyBox volume test, a static Linux guest and a glibc 2.43 shared-library smoke test. Test other images before deployment. See [tested scope](CRI-AUDIT.zh-CN.md#darwin-elf).
 - The two logical nodes in the live test share one host and one krun instance. Pod IP routing is local to this network. Cross-host routing, transparent ClusterIP forwarding and NetworkPolicy traffic filtering remain unavailable.
 - The [audit](CRI-AUDIT.zh-CN.md) records control-plane comparisons with the original K and upstream Go builds, [per-file coverage](benchmarks/coverage-linux-arm64.json), tested workloads and remaining gaps. The Pod benchmark includes runtime processes.
 
@@ -69,7 +69,7 @@ Output (rendered natively via Server-Side `meta.k8s.io/v1` `Table`):
 
 ```text
 NAME        STATUS   ROLES                  VERSION        RUNTIME
-k3s-srv-1   Ready       control-plane,worker   v1.37.8+k3s1   krun://2.2.0-k
+k3s-srv-1   Ready       control-plane,worker   v1.37.9+k3s1   krun://2.2.0-k
 ```
 
 ### 4. Deploy a Real App + Service + DNS-over-TCP + L7 Ingress
@@ -234,4 +234,8 @@ All CLI commands use the typed declarative **`cordis_cli`** engine (`./build/k3s
 
 Run make test for the static Linux guest against an isolated krun gateway. On Linux ARM64, make e2e uses kubectl and Alpine. For make e2e-parity, point K3S_GO_ROOT to the upstream manifest tree. See the [audit](CRI-AUDIT.zh-CN.md) for prerequisites and limits.
 
-Run make verify with Python 3, Z3, Java, TLA2TOOLS_JAR and the verification scripts under TLA_SKILL configured in the Makefile. TLC checks six frozen models and twenty-five additional models covering incomplete inventory reads, Service listener ownership, execution identity, runtime, certificate publication, storage, node writes, worker access, status delivery, container exit handling and bidirectional TCP forwarding, with mutation tests. Z3 checks the radix-26 Poly1305 arithmetic used by the TLS library. Results apply within the specified bounds and assumptions. See [architecture](ARCHITECTURE.md) and [license](LICENSE).
+On macOS ARM64, run `python3.12 -B tests/darwin_elf.py` after building. Set `K3S_GLIBC_LIB` to a Linux ARM64 library directory containing the loader and libc to include 25 shared-library load and unload cycles. To test the embedded runtime, set `K3S_ALPINE_TAR` to the ARM64 Alpine 3.10 image archive and run `KRUN_BIN="$PWD/build/runtime/krun" python3.12 -B tests/volume_reclaim.py --managed`. The test uses the external krun binary only to import the image.
+
+`make coverage` measures GCC-mapped lines in `main.k` and `src/` on Linux ARM64. It reports live and manifest coverage separately from lines added by fault injection. CI checks the [report](benchmarks/coverage-linux-arm64.json) against source digests before release. The metric excludes knix, krun and third-party libraries.
+
+Run make verify with Python 3, Z3, Java, TLA2TOOLS_JAR and the verification scripts under TLA_SKILL configured in the Makefile. TLC checks six frozen models and twenty-five additional models covering incomplete inventory reads, Service listener ownership, execution identity, runtime, certificate publication, storage, node writes, worker access, status delivery, container exit handling and bidirectional TCP forwarding, with mutation tests. Z3 checks Poly1305 arithmetic, API invariants, AArch64 branch displacement, address encoding and register substitution. Results apply within the specified bounds and assumptions. See [architecture](ARCHITECTURE.md) and [license](LICENSE).

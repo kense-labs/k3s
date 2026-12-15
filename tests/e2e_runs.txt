@@ -664,3 +664,13 @@ PASS release version strings and fresh Linux ARM64 coverage 9821/9821 mapped lin
 Separate managed consumer tests passed 20/20 on each of Linux ARM64 and macOS ARM64.
 On Linux the managed worker was instrumented with GCC, with pilot, model and relay
 built by Zig from standalone C and the static guest cross-compiled on the host.
+
+v1.37.9  2026-12-15 21:26 +0800
+PASS Linux ARM64 release K suites 4/4, live cluster 3/3, all eight parity suites 3/3.
+Instrumented Linux ARM64 server and agent executed 9821/9821 GCC mapped lines
+in 25 files, including 9748 live and 73 additional lines from fault injection.
+PASS macOS ARM64 PVC and directory regression 5/5 (managed Alpine 3.10 x3,
+managed static musl x1, external krun Alpine x1). Mixed pages, interpreter
+startup, x17/x18, unsupported extension and missing interpreter tests passed.
+The patched knix loader passed 20 glibc builds with 25 load/call/unload
+cycles each. This smoke test does not establish general image compatibility.

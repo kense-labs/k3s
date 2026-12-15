@@ -9,9 +9,11 @@ for project in krun knix kcli; do
         echo "$project must be checked out at $expected" >&2
         exit 1
     fi
-    patch="$root/.github/runtime/$project.patch"
-    if [[ -f "$patch" ]] && ! git -C "$dir" apply --reverse --check "$patch" 2>/dev/null; then
-        git -C "$dir" apply --check "$patch"
-        git -C "$dir" apply "$patch"
-    fi
+    for patch in "$root/.github/runtime/$project.patch" "$root/.github/runtime/$project"-*.patch; do
+        [[ -f "$patch" ]] || continue
+        if ! git -C "$dir" apply --reverse --check "$patch" 2>/dev/null; then
+            git -C "$dir" apply --check "$patch"
+            git -C "$dir" apply "$patch"
+        fi
+    done
 done

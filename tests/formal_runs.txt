@@ -440,3 +440,12 @@ The model treats the Version response as a truthful peer description.
 25 extended models with 50 successful checks and 112 expected violations.
 6 frozen models with 20 invariant checks and 20 expected violations. Zero escape hatches.
 Z3 arithmetic, ordering, capacity, compaction, quantity and collection checks passed.
+
+v1.37.9  2026-12-15 21:26 +0800
+PASS make verify. 25 extended TLA+ models with 50 successful checks and
+112 expected counterexamples. Six frozen models with 20 invariant checks,
+20 expected mutant failures and zero escape hatches.
+Z3 checks include branch displacement, ADR/ADRP immediate encoding and all
+15 nonempty combinations of register fields for the Darwin x18 substitution.
+These arithmetic checks do not prove the complete loader or guest execution.
+Separate knix CBMC security proofs passed and detected all three mutants.

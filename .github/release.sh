@@ -38,6 +38,11 @@ done
 export KRUN_BIN="$PWD/build/runtime/krun" KRUN_KNIX_BIN="$PWD/build/runtime/knix" K3S_BIN="$PWD/build/k3s"
 "$python" -B tests/run_cri_e2e.py "$python" -B tests/krun_only.py
 "$python" -B tests/cli_contracts.py
+if [[ "$PLATFORM" == macos-arm64 ]]; then
+  zig cc -target aarch64-linux-musl -static -fPIE -pie -O2 tests/volume_guest.c -o "$work/volume.elf"
+  K3S_GUEST_ELF="$work/volume.elf" "$python" -B tests/darwin_elf.py
+  K3S_GUEST_ELF="$work/volume.elf" "$python" -B tests/run_cri_e2e.py "$python" -B tests/volume_reclaim.py --static
+fi
 KRUN_BIN="$PWD/build/runtime/krun" KRUN_KNIX_BIN="$PWD/build/runtime/knix" K3S_BIN="$PWD/build/k3s" "$python" -B tests/managed_runtime.py
 KRUN_BIN="$PWD/build/runtime/krun" KRUN_KNIX_BIN="$PWD/build/runtime/knix" K3S_BIN="$PWD/build/k3s" "$python" -B tests/write_transactions.py
 KRUN_BIN="$PWD/build/runtime/krun" KRUN_KNIX_BIN="$PWD/build/runtime/knix" K3S_BIN="$PWD/build/k3s" "$python" -B tests/run_cri_e2e.py "$python" -B tests/proxy_contracts.py

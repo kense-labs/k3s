@@ -1,5 +1,5 @@
 KLOCK	1
-project	k3s	.	1.37.8	b7f1128e6970a9e971fff053b72005ba715e46e6039d7374e79973b66618fca2
+project	k3s	.	1.37.9	559ae60077b42bb2edc20b9307073f4ab55834604746ccab2546a0c709f669a8
 path	krun_client	../krun/sdks/k	2.2.0		21b03ff80f63e8ac5150134f6f62bade34192ee90f594c89aa78dcddf1f0bb5f	
 path	kboot_ddd	vendor/kboot-ddd	0.5.0		a26f09351e01ef6779ff8198b83e426a4fde2b30333423dd8e2b4c30cf3ae99b	
 path	kboot_config	vendor/kboot-config	0.5.0		f7471c4412181426b260dee64f237de22978ae01d17eb40e40d1e8b351ef4ce5	
@@ -28,4 +28,4 @@ edge	6	4	run
 edge	7	2	run	
 edge	8	2	run	
 edge	8	6	run	
-checksum	83ac7ab8bfd16249574c4b117ede7626d6d49ae3f3add23870d23b622a43b3ca
+checksum	21ee4337e86404516a4f68845102a011b6b68a72e8b1e1069410ffef243dede7

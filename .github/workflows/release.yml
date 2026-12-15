@@ -33,6 +33,9 @@ jobs:
           sudo apt-get install -y z3
           python3 -B tests/verify_poly1305.py
           python3 -B tests/verify_api.py
+          python3 -B tests/verify_darwin_elf.py
+      - name: Verify full server coverage against this checkout
+        run: python3 -B tests/coverage_live.py --check benchmarks/coverage-linux-arm64.json
       - name: Download TLA2Tools
         run: |
           mkdir -p .tools
