@@ -93,6 +93,24 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.14.0
+      - name: Install the kubectl version used for the live suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$PLATFORM" in
+            linux-x64)   platform=linux/amd64;  sha=646d58f6d98ee670a71d9cdffbf6625aeea2849d567f214bc43a35f8ccb7bf70 ;;
+            linux-arm64) platform=linux/arm64;  sha=ba4004f98f3d3a7b7d2954ff0a424caa2c2b06b78c17b1dccf2acc76a311a896 ;;
+            macos-arm64) platform=darwin/arm64; sha=5bfd5de53a054b4ef614c60748e28bf47441c7ed4db47ec3c19a3e2fa0eb5555 ;;
+            *) exit 1 ;;
+          esac
+          mkdir -p "$RUNNER_TEMP/kubectl-bin"
+          cd "$RUNNER_TEMP/kubectl-bin"
+          curl -fsSL --retry 3 "https://dl.k8s.io/release/v1.32.0/bin/$platform/kubectl" -o kubectl
+          echo "$sha  kubectl" | shasum -a 256 -c -
+          chmod +x kubectl
+          ./kubectl version --client
+          echo "$PWD" >> "$GITHUB_PATH"
+          echo "KUBECTL=$PWD/kubectl" >> "$GITHUB_ENV"
       - name: Build and test standalone k3s
         working-directory: k3s
         run: bash .github/release.sh
