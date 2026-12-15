@@ -639,6 +639,9 @@ def main(root):
             agent = [BIN,"agent","--server",f"https://127.0.0.1:{port}","--data-dir",worker,
                      "--node","managed-worker","--token",token,
                      "--ca-cert",root/"tls/server-ca.crt","--tick-ms","200"]
+            # Registration retries and the crash probe can outlast the API's
+            # five-second idle timeout. Reconnect for the next admin request.
+            api.conn.close()
             retry_registration(agent,root)
             invalid = agent.copy()
             invalid[invalid.index("managed-worker")] = "wrong-worker"
