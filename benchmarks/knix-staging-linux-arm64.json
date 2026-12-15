@@ -1,0 +1,251 @@
+{
+  "krun_sha256": "395c8524ea7cd9f395b0853ffe7a4397b0172ab56af6949dc55cab441be3f154",
+  "bootstrap_sha256": "a96c1568905bf132f73090d8862e892e99361e76d24889572c6b51e796afdea2",
+  "knix_sha256": {
+    "before": "281ea3c4f974eb9329d5c78621886058379029c5aca6014ef0074cfe0a6d3c8a",
+    "after": "01f2fb4a842a4ab8247fb97f07ef82d0bcef292a36cce0cbdacd1ddb652b14ab"
+  },
+  "archive_sha256": "1278058dede7e2d8d96ec5b56d83d08789958bd89b36aba16a82863c0b08f84f",
+  "samples": [
+    {
+      "round": 1,
+      "version": "before",
+      "binary_sha256": "97a69df75ad4e1345a0822a4b681ce8ef6111472d7e5f8ef9999327158cdd3e6",
+      "pods": 4,
+      "node_ready_ms": 45.29,
+      "idle": {
+        "pss_kib": {
+          "krun": 1495,
+          "scan-optimized": 11485
+        },
+        "processes": 2,
+        "rss_mib": 16.11,
+        "pss_mib": 12.68
+      },
+      "running_ms": 104.68,
+      "logs_ms": 119.77,
+      "loaded": {
+        "pss_kib": {
+          "scan-optimized": 11753,
+          "krun": 3724,
+          "knix": 23976,
+          "knix-bootstrap": 6744
+        },
+        "processes": 14,
+        "rss_mib": 70.58,
+        "pss_mib": 45.11
+      },
+      "delete_ms": 102.68
+    },
+    {
+      "round": 1,
+      "version": "after",
+      "binary_sha256": "100833c6c24814a05624663d30556eb8b1cc4d578d7171bac21b429d69bdeb04",
+      "pods": 4,
+      "node_ready_ms": 45.05,
+      "idle": {
+        "pss_kib": {
+          "krun": 1483,
+          "trim-optimized": 10250
+        },
+        "processes": 2,
+        "rss_mib": 14.8,
+        "pss_mib": 11.46
+      },
+      "running_ms": 116.77,
+      "logs_ms": 130.48,
+      "loaded": {
+        "pss_kib": {
+          "krun": 3705,
+          "knix": 6519,
+          "knix-bootstrap": 6748,
+          "trim-optimized": 10653
+        },
+        "processes": 14,
+        "rss_mib": 52.07,
+        "pss_mib": 26.98
+      },
+      "delete_ms": 122.6
+    },
+    {
+      "round": 2,
+      "version": "after",
+      "binary_sha256": "100833c6c24814a05624663d30556eb8b1cc4d578d7171bac21b429d69bdeb04",
+      "pods": 4,
+      "node_ready_ms": 42.37,
+      "idle": {
+        "pss_kib": {
+          "krun": 1480,
+          "trim-optimized": 12018
+        },
+        "processes": 2,
+        "rss_mib": 16.54,
+        "pss_mib": 13.18
+      },
+      "running_ms": 124.34,
+      "logs_ms": 144.24,
+      "loaded": {
+        "pss_kib": {
+          "trim-optimized": 12295,
+          "krun": 3702,
+          "knix": 6479,
+          "knix-bootstrap": 6729
+        },
+        "processes": 14,
+        "rss_mib": 53.73,
+        "pss_mib": 28.52
+      },
+      "delete_ms": 98.19
+    },
+    {
+      "round": 2,
+      "version": "before",
+      "binary_sha256": "97a69df75ad4e1345a0822a4b681ce8ef6111472d7e5f8ef9999327158cdd3e6",
+      "pods": 4,
+      "node_ready_ms": 49.98,
+      "idle": {
+        "pss_kib": {
+          "krun": 1474,
+          "scan-optimized": 10308
+        },
+        "processes": 2,
+        "rss_mib": 14.95,
+        "pss_mib": 11.51
+      },
+      "running_ms": 129.29,
+      "logs_ms": 137.48,
+      "loaded": {
+        "pss_kib": {
+          "krun": 3728,
+          "knix": 23958,
+          "knix-bootstrap": 6702,
+          "scan-optimized": 10713
+        },
+        "processes": 14,
+        "rss_mib": 69.45,
+        "pss_mib": 44.04
+      },
+      "delete_ms": 100.14
+    },
+    {
+      "round": 3,
+      "version": "before",
+      "binary_sha256": "97a69df75ad4e1345a0822a4b681ce8ef6111472d7e5f8ef9999327158cdd3e6",
+      "pods": 4,
+      "node_ready_ms": 39.71,
+      "idle": {
+        "pss_kib": {
+          "scan-optimized": 10308,
+          "krun": 1486
+        },
+        "processes": 2,
+        "rss_mib": 14.96,
+        "pss_mib": 11.52
+      },
+      "running_ms": 110.7,
+      "logs_ms": 126.04,
+      "loaded": {
+        "pss_kib": {
+          "knix-bootstrap": 6748,
+          "scan-optimized": 10721,
+          "krun": 3742,
+          "knix": 23958
+        },
+        "processes": 14,
+        "rss_mib": 69.63,
+        "pss_mib": 44.11
+      },
+      "delete_ms": 105.85
+    },
+    {
+      "round": 3,
+      "version": "after",
+      "binary_sha256": "100833c6c24814a05624663d30556eb8b1cc4d578d7171bac21b429d69bdeb04",
+      "pods": 4,
+      "node_ready_ms": 32.87,
+      "idle": {
+        "pss_kib": {
+          "trim-optimized": 10261,
+          "krun": 1486
+        },
+        "processes": 2,
+        "rss_mib": 14.83,
+        "pss_mib": 11.47
+      },
+      "running_ms": 117.26,
+      "logs_ms": 131.55,
+      "loaded": {
+        "pss_kib": {
+          "trim-optimized": 10646,
+          "krun": 3706,
+          "knix": 6500,
+          "knix-bootstrap": 6742
+        },
+        "processes": 14,
+        "rss_mib": 52.21,
+        "pss_mib": 26.95
+      },
+      "delete_ms": 105.59
+    },
+    {
+      "round": 4,
+      "version": "after",
+      "binary_sha256": "100833c6c24814a05624663d30556eb8b1cc4d578d7171bac21b429d69bdeb04",
+      "pods": 4,
+      "node_ready_ms": 34.0,
+      "idle": {
+        "pss_kib": {
+          "trim-optimized": 10270,
+          "krun": 1491
+        },
+        "processes": 2,
+        "rss_mib": 14.79,
+        "pss_mib": 11.49
+      },
+      "running_ms": 117.39,
+      "logs_ms": 132.52,
+      "loaded": {
+        "pss_kib": {
+          "krun": 3701,
+          "knix": 6517,
+          "knix-bootstrap": 6751,
+          "trim-optimized": 10669
+        },
+        "processes": 14,
+        "rss_mib": 51.79,
+        "pss_mib": 26.99
+      },
+      "delete_ms": 105.26
+    },
+    {
+      "round": 4,
+      "version": "before",
+      "binary_sha256": "97a69df75ad4e1345a0822a4b681ce8ef6111472d7e5f8ef9999327158cdd3e6",
+      "pods": 4,
+      "node_ready_ms": 34.95,
+      "idle": {
+        "pss_kib": {
+          "scan-optimized": 10306,
+          "krun": 1479
+        },
+        "processes": 2,
+        "rss_mib": 14.93,
+        "pss_mib": 11.51
+      },
+      "running_ms": 117.93,
+      "logs_ms": 134.1,
+      "loaded": {
+        "pss_kib": {
+          "knix-bootstrap": 6746,
+          "scan-optimized": 12692,
+          "krun": 3699,
+          "knix": 23945
+        },
+        "processes": 14,
+        "rss_mib": 71.18,
+        "pss_mib": 45.98
+      },
+      "delete_ms": 103.57
+    }
+  ]
+}

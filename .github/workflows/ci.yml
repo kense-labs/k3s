@@ -1,6 +1,7 @@
 name: K3s CI
 
 on:
+  workflow_dispatch:
   push:
     branches: [main]
   pull_request:
@@ -8,7 +9,7 @@ on:
 
 jobs:
   tla-verify:
-    name: Formal Verification (6 TLA+ Specs / 20 Invariants)
+    name: TLA+ baseline, gateway ownership, cleanup, key rotation and metadata mutations
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -18,11 +19,19 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+      - name: Check Poly1305, PVC arithmetic and Pod filtering
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y z3
+          python3 -B tests/verify_poly1305.py
+          python3 -B tests/verify_api.py
       - name: Download TLA2Tools
         run: |
           mkdir -p .tools
           curl -fsSL https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar -o .tools/tla2tools.jar
-      - name: Verify All 6 TLA+ Specs with TLC
+      - name: Verify runtime, storage and identity models with mutation tests
+        run: TLA2TOOLS_JAR=.tools/tla2tools.jar bash tests/verify_cri.sh
+      - name: Verify six frozen TLA+ models with TLC
         run: |
           for spec in PodLifecycleFinalizer DeploymentReconcile ResourceVersionCAS SecretEncryptionAtRest AgentJoinAndLeaseFailover PvcBindingAndJobCompletion; do
             echo "=== Checking $spec ==="
@@ -35,5 +44,29 @@ jobs:
     if: github.event_name == 'workflow_dispatch'
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: k3s
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: kense-labs/krun
+          ref: c3c87eea5f71c866220403336dad0c572772a404
+          path: krun
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: kense-labs/knix
+          ref: b5d9f23c8f92ab9ac0877064d98b8927e1b02fed
+          path: knix
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: kense-labs/kcli
+          ref: 3973a6ded9ebf55cc8fd36f13f85d7d1212fd650
+          path: kcli
+          persist-credentials: false
+      - name: Prepare pinned krun sources
+        run: bash k3s/scripts/prepare_runtime_sources.sh
       - name: Run Full Enterprise Gate (make all)
+        working-directory: k3s
         run: make all

@@ -18,7 +18,7 @@ import k3s.src.infrastructure.schema;
 import k3s.src.infrastructure.secret_cipher;
 import k3s.src.infrastructure.tls_pki;
 import k3s.src.infrastructure.net_services;
-import k3s.src.infrastructure.kiri_runtime;
+import k3s.src.infrastructure.cri_runtime;
 import k3s.src.application.apiserver_service;
 import k3s.src.application.enterprise_service;
 import k3s.src.application.controller_service;
@@ -61,29 +61,35 @@ fn main() {
     // 3. Multi-node DaemonSet scheduling (2 Ready nodes -> 2 pinned Pods)
     var n1 = cluster_ctx::NodeAggregate { .. };
     var n2 = cluster_ctx::NodeAggregate { .. };
-    assert(!kboot_ddd::is_err(apiserver_service::cmd_register_or_renew_node(db, hub, "srv-1", "10.0.0.1", "kiri://1", "arm64", 60000, now, corr, n1)));
-    assert(!kboot_ddd::is_err(apiserver_service::cmd_register_or_renew_node(db, hub, "worker-1", "10.0.0.2", "kiri://1", "arm64", 60000, now, corr, n2)));
+    assert(!kboot_ddd::is_err(apiserver_service::cmd_register_or_renew_node(db, hub, "srv-1", "10.0.0.1", "krun://1", "arm64", 60000, now, corr, n1,true)));
+    assert(!kboot_ddd::is_err(apiserver_service::cmd_register_or_renew_node(db, hub, "worker-1", "10.0.0.2", "krun://1", "arm64", 60000, now, corr, n2,true)));
 
     var ds = enterprise_ctx::DaemonSetAggregate { .. };
-    assert(!kboot_ddd::is_err(enterprise_service::cmd_create_daemonset(db, hub, "default", "node-agent", "alpine:3.10", "/bin/sh", "sleep 30", "{}", "app", "agent", 0, corr, ds)));
+    let template_security = workload_ctx::PodSecurityPosture { uid: 405, gid: 100, .. };
+    assert(!kboot_ddd::is_err(enterprise_service::cmd_create_daemonset(db, hub, "default", "node-agent", "alpine:3.10", "[\"/bin/sh\"]", "[\"sleep 30\"]", "{}", "app", "agent", 0, template_security, corr, ds)));
     let ops = controller_service::reconcile_controllers_ext(db, hub, "/tmp/k3s-unit-storage", now);
     assert(ops >= 2);
     var ds_pods: workload_ctx::PodAggregate[>..] = [];
     assert(!kboot_ddd::is_err(apiserver_service::qry_list_pods_by_owner(db, ds.meta.id[..], ds_pods)));
     assert(ds_pods.len == 2);
     assert(ds_pods[0].node_name[..] != ds_pods[1].node_name[..]);
+    for i in ds_pods.len {
+        let owner = if ds_pods[i].node_name[..] == n1.name[..] { n1.meta.id[..] } else { n2.meta.id[..] };
+        assert(ds_pods[i].security.uid == 405 && ds_pods[i].security.gid == 100);
+        assert(ds_pods[i].node_uid[..] == owner);
+    }
 
     // 4. Quota now blocks additional pod in `default` (hard_pods=2, already 2) including controller spawns
     assert(kboot_ddd::is_err(enterprise_service::check_namespace_quota(db, "default", "pods")));
     var qjob = enterprise_ctx::JobAggregate { .. };
-    assert(!kboot_ddd::is_err(enterprise_service::cmd_create_job(db, hub, "default", "blocked-job", "alpine:3.10", "", "", "{}", 1, 1, 1, corr, qjob)));
+    assert(!kboot_ddd::is_err(enterprise_service::cmd_create_job(db, hub, "default", "blocked-job", "alpine:3.10", "", "", "{}", 1, 1, 1, template_security, corr, qjob)));
     let _ = controller_service::reconcile_controllers_ext(db, hub, "/tmp/k3s-unit-storage", now);
     var blocked_pods: workload_ctx::PodAggregate[>..] = [];
     assert(!kboot_ddd::is_err(apiserver_service::qry_list_pods_by_owner(db, qjob.meta.id[..], blocked_pods)));
     assert(blocked_pods.len == 0);
     // Stricter second quota in same namespace must also be enforced (q1 allows 2 configmaps, q2 allows 1)
     var cm1 = config_ctx::ConfigMapAggregate { .. };
-    assert(!kboot_ddd::is_err(apiserver_service::cmd_upsert_configmap(db, hub, "default", "cm-1", "{\"k\":\"v\"}", false, corr, cm1)));
+    assert(!kboot_ddd::is_err(apiserver_service::cmd_write_configmap(db, hub, "default", "cm-1", "{\"k\":\"v\"}", false, corr, cm1)));
     var q2 = enterprise_ctx::ResourceQuotaAggregate { .. };
     assert(!kboot_ddd::is_err(enterprise_service::cmd_create_quota(db, "default", "lim-strict", 10, 10, 1, 10, q2)));
     assert(kboot_ddd::is_err(enterprise_service::check_namespace_quota(db, "default", "configmaps")));
@@ -105,6 +111,10 @@ fn main() {
     // 6. PVC 1-to-1 exclusive binding invariant
     var evs = kboot_ddd::EventCollector { .. };
     var pvc = enterprise_ctx::PvcAggregate { name: "data", phase: "Pending", .. };
+    var long_path: u8[>..] = [];
+    for i in 256 { long_path.push(97); }
+    assert(kboot_ddd::is_err(enterprise_ctx::pvc_bind(pvc, "pv-long", long_path[..], evs, corr)));
+    assert(pvc.phase[..] == "Pending" && pvc.host_path.len == 0 && pvc.volume_name.len == 0);
     assert(!kboot_ddd::is_err(enterprise_ctx::pvc_bind(pvc, "pv-1", "/tmp/p1", evs, corr)));
     assert(pvc.phase[..] == "Bound" && pvc.volume_name[..] == "pv-1");
     assert(kboot_ddd::is_err(enterprise_ctx::pvc_bind(pvc, "pv-2", "/tmp/p2", evs, corr)));
@@ -120,31 +130,34 @@ fn main() {
 
     // 8. Join Token creation & SHA-256 verification
     var raw_jt: u8[>..] = [];
-    assert(!kboot_ddd::is_err(enterprise_service::cmd_create_join_token(db, "system:nodes", 3600, raw_jt)));
-    var role_out: u8[>..] = [];
-    assert(enterprise_service::qry_verify_join_token(db, raw_jt[..], now, role_out) && role_out[..] == "system:nodes");
-    assert(!enterprise_service::qry_verify_join_token(db, "K10wrongtoken", now, role_out));
+    assert(!kboot_ddd::is_err(enterprise_service::cmd_create_join_token(db, "", "system:nodes", "", 3600, "worker-1", raw_jt)));
+    var grant = enterprise_service::JoinTokenRecord { .. };
+    assert(enterprise_service::qry_verify_join_token(db, raw_jt[..], now, grant) && grant.role[..] == "system:nodes" && grant.node_name[..] == "worker-1" && grant.node_uid[..] == n2.meta.id[..]);
+    assert(!enterprise_service::qry_verify_join_token(db, "K10wrongtoken", now, grant));
 
     // 9. Secret Encryption Key Rotation (k1 -> k2)
     let k1 = "old-master-key-0123456789abcdef!";
     let k2 = "new-master-key-fedcba9876543210!";
     var sec = config_ctx::SecretAggregate { .. };
-    assert(!kboot_ddd::is_err(apiserver_service::cmd_create_secret(db, hub, k1, "k1", "default", "rot-sec", "Opaque", "{\"PW\":\"topsecret\"}", corr, sec)));
+    var keys = enterprise_service::EncStateRecord { exists: true, enabled: true,
+        primary_key_id: "k1", primary_key: kboot_ddd::clip(k1,127), .. };
+    assert(!kboot_ddd::is_err(enterprise_service::cmd_save_enc_state(db,keys,true)));
+    assert(!kboot_ddd::is_err(apiserver_service::cmd_write_secret(db, hub, "default", "rot-sec", "Opaque", "{\"PW\":\"topsecret\"}", corr, sec)));
+    keys.primary_key_id = "k2"; keys.primary_key = kboot_ddd::clip(k2,127);
     var rotated: i64 = 0;
-    assert(!kboot_ddd::is_err(enterprise_service::cmd_rotate_secret_encryption(db, k1, "k1", k2, "k2", rotated)));
+    assert(!kboot_ddd::is_err(enterprise_service::cmd_apply_enc_state(db,keys,rotated)));
     assert(rotated == 1);
     var dec_sec = config_ctx::SecretAggregate { .. };
     var dec_pt: u8[>..] = [];
-    // Old key must now fail, new key succeeds!
-    let _, e_old = apiserver_service::qry_get_secret_decrypted(db, k1, "default", "rot-sec", dec_sec, dec_pt);
-    assert(kboot_ddd::is_err(e_old));
-    let ok_new, e_new = apiserver_service::qry_get_secret_decrypted(db, k2, "default", "rot-sec", dec_sec, dec_pt);
+    let ok_new, e_new = apiserver_service::qry_get_secret_decrypted(db, "default", "rot-sec", dec_sec, dec_pt);
     assert(ok_new && !kboot_ddd::is_err(e_new));
+    var wrong: u8[>..] = [];
+    assert(kboot_ddd::is_err(secret_cipher::decrypt_secret(k1,"k2",dec_sec.encrypted_blob[..],wrong)));
     assert(dec_pt[..] == "{\"PW\":\"topsecret\"}");
 
     // 10. Security Regression Tests: RBAC worker scoping, HTTP chunked overflow, Protobuf varint OOB,
-    //     X.509 EKU/hostname/issuer verification, Kiri container ID validation, atomic snapshot preservation.
-    var node_id = auth_middleware::AuthIdentity { authenticated: true, subject: "system:node:worker-1", role: "system:nodes", .. };
+    //     X.509 EKU/hostname/issuer verification, krun container ID validation, atomic snapshot preservation.
+    var node_id = auth_middleware::AuthIdentity { authenticated: true, subject: "system:node:worker-1", node_name: "worker-1", node_uid: n2.meta.id, worker_grant: "grant", role: "system:nodes", .. };
     assert(auth_middleware::authorize_full(db, node_id, "PUT", "pods/status", "default"));
     assert(auth_middleware::authorize_full(db, node_id, "POST", "pods/finalize", "default"));
     assert(!auth_middleware::authorize_full(db, node_id, "POST", "pods", "default"));
@@ -162,17 +175,19 @@ fn main() {
     let evil_varint: u8[11] = [0x0a, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01];
     bad_pb.append(evil_varint[..]);
     var pb_out: u8[>..] = [];
-    assert(!k8s_router::decode_k8s_pb_to_json(bad_pb[..], false, pb_out));
+    assert(!k8s_router::decode_k8s_pb_to_json(bad_pb[..], "ConfigMap", pb_out));
 
-    assert(kiri_runtime::is_safe_container_id("a1b2c3d4e5f6"));
-    assert(!kiri_runtime::is_safe_container_id("../info"));
-    assert(!kiri_runtime::is_safe_container_id("a1b2c3d4e5f6\r\n"));
-    assert(!kiri_runtime::is_safe_container_id("short"));
+    assert(cri_runtime::is_safe_container_id("a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4"));
+    assert(!cri_runtime::is_safe_container_id("../info"));
+    assert(!cri_runtime::is_safe_container_id("a1b2c3d4e5f6\r\n"));
+    assert(!cri_runtime::is_safe_container_id("short"));
 
     let tmp_pki = "/tmp/k3s-test-sec-pki";
-    assert(!kboot_ddd::is_err(tls_pki::ensure_pki(tmp_pki, "", true)));
+    var issued_ca: u8[>..] = []; var issued_srv: u8[>..] = []; var issued_key: u8[>..] = [];
+    assert(!kboot_ddd::is_err(tls_pki::issue_pki(tmp_pki,"",true,"",issued_ca,issued_srv,issued_key)));
     var ca_der: u8[>..] = []; var srv_der: u8[>..] = []; var srv_key: u8[>..] = [];
     assert(tls_pki::load_pki_der(tmp_pki, ca_der, srv_der, srv_key));
+    assert(issued_ca[..] == ca_der[..] && issued_srv[..] == srv_der[..] && issued_key[..] == srv_key[..]);
     var lpub: u8[>..] = []; var lcn: u8[>..] = []; var lorg: u8[>..] = [];
     // Server cert valid for 127.0.0.1 serverAuth, rejected for wrong host and rejected as clientAuth!
     assert(crypto_tls::x509_verify_signed_by_ca(srv_der[..], ca_der[..], false, "127.0.0.1", lpub, lcn, lorg));
@@ -205,9 +220,17 @@ fn main() {
     assert(!k8s_router::matches_label_selector("{\"k8s-app\":\"other\"}", "k8s-app=nginx-app-clusterip"));
     assert(k8s_router::matches_label_selector("{\"k8s-app\":\"other\"}", "k8s-app!=nginx-app-clusterip"));
     let sample_pod = workload_ctx::PodAggregate { ns: "default", name: "web-0", phase: "Running", node_name: "srv-1", .. };
-    assert(k8s_router::matches_pod_field_selector(sample_pod, "status.phase=Running"));
-    assert(!k8s_router::matches_pod_field_selector(sample_pod, "status.phase=Pending"));
-    assert(k8s_router::matches_pod_field_selector(sample_pod, "status.phase=Running,metadata.name=web-0"));
+    var fields: k8s_router::PodField[>..] = [];
+    assert(k8s_router::parse_pod_fields("status.phase=Running",fields));
+    assert(k8s_router::matches_pod_fields(sample_pod,fields[..]));
+    fields.clear();
+    assert(k8s_router::parse_pod_fields("status.phase=Pending",fields));
+    assert(!k8s_router::matches_pod_fields(sample_pod,fields[..]));
+    fields.clear();
+    assert(k8s_router::parse_pod_fields("status.phase=Running,metadata.name=web-0",fields));
+    assert(k8s_router::matches_pod_fields(sample_pod,fields[..]));
+    fields.clear();
+    assert(!k8s_router::parse_pod_fields("metadata.name=web-0,spec.unsupported=1",fields));
 
     // 11c. NodePort + LoadBalancer Service + StorageClass + NetworkPolicy
     var np_svc = config_ctx::ServiceAggregate { .. };
@@ -216,14 +239,14 @@ fn main() {
     var lb_svc = config_ctx::ServiceAggregate { .. };
     assert(!kboot_ddd::is_err(apiserver_service::cmd_create_service_ext(db, hub, "default", "lb-svc", "LoadBalancer", 81, 80, 0, "http", "k8s-app", "lb", corr, lb_svc)));
     assert(lb_svc.service_type[..] == "LoadBalancer" && lb_svc.node_port >= 30000);
-    assert(!kboot_ddd::is_err(apiserver_service::cmd_delete_service(db, "default", "lb-svc")));
+    assert(!kboot_ddd::is_err(apiserver_service::cmd_delete_core(db,hub,apiserver_service::CoreResource.Services,"default","lb-svc","","",corr)));
 
     var scs: enterprise_service::StorageClassRecord[>..] = [];
     assert(!kboot_ddd::is_err(enterprise_service::qry_list_storage_classes(db, scs)));
     assert(scs.len >= 1 && scs[0].name[..] == "local-path" && scs[0].is_default);
 
     var npr = enterprise_service::NetworkPolicyRecord { .. };
-    assert(!kboot_ddd::is_err(enterprise_service::cmd_create_network_policy(db, "default", "intra-ns", "{}", "[\"Ingress\"]", "{}", npr)));
+    assert(!kboot_ddd::is_err(enterprise_service::cmd_write_network_policy(db, "default", "intra-ns", "{\"spec\":{\"podSelector\":{}}}", false, npr)));
     var nps: enterprise_service::NetworkPolicyRecord[>..] = [];
     assert(!kboot_ddd::is_err(enterprise_service::qry_list_network_policies(db, "default", nps)));
     assert(nps.len == 1 && nps[0].name[..] == "intra-ns");
@@ -231,39 +254,54 @@ fn main() {
 
     // 11d. Bootstrap Token TTL=0 / List / Delete
     var bt_raw: u8[>..] = [];
-    assert(!kboot_ddd::is_err(enterprise_service::cmd_create_join_token_ext(db, "abcdef.0123456789abcdef", "system:nodes", "forever-tok", 0, bt_raw)));
+    assert(!kboot_ddd::is_err(enterprise_service::cmd_create_join_token(db, "abcdef.0123456789abcdef", "system:nodes", "forever-tok", 0, "worker-2", bt_raw)));
     assert(bt_raw[..] == "abcdef.0123456789abcdef");
     var bt_list: enterprise_service::JoinTokenRecord[>..] = [];
     assert(!kboot_ddd::is_err(enterprise_service::qry_list_join_tokens(db, now, bt_list)));
     assert(bt_list.len >= 2);
+    assert(enterprise_service::qry_verify_join_token(db,bt_raw[..],now,grant));
+    assert(grant.node_uid.len == 0);
+    let pending = grant.id;
     var del_tid: u8[>..] = [];
     assert(!kboot_ddd::is_err(enterprise_service::cmd_delete_join_token(db, "abcdef", del_tid)));
     assert(del_tid[..] == "abcdef");
+    // Simulate a grant revoked between authentication and the writer transaction.
+    var delayed = cluster_ctx::NodeAggregate { .. };
+    assert(kboot_ddd::is_err(apiserver_service::cmd_register_or_renew_node(db,hub,
+        "worker-2","10.0.0.3","krun://1","arm64",60000,now,corr,delayed,true,pending[..])));
+    let registered, query = apiserver_service::qry_get_node(db,"worker-2",delayed);
+    assert(!registered && !kboot_ddd::is_err(query));
+    assert(enterprise_service::qry_verify_join_token(db,raw_jt[..],now,grant));
+    assert(!kboot_ddd::is_err(enterprise_service::cmd_delete_join_token(db,grant.id[..],del_tid)));
+    assert(kboot_ddd::is_err(apiserver_service::cmd_register_or_renew_node(db,hub,
+        "worker-1","10.0.0.9","krun://1","arm64",60000,now,corr,delayed,true,grant.id[..])));
+    let present, checked = apiserver_service::qry_get_node(db,"worker-1",delayed);
+    assert(present && !kboot_ddd::is_err(checked) && delayed.internal_ip[..] == "10.0.0.2");
 
     // 11e. Secrets Encryption disable -> plaintext -> enable -> encrypted roundtrip
     let dis_st = enterprise_service::EncStateRecord {
-        exists: true, enabled: false, stage: "reencrypt_finished", provider: "aescbc",
+        exists: true, enabled: false, stage: "reencrypt_finished", provider: "k3s:enc:v1",
         primary_key_id: "k2", primary_key: kboot_ddd::clip(k2, 127),
     };
     var upd_n: i64 = 0;
-    assert(!kboot_ddd::is_err(enterprise_service::cmd_apply_enc_state(db, k2, "k2", dis_st, upd_n)));
+    assert(!kboot_ddd::is_err(enterprise_service::cmd_apply_enc_state(db, dis_st, upd_n)));
     assert(upd_n == 1);
-    let ok_plain, e_plain = apiserver_service::qry_get_secret_decrypted(db, k2, "default", "rot-sec", dec_sec, dec_pt);
+    let ok_plain, e_plain = apiserver_service::qry_get_secret_decrypted(db, "default", "rot-sec", dec_sec, dec_pt);
     assert(ok_plain && !kboot_ddd::is_err(e_plain) && dec_pt[..] == "{\"PW\":\"topsecret\"}");
     let en_st = enterprise_service::EncStateRecord {
-        exists: true, enabled: true, stage: "reencrypt_finished", provider: "aescbc",
+        exists: true, enabled: true, stage: "reencrypt_finished", provider: "k3s:enc:v1",
         primary_key_id: "k3", primary_key: "brand-new-k3-master-key-0123456789!",
     };
-    assert(!kboot_ddd::is_err(enterprise_service::cmd_apply_enc_state(db, k2, "k2", en_st, upd_n)));
+    assert(!kboot_ddd::is_err(enterprise_service::cmd_apply_enc_state(db, en_st, upd_n)));
     assert(upd_n == 1);
-    let ok_k3, e_k3 = apiserver_service::qry_get_secret_decrypted(db, k1, "default", "rot-sec", dec_sec, dec_pt);
+    let ok_k3, e_k3 = apiserver_service::qry_get_secret_decrypted(db, "default", "rot-sec", dec_sec, dec_pt);
     assert(ok_k3 && !kboot_ddd::is_err(e_k3) && dec_pt[..] == "{\"PW\":\"topsecret\"}");
 
     // 11f. Certificate Check + Rotate-CA
     var chk_out: u8[>..] = [];
     assert(!kboot_ddd::is_err(tls_pki::cert_check(tmp_pki, chk_out)));
     assert(find(chk_out[..], "serving.crt is ok") >= 0);
-    assert(!kboot_ddd::is_err(tls_pki::rotate_ca(tmp_pki, "", "")));
+    assert(!kboot_ddd::is_err(tls_pki::issue_pki(tmp_pki,"",true,"",issued_ca,issued_srv,issued_key)));
     var new_ca_der: u8[>..] = []; var new_srv_der: u8[>..] = []; var new_srv_key: u8[>..] = [];
     assert(tls_pki::load_pki_der(tmp_pki, new_ca_der, new_srv_der, new_srv_key));
     assert(new_ca_der[..] != ca_der[..]);
@@ -271,8 +309,8 @@ fn main() {
 
     // 11g. K8s $(VAR) expansion in container args (hardened-ingress.yaml)
     var exp_out: u8[>..] = [];
-    runtime_ctx::expand_k8s_var_refs("$(NODE_IP) $(POD_NAMESPACE)/$(POD_NAME)", sample_pod, exp_out);
-    assert(exp_out[..] == "127.0.0.1 default/web-0");
+    runtime_ctx::expand_k8s_var_refs("$(NODE_IP) $(POD_NAMESPACE)/$(POD_NAME)", sample_pod, "192.0.2.18", exp_out);
+    assert(exp_out[..] == "192.0.2.18 default/web-0");
 
     print("test_enterprise OK");
 }

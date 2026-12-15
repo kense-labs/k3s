@@ -1,0 +1,346 @@
+"""Fail one SQLite call at a time behind live TLS requests and CLI commands."""
+from contextlib import closing, contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import sqlite3
+import subprocess
+import tempfile
+
+from managed_runtime import (Api, BIN, ENV, RUN, command, count, issue, prepare_image, process, registration,
+                             serving, until, worker_call)
+from api_contracts import wait_for
+from cri_inventory import stage_created
+from write_transactions import snapshot
+
+
+def check(root):
+    plan, skip = root/"fault", root/"skip"
+    gate = root/"gate"
+    ENV.update(K3S_SQLITE_FAULT=str(plan), K3S_SQLITE_SKIP=str(skip), K3S_SQLITE_GATE=str(gate))
+
+    @contextmanager
+    def inject(operation, after=0):
+        if after:
+            skip.write_bytes(b"x"*after)
+        tmp = root/"next"
+        tmp.write_text(operation)
+        tmp.replace(plan)
+        yield
+        assert not plan.exists() and not skip.exists(), operation
+
+    @contextmanager
+    def fault(operation, second=False):
+        def state():
+            with closing(sqlite3.connect(root/"state.db")) as db:
+                return snapshot(db), db.execute("SELECT * FROM k3s_join_tokens").fetchall(), \
+                    db.execute("SELECT * FROM k3s_enc_state").fetchall()
+        before = state()
+        with inject(operation,int(second)):
+            yield
+        assert state() == before, operation
+
+    def cli(*args, error=None):
+        p = subprocess.run([BIN,*args,"--data-dir",root],env=ENV,capture_output=True,
+                           text=True,timeout=10)
+        assert p.returncode == int(error is not None), (args,p.returncode,p.stderr)
+        if error:
+            assert error in p.stdout+p.stderr, (args,p.stdout,p.stderr)
+
+    def race(api, query, request, change):
+        with closing(sqlite3.connect(root/"state.db",timeout=2)) as writer, ThreadPoolExecutor(1) as pool:
+            gate.touch()
+            try:
+                with inject("hold|"+query):
+                    response = pool.submit(api.call,*request)
+                    until(lambda: not plan.exists() or response.done(),"WAL reader")
+                    assert not response.done(), request
+                    with writer:
+                        assert writer.execute(change).rowcount == 1
+                    committed = snapshot(writer)
+            finally:
+                gate.unlink()
+            response.result(timeout=8)
+            assert snapshot(writer) == committed, request
+
+    tag = prepare_image(root)
+    subprocess.run([RUN,"cri","load",root/"demo.tar","--tag",tag,"--state-dir",root/"krun"],
+                   check=True,env=ENV,timeout=10)
+    args = command(root)
+    args[-1] = "120000"
+    port = int(args[args.index("--https-listen-port")+1])
+    with process(args) as proc:
+        until(lambda: (root/"kubeconfig.yaml").exists() and serving(root,port),"API",proc)
+        api = Api(port,root/"tls")
+        with closing(api.conn):
+            ns = "/api/v1/namespaces/default/"
+            services = ns+"services"
+            body = {"metadata":{"name":"sample"},"spec":{"type":"NodePort",
+                    "ports":[{"port":80,"nodePort":30096}]}}
+            with fault("int|FROM k3s_listeners WHERE listen_port IN"):
+                api.call(services,"POST",body,(500,))
+            api.call(services,"POST",body,(201,))
+            api.call("/k3s/reconcile","POST")
+            assert api.call(ns+"endpoints")["items"]
+            with fault("text|FROM k3s_endpoints WHERE namespace"):
+                api.call(ns+"endpoints",status=(500,))
+            with fault("step|FROM k3s_endpoints ORDER BY",second=True):
+                api.call("/api/v1/endpoints",status=(500,))
+            with inject("int|AND n.lease_expires_at_ms>=?"):
+                api.call("/k3s/reconcile","POST")
+            for url, sql in (
+                (services, "services WHERE namespace = ? ORDER"),
+                (services+"/sample", "services WHERE namespace=? AND name=?"),
+                (ns+"persistentvolumeclaims", "pvcs WHERE namespace=?"),
+                ("/apis/apps/v1/namespaces/default/daemonsets", "daemonsets WHERE namespace=?"),
+                ("/apis/networking.k8s.io/v1/namespaces/default/ingresses", "ingresses WHERE namespace=?"),
+            ):
+                with fault("text|FROM k3s_"+sql):
+                    api.call(url,status=(500,))
+                api.call(url)
+            with fault("step|UPDATE k3s_seq SET rv=rv+1",second=True):
+                api.call("/api/v1/namespaces","POST",{"metadata":{"name":"retry"}},(500,))
+            api.create("/api/v1/namespaces","retry")
+            api.create(ns+"secrets","private",stringData={"key":"value"})
+            deps = "/apis/apps/v1/namespaces/default/deployments"
+            template = {"spec":{"containers":[{"name":"main","image":tag,"command":["/bin/hello"]}]}}
+            jobs = "/apis/batch/v1/namespaces/default/jobs"
+            daemonsets = "/apis/apps/v1/namespaces/default/daemonsets"
+            cm = ns+"configmaps"
+            api.create(cm,"race",data={"key":"first"})
+            for url, item, single, listing in (
+                (cm,"race","FROM k3s_configmaps WHERE namespace = ? AND name = ?",
+                 "FROM k3s_configmaps WHERE namespace = ? ORDER"),
+                (ns+"secrets","private","WHERE s.namespace=? AND s.name=?",
+                 "WHERE s.namespace=? ORDER BY s.name"),
+            ):
+                with fault("text|"+listing):
+                    api.call(url,status=(500,))
+                with fault("step|"+listing,second=True):
+                    api.call(url,status=(500,))
+                for second in (False,True):
+                    with fault("text|"+single,second=second):
+                        api.call(url+"/"+item,status=(500,))
+                with fault("step|"+single):
+                    api.call(url+"/"+item,status=(500,))
+                assert api.call(url+"/"+item) in api.call(url)["items"]
+            race(api,"FROM k3s_configmaps WHERE namespace = ? AND name = ?",
+                 (cm+"/race","PATCH",{"data":{"key":"stale"}},(409,)),
+                 """UPDATE k3s_configmaps SET version=version+1,data_json='{"key":"winner"}'
+                    WHERE namespace='default' AND name='race'""")
+            assert api.call(cm+"/race")["data"] == {"key":"winner"}
+            creates = [(cm, {"data": {"key": "test"}}),
+                       (services, {"spec": {"ports": [{"port": 80}]}}),
+                       (ns+"pods", template)]
+            creates.extend((url, {"spec": {"template": template}}) for url in (deps, daemonsets, jobs))
+            for index, (url, fields) in enumerate(creates):
+                space = f"ending-{index}"
+                api.create("/api/v1/namespaces",space)
+                request = (url.replace("/default/","/"+space+"/"),"POST",dict(metadata={"name":"late"},**fields),(422,))
+                race(api,"FROM k3s_namespaces WHERE name = ?",request,
+                     f"UPDATE k3s_namespaces SET phase='Terminating',version=version+1 WHERE name='{space}'")
+            print("  [OK] concurrent ConfigMap update and six namespace terminations win over stale writes")
+            for url in (deps,daemonsets,jobs):
+                api.create(url,"owner",spec={"replicas":1,"template":template})
+                if url==deps:
+                    for op in ("text","step"):
+                        with fault(op+"|FROM k3s_deployments WHERE namespace = ? ORDER",second=op=="step"):
+                            api.call(deps+"?watch=true",status=(500,))
+                    assert len(api.call(deps)["items"])==1
+                if url==jobs:
+                    for operation in ("text|FROM k3s_jobs WHERE","step|FROM k3s_jobs WHERE"):
+                        with fault(operation):
+                            api.call(jobs,status=(500,))
+                    with fault("step|FROM k3s_jobs WHERE",second=True):
+                        api.call(jobs+"/owner","DELETE",status=(500,))
+                with fault("text| WHERE owner_uid = ? ORDER BY"):
+                    api.call(url+"/owner","DELETE",status=(500,))
+                api.call(url+"/owner")
+                if url == deps:
+                    # A persisted template can be damaged independently of HTTP admission.
+                    with closing(sqlite3.connect(root/"state.db", isolation_level=None)) as db:
+                        for image, container_port in (("bad image", 80), (tag, 65536)):
+                            assert db.execute("UPDATE k3s_deployments SET image=?, container_port=? "
+                                              "WHERE name='owner'", (image, container_port)).rowcount == 1
+                            api.call("/k3s/reconcile","POST")
+                            assert not api.call(ns+"pods")["items"], (image, container_port)
+                            assert count(str(root/"krun/cri.sock")) == 0
+                        db.execute("UPDATE k3s_deployments SET image=?, container_port=0 WHERE name='owner'", (tag,))
+                    print("  [OK] damaged Deployment image and port create no Pod or sandbox")
+                with inject("step| WHERE owner_uid = ? ORDER BY"):
+                    api.call("/k3s/reconcile","POST")
+                assert not api.call(ns+"pods")["items"]
+                if url != jobs:
+                    lookup = ("SELECT 1 FROM k3s_deployments WHERE id=?" if url==deps
+                              else "FROM k3s_nodes WHERE name = ?")
+                    with inject("step|"+lookup):
+                        api.call("/k3s/reconcile","POST")
+                    assert not api.call(ns+"pods")["items"]
+                api.call(url+"/owner","DELETE")
+            pods = ns+"pods"
+            api.create(pods,"protected",spec={"containers":[
+                {"name":"main","image":tag,"command":["/bin/hello"]}]})
+            started = wait_for(api,pods+"/protected","Running")
+            endpoint = str(root/"krun/cri.sock")
+            assert count(endpoint)==2
+            for url,query in (("/api/v1/nodes","FROM k3s_nodes ORDER BY"),
+                              (pods,"FROM k3s_pods WHERE namespace = ?")):
+                with fault("step|"+query,second=True):
+                    api.call(url,status=(500,))
+                assert len(api.call(url)["items"])==1
+            with fault("text|FROM k3s_pods WHERE namespace = ?"):
+                api.call(pods,status=(500,))
+            # Keep the controller out of this pass so the inventory is stable.
+            with closing(sqlite3.connect(root/"state.db",isolation_level=None)) as db:
+                db.execute("INSERT OR REPLACE INTO _kboot_locks(name,owner_token,expires_at_ms) "
+                           "VALUES ('k3s-controller-leader','peer',9223372036854775807)")
+                for query in ("FROM k3s_nodes ORDER BY", "FROM k3s_pods ORDER BY namespace ASC"):
+                    with inject("step|"+query):
+                        api.call("/k3s/reconcile","POST")
+                    assert count(endpoint)==2
+                node, = db.execute("SELECT node_uid FROM k3s_pods WHERE name='protected'").fetchone()
+                # Exercise gaps before and after the only live UID. No deletion
+                # is safe until SQLITE_DONE, even if a live row has been read.
+                for uid in ("a-orphan","z-orphan"):
+                    orphan = dict(started,metadata=dict(started["metadata"],uid=uid,name=uid))
+                    stage_created(endpoint,orphan,node,sandbox_attempt="gc")
+                query = "SELECT id FROM k3s_pods WHERE node_name=? ORDER BY id"
+                for operation,skip_count in (("text",0),("step",0),("step",1)):
+                    with inject(operation+"|"+query,after=skip_count):
+                        api.call("/k3s/reconcile","POST")
+                    assert count(endpoint)==4, "deleted sandbox on incomplete inventory"
+                api.call("/k3s/reconcile","POST")
+                assert count(endpoint)==2, "orphan GC did not converge"
+                db.execute("DELETE FROM _kboot_locks WHERE owner_token='peer'")
+            assert wait_for(api,pods+"/protected","Running")==started
+            with closing(sqlite3.connect(root/"state.db", isolation_level=None)) as db:
+                capacity, = db.execute("SELECT capacity_pods FROM k3s_nodes").fetchone()
+                db.execute("UPDATE k3s_nodes SET capacity_pods=1")
+                api.create(daemonsets,"pinned",spec={"template":template})
+                api.call("/k3s/reconcile","POST")
+                assert [p["metadata"]["name"] for p in api.call(pods)["items"]] == ["protected"], "DaemonSet overcommitted node"
+                node = api.call("/api/v1/nodes")["items"][0]["status"]
+                assert node["capacity"]["pods"] == node["allocatable"]["pods"] == "1", node
+                db.execute("UPDATE k3s_nodes SET capacity_pods=?", (capacity,))
+                load_query = "step|SELECT COUNT(*) FROM k3s_pods WHERE node_name = ?"
+                with inject(load_query):
+                    api.call("/k3s/reconcile","POST")
+                assert [p["metadata"]["name"] for p in api.call(pods)["items"]] == ["protected"]
+                pinned = pods+"/pinned-"+started["spec"]["nodeName"]
+                wait_for(api,pinned,"Running")
+                assert count(endpoint) == 4
+                api.call(daemonsets+"/pinned","DELETE")
+                wait_for(api,pinned,None)
+                assert count(endpoint) == 2
+                db.execute("UPDATE k3s_nodes SET capacity_pods=1")
+                api.create(pods,"queued",**template)
+                api.call("/k3s/reconcile","POST")
+                queued = api.call(pods+"/queued")
+                assert queued["status"]["phase"] == "Pending" and not queued["spec"].get("nodeName"), queued
+                assert count(endpoint) == 2
+                db.execute("UPDATE k3s_nodes SET capacity_pods=?", (capacity,))
+                with inject(load_query):
+                    api.call("/k3s/reconcile","POST")
+                assert api.call(pods+"/queued")["status"]["phase"] == "Pending"
+                wait_for(api,pods+"/queued","Running")
+                assert count(endpoint) == 4
+                api.call(pods+"/queued","DELETE")
+                wait_for(api,pods+"/queued",None)
+                assert count(endpoint) == 2
+            print("  [OK] scheduler respects the last occupied slot and retries after capacity increases")
+            api.call(pods+"/protected","DELETE")
+            wait_for(api,pods+"/protected",None)
+            assert count(endpoint)==0
+            # Verify pod_observe / pod_mark_running validation on a real Scheduled pod,
+            # and pod_schedule guards against damaged Pending rows.
+            api.create(pods,"staged",spec={"containers":[{"name":"main","image":tag,
+                "command":["/bin/hello"],"envFrom":[{"configMapRef":{"name":"missing-cm"}}]}]})
+            api.call("/k3s/reconcile","POST")
+            staged = api.call(pods+"/staged")
+            assert staged["status"]["phase"] == "Scheduled"
+            node_obj = api.call("/api/v1/nodes")["items"][0]
+            base_st = {"uid": staged["metadata"]["uid"],
+                       "expectedVersion": int(staged["metadata"]["resourceVersion"]),
+                       "nodeName": node_obj["metadata"]["name"],
+                       "nodeUID": node_obj["metadata"]["uid"]}
+            api.call(pods+"/staged/status","PUT",
+                     dict(base_st,phase="Running",containerID="",exitCode=0),(422,))
+            # A short task may exit before its first observation. Missing IDs
+            # and inconsistent exit codes must leave the assignment untouched.
+            cid = "0123456789abcdef"*2
+            for phase,container,code in (("Failed","",1),("Failed",cid,0),("Succeeded",cid,7)):
+                api.call(pods+"/staged/status","PUT",
+                         dict(base_st,phase=phase,containerID=container,exitCode=code),(422,))
+            assert api.call(pods+"/staged") == staged
+            terminal = dict(base_st,phase="Failed",containerID=cid,exitCode=1)
+            api.call(pods+"/staged/status","PUT",terminal)
+            finished = api.call(pods+"/staged")
+            assert finished["status"]["phase"] == "Failed"
+            assert finished["status"]["containerStatuses"][0]["state"]["terminated"]["exitCode"] == 1
+            api.call(pods+"/staged/status","PUT",terminal,(409,))
+            base_st["expectedVersion"] = int(finished["metadata"]["resourceVersion"])
+            api.call(pods+"/staged/status","PUT",
+                     dict(base_st,phase="Running",containerID=cid,exitCode=0),(422,))
+            assert api.call(pods+"/staged") == finished
+            api.call(pods+"/staged","DELETE")
+            wait_for(api,pods+"/staged",None)
+            api.create(pods,"bad-del",spec={"containers":[{"name":"main","image":tag,"command":["/bin/hello"]}]})
+            api.create(pods,"bad-node",spec={"containers":[{"name":"main","image":tag,"command":["/bin/hello"]}]})
+            with closing(sqlite3.connect(root/"state.db", isolation_level=None)) as db:
+                db.execute("UPDATE k3s_pods SET deletion_timestamp_ms=1 WHERE name='bad-del'")
+                db.execute("UPDATE k3s_pods SET node_name='other-node', node_uid='other-uid' WHERE name='bad-node'")
+                api.call("/k3s/reconcile","POST")
+                assert db.execute("SELECT name,phase FROM k3s_pods WHERE name IN ('bad-del','bad-node')").fetchall() == [("bad-node","Pending")]
+                assert count(endpoint) == 0
+                db.execute("DELETE FROM k3s_pods WHERE name IN ('bad-del','bad-node')")
+            token = issue(root)
+
+            def register(status):
+                worker_call(root,port,token,"/api/v1/nodes","POST",registration(),status)
+
+            # An unbound grant with a malformed node name must fail authentication
+            # before the worker can register or consume it.
+            with closing(sqlite3.connect(root/"state.db", isolation_level=None)) as db:
+                grant, name = db.execute("SELECT id,node_name FROM k3s_join_tokens "
+                                         "WHERE role='system:nodes' AND node_uid=''").fetchone()
+                db.execute("UPDATE k3s_join_tokens SET node_name='invalid.name' WHERE id=?", (grant,))
+                before = snapshot(db)
+                register(401)
+                assert snapshot(db) == before
+                assert db.execute("SELECT node_uid FROM k3s_join_tokens WHERE id=?", (grant,)).fetchone() == ("",)
+                db.execute("UPDATE k3s_join_tokens SET node_name=? WHERE id=?", (name,grant))
+            with fault("int|UPDATE k3s_join_tokens SET node_uid"):
+                register(403)
+            register(200)
+            with fault("int|SELECT 1 FROM k3s_join_tokens WHERE id=?1 AND node_name=?2"):
+                register(403)
+            register(200)
+            with fault("text| WHERE node_uid = ?1"):
+                worker_call(root,port,token,"/api/v1/pods",status=500)
+            worker_call(root,port,token,"/api/v1/pods")
+            with fault("open|:memory:"):
+                cli("check-config",error="[FAIL] sqlite3 WAL engine")
+
+    with fault("open|state.db"):
+        cli("etcd-snapshot","save",error="failed to open source sqlite database")
+    target = root/"offline.db"
+    target.write_bytes(b"preserve")
+    with fault("wal-denied|SELECT count(*) FROM sqlite_master"):
+        cli("etcd-snapshot","save","--name",target,error="failed opening SQLite WAL sidecars")
+    assert target.read_bytes() == b"preserve" and not list(root.glob("offline.db.*.tmp"))
+    with fault("wal|SELECT count(*) FROM sqlite_master"):
+        cli("etcd-snapshot","save","--name",target)
+    with closing(sqlite3.connect(target)) as saved:
+        assert saved.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+        assert saved.execute("SELECT count(*) FROM k3s_enc_state").fetchone()[0]>0
+    with fault("step|FROM k3s_enc_state",second=True):
+        cli("secrets-encrypt","rotate-keys",error="missing encryption state")
+    with fault("step|SELECT id, encrypted_blob FROM k3s_secrets",second=True):
+        cli("secrets-encrypt","rotate-keys",error="failed reading secrets")
+    cli("secrets-encrypt","rotate-keys")
+    print("  [OK] no partial inventories, duplicate replicas or live sandbox removal on SQLite I/O error")
+    print("  [OK] SQLite open, bind and cursor failures preserve cluster state and allow retry")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="db-") as tmpdir:
+        check(Path(tmpdir))

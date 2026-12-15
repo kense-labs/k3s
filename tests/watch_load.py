@@ -1,0 +1,73 @@
+"""Fan out a single committed change to twelve independent TLS watches."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from pathlib import Path
+import json
+import sqlite3
+import tempfile
+import threading
+import time
+
+from watch_contracts import Api, DEPS, SPEC, command, process, serving, until
+
+
+def check(root):
+    args = command(root,"--container-runtime-endpoint",root/"absent.sock")
+    args[args.index("--tick-ms")+1] = "120000"
+    port = int(args[args.index("--https-listen-port")+1])
+    count = 12
+    ready = threading.Barrier(count+1,timeout=10)
+    with process(args) as server:
+        until(lambda: (root/"kubeconfig.yaml").exists() and serving(root,port),"API",server)
+        writer = Api(port,root/"tls")
+        with closing(writer.conn), ThreadPoolExecutor(count) as workers:
+            deployment = writer.create(DEPS,"observed",spec=SPEC)
+            uid = deployment["metadata"]["uid"]
+            cursor = writer.call(DEPS)["metadata"]["resourceVersion"]
+            with closing(sqlite3.connect(root/"state.db")) as db:
+                db.execute("""CREATE TRIGGER block_rv BEFORE UPDATE ON k3s_seq
+                           BEGIN SELECT RAISE(IGNORE); END""")
+                try:
+                    try:
+                        db.execute("UPDATE k3s_deployments SET observed_generation=1 WHERE id=?",(uid,))
+                    except sqlite3.IntegrityError as exc:
+                        assert "cannot advance deployment revision" in str(exc)
+                    else:
+                        raise AssertionError("unversioned Deployment status write succeeded")
+                    assert db.execute("SELECT observed_generation FROM k3s_deployments WHERE id=?",
+                                      (uid,)).fetchone()==(0,)
+                finally:
+                    db.rollback()
+                    db.execute("DROP TRIGGER block_rv")
+            assert writer.call(DEPS)["metadata"]["resourceVersion"] == cursor
+
+            def watch():
+                reader = Api(port,root/"tls")
+                with closing(reader.conn):
+                    reader.call("/version")
+                    reader.conn.request("GET",DEPS+"?fieldSelector=metadata.name%3Dobserved"
+                                        "&watch=1&resourceVersion="+cursor)
+                    ready.wait()
+                    response = reader.conn.getresponse()
+                    event = json.loads(response.read())
+                    assert response.status == 200 and event["type"]=="MODIFIED"
+                    assert event["object"]["metadata"]["uid"] == uid
+                    assert event["object"]["status"]["observedGeneration"]==1
+                    return event["object"]["metadata"]["resourceVersion"]
+
+            futures = [workers.submit(watch) for _ in range(count)]
+            ready.wait()
+            time.sleep(.15)
+            assert not any(f.done() for f in futures)
+            start = time.monotonic()
+            writer.call("/k3s/reconcile","POST")
+            revisions = {f.result(timeout=4) for f in futures}
+            elapsed = time.monotonic()-start
+            assert revisions == {writer.call(DEPS)["metadata"]["resourceVersion"]}
+            assert int(next(iter(revisions))) > int(cursor)
+            print(f"PASS rollback on missing revision and {count} watchers converged in {elapsed:.3f}s")
+
+
+if __name__=="__main__":
+    with tempfile.TemporaryDirectory(dir="/tmp",prefix="k3-watch-load-") as tmp:
+        check(Path(tmp))

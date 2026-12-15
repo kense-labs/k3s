@@ -1,14 +1,15 @@
 KLOCK	1
-project	k3s	.	1.37.7	0d347b32f4c9440cb0851999e1d87332c119f40570f8cc52b133c082a0ce76a1
+project	k3s	.	1.37.8	b7f1128e6970a9e971fff053b72005ba715e46e6039d7374e79973b66618fca2
+path	krun_client	../krun/sdks/k	2.2.0		21b03ff80f63e8ac5150134f6f62bade34192ee90f594c89aa78dcddf1f0bb5f	
 path	kboot_ddd	vendor/kboot-ddd	0.5.0		a26f09351e01ef6779ff8198b83e426a4fde2b30333423dd8e2b4c30cf3ae99b	
 path	kboot_config	vendor/kboot-config	0.5.0		f7471c4412181426b260dee64f237de22978ae01d17eb40e40d1e8b351ef4ce5	
 path	kboot_validation	vendor/kboot-validation	0.5.0		60e8df6b38c1fbbd46e2c0da5e15932a2adee3cc226c85a549f2fd45578052bd	
 path	kboot_auth	vendor/kboot-auth	0.5.0		7787c39ac884d6a429d8d3fd9db399ddfd06b8ef4831a1c667d4d3c370c8466a	
 path	kboot_http	vendor/kboot-http	0.5.0		3ecbb381520d3ac6ba632d9ff2cca239d22ccea79c4d67bdd89844b2b0d64211	
-path	kboot_orm	vendor/kboot-orm	0.5.0		baa3e404218324bde3449d1e372f95c503396402fac03e0568f134343149e518	
+path	kboot_orm	vendor/kboot-orm	0.5.0		9a1f04e4f64ccd95b13561f8903c2031ee47b3ff513a71fb6d6a340ab187ff9f	
 path	kboot_realtime	vendor/kboot-realtime	0.5.0		383aa0fe004de5b304becc2044a2712854abcbdce62ec0d8f12b943dc45fb18c	
 path	cordis_cli	vendor/cordis	1.0.0		f6fa62ff4c137de8c356581123272e5c121a41a74b9e623e0f6b93f934466c07	
-path	crypto_tls	vendor/k-crypto-tls	0.1.0		9f8dba7f333aee0b9a0895eb7bcdf1c2f39f10f7af19cf2a0bfbafd7bea0f5d7	
+path	crypto_tls	vendor/k-crypto-tls	0.1.0		b0ac945196ac8e3ad7816f8dcff12c104e5dc474aa5bc4ae7aa645380d0ad0ea	
 edge	0	1	run	
 edge	0	2	run	
 edge	0	3	run	
@@ -18,12 +19,13 @@ edge	0	6	run
 edge	0	7	run	
 edge	0	8	run	
 edge	0	9	run	
-edge	3	1	run	
-edge	4	1	run	
-edge	5	1	run	
+edge	0	10	run	
+edge	4	2	run	
 edge	5	2	run	
-edge	5	3	run	
-edge	6	1	run	
-edge	7	1	run	
-edge	7	5	run	
-checksum	374b19d0798c2c066342fc94a50420fb28e395ee24458d3ad76a05a84d040638
+edge	6	2	run	
+edge	6	3	run	
+edge	6	4	run	
+edge	7	2	run	
+edge	8	2	run	
+edge	8	6	run	
+checksum	83ac7ab8bfd16249574c4b117ede7626d6d49ae3f3add23870d23b622a43b3ca

@@ -1,0 +1,442 @@
+k3s — make verify
+A violation below is an expected counterexample in a mutated model.
+
+CriCleanup — TLC passed both sizes
+Error: Invariant NoLivePurge is violated.
+Error: Invariant NoLivePurge is violated.
+Error: Invariant NoLivePurge is violated.
+
+NamespaceCleanup — TLC passed both sizes (97, 653 distinct states)
+Error: Invariant NameReserved is violated.
+Error: Invariant NoOrphan is violated.
+Error: Invariant NoStaleObjects is violated.
+
+SecretRotation — TLC passed both sizes (651, 2475 distinct states)
+Error: Invariant Readable is violated.
+Error: Invariant Readable is violated.
+Error: Invariant Readable is violated.
+
+MetadataWrite — TLC passed both sizes (82, 1704 distinct states)
+Error: Invariant Fresh is violated.
+Error: Invariant Fresh is violated.
+Error: Invariant Fresh is violated.
+Error: Invariant OneEvent is violated.
+
+GatewayOwner — TLC passed both sizes (156, 1896 distinct states)
+Error: Invariant ExclusiveDir is violated.
+Error: Invariant ExclusiveSocket is violated.
+Error: Invariant OnlyOwnChild is violated.
+Error: Invariant BorrowedSurvives is violated.
+Error: Invariant NoAbandonedSocket is violated.
+
+NodeWrite — TLC passed both sizes (78, 3009 distinct states)
+Error: Invariant Fresh is violated.
+Error: Invariant Fresh is violated.
+Error: Invariant AtomicFields is violated.
+Error: Invariant ExactEvents is violated.
+
+WorkerScope — TLC passed both sizes (220, 656 distinct states)
+Error: Invariant PrivateRead is violated.
+Error: Invariant BoundWriter is violated.
+Error: Invariant BoundWriter is violated.
+Error: Invariant CurrentAssignment is violated.
+Error: Invariant CurrentAssignment is violated.
+Error: Invariant CurrentAssignment is violated.
+Error: Invariant PrivateEnvironment is violated.
+Error: Invariant PrivateEnvironment is violated.
+Error: Invariant PrivateEnvironment is violated.
+Error: Invariant PrivateEnvironment is violated.
+Error: Invariant PrivateEnvironment is violated.
+
+NodeLifetime — TLC passed both sizes (31, 72 distinct states)
+Error: Invariant CurrentOwner is violated.
+Error: Invariant CurrentOwner is violated.
+Error: Invariant RetiredGrants is violated.
+Error: Invariant PrivatePod is violated.
+Error: Invariant CurrentLease is violated.
+
+StartReceipt — TLC passed both sizes (19, 28 distinct states)
+Error: Invariant SingleInstance is violated.
+Error: Invariant UncertainRetained is violated.
+Error: Invariant CommittedExists is violated.
+
+DeploymentWrite — TLC passed both sizes (762, 1959 distinct states)
+Error: Invariant CurrentOwner is violated.
+Error: Invariant CurrentOwner is violated.
+Error: Invariant NoActiveOrphan is violated.
+Error: Invariant KeepFinalizers is violated.
+Error: Invariant Rollback is violated.
+Error: Invariant CompleteEvents is violated.
+
+PkiPublication — TLC passed both sizes (131, 11260 distinct states)
+Error: Invariant NoSilentReplacement is violated.
+Error: Invariant NoSilentReplacement is violated.
+Error: Invariant TrustedRoot is violated.
+Error: Invariant ServerPair is violated.
+Error: Invariant AdminPair is violated.
+
+SandboxReceipt — TLC passed both sizes (64, 256 distinct states)
+Error: Invariant Owned is violated.
+Error: Invariant Owned is violated.
+Error: Invariant Owned is violated.
+Error: Invariant Unambiguous is violated.
+Error: Invariant Unambiguous is violated.
+Error: Invariant Resume is violated.
+
+RecoveryIdempotency — TLC passed both sizes (92, 125 distinct states)
+Error: Invariant SingleExecution is violated.
+Error: Invariant SingleBinding is violated.
+Error: Invariant SingleEvent is violated.
+Error: Invariant DurableCID is violated.
+
+RecoveryBinding — TLC passed both sizes (42, 56 distinct states)
+Error: Invariant OnlyCreatedStarts is violated.
+Error: Invariant OneStart is violated.
+Error: Invariant RetainInstance is violated.
+Error: Invariant AccurateBinding is violated.
+Error: Invariant AtomicVersion is violated.
+
+FirstNotFound — TLC passed both sizes (15, 22 distinct states)
+Error: Invariant NoLostStop is violated.
+Error: Invariant NoLostStop is violated.
+Error: Invariant UnboundRetry is violated.
+
+PodObservation — TLC passed both sizes (47, 94 distinct states)
+Error: Invariant BoundInstance is violated.
+Error: Invariant CurrentInstance is violated.
+Error: Invariant CurrentInstance is violated.
+Error: Invariant ConsistentExit is violated.
+Error: Invariant ConfirmedLoss is violated.
+Error: Invariant AtomicRollback is violated.
+Error: Invariant OneEvent is violated.
+
+ProxyRelay — TLC passed both sizes (49, 100 distinct states)
+Error: Invariant InOrder is violated.
+Error: Invariant InOrder is violated.
+Error: Invariant Drained is violated.
+Error: Invariant Drained is violated.
+
+ContainerIdentity — TLC passed both sizes (239, 633 distinct states)
+Error: Invariant NonRoot is violated.
+Error: Invariant GroupHasUser is violated.
+Error: Invariant Preserved is violated.
+Error: Invariant Preserved is violated.
+Error: Invariant Preserved is violated.
+Error: Invariant Preserved is violated.
+
+EndpointLease — TLC passed both sizes (16, 24 distinct states)
+Error: Invariant ExactSnapshot is violated.
+Error: Invariant ExactSnapshot is violated.
+Error: Invariant ExactSnapshot is violated.
+Error: Invariant NoStaleDial is violated.
+Error: Invariant NoStaleDial is violated.
+Error: Invariant NoStaleDial is violated.
+
+ServiceListener — TLC passed both sizes (95, 709 distinct states)
+Error: Invariant Exclusive is violated.
+Error: Invariant SameLifetime is violated.
+Error: Invariant SameLifetime is violated.
+
+InventoryRead — TLC passed both sizes (35, 275 distinct states)
+Error: Invariant NoLiveRemoval is violated.
+Error: Invariant NoExcessReplicas is violated.
+Error: Invariant NoPartialResponse is violated.
+
+Z3 — tests/verify_poly1305.py
+PASS PVC quantity bounds and MiB rounding for 9 scales, stable Pod compaction step, 4 counterexamples
+PASS serialized scheduler and DaemonSet capacity checks, 3 counterexamples
+PASS Poly1305 convolution, carry bounds, modular reduction, packing and pad addition, 3 counterexamples
+
+Frozen models — base and larger configuration
+[PodLifecycleFinalizer — base]
+reason: 25 distinct states, every action enabled, checks hold: NoDoubleBind NoOrphanedLiveContainer NoZombieResurrection FinalizerRequiredBeforePurge
+[DeploymentReconcile — base]
+reason: 211 distinct states, every action enabled, checks hold: SingleLeaderReconcile ReplicaUpperBound NoTerminatingCountedAsReady
+[ResourceVersionCAS — base]
+reason: 21 distinct states, every action enabled, checks hold: NoLostUpdate MonotonicResourceVersion OutboxMatchesCommittedWrites
+[SecretEncryptionAtRest — base]
+reason: 514 distinct states, every action enabled, checks hold: NoPlaintextPersisted TamperAlwaysRejected WrongKeyRejected DecryptMatchesPlaintext
+[AgentJoinAndLeaseFailover — base]
+reason: 88 distinct states, every action enabled, checks hold: NoUnauthenticatedAgentJoin NoSplitBrainDualContainer StaleAgentCasRejected
+[PvcBindingAndJobCompletion — base]
+reason: 161 distinct states, every action enabled, checks hold: PvcBoundAtMostOnce JobActiveWithinParallelism JobTerminalConvergence
+[PodLifecycleFinalizer — +1 size]
+reason: 36 distinct states, every action enabled, checks hold: NoDoubleBind NoOrphanedLiveContainer NoZombieResurrection FinalizerRequiredBeforePurge
+[DeploymentReconcile — +1 size]
+reason: 646 distinct states, every action enabled, checks hold: SingleLeaderReconcile ReplicaUpperBound NoTerminatingCountedAsReady
+[ResourceVersionCAS — +1 size]
+reason: 309 distinct states, every action enabled, checks hold: NoLostUpdate MonotonicResourceVersion OutboxMatchesCommittedWrites
+[SecretEncryptionAtRest — +1 size]
+reason: 3620 distinct states, every action enabled, checks hold: NoPlaintextPersisted TamperAlwaysRejected WrongKeyRejected DecryptMatchesPlaintext
+[AgentJoinAndLeaseFailover — +1 size]
+reason: 256 distinct states, every action enabled, checks hold: NoUnauthenticatedAgentJoin NoSplitBrainDualContainer StaleAgentCasRejected
+[PvcBindingAndJobCompletion — +1 size]
+reason: 1462 distinct states, every action enabled, checks hold: PvcBoundAtMostOnce JobActiveWithinParallelism JobTerminalConvergence
+mutant: PodLifecycleFinalizer.tla:45 'phase = "Pending" /\ boundNode = "NONE"' -> 'phase \in {"Pending", "Scheduled"}' : VIOLATION
+mutant: PodLifecycleFinalizer.tla:102 '/\ ~kiriAlive' -> '/\ TRUE' : VIOLATION
+mutant: PodLifecycleFinalizer.tla:70 'IF dbVer = kubeletLoadedVer /\ phase = "Scheduled" /\ ~deleted' -> 'IF TRUE' : VIOLATION
+mutant: PodLifecycleFinalizer.tla:105 'finalizer' = FALSE' -> 'UNCHANGED finalizer' : VIOLATION
+mutant: DeploymentReconcile.tla:65 '/\ HasValidLease(c)' -> '/\ TRUE' : VIOLATION
+mutant: DeploymentReconcile.tla:66 '/\ activePods < Desired' -> '/\ activePods <= Desired' : VIOLATION
+mutant: DeploymentReconcile.tla:93 'readyReplicas' = activePods' -> 'readyReplicas' = activePods + terminatingPods' : VIOLATION
+mutant: ResourceVersionCAS.tla:47 'IF dbVersion = loadedVer[a]' -> 'IF TRUE' : VIOLATION
+mutant: ResourceVersionCAS.tla:49 'globalRv' = globalRv + 1' -> 'globalRv' = globalRv' : VIOLATION
+mutant: ResourceVersionCAS.tla:51 'outboxCount' = outboxCount + 1' -> 'outboxCount' = outboxCount' : VIOLATION
+mutant: SecretEncryptionAtRest.tla:52 'storedFormat' = "encrypted"' -> 'storedFormat' = "plaintext"' : VIOLATION
+mutant: SecretEncryptionAtRest.tla:96 'IF ~tampered /\ k = storedKey /\ kid = storedKeyId' -> 'IF k = storedKey /\ kid = storedKeyId' : VIOLATION
+mutant: SecretEncryptionAtRest.tla:96 'IF ~tampered /\ k = storedKey /\ kid = storedKeyId' -> 'IF ~tampered /\ kid = storedKeyId' : VIOLATION
+mutant: SecretEncryptionAtRest.tla:98 'lastDecryptVal' = storedPlaintext' -> 'lastDecryptVal' = "CORRUPT"' : VIOLATION
+mutant: AgentJoinAndLeaseFailover.tla:64 '/\ joined[a]' -> '/\ TRUE' : VIOLATION
+mutant: AgentJoinAndLeaseFailover.tla:76 '/\ podNode = a' -> '/\ TRUE' : VIOLATION
+mutant: AgentJoinAndLeaseFailover.tla:89 'IF podVer = agentLoadedVer[a] /\ ~podDeleted /\ podPhase = "Scheduled"' -> 'IF TRUE' : VIOLATION
+mutant: PvcBindingAndJobCompletion.tla:40 '/\ volOwner[v] = "NONE"' -> '/\ TRUE' : VIOLATION
+mutant: PvcBindingAndJobCompletion.tla:49 '/\ jobActive < Parallelism' -> '/\ jobActive <= Parallelism' : VIOLATION
+mutant: PvcBindingAndJobCompletion.tla:61 'IF jobSucceeded + 1 >= MaxCompletions THEN "Complete" ELSE "Active"' -> '"Complete"' : VIOLATION
+escape hatches: 0
+=== ALL 6 TLA+ SPECS (20/20 INVARIANTS) VERIFIED WITH 0 ESCAPE HATCHES ===
+
+krun — TLC
+BrokerLeaseReclaim — 8664 states generated, 2454 distinct states found, 0 states left on queue.
+CriAsyncConcurrency — 193117 states generated, 24624 distinct states found, 0 states left on queue.
+CriPodLifecycle — 13417 states generated, 3420 distinct states found, 0 states left on queue.
+CriStreamBuffer — 3161 states generated, 294 distinct states found, 0 states left on queue.
+DshKrunLifecycle — 18926 states generated, 5499 distinct states found, 0 states left on queue.
+E2bGatewayLifecycle — 2996 states generated, 646 distinct states found, 0 states left on queue.
+E2bSandboxLifecycle — 8764 states generated, 2289 distinct states found, 0 states left on queue.
+FuseBulkBarrier — 498 states generated, 172 distinct states found, 0 states left on queue.
+FuseMetadataConcurrency — 23055 states generated, 6964 distinct states found, 0 states left on queue.
+KnixWarmPool — 3052 states generated, 856 distinct states found, 0 states left on queue.
+KrunZeroHvLifecycle — 317896 states generated, 23748 distinct states found, 0 states left on queue.
+OciContainerLifecycle — 225 states generated, 64 distinct states found, 0 states left on queue.
+PodPortLease — 17083 states generated, 3334 distinct states found, 0 states left on queue.
+PodRoute — 2945 states generated, 636 distinct states found, 0 states left on queue.
+PullLifetime — 42 states generated, 16 distinct states found, 0 states left on queue.
+RootExt4OverlayLifecycle — 74 states generated, 43 distinct states found, 0 states left on queue.
+SciPackOverlayLifecycle — 292 states generated, 128 distinct states found, 0 states left on queue.
+SshAgentForwardLifecycle — 2440 states generated, 538 distinct states found, 0 states left on queue.
+
+krun — tests/cbmc_proof/check.sh
+krun-cbmc/proof_net_policy ** 0 of 9 failed (1 iterations)
+krun-cbmc/proof_net_policy ** 6 of 6 covered (100.0%)
+krun-cbmc/proof_ssh_agent ** 0 of 173 failed (1 iterations)
+krun-cbmc/proof_ssh_agent ** 6 of 6 covered (100.0%)
+krun-cbmc/proof_enterprise_policy ** 0 of 187 failed (1 iterations)
+krun-cbmc/proof_enterprise_policy ** 5 of 5 covered (100.0%)
+krun-cbmc/proof_protocol ** 0 of 152 failed (1 iterations)
+krun-cbmc/proof_protocol ** 3 of 3 covered (100.0%)
+krun-cbmc/proof_elf64_header ** 0 of 98 failed (1 iterations)
+krun-cbmc/proof_elf64_header ** 3 of 3 covered (100.0%)
+krun-cbmc/proof_handoff_and_ring ** 0 of 95 failed (1 iterations)
+krun-cbmc/proof_handoff_and_ring ** 5 of 5 covered (100.0%)
+krun-cbmc/proof_oci_runtime ** 0 of 288 failed (1 iterations)
+krun-cbmc/proof_oci_runtime ** 6 of 6 covered (100.0%)
+krun-cbmc/proof_sci_env ** 0 of 19 failed (1 iterations)
+krun-cbmc/proof_sci_env ** 3 of 3 covered (100.0%)
+krun-cbmc/proof_cri_fsm ** 0 of 125 failed (1 iterations)
+krun-cbmc/proof_cri_fsm ** 6 of 6 covered (100.0%)
+krun-cbmc/proof_cri_protobuf ** 0 of 320 failed (1 iterations)
+krun-cbmc/proof_cri_protobuf ** 5 of 5 covered (100.0%)
+krun-cbmc/proof_cri_http2_grpc ** 0 of 146 failed (1 iterations)
+krun-cbmc/proof_cri_http2_grpc ** 4 of 4 covered (100.0%)
+krun-cbmc/proof_cri_guards_ipam ** 0 of 136 failed (1 iterations)
+krun-cbmc/proof_cri_guards_ipam ** 5 of 5 covered (100.0%)
+krun-cbmc/proof_cri_peer_acl ** 0 of 8 failed (1 iterations)
+krun-cbmc/proof_cri_peer_acl ** 5 of 5 covered (100.0%)
+krun-cbmc/proof_cri_log_rotation ** 0 of 27 failed (1 iterations)
+krun-cbmc/proof_cri_log_rotation ** 5 of 5 covered (100.0%)
+krun-cbmc/proof_cri_stream_token ** 0 of 34 failed (1 iterations)
+krun-cbmc/proof_cri_stream_token ** 4 of 4 covered (100.0%)
+krun-cbmc/proof_cri_singleflight_gc ** 0 of 35 failed (1 iterations)
+krun-cbmc/proof_cri_singleflight_gc ** 4 of 4 covered (100.0%)
+krun-cbmc/proof_cri_port_proto_and_cni ** 0 of 53 failed (1 iterations)
+krun-cbmc/proof_cri_port_proto_and_cni ** 5 of 5 covered (100.0%)
+krun-cbmc/proof_cross_platform_boundaries ** 0 of 182 failed (1 iterations)
+krun-cbmc/proof_cross_platform_boundaries ** 4 of 4 covered (100.0%)
+krun-cbmc/proof_oci_shebang ** 0 of 189 failed (1 iterations)
+krun-cbmc/proof_oci_shebang ** 4 of 4 covered (100.0%)
+krun-cbmc/mutant-m1 (proof_net_policy): CAUGHT (VERIFICATION FAILED)
+krun-cbmc/mutant-m2 (proof_ssh_agent): CAUGHT (VERIFICATION FAILED)
+krun-cbmc/mutant-m3 (proof_enterprise_policy): CAUGHT (VERIFICATION FAILED)
+krun-cbmc/mutant-m4 (proof_elf64_header): CAUGHT (VERIFICATION FAILED)
+krun-cbmc/mutant-m5 (proof_handoff_and_ring): CAUGHT (VERIFICATION FAILED)
+krun-cbmc/mutant-m6 (proof_oci_runtime): CAUGHT (VERIFICATION FAILED)
+krun-cbmc/mutant-m7 (proof_sci_env): CAUGHT (VERIFICATION FAILED)
+krun-cbmc/mutant-m8 (proof_oci_runtime): CAUGHT (VERIFICATION FAILED)
+krun-cbmc/mutant-m9 (proof_cri_fsm): CAUGHT (VERIFICATION FAILED)
+krun-cbmc/mutant-m10 (proof_cri_protobuf): CAUGHT (VERIFICATION FAILED)
+krun-cbmc/mutant-m11 (proof_cri_http2_grpc): CAUGHT (VERIFICATION FAILED)
+krun-cbmc/mutant-m12 (proof_cri_guards_ipam): CAUGHT (VERIFICATION FAILED)
+krun-cbmc/mutant-m13 (proof_cri_peer_acl): CAUGHT (VERIFICATION FAILED)
+krun-cbmc/mutant-m14 (proof_cri_log_rotation): CAUGHT (VERIFICATION FAILED)
+krun-cbmc/mutant-m15 (proof_cri_stream_token): CAUGHT (VERIFICATION FAILED)
+krun-cbmc/mutant-m16 (proof_cri_singleflight_gc): CAUGHT (VERIFICATION FAILED)
+krun-cbmc/mutant-m17 (proof_cri_port_proto_and_cni): CAUGHT (VERIFICATION FAILED)
+krun-cbmc/mutant-m18 (proof_cross_platform_boundaries): CAUGHT (VERIFICATION FAILED)
+krun-cbmc/mutant-m19 (proof_oci_shebang): CAUGHT (VERIFICATION FAILED)
+ALL_19_KRUN_DDD_CBMC_PROOFS_AND_19_MUTANTS_PASSED
+ABI_FFI_ASAN_UBSAN_PASSED
+Detected mutation for Exclusive
+Detected mutation for LivePath
+Detected mutation for Reusable
+Detected mutation for RouteOwnership
+Detected mutation for NoRetarget
+Detected PullLifetime mutation for client
+Detected PullLifetime mutation for leak
+Detected PullLifetime mutation for http
+Detected PullLifetime mutation for https
+Detected KnixWarmPool mutation for NoDoubleCheckout
+Detected KnixWarmPool mutation for FailClosedSeal
+Detected KnixWarmPool mutation for ZeroOrphansOnShutdown
+Detected CriStreamBuffer mutation for Bounded
+Detected CriStreamBuffer mutation for Readable
+Detected CriStreamBuffer mutation for Fresh
+
+knix — Linux ARM64 runtime source snapshot, tests/formal/check.sh and knix_sandbox_net.tla
+TLC 3726 states generated, 1086 distinct states found, 0 states left on queue. Safety passed.
+Prior harness rejected the 17-process grant accepted by the 64-slot controller. Checked the 64 limit and a rejected 65 grant.
+build/formal/grants ** 0 of 17 failed (1 iterations)
+build/formal/grants ** 5 of 5 covered (100.0%)
+build/formal/streams ** 0 of 2 failed (1 iterations)
+build/formal/streams ** 2 of 2 covered (100.0%)
+build/formal/credentials ** 0 of 126 failed (1 iterations)
+build/formal/credentials ** 2 of 2 covered (100.0%)
+build/formal/limits ** 0 of 179 failed (1 iterations)
+build/formal/limits ** 3 of 3 covered (100.0%)
+build/formal/bounds ** 0 of 6 failed (1 iterations)
+build/formal/bounds ** 2 of 2 covered (100.0%)
+build/formal/rounding ** 0 of 13 failed (1 iterations)
+build/formal/rounding ** 2 of 2 covered (100.0%)
+build/formal/segments ** 0 of 91 failed (1 iterations)
+build/formal/segments ** 3 of 3 covered (100.0%)
+counterexample found for unconditional stdout grant
+build/formal/linux/decimal ** 0 of 47 failed (1 iterations)
+build/formal/linux/decimal ** 3 of 3 covered (100.0%)
+build/formal/linux/credentials ** 0 of 125 failed (1 iterations)
+build/formal/linux/credentials ** 2 of 2 covered (100.0%)
+build/formal/linux/bounds ** 0 of 4 failed (1 iterations)
+build/formal/linux/bounds ** 2 of 2 covered (100.0%)
+build/formal/linux/rounding ** 0 of 13 failed (1 iterations)
+build/formal/linux/rounding ** 2 of 2 covered (100.0%)
+build/formal/linux/segments ** 0 of 89 failed (1 iterations)
+build/formal/linux/segments ** 3 of 3 covered (100.0%)
+Windows and Linux controller models are identical
+{
+  "tool": "CBMC version 6.11.0 (cbmc-6.11.0) 64-bit arm64 macos",
+  "harness": {
+    "check.sh": "74734e4a2f5d187bdeb1e492d03396e1e3d2518a33f707600d0e4feb3f531df5",
+    "contracts.c": "fb7ae22367a053a43fef915ed392c81628fa2c7ded7a6e18c9a7e417354ec543",
+    "decimal.c": "e0046f9f33fcad0c5cdc8dfbb5f338ec84eee4a0edd885ca82ea1850f4e7a3ee",
+    "decimal.py": "4b8430176d0ae45fef452cc16935cda1a3aa55bb03bd772839f91e1a514a8633",
+    "extract.py": "e42ef5288ce10c94688b8fcc328e2ac5a40f61f19e2b08d0fba8b27430555c7f",
+    "knix_sandbox_net.cfg": "e0955dae342e9d1264751ba6b1b6c3444b566037dfa9ccf7b138181a24e0f3aa",
+    "knix_sandbox_net.tla": "7c7c8d96d3a73e189ab7593b8592acea439b5dc2006ef38095cef1f4d9ba04ce",
+    "negative.sh": "e7b18a0e138d1d95224dd991f0c531986f6f6909a5d58272c3769dce792a1651",
+    "report.py": "5c328fefdfe5b50bd7d5ff48d5f8162795b8924750f38d4df6ce4d8fa807ca09"
+  },
+  "models": {
+    "linux": "bb6dc75ec84be1d20722d3cc36ed95c4cd4f0d08a48e25c8f93259d2469e2287",
+    "windows": "bb6dc75ec84be1d20722d3cc36ed95c4cd4f0d08a48e25c8f93259d2469e2287"
+  },
+  "contracts": {
+    "grants": {
+      "checked": 17,
+      "reachable": 5
+    },
+    "streams": {
+      "checked": 2,
+      "reachable": 2
+    },
+    "credentials": {
+      "checked": 126,
+      "reachable": 2
+    },
+    "limits": {
+      "checked": 179,
+      "reachable": 3
+    },
+    "bounds": {
+      "checked": 6,
+      "reachable": 2
+    },
+    "rounding": {
+      "checked": 13,
+      "reachable": 2
+    },
+    "segments": {
+      "checked": 91,
+      "reachable": 3
+    }
+  },
+  "linux": {
+    "decimal": {
+      "checked": 47,
+      "reachable": 3
+    },
+    "credentials": {
+      "checked": 125,
+      "reachable": 2
+    },
+    "bounds": {
+      "checked": 4,
+      "reachable": 2
+    },
+    "rounding": {
+      "checked": 13,
+      "reachable": 2
+    },
+    "segments": {
+      "checked": 89,
+      "reachable": 3
+    }
+  },
+  "windows": "same as linux",
+  "stdout_mutation": "counterexample"
+}
+
+k3s watch merge, 2026-12-15
+make verify, exit 0. Z3 checked the ordered inventory merge step against the router source.
+Counterexamples for missing UID replacement, advancing the new cursor on delete and
+unconditional modification of unchanged pairs. Inputs assumed sorted with unique keys.
+42 successful extended TLC runs, 99 expected extension mutant violations.
+6 frozen models, 20/20 invariants, 20 expected frozen mutant violations, escape hatches 0.
+
+2026-12-15 SandboxRestart, make verify
+TLC Limit 2 and 3 explored 21 and 37 distinct states.
+Intact, NoDuplicate, NoAmbiguousDelete each failed under the matching mutation.
+Assumes a persisted receipt, complete successful lists and no new members of the attempt.
+44 successful extended TLC runs, 102 expected extension mutant violations.
+6 frozen models, 20/20 invariants, 20 expected frozen mutant violations, escape hatches 0.
+Z3 checks passed for Poly1305, watch merge, PVC quantities, compaction and scheduling.
+
+2026-12-15 SandboxJournal, make verify
+TLC explored 25 and 35 distinct states with 2 and 3 candidate writers.
+ExclusiveWriter, Recoverable and KeepCreated each caught its intended mutation.
+Assumptions include a shared directory, atomic steps and authoritative successful CRI lists.
+46 successful extension runs and 105 expected mutant violations across 23 extensions.
+6 frozen models, 20/20 invariants, 20 expected frozen mutant violations and 0 escape hatches.
+Z3 checks passed for Poly1305, watch merge, PVC quantities, compaction and scheduling.
+
+2026-12-15 GC inventory, make verify exit 0
+Z3 checked preservation of the lower-bound search interval and strict progress
+for sorted byte keys, including the i64 midpoint bound. All 3 GC mutants detected.
+PASS Poly1305, ordered watch merge, PVC quantities, Pod compaction and capacity.
+46 extension TLC checks, 105 expected mutant violations. Frozen models 6/6,
+20/20 invariants, 20 expected mutant violations and zero escape hatches.
+
+2026-12-15 18:18 +0800  make verify  PASS
+PvcReclaim with 2 and 3 generations, 24 and 78 distinct states.
+KeepMounted, KeepReplacement and NoLostWork held. All four mutants failed
+as intended, including premature acknowledgement and missing queue insertion.
+24 extended models, 48 TLC checks, 109 expected mutant violations.
+6 frozen models, 20 invariants, 20 expected mutant violations, zero escape hatches.
+Z3 checks passed. The model assumes atomic SQLite retirement and UID-based paths.
+It does not model filesystem errors, clock behavior or eventual progress.
+
+2026-12-15 18:39 +0800  make verify  PASS
+KrunConnection covered 108 and 204 distinct states for 2 and 3 connections.
+OnlyKrun and FreshProbe held. Allowing another peer, sending to the new
+endpoint instead of the checked connection and retaining a stale check all failed.
+The model treats the Version response as a truthful peer description.
+25 extended models with 50 successful checks and 112 expected violations.
+6 frozen models with 20 invariant checks and 20 expected violations. Zero escape hatches.
+Z3 arithmetic, ordering, capacity, compaction, quantity and collection checks passed.

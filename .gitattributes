@@ -1,0 +1,3 @@
+# K lock rows retain a final empty field. Unified diffs prefix empty context with a space.
+k.lock whitespace=-blank-at-eol
+.github/runtime/*.patch whitespace=-blank-at-eol

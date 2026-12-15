@@ -33,6 +33,7 @@ let SQLITE_TYPE_FLOAT: i32 = 2;
 let SQLITE_TYPE_TEXT: i32 = 3;
 let SQLITE_TYPE_BLOB: i32 = 4;
 let SQLITE_TYPE_NULL: i32 = 5;
+let SQLITE_OPEN_READONLY: i32 = 1;
 let SQLITE_OPEN_READWRITE_CREATE: i32 = 6; // SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE
 let SQLITE_TRANSIENT: u64 = 0xFFFFFFFFFFFFFFFF;
 
@@ -83,7 +84,9 @@ struct SqliteConnSlot {
     cache: StmtCacheSlot[64] = [StmtCacheSlot { .. }; 64],
 }
 
-var g_orm_pool: SqliteConnSlot[256] = [SqliteConnSlot { .. }; 256];
+// K snapshots globals for worker threads. Materialize statement caches only
+// for opened connections, reusing closed slots without renumbering handles.
+var g_orm_pool: SqliteConnSlot[>..] = [];
 var g_orm_lock_mem: u64 = 0;
 
 fn orm_lock_acquire() {
@@ -110,7 +113,7 @@ fn sql_fnv1a(s: const u8[:]) -> u64 {
 }
 
 fn orm_raw_db(db_h: u64) -> u64 {
-    if db_h == 0 || db_h > 256 { return 0; }
+    if db_h == 0 || db_h > (g_orm_pool.len as u64) { return 0; }
     let idx = (db_h - 1) as i64;
     if !g_orm_pool[idx].active { return 0; }
     return g_orm_pool[idx].raw_db;
@@ -125,12 +128,12 @@ fn sqlite_errmsg(db_h: u64, out: u8[>..]&) -> i32 {
     return 1;
 }
 
-fn sqlite_open_raw(path: const u8[:], err_out: u8[>..]&) -> u64 {
+fn sqlite_open_raw(path: const u8[:], err_out: u8[>..]&, readonly: bool) -> u64 {
     var cpath: u8[>..] = [];
     cpath.append(path);
     cpath.push(0);
     var raw: u64 = 0;
-    let rc = raw_sqlite3_open_v2(cpath[0], raw, SQLITE_OPEN_READWRITE_CREATE, 0);
+    let rc = raw_sqlite3_open_v2(cpath[0], raw, if readonly { SQLITE_OPEN_READONLY } else { SQLITE_OPEN_READWRITE_CREATE }, 0);
     if rc != SQLITE_OK || raw == 0 {
         if raw != 0 {
             let p = raw_sqlite3_errmsg(raw);
@@ -142,17 +145,23 @@ fn sqlite_open_raw(path: const u8[:], err_out: u8[>..]&) -> u64 {
         return 0;
     }
     let _ = raw_sqlite3_busy_timeout(raw, 5000);
-    let pragmas = "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;\0";
-    let _ = raw_sqlite3_exec(raw, pragmas[0], 0, 0, 0);
+    if !readonly {
+        let pragmas = "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;\0";
+        let _ = raw_sqlite3_exec(raw, pragmas[0], 0, 0, 0);
+    }
 
     orm_lock_acquire();
     var slot_idx: i64 = -1;
-    for i in 256 {
+    for i in g_orm_pool.len {
         if !g_orm_pool[i].active {
             g_orm_pool[i] = SqliteConnSlot { active: true, raw_db: raw, .. };
             slot_idx = i;
             break;
         }
+    }
+    if slot_idx < 0 && g_orm_pool.len < 256 {
+        slot_idx = g_orm_pool.len;
+        g_orm_pool.push(SqliteConnSlot { active: true, raw_db: raw, .. });
     }
     orm_lock_release();
     if slot_idx < 0 {
@@ -164,7 +173,7 @@ fn sqlite_open_raw(path: const u8[:], err_out: u8[>..]&) -> u64 {
 }
 
 fn sqlite_close_raw(db_h: u64) {
-    if db_h == 0 || db_h > 256 { return; }
+    if db_h == 0 || db_h > (g_orm_pool.len as u64) { return; }
     let idx = (db_h - 1) as i64;
     orm_lock_acquire();
     if !g_orm_pool[idx].active {
@@ -214,7 +223,7 @@ fn sqlite_exec_raw(db_h: u64, sql: const u8[:], err_out: u8[>..]&) -> i32 {
 }
 
 fn sqlite_prepare_fast(db_h: u64, sql: const u8[:]) -> u64 {
-    if db_h == 0 || db_h > 256 || sql.len == 0 { return 0; }
+    if db_h == 0 || db_h > (g_orm_pool.len as u64) || sql.len == 0 { return 0; }
     let idx = (db_h - 1) as i64;
     let can_cache = sql.len <= 511;
     let h = if can_cache { sql_fnv1a(sql) } else { 0 };
@@ -373,7 +382,7 @@ fn sqlite_finalize(stmt: u64) {
     let raw = raw_sqlite3_db_handle(stmt);
     if raw != 0 {
         orm_lock_acquire();
-        for d in 256 {
+        for d in g_orm_pool.len {
             if g_orm_pool[d].active && g_orm_pool[d].raw_db == raw {
                 for i in 64 {
                     if g_orm_pool[d].cache[i].stmt == stmt {
@@ -399,12 +408,12 @@ fn sqlite_changes(db_h: u64) -> i64 {
 }
 
 fn sqlite_cache_hits(db_h: u64) -> i64 {
-    if db_h == 0 || db_h > 256 { return 0; }
+    if db_h == 0 || db_h > (g_orm_pool.len as u64) { return 0; }
     return g_orm_pool[(db_h - 1) as i64].hits;
 }
 
 fn sqlite_cache_misses(db_h: u64) -> i64 {
-    if db_h == 0 || db_h > 256 { return 0; }
+    if db_h == 0 || db_h > (g_orm_pool.len as u64) { return 0; }
     return g_orm_pool[(db_h - 1) as i64].misses;
 }
 
@@ -677,9 +686,9 @@ struct Db {
     driver: u8[..15] = "sqlite",
 }
 
-fn db_open_sqlite(path: const u8[:]) -> Db, kboot_ddd::DomainError {
+fn db_open_sqlite(path: const u8[:], readonly: bool = false) -> Db, kboot_ddd::DomainError {
     var err: u8[>..] = [];
-    let h = sqlite_open_raw(path, err);
+    let h = sqlite_open_raw(path, err, readonly);
     if h == 0 {
         return Db { .. }, kboot_ddd::err_infra("db_open_failed", err[..]);
     }
@@ -1263,15 +1272,15 @@ fn flush_uow_outbox(db: const Db&, uow: const kboot_ddd::UnitOfWork&) -> i64, kb
         let r = uow.outbox_records[i];
         let payload = kboot_ddd::uow_outbox_payload(uow, i);
         let _ = sqlite_reset(stmt);
-        let _ = sqlite_bind_text(stmt, 1, r.event_id[..]);
-        let _ = sqlite_bind_text(stmt, 2, r.event_type[..]);
-        let _ = sqlite_bind_text(stmt, 3, r.aggregate_type[..]);
-        let _ = sqlite_bind_text(stmt, 4, r.aggregate_id[..]);
-        let _ = sqlite_bind_int(stmt, 5, r.aggregate_version);
-        let _ = sqlite_bind_text(stmt, 6, r.correlation_id[..]);
-        let _ = sqlite_bind_text(stmt, 7, payload);
-        let _ = sqlite_bind_int(stmt, 8, r.occurred_at_ms);
-        if sqlite_step(stmt) != SQLITE_DONE {
+        let bound = sqlite_bind_text(stmt, 1, r.event_id[..]) == SQLITE_OK &&
+                    sqlite_bind_text(stmt, 2, r.event_type[..]) == SQLITE_OK &&
+                    sqlite_bind_text(stmt, 3, r.aggregate_type[..]) == SQLITE_OK &&
+                    sqlite_bind_text(stmt, 4, r.aggregate_id[..]) == SQLITE_OK &&
+                    sqlite_bind_int(stmt, 5, r.aggregate_version) == SQLITE_OK &&
+                    sqlite_bind_text(stmt, 6, r.correlation_id[..]) == SQLITE_OK &&
+                    sqlite_bind_text(stmt, 7, payload) == SQLITE_OK &&
+                    sqlite_bind_int(stmt, 8, r.occurred_at_ms) == SQLITE_OK;
+        if !bound || sqlite_step(stmt) != SQLITE_DONE || sqlite_changes(db.handle) != 1 {
             return written, kboot_ddd::err_infra("outbox_insert_failed", "failed inserting domain event into outbox");
         }
         written += 1;

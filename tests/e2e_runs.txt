@@ -1,45 +1,666 @@
-=== K3s Enterprise GA Live E2E Suite (runs=3, 100% Pure-K TLS 1.3 + mTLS, Multi-Node, Kiri) ===
-k3s:      /Volumes/GXF-Q-8T/kense/k3s/build/k3s (k3s v1.37.4+k3s1 (100% Pure-K KBoot DDD + Native Pure-K TLS 1.3/mTLS + Kiri Runtime))
-kubectl:  /tmp/kversions.IhYf8s/assets/k8s/1.37.0-darwin-arm64/kubectl (Client Version: v1.37.0)
-upstream: /Users/roylin/.orbstack/run/docker.sock
+Linux ARM64, optimized build
+loaded sha256:ddf3ed61e36fe5c2a149563a1ddcc533d09f9c169ff13f7aeb88de2c7d8f515a (1454346 bytes)
+loaded sha256:19a85ffa0ee14b7c64ca5104dc4e1c5021fa04bd6b4a692074691ce154f5d074 (2722681 bytes)
+=== K3s Enterprise GA Live E2E Suite (runs=3, 100% Pure-K TLS 1.3 + mTLS, Multi-Node, krun) ===
+k3s:      K3S_ROOT/build/linux-cri/k3s (k3s v1.37.7+k3s1 (100% Pure-K KBoot DDD + Native Pure-K TLS 1.3/mTLS + krun Runtime))
+kubectl:  /usr/local/bin/kubectl (Client Version: v1.32.0)
+CRI: unix:///tmp/<test>/cri.sock
+  [OK] incompatible Service schema rejected without partial initialization
+  [OK] 8 malformed Secret envelopes preserve all records and rotation state
+  [OK] CLI validation, loopback API, independent credentials, restart, PKI integrity and read-only snapshot restore
+loaded sha256:ddf3ed61e36fe5c2a149563a1ddcc533d09f9c169ff13f7aeb88de2c7d8f515a (1454346 bytes)
+krun cri serve listening on cri=/tmp/<owned>/observation/krun/cri.sock stream=http://127.0.0.1:46149 cidr=10.88.0.0/16 state=/tmp/<owned>/observation/krun
+k3s server (100% pure-K TLS 1.3+mTLS) listening on https://127.0.0.1:42345 node=k3s-node-1 krun=/tmp/<owned>/observation/krun/cri.sock
+loaded sha256:ddf3ed61e36fe5c2a149563a1ddcc533d09f9c169ff13f7aeb88de2c7d8f515a (1454346 bytes)
+krun cri serve listening on cri=/tmp/<owned>/krun/cri.sock stream=http://127.0.0.1:41969 cidr=10.88.0.0/16 state=/tmp/<owned>/krun
+k3s server (100% pure-K TLS 1.3+mTLS) listening on https://127.0.0.1:52885 node=k3s-node-1 krun=/tmp/<owned>/krun/cri.sock
+k3s server (100% pure-K TLS 1.3+mTLS) listening on https://127.0.0.1:52945 node=k3s-node-1 krun=/tmp/<owned>/krun/cri.sock
+k3s agent: node credential rejected
+loaded sha256:ddf3ed61e36fe5c2a149563a1ddcc533d09f9c169ff13f7aeb88de2c7d8f515a (1454346 bytes)
+krun cri serve listening on cri=/tmp/<owned>/worker/krun/cri.sock stream=http://127.0.0.1:45839 cidr=10.88.0.0/16 state=/tmp/<owned>/worker/krun
+k3s agent joined https://127.0.0.1:52885 node=managed-worker krun=/tmp/<owned>/worker/krun/cri.sock
+k3s agent: managed krun exited unexpectedly
+krun cri serve listening on cri=/tmp/<owned>/worker/krun/cri.sock stream=http://127.0.0.1:41775 cidr=10.88.0.0/16 state=/tmp/<owned>/worker/krun
+k3s agent joined https://127.0.0.1:46135 node=managed-worker krun=/tmp/<owned>/worker/krun/cri.sock
+k3s agent: node credential rejected
+krun cri serve listening on cri=/tmp/<owned>/krun/cri.sock stream=http://127.0.0.1:46827 cidr=10.88.0.0/16 state=/tmp/<owned>/krun
+k3s server (100% pure-K TLS 1.3+mTLS) listening on https://127.0.0.1:52885 node=k3s-node-1 krun=/tmp/<owned>/krun/cri.sock
+k3s: managed krun exited unexpectedly
+krun cri serve listening on cri=/tmp/<owned>/krun/cri.sock stream=http://127.0.0.1:36635 cidr=10.88.0.0/16 state=/tmp/<owned>/krun
+k3s server (100% pure-K TLS 1.3+mTLS) listening on https://127.0.0.1:52885 node=k3s-node-1 krun=/tmp/<owned>/krun/cri.sock
+krun cri serve listening on cri=/tmp/<owned>/krun/cri.sock stream=http://127.0.0.1:34457 cidr=10.88.0.0/16 state=/tmp/<owned>/krun
+k3s server (100% pure-K TLS 1.3+mTLS) listening on https://127.0.0.1:52885 node=k3s-node-1 krun=/tmp/<owned>/krun/cri.sock
+  [OK] failed replica replaced once and old sandbox reclaimed
+  [OK] damaged environment and missing PVC defer start until repaired
+  [OK] ownership mismatch preserves workload state and ExecSync failure reaches kubectl
+  [OK] local guest exit 7, lost sandbox, late IP, status rollback and terminal replay
+  [OK] agent retries refused, plaintext and incomplete registration replies before authenticated denial
+  [OK] worker address and missing container preserve one event per version
+  [OK] missing knix, foreign CRI identity, interrupted Status and gateway recovery
+PASS managed server, independent agent gateway, node UID binding, replacement and revocation, cordon, local and worker envFrom, lost and truncated start receipts, exclusive ownership, external endpoint and crash recovery
+krun cri serve listening on cri=/tmp/<txn>/krun/cri.sock stream=http://127.0.0.1:36545 cidr=10.88.0.0/16 state=/tmp/<txn>/krun
+k3s server (100% pure-K TLS 1.3+mTLS) listening on https://127.0.0.1:36929 node=k3s-node-1 krun=/tmp/<txn>/krun/cri.sock
+  [OK] node lease expiry, rollback, one durable transition and same-UID renewal
+  [OK] ResourceQuota for four resources, controller refusal and failed binding rollback
+PASS atomic revision, outbox, rollout, scale, cascade, finalizers and UID reuse
+k3s server (100% pure-K TLS 1.3+mTLS) listening on https://127.0.0.1:36557 node=k3s-node-1 krun=/tmp/<test>/cri.sock
+  [OK] restricted identity admission and four controller templates through child Pods
+  [OK] WebSocket exec, binary stdout and stderr across frames, exit 7 over loopback and mTLS
+  [OK] queued NodePort connection denied across Service UID reuse
+  [OK] guest exit 7 reaches terminal Job with no replacement at backoffLimit 0
+  [OK] Ingress framing, 128 KiB fixed/chunked bodies, NodePort half-close and failed endpoints
 
---- [Run 1/3] https=16441 dns=15351 ingress=18081 tmp=/tmp/k3s-ga-e2e-r1-EVh4pb ---
+--- [Run 1/3] https=26441 dns=34370 ingress=28081 tmp=/tmp/<test> ---
+k3s doctor — v1.37.7+k3s1 (100% Pure-K KBoot DDD + Native Pure-K TLS 1.3/mTLS + krun Runtime)
+  [OK]   krun socket: /tmp/<test>/cri.sock
+  RuntimeReady=true NetworkReady=true
+  [OK]   krun runtime: krun://2.1.0-k
+  [OK]   sqlite3 WAL + KBoot DDD schema migrated
+  [OK]   pure-K TLS 1.3 + ECDSA P-256 PKI + SHA-256/HMAC-SHA256 ready
   [OK] Native TLS 1.3 Bearer + mTLS client-cert auth & Server-Side Table verified (zero external proxy)
   [OK] Multi-node cluster formed (k3s-srv-1 + k3s-worker-1 Ready via verified HTTPS)
   [OK] PSA restricted, ServiceAccount TokenRequest + Dynamic RBAC (403->200/403), ResourceQuota (403)
   [OK] Secret encrypted-at-rest & Audit Log JSONL verified (0 plaintext/b64 leaks)
+  [OK] kubectl exec verified mounted data, stdout, stderr and exit code 7
   [OK] Local-Path PVC persistence verified across containers (PERSIST_GA_R1)
   [OK] Multi-node DaemonSet Running on BOTH k3s-srv-1 & k3s-worker-1
   [OK] Batch Job reached Complete (succeeded=1) & CronJob spawned Job
-  [OK] Built-in DNS-over-TCP (10.43.0.10), Live L7 Ingress (HELLO_FROM_K3S_INGRESS), Rolling Update & CAS 409 verified
+  [CHECK] Ingress
+  [CHECK] Service proxy
+  [CHECK] NodePort
+  [OK] Live DNS, Ingress, Service proxy and NodePort responses
+  [OK] Built-in UDP and TCP DNS (10.43.0.10), Live L7 Ingress (HELLO_FROM_K3S_INGRESS), Rolling Update, CAS 409 and 2-to-1 scale-down verified
   [OK] CRD + Dynamic Custom Resource & Kubernetes Events verified
-  [OK] Online Snapshot/Restore, X.509 Cert Rotate & Secret Key Rotation (k1->k2) verified
-  [OK] Zero pods, zero k3s_* orphans & Kiri wire protocol verified (223 proxy ops incl. /kiri/wake)
+  [OK] Protobuf rejects partial writes and ambiguous fields, Secret stringData overrides data
+  [OK] PVC byte quantities round up to MiB and invalid or overflowing requests leave no claim
+  [OK] API discovery, JSON lists, tables, NetworkPolicy persistence, hostPort reuse, Downward API and stale deletion guards
+  [OK] Online Snapshot/Restore, X.509 Cert Rotate & Secret Key Rotation verified
+  [OK] Zero pods, containers and sandboxes
 
---- [Run 2/3] https=16442 dns=15352 ingress=18082 tmp=/tmp/k3s-ga-e2e-r2-u6fNG6 ---
+--- [Run 2/3] https=26442 dns=34370 ingress=28082 tmp=/tmp/<test> ---
+k3s doctor — v1.37.7+k3s1 (100% Pure-K KBoot DDD + Native Pure-K TLS 1.3/mTLS + krun Runtime)
+  [OK]   krun socket: /tmp/<test>/cri.sock
+  RuntimeReady=true NetworkReady=true
+  [OK]   krun runtime: krun://2.1.0-k
+  [OK]   sqlite3 WAL + KBoot DDD schema migrated
+  [OK]   pure-K TLS 1.3 + ECDSA P-256 PKI + SHA-256/HMAC-SHA256 ready
   [OK] Native TLS 1.3 Bearer + mTLS client-cert auth & Server-Side Table verified (zero external proxy)
   [OK] Multi-node cluster formed (k3s-srv-2 + k3s-worker-2 Ready via verified HTTPS)
   [OK] PSA restricted, ServiceAccount TokenRequest + Dynamic RBAC (403->200/403), ResourceQuota (403)
   [OK] Secret encrypted-at-rest & Audit Log JSONL verified (0 plaintext/b64 leaks)
+  [OK] kubectl exec verified mounted data, stdout, stderr and exit code 7
   [OK] Local-Path PVC persistence verified across containers (PERSIST_GA_R2)
   [OK] Multi-node DaemonSet Running on BOTH k3s-srv-2 & k3s-worker-2
   [OK] Batch Job reached Complete (succeeded=1) & CronJob spawned Job
-  [OK] Built-in DNS-over-TCP (10.43.0.10), Live L7 Ingress (HELLO_FROM_K3S_INGRESS), Rolling Update & CAS 409 verified
+  [CHECK] Ingress
+  [CHECK] Service proxy
+  [CHECK] NodePort
+  [OK] Live DNS, Ingress, Service proxy and NodePort responses
+  [OK] Built-in UDP and TCP DNS (10.43.0.10), Live L7 Ingress (HELLO_FROM_K3S_INGRESS), Rolling Update, CAS 409 and 2-to-1 scale-down verified
   [OK] CRD + Dynamic Custom Resource & Kubernetes Events verified
-  [OK] Online Snapshot/Restore, X.509 Cert Rotate & Secret Key Rotation (k1->k2) verified
-  [OK] Zero pods, zero k3s_* orphans & Kiri wire protocol verified (220 proxy ops incl. /kiri/wake)
+  [OK] Protobuf rejects partial writes and ambiguous fields, Secret stringData overrides data
+  [OK] PVC byte quantities round up to MiB and invalid or overflowing requests leave no claim
+  [OK] API discovery, JSON lists, tables, NetworkPolicy persistence, hostPort reuse, Downward API and stale deletion guards
+  [OK] Online Snapshot/Restore, X.509 Cert Rotate & Secret Key Rotation verified
+  [OK] Zero pods, containers and sandboxes
 
---- [Run 3/3] https=16443 dns=15353 ingress=18083 tmp=/tmp/k3s-ga-e2e-r3-umnJbF ---
+--- [Run 3/3] https=26443 dns=34370 ingress=28083 tmp=/tmp/<test> ---
+k3s doctor — v1.37.7+k3s1 (100% Pure-K KBoot DDD + Native Pure-K TLS 1.3/mTLS + krun Runtime)
+  [OK]   krun socket: /tmp/<test>/cri.sock
+  RuntimeReady=true NetworkReady=true
+  [OK]   krun runtime: krun://2.1.0-k
+  [OK]   sqlite3 WAL + KBoot DDD schema migrated
+  [OK]   pure-K TLS 1.3 + ECDSA P-256 PKI + SHA-256/HMAC-SHA256 ready
   [OK] Native TLS 1.3 Bearer + mTLS client-cert auth & Server-Side Table verified (zero external proxy)
   [OK] Multi-node cluster formed (k3s-srv-3 + k3s-worker-3 Ready via verified HTTPS)
   [OK] PSA restricted, ServiceAccount TokenRequest + Dynamic RBAC (403->200/403), ResourceQuota (403)
   [OK] Secret encrypted-at-rest & Audit Log JSONL verified (0 plaintext/b64 leaks)
+  [OK] kubectl exec verified mounted data, stdout, stderr and exit code 7
   [OK] Local-Path PVC persistence verified across containers (PERSIST_GA_R3)
   [OK] Multi-node DaemonSet Running on BOTH k3s-srv-3 & k3s-worker-3
   [OK] Batch Job reached Complete (succeeded=1) & CronJob spawned Job
-  [OK] Built-in DNS-over-TCP (10.43.0.10), Live L7 Ingress (HELLO_FROM_K3S_INGRESS), Rolling Update & CAS 409 verified
+  [CHECK] Ingress
+  [CHECK] Service proxy
+  [CHECK] NodePort
+  [OK] Live DNS, Ingress, Service proxy and NodePort responses
+  [OK] Built-in UDP and TCP DNS (10.43.0.10), Live L7 Ingress (HELLO_FROM_K3S_INGRESS), Rolling Update, CAS 409 and 2-to-1 scale-down verified
   [OK] CRD + Dynamic Custom Resource & Kubernetes Events verified
-  [OK] Online Snapshot/Restore, X.509 Cert Rotate & Secret Key Rotation (k1->k2) verified
-  [OK] Zero pods, zero k3s_* orphans & Kiri wire protocol verified (223 proxy ops incl. /kiri/wake)
+  [OK] Protobuf rejects partial writes and ambiguous fields, Secret stringData overrides data
+  [OK] PVC byte quantities round up to MiB and invalid or overflowing requests leave no claim
+  [OK] API discovery, JSON lists, tables, NetworkPolicy persistence, hostPort reuse, Downward API and stale deletion guards
+  [OK] Online Snapshot/Restore, X.509 Cert Rotate & Secret Key Rotation verified
+  [OK] Zero pods, containers and sandboxes
 
-=== ALL 3 ENTERPRISE GA K3S + KIRI + KUBECTL E2E RUNS PASSED ===
+=== ALL 3 ENTERPRISE GA K3S + KRUN + KUBECTL E2E RUNS PASSED ===
+
+Linux ARM64, GCC coverage, upstream v1.37.3+k3s1 manifests, private copy of previously downloaded images, 12 blobs SHA-256 checked
+loaded sha256:ddf3ed61e36fe5c2a149563a1ddcc533d09f9c169ff13f7aeb88de2c7d8f515a (1454346 bytes)
+loaded sha256:19a85ffa0ee14b7c64ca5104dc4e1c5021fa04bd6b4a692074691ce154f5d074 (2722681 bytes)
+=== K3s Enterprise GA Live E2E Suite (runs=1, 100% Pure-K TLS 1.3 + mTLS, Multi-Node, krun) ===
+k3s:      /tmp/<test>/server (k3s v1.37.7+k3s1 (100% Pure-K KBoot DDD + Native Pure-K TLS 1.3/mTLS + krun Runtime))
+kubectl:  /usr/local/bin/kubectl (Client Version: v1.32.0)
+CRI: unix:///tmp/<test>/cri.sock
+  [OK] incompatible Service schema rejected without partial initialization
+  [OK] 8 malformed Secret envelopes preserve all records and rotation state
+  [OK] CLI validation, loopback API, independent credentials, restart, PKI integrity and read-only snapshot restore
+loaded sha256:ddf3ed61e36fe5c2a149563a1ddcc533d09f9c169ff13f7aeb88de2c7d8f515a (1454346 bytes)
+krun cri serve listening on cri=/tmp/<owned>/observation/krun/cri.sock stream=http://127.0.0.1:41811 cidr=10.88.0.0/16 state=/tmp/<owned>/observation/krun
+k3s server (100% pure-K TLS 1.3+mTLS) listening on https://127.0.0.1:44689 node=k3s-node-1 krun=/tmp/<owned>/observation/krun/cri.sock
+loaded sha256:ddf3ed61e36fe5c2a149563a1ddcc533d09f9c169ff13f7aeb88de2c7d8f515a (1454346 bytes)
+krun cri serve listening on cri=/tmp/<owned>/krun/cri.sock stream=http://127.0.0.1:41177 cidr=10.88.0.0/16 state=/tmp/<owned>/krun
+k3s server (100% pure-K TLS 1.3+mTLS) listening on https://127.0.0.1:58757 node=k3s-node-1 krun=/tmp/<owned>/krun/cri.sock
+k3s server (100% pure-K TLS 1.3+mTLS) listening on https://127.0.0.1:39965 node=k3s-node-1 krun=/tmp/<owned>/krun/cri.sock
+k3s agent: node credential rejected
+loaded sha256:ddf3ed61e36fe5c2a149563a1ddcc533d09f9c169ff13f7aeb88de2c7d8f515a (1454346 bytes)
+krun cri serve listening on cri=/tmp/<owned>/worker/krun/cri.sock stream=http://127.0.0.1:33559 cidr=10.88.0.0/16 state=/tmp/<owned>/worker/krun
+k3s agent joined https://127.0.0.1:58757 node=managed-worker krun=/tmp/<owned>/worker/krun/cri.sock
+k3s agent: managed krun exited unexpectedly
+krun cri serve listening on cri=/tmp/<owned>/worker/krun/cri.sock stream=http://127.0.0.1:33765 cidr=10.88.0.0/16 state=/tmp/<owned>/worker/krun
+k3s agent joined https://127.0.0.1:39089 node=managed-worker krun=/tmp/<owned>/worker/krun/cri.sock
+k3s agent: node credential rejected
+krun cri serve listening on cri=/tmp/<owned>/krun/cri.sock stream=http://127.0.0.1:40201 cidr=10.88.0.0/16 state=/tmp/<owned>/krun
+k3s server (100% pure-K TLS 1.3+mTLS) listening on https://127.0.0.1:58757 node=k3s-node-1 krun=/tmp/<owned>/krun/cri.sock
+k3s: managed krun exited unexpectedly
+krun cri serve listening on cri=/tmp/<owned>/krun/cri.sock stream=http://127.0.0.1:42369 cidr=10.88.0.0/16 state=/tmp/<owned>/krun
+k3s server (100% pure-K TLS 1.3+mTLS) listening on https://127.0.0.1:58757 node=k3s-node-1 krun=/tmp/<owned>/krun/cri.sock
+krun cri serve listening on cri=/tmp/<owned>/krun/cri.sock stream=http://127.0.0.1:37247 cidr=10.88.0.0/16 state=/tmp/<owned>/krun
+k3s server (100% pure-K TLS 1.3+mTLS) listening on https://127.0.0.1:58757 node=k3s-node-1 krun=/tmp/<owned>/krun/cri.sock
+  [OK] failed replica replaced once and old sandbox reclaimed
+  [OK] damaged environment and missing PVC defer start until repaired
+  [OK] ownership mismatch preserves workload state and ExecSync failure reaches kubectl
+  [OK] local guest exit 7, lost sandbox, late IP, status rollback and terminal replay
+  [OK] agent retries refused, plaintext and incomplete registration replies before authenticated denial
+  [OK] worker address and missing container preserve one event per version
+  [OK] missing knix, foreign CRI identity, interrupted Status and gateway recovery
+PASS managed server, independent agent gateway, node UID binding, replacement and revocation, cordon, local and worker envFrom, lost and truncated start receipts, exclusive ownership, external endpoint and crash recovery
+krun cri serve listening on cri=/tmp/<txn>/krun/cri.sock stream=http://127.0.0.1:35671 cidr=10.88.0.0/16 state=/tmp/<txn>/krun
+k3s server (100% pure-K TLS 1.3+mTLS) listening on https://127.0.0.1:40083 node=k3s-node-1 krun=/tmp/<txn>/krun/cri.sock
+  [OK] node lease expiry, rollback, one durable transition and same-UID renewal
+  [OK] ResourceQuota for four resources, controller refusal and failed binding rollback
+PASS atomic revision, outbox, rollout, scale, cascade, finalizers and UID reuse
+k3s server (100% pure-K TLS 1.3+mTLS) listening on https://127.0.0.1:43187 node=k3s-node-1 krun=/tmp/<test>/cri.sock
+  [OK] restricted identity admission and four controller templates through child Pods
+  [OK] WebSocket exec, binary stdout and stderr across frames, exit 7 over loopback and mTLS
+  [OK] queued NodePort connection denied across Service UID reuse
+  [OK] guest exit 7 reaches terminal Job with no replacement at backoffLimit 0
+  [OK] Ingress framing, 128 KiB fixed/chunked bodies, NodePort half-close and failed endpoints
+
+--- [Run 1/1] https=26441 dns=58257 ingress=28081 tmp=/tmp/<test> ---
+k3s doctor — v1.37.7+k3s1 (100% Pure-K KBoot DDD + Native Pure-K TLS 1.3/mTLS + krun Runtime)
+  [OK]   krun socket: /tmp/<test>/cri.sock
+  RuntimeReady=true NetworkReady=true
+  [OK]   krun runtime: krun://2.1.0-k
+  [OK]   sqlite3 WAL + KBoot DDD schema migrated
+  [OK]   pure-K TLS 1.3 + ECDSA P-256 PKI + SHA-256/HMAC-SHA256 ready
+  [OK] Native TLS 1.3 Bearer + mTLS client-cert auth & Server-Side Table verified (zero external proxy)
+  [OK] Multi-node cluster formed (k3s-srv-1 + k3s-worker-1 Ready via verified HTTPS)
+  [OK] PSA restricted, ServiceAccount TokenRequest + Dynamic RBAC (403->200/403), ResourceQuota (403)
+  [OK] Secret encrypted-at-rest & Audit Log JSONL verified (0 plaintext/b64 leaks)
+  [OK] kubectl exec verified mounted data, stdout, stderr and exit code 7
+  [OK] Local-Path PVC persistence verified across containers (PERSIST_GA_R1)
+  [OK] Multi-node DaemonSet Running on BOTH k3s-srv-1 & k3s-worker-1
+  [OK] Batch Job reached Complete (succeeded=1) & CronJob spawned Job
+  [CHECK] Ingress
+  [CHECK] Service proxy
+  [CHECK] NodePort
+  [OK] Live DNS, Ingress, Service proxy and NodePort responses
+  [OK] Built-in UDP and TCP DNS (10.43.0.10), Live L7 Ingress (HELLO_FROM_K3S_INGRESS), Rolling Update, CAS 409 and 2-to-1 scale-down verified
+  [OK] CRD + Dynamic Custom Resource & Kubernetes Events verified
+  [OK] Protobuf rejects partial writes and ambiguous fields, Secret stringData overrides data
+  [OK] PVC byte quantities round up to MiB and invalid or overflowing requests leave no claim
+  [OK] API discovery, JSON lists, tables, NetworkPolicy persistence, hostPort reuse, Downward API and stale deletion guards
+  [OK] Online Snapshot/Restore, X.509 Cert Rotate & Secret Key Rotation verified
+  [OK] Zero pods, containers and sandboxes
+
+=== ALL 1 ENTERPRISE GA K3S + KRUN + KUBECTL E2E RUNS PASSED ===
+loaded sha256:ddf3ed61e36fe5c2a149563a1ddcc533d09f9c169ff13f7aeb88de2c7d8f515a (1454346 bytes)
+loaded sha256:19a85ffa0ee14b7c64ca5104dc4e1c5021fa04bd6b4a692074691ce154f5d074 (2722681 bytes)
+k3s doctor — v1.37.7+k3s1 (100% Pure-K KBoot DDD + Native Pure-K TLS 1.3/mTLS + krun Runtime)
+  [OK]   krun socket: /tmp/<test>/cri.sock
+  RuntimeReady=true NetworkReady=true
+  [OK]   krun runtime: krun://2.1.0-k
+  [OK]   sqlite3 WAL + KBoot DDD schema migrated
+  [OK]   pure-K TLS 1.3 + ECDSA P-256 PKI + SHA-256/HMAC-SHA256 ready
+=================================================================
+=== k3s-go Enterprise GA Parity E2E — Run 1 / 1 ===
+=================================================================
+[Suite 1 & 2] validatecluster + basics + localstorage (multi-node + real k3s-go YAMLs)...
+W1214 19:39:16.139701  804869 reflector.go:492] k8s.io/client-go/tools/watch/informerwatcher.go:146: watch of *unstructured.Unstructured ended with: very short watch: k8s.io/client-go/tools/watch/informerwatcher.go:146: Unexpected watch close - watch lasted less than a second and no items received
+  [PASS] Suite 1 & 2 (validatecluster + basics + localstorage)
+[Suite 3] token & bootstraptoken...
+  [PASS] Suite 3 (token & bootstraptoken)
+[Suite 4] secretsencryption...
+  [PASS] Suite 4 (secretsencryption)
+[Suite 5] snapshotrestore...
+  [PASS] Suite 5 (snapshotrestore)
+[Suite 6] cacerts & certrotation...
+  [PASS] Suite 6 (cacerts & certrotation)
+[Suite 7] hardened (PSA + audit + hardened-ingress.yaml + hardened-netpol.yaml)...
+  [PASS] Suite 7 (hardened)
+[Suite 8] startup & scale (--config YAML + flags + 12-pod multi-ns scale)...
+  [PASS] Suite 8 (startup & 12-pod scale + 0 leaks)
+=================================================================
+ALL 8 k3s-go ENTERPRISE GA E2E PARITY SUITES PASSED (1/1 RUNS)!
+=================================================================
+  [OK] unavailable OS entropy prevents credential creation, PKI replacement and key rotation
+loaded sha256:ddf3ed61e36fe5c2a149563a1ddcc533d09f9c169ff13f7aeb88de2c7d8f515a (1454346 bytes)
+krun cri serve listening on cri=/tmp/<db>/krun/cri.sock stream=http://127.0.0.1:44539 cidr=10.88.0.0/16 state=/tmp/<db>/krun
+k3s server (100% pure-K TLS 1.3+mTLS) listening on https://127.0.0.1:46315 node=k3s-node-1 krun=/tmp/<db>/krun/cri.sock
+  [OK] concurrent ConfigMap update and six namespace terminations win over stale writes
+  [OK] damaged Deployment image and port create no Pod or sandbox
+  [OK] scheduler respects the last occupied slot and retries after capacity increases
+  [OK] no partial inventories, duplicate replicas or live sandbox removal on SQLite I/O error
+  [OK] SQLite open, bind and cursor failures preserve cluster state and allow retry
+PASS managed gateway released after malformed greeting and refused CRI connection
+k3s server and agent, GCC mapped lines in main.k and src/ 9586 / 9637 99.47 % K3S_ROOT/build/live-coverage.json
+
+k3s-v1.37.7-linux-arm64 packaged binary, SHA-256 7c266d6532484bb56b613ae296ccb2c8fae8d2bc29c760d08afd2089b4b50d0f
+PASS managed server, independent agent gateway, node UID binding, replacement and revocation, cordon, local and worker envFrom, lost and truncated start receipts, exclusive ownership, external endpoint and crash recovery
+PASS atomic revision, outbox, rollout, scale, cascade, finalizers and UID reuse
+  [OK] local guest exit 7, lost sandbox, late IP, status rollback and terminal replay
+  [OK] worker address and missing container preserve one event per version
+  [OK] CLI validation, loopback API, independent credentials, restart, PKI integrity and read-only snapshot restore
+
+k3s-v1.37.7-macos-arm64 packaged binary, SHA-256 c388f9fc4e05f3bd308ec33b47c3cc4f769abd5b63d478abd48b52f17028ce13
+PASS managed server, independent agent gateway, node UID binding, replacement and revocation, cordon, local and worker envFrom, lost and truncated start receipts, exclusive ownership, external endpoint and crash recovery
+PASS atomic revision, outbox, rollout, scale, cascade, finalizers and UID reuse
+  [OK] local guest exit 7, lost sandbox, late IP, status rollback and terminal replay
+  [OK] worker address and missing container preserve one event per version
+  [OK] CLI validation, loopback API, independent credentials, restart, PKI integrity and read-only snapshot restore
+
+Earlier empty-store attempt using the pre-fix gateway, excluded from the passing sample.
+FAIL: pod default/dnsutils did not reach Running within 360 s. Pod Scheduled, registry layer fetch in progress.
+
+linux-arm64 released k3s and bundled krun, including test teardown time
+  [OK] failed replica replaced once and old sandbox reclaimed
+  [OK] damaged environment and missing PVC defer start until repaired
+  [OK] ownership mismatch preserves workload state and ExecSync failure reaches kubectl
+  [OK] agent retries refused, plaintext and incomplete registration replies before authenticated denial
+  [OK] missing knix, foreign CRI identity, interrupted Status and gateway recovery
+  [OK] node lease expiry, rollback, one durable transition and same-UID renewal
+  [OK] ResourceQuota for four resources, controller refusal and failed binding rollback
+  [OK] restricted identity admission and four controller templates through child Pods
+  [OK] WebSocket exec, binary stdout and stderr across frames, exit 7 over loopback and mTLS
+  [OK] queued NodePort connection denied across Service UID reuse
+  [OK] guest exit 7 reaches terminal Job with no replacement at backoffLimit 0
+  [OK] Ingress framing, 128 KiB fixed/chunked bodies, NodePort half-close and failed endpoints
+  [OK] incompatible Service schema rejected without partial initialization
+  [OK] 8 malformed Secret envelopes preserve all records and rotation state
+PASS HTTP SIGTERM during PullImage 263.1 ms
+PASS HTTP SIGKILL during PullImage 259.3 ms
+PASS HTTPS SIGTERM during PullImage 183.0 ms
+PASS HTTPS SIGKILL during PullImage 179.1 ms
+
+macos-arm64 released k3s and bundled krun, including test teardown time
+  [OK] failed replica replaced once and old sandbox reclaimed
+  [OK] damaged environment and missing PVC defer start until repaired
+  [OK] ownership mismatch preserves workload state and ExecSync failure reaches kubectl
+  [OK] agent retries refused, plaintext and incomplete registration replies before authenticated denial
+  [OK] missing knix, foreign CRI identity, interrupted Status and gateway recovery
+  [OK] node lease expiry, rollback, one durable transition and same-UID renewal
+  [OK] ResourceQuota for four resources, controller refusal and failed binding rollback
+  [OK] restricted identity admission and four controller templates through child Pods
+  [OK] WebSocket exec, binary stdout and stderr across frames, exit 7 over loopback and mTLS
+  [OK] queued NodePort connection denied across Service UID reuse
+  [OK] guest exit 7 reaches terminal Job with no replacement at backoffLimit 0
+  [OK] Ingress framing, 128 KiB fixed/chunked bodies, NodePort half-close and failed endpoints
+  [OK] incompatible Service schema rejected without partial initialization
+  [OK] 8 malformed Secret envelopes preserve all records and rotation state
+PASS HTTP SIGTERM during PullImage 345.6 ms
+PASS HTTP SIGKILL during PullImage 336.0 ms
+PASS HTTPS SIGTERM during PullImage 252.7 ms
+PASS HTTPS SIGKILL during PullImage 252.9 ms
+
+SQLite regression before inventory read fix, isolated test with one running guest
+AssertionError: lost live sandbox on incomplete inventory
+After fix, the same injected read error retained both CRI resources and the original Pod identity.
+
+Earlier instrumented run excluded after API readiness timeout on the first manifest suite. Cause unknown. Added server log diagnostics.
+Linux and macOS ARM64, packaged krun binaries
+PASS CRI 32 interleaved streams, fragmented headers and DATA, reset, slot reuse and 256 KiB limit
+PASS CRI 32 interleaved streams, fragmented headers and DATA, reset, slot reuse and 256 KiB limit
+macOS ARM64 krun soak and chaos
+[PASS] GA-CRI-01-socket-mode-guard: --socket-mode 0666 rejected fail-closed
+[PASS] GA-CRI-02 socket mode 0660
+[PASS] GA-CRI-03-nonblocking-async-control-plane: 30 Status probes during concurrent PullImage P99=0.19ms
+[PASS] GA-CRI-04-safe-image-gc: unreferenced image pruned, referenced image preserved
+[PASS] GA-CRI-05-streaming-pty-attach-execsync-token-antireplay-and-knix-stats
+[PASS] GA-CRI-06-readonly-rootfs-and-knix-oomkilled
+[PASS] GA-CRI-07-log-rotation-and-reopen: files=3 total_bytes=23362 (strictly bounded)
+[PASS] GA-CRI-08-25pod-storm-and-sigkill-crash-recovery
+[PASS] GA-CRI-09-udp-hostport-and-streaming-portforward
+CRI_SOAK_CHAOS_PASSED
+Linux ARM64 coverage before fault injection 9528/9637, entropy tests added 10 lines, SQLite tests added 44 lines, gateway startup tests added 4 lines.
+
+macOS ARM64 K integration
+loaded sha256:82adcbe3ef18ab07d305a8b38385f8934a56b29e00940c748a9f96c9d4105738 (1454346 bytes)
+running 4 tests
+test K3S_ROOT/tests/test_application.k ... ok (2859 ms)
+test K3S_ROOT/tests/test_domain.k ... ok (1633 ms)
+test K3S_ROOT/tests/test_enterprise.k ... ok (3961 ms)
+test K3S_ROOT/tests/test_krun_live.k ... ok (2950 ms)
+
+test result: ok. 4 passed; 0 failed; 0 skipped; 0 filtered out (11404 ms)
+
+Linux ARM64 K integration
+running 1 test
+test tests/test_domain.k ... ok (1741 ms)
+
+test result: ok. 1 passed; 0 failed; 0 skipped; 0 filtered out (1741 ms)
+running 1 test
+test tests/test_application.k ... ok (3251 ms)
+
+test result: ok. 1 passed; 0 failed; 0 skipped; 0 filtered out (3251 ms)
+running 1 test
+test tests/test_enterprise.k ... ok (4476 ms)
+
+test result: ok. 1 passed; 0 failed; 0 skipped; 0 filtered out (4476 ms)
+
+Linux ARM64 knix, KNIX_STRICT_APPS=1, supervisor anonymous KiB for normal and +8 MiB ELF
+supervisor anonymous KiB launch 1536 1548
+supervisor anonymous KiB execve 1420 1420
+PASS coreutils/echo
+PASS coreutils/cat
+PASS coreutils/mkdir
+PASS coreutils/cp
+PASS coreutils/mv
+PASS coreutils/rm
+PASS SQLite/sqlite3
+PASS Python/runtime
+PASS Python/asyncio
+PASS Shell/pipeline
+PASS Python/subprocess
+PASS Git/fsck
+PASS GCC/link
+PASS Shell/tty
+PASS Python/tty
+Linux ELF runner integration passed
+
+Earlier binary with one occupied node slot and a DaemonSet targeting that node
+AssertionError: DaemonSet overcommitted node
+On the fixed binary both DaemonSet and ordinary scheduling wait when full or when COUNT fails, then bind after recovery.
+Earlier Linux package run tried to remove the guest log before it existed. Tests now await creation before injecting removal. Both package reruns passed.
+
+Earlier binary accepted a truncated protobuf ConfigMap (201) and pruned a valid snapshot when a longer name shared its prefix. Current binary rejects the request (422) and preserves the snapshot.
+
+PKI rotation rejected a self-signed non-CA certificate without replacing active files. Invalid worker grant name returned 401 before consumption.
+
+macOS ARM64 KStack managed, optimized
+test_cache_modified_after_bind (managed_e2e.Managed.test_cache_modified_after_bind) ... ok
+test_cancel_after_bind (managed_e2e.Managed.test_cancel_after_bind) ... ok
+test_cordoned_node_blocks_start (managed_e2e.Managed.test_cordoned_node_blocks_start) ... ok
+test_five_components (managed_e2e.Managed.test_five_components) ... ok
+test_lost_cleanup_ack (managed_e2e.Managed.test_lost_cleanup_ack) ... ok
+test_lost_live_ack (managed_e2e.Managed.test_lost_live_ack) ... ok
+test_missing_cleanup_receipt_blocks_release (managed_e2e.Managed.test_missing_cleanup_receipt_blocks_release) ... ok
+test_missing_pinned_image (managed_e2e.Managed.test_missing_pinned_image) ... ok
+test_parallel_workers (managed_e2e.Managed.test_parallel_workers) ... ok
+test_reject_wrong_grants (managed_e2e.Managed.test_reject_wrong_grants) ... ok
+test_stale_epoch_after_bind (managed_e2e.Managed.test_stale_epoch_after_bind) ... ok
+test_timeout_after_bind (managed_e2e.Managed.test_timeout_after_bind) ... ok
+test_created_missing_owner (managed_identity_e2e.Identity.test_created_missing_owner) ... ok
+test_created_wrong_id (managed_identity_e2e.Identity.test_created_wrong_id) ... ok
+test_drift_after_lost_ack (managed_identity_e2e.Identity.test_drift_after_lost_ack) ... ok
+test_live_wrong_id (managed_identity_e2e.Identity.test_live_wrong_id) ... ok
+test_missing_id_and_missing_receipt (managed_identity_e2e.Identity.test_missing_id_and_missing_receipt) ... ok
+test_replaced_node_after_cleanup_before_ack (managed_identity_e2e.Identity.test_replaced_node_after_cleanup_before_ack) ... ok
+test_replaced_node_same_name (managed_identity_e2e.Identity.test_replaced_node_same_name) ... ok
+test_started_wrong_ref (managed_identity_e2e.Identity.test_started_wrong_ref) ... ok
+
+----------------------------------------------------------------------
+Ran 20 tests in 16.399s
+
+OK
+
+linux ARM64 tests/coverage_managed.sh, separate consumer line counters
+test_cache_modified_after_bind (managed_e2e.Managed.test_cache_modified_after_bind) ... ok
+test_cancel_after_bind (managed_e2e.Managed.test_cancel_after_bind) ... ok
+test_cordoned_node_blocks_start (managed_e2e.Managed.test_cordoned_node_blocks_start) ... ok
+test_five_components (managed_e2e.Managed.test_five_components) ... ok
+test_lost_cleanup_ack (managed_e2e.Managed.test_lost_cleanup_ack) ... ok
+test_lost_live_ack (managed_e2e.Managed.test_lost_live_ack) ... ok
+test_missing_cleanup_receipt_blocks_release (managed_e2e.Managed.test_missing_cleanup_receipt_blocks_release) ... ok
+test_missing_pinned_image (managed_e2e.Managed.test_missing_pinned_image) ... ok
+test_parallel_workers (managed_e2e.Managed.test_parallel_workers) ... ok
+test_reject_wrong_grants (managed_e2e.Managed.test_reject_wrong_grants) ... ok
+test_stale_epoch_after_bind (managed_e2e.Managed.test_stale_epoch_after_bind) ... ok
+test_timeout_after_bind (managed_e2e.Managed.test_timeout_after_bind) ... ok
+test_created_missing_owner (managed_identity_e2e.Identity.test_created_missing_owner) ... ok
+test_created_wrong_id (managed_identity_e2e.Identity.test_created_wrong_id) ... ok
+test_drift_after_lost_ack (managed_identity_e2e.Identity.test_drift_after_lost_ack) ... ok
+test_live_wrong_id (managed_identity_e2e.Identity.test_live_wrong_id) ... ok
+test_missing_id_and_missing_receipt (managed_identity_e2e.Identity.test_missing_id_and_missing_receipt) ... ok
+test_replaced_node_after_cleanup_before_ack (managed_identity_e2e.Identity.test_replaced_node_after_cleanup_before_ack) ... ok
+test_replaced_node_same_name (managed_identity_e2e.Identity.test_replaced_node_same_name) ... ok
+test_started_wrong_ref (managed_identity_e2e.Identity.test_started_wrong_ref) ... ok
+
+----------------------------------------------------------------------
+Ran 20 tests in 9.452s
+
+OK
+src/application/kubelet_service.k start_scheduled_pod_checked calls 11 additional mapped lines [65, 66]
+src/infrastructure/cri_runtime.k start_pod calls 11 additional mapped lines [239, 267, 268, 269, 270, 271]
+src/infrastructure/cri_runtime.k container_logs calls 6 additional mapped lines [457]
+src/domain/runtime_ctx.k pinned_image calls 27 additional mapped lines [49, 50, 51, 52, 53, 55]
+
+macos ARM64 tests/coverage_managed.sh, separate consumer line counters
+test_cache_modified_after_bind (managed_e2e.Managed.test_cache_modified_after_bind) ... ok
+test_cancel_after_bind (managed_e2e.Managed.test_cancel_after_bind) ... ok
+test_cordoned_node_blocks_start (managed_e2e.Managed.test_cordoned_node_blocks_start) ... ok
+test_five_components (managed_e2e.Managed.test_five_components) ... ok
+test_lost_cleanup_ack (managed_e2e.Managed.test_lost_cleanup_ack) ... ok
+test_lost_live_ack (managed_e2e.Managed.test_lost_live_ack) ... ok
+test_missing_cleanup_receipt_blocks_release (managed_e2e.Managed.test_missing_cleanup_receipt_blocks_release) ... ok
+test_missing_pinned_image (managed_e2e.Managed.test_missing_pinned_image) ... ok
+test_parallel_workers (managed_e2e.Managed.test_parallel_workers) ... ok
+test_reject_wrong_grants (managed_e2e.Managed.test_reject_wrong_grants) ... ok
+test_stale_epoch_after_bind (managed_e2e.Managed.test_stale_epoch_after_bind) ... ok
+test_timeout_after_bind (managed_e2e.Managed.test_timeout_after_bind) ... ok
+test_created_missing_owner (managed_identity_e2e.Identity.test_created_missing_owner) ... ok
+test_created_wrong_id (managed_identity_e2e.Identity.test_created_wrong_id) ... ok
+test_drift_after_lost_ack (managed_identity_e2e.Identity.test_drift_after_lost_ack) ... ok
+test_live_wrong_id (managed_identity_e2e.Identity.test_live_wrong_id) ... ok
+test_missing_id_and_missing_receipt (managed_identity_e2e.Identity.test_missing_id_and_missing_receipt) ... ok
+test_replaced_node_after_cleanup_before_ack (managed_identity_e2e.Identity.test_replaced_node_after_cleanup_before_ack) ... ok
+test_replaced_node_same_name (managed_identity_e2e.Identity.test_replaced_node_same_name) ... ok
+test_started_wrong_ref (managed_identity_e2e.Identity.test_started_wrong_ref) ... ok
+
+----------------------------------------------------------------------
+Ran 20 tests in 14.507s
+
+OK
+src/application/kubelet_service.k start_scheduled_pod_checked calls 11 additional mapped lines [65, 66]
+src/infrastructure/cri_runtime.k start_pod calls 11 additional mapped lines [239, 267, 268, 269, 270, 271]
+src/infrastructure/cri_runtime.k container_logs calls 5 additional mapped lines [457]
+src/domain/runtime_ctx.k pinned_image calls 25 additional mapped lines [49, 50, 51, 52, 53, 55]
+
+python3 -B tests/coverage_live.py --check benchmarks/coverage-linux-arm64.json
+All 9537 mapped lines executed across 25 files
+
+Linux ARM64 KStack managed_e2e + managed_identity_e2e (20/20 OK, GCC):
+src/application/kubelet_service.k start_scheduled_pod_checked calls 11 hit 15 / 15 lines
+src/infrastructure/cri_runtime.k start_pinned_pod calls 11 hit 19 / 19 lines
+src/infrastructure/cri_runtime.k container_logs_pinned calls 5 hit 8 / 8 lines
+src/domain/runtime_ctx.k pinned_image calls 25 hit 6 / 6 lines
+
+macOS ARM64 KStack managed_e2e + managed_identity_e2e (20/20 OK, Clang):
+src/application/kubelet_service.k start_scheduled_pod_checked calls 11 hit 16 / 16 lines
+src/infrastructure/cri_runtime.k start_pinned_pod calls 11 hit 19 / 19 lines
+src/infrastructure/cri_runtime.k container_logs_pinned calls 5 hit 8 / 8 lines
+src/domain/runtime_ctx.k pinned_image calls 25 hit 7 / 7 lines
+
+Linux ARM64 -O2 build/linux-cri/k3s (e090af6c4f841eb8):
+RUNS=3 run_live_krun_e2e.sh: ALL 3 RUNS PASSED (0 pods, containers, sandboxes)
+RUNS=1 run_k3s_go_parity_e2e.sh: ALL 8/8 SUITES PASSED (0 leaks)
+
+2026-12-15 Linux ARM64, K v0.6.0, RUNS=1, live and upstream manifests with GCC coverage
+  [OK] lost sandbox and inventory replies defer execution until cleanup
+  [OK] RunPodSandbox lost reply, one execution, no leaked sandbox
+  [OK] CreateContainer lost reply, one execution, no leaked sandbox
+  [OK] StartContainer lost reply, one execution, no leaked sandbox
+  [OK] ContainerStatus lost reply, one execution, no leaked sandbox
+  [OK] NodePort rebound after atomic Service UID replacement
+=== ALL 1 ENTERPRISE GA K3S + KRUN + KUBECTL E2E RUNS PASSED ===
+ALL 8 k3s-go ENTERPRISE GA E2E PARITY SUITES PASSED (1/1 RUNS)!
+k3s server and agent, GCC mapped lines in main.k and src/ 9579 / 9579 100.0 % K3S_ROOT/build/live-coverage.json
+All 9579 mapped lines executed across 25 files
+Report SHA-256 5cf5f22bec44b71ffc6a85e20da18706a65e882ce01003f60121ab884aa8b563
+macOS ARM64, local_start_recovery.py 17/17, start_counts.py 4/4, start_ack_loss.py 10/10
+
+2026-12-15 local RC check, K v0.6.0
+macOS ARM64 and Linux ARM64 locked offline K suites: 4 passed on each, 0 failed, 0 skipped.
+GCC mapped main.k + src/ on Linux ARM64: 9543 live + 62 fault-only = 9605/9605 (25 files).
+Coverage report validation passed. Eight negative report checks rejected.
+Linux ARM64 optimized release da2548e58d511ab5c8112476911951c76168190e508e0ac6d4bb383774684ebd
+Baseline a31f88763be5e126859ef149486ba4182ee8374ac9a9c7827ba197b0613a857e
+PASS live API, krun and kubectl, RUNS=1
+PASS 8/8 upstream manifest integration scenarios, RUNS=1, 0 leaks. A short watch warning occurred.
+PASS upgrade, downgrade, re-upgrade, snapshot restore, object identity and SQLite integrity (same version)
+PASS 110 replicas, 0.541 s ready, 36 replacements, 11.0 s including drain, remaining 0, integrity ok
+Separate GCC -O2 build dbd048cc74a09b70a63a080ebdd4e9f3d2c09413d64623f2e72cd931b78de39b
+PASS 16 replicas, 804 replacements in 180.49 s including drain, remaining 0, integrity ok
+PASS 64 replicas, 47 replacements in 12.94 s including drain, remaining 0, integrity ok
+PASS 110 replicas, 65 replacements in 23.55 s including drain, remaining 0, integrity ok
+PASS two local OrbStack VMs, x86_64 dedicated control plane and ARM64 worker, including clean rebuild
+PASS remote hostPort echo, lease expiry, endpoint withdrawal, queued Pod, UID/CID recovery, zero CRI objects
+LIMIT x86_64 knix runtime_probe=false. No local workload on that control plane.
+72-hour release run started 2026-12-15 16:49:41 +0800. Completion requires tests/check_soak.py.
+
+2026-12-15 17:25 +0800, ConfigMap and Secret read changes, K v0.6.0
+Linux ARM64 K -O2 e31a0e4a2d9ab53a023d68551b7563508d24bb7210ac32322d8d97e2b3224582
+Linux x86_64 GCC -O2 a53b02e408ed25071195528347b6e986cf036363c6b111c24b212923d3ed6840
+PASS locked offline K tests 4/4 macOS ARM64 and 4/4 Linux ARM64.
+PASS live krun + kubectl 3/3 and eight upstream YAML integration scenarios 3/3.
+Two short-watch warnings during parity, no failed scenarios. No upstream Go conformance claim.
+PASS 9536 live + 67 fault-only = 9603/9603 GCC mapped lines across 25 files.
+PASS eight negative checks on coverage report. SQLite read faults included.
+PASS 110 replicas, 165 replacements, 45.85 s including drain, worst cycle 0.156 s, zero remaining, integrity ok.
+PASS same-version CRI upgrade, downgrade, re-upgrade, snapshot restore and UID comparison.
+PASS legacy_matrix.sh with v1.37.4, v1.37.5, v1.37.6 and v1.37.7, each built from git archive.
+Kiri stores failed in-place preflight with unchanged schema. Fresh-store API replay of synthetic
+ConfigMap and Secret created new UIDs. Old and new directories restarted independently.
+PASS two_vm.py x86_64 dedicated control plane and ARM64 worker, including paused agent and recovery.
+PASS qemu_x86.sh Linux 6.8.0-155-generic TCG, managed CRI, TLS, running Pod, hostPort echo, delete.
+OrbStack x86_64 managed CRI readiness still fails. runtime_probe=false alone is not diagnostic.
+PASS make verify, Z3, 6 frozen models, 21 extensions at two bounds, 20+99 expected mutant counterexamples.
+Independent optimized soak started 17:23:27 +0800, no completion verdict yet. See tests/check_soak.py build/ga/opt-72h.
+
+2026-12-15 versioned watch build, K v0.6.0
+Linux ARM64 -O2 009bf68f47c42b80aec6c21d7e4503eed2c4757f4aa93a7f0c0e03267e5f4709
+Linux x86_64 GCC -O2 104d258a6591172c2d962456ba9d0d497999b9f27d11c505a3909aa5e458f521
+PASS 9626 live + 68 fault-only = 9694/9694 mapped lines in 25 files. Eight negative gate cases rejected.
+PASS Linux ARM64 and macOS ARM64 locked offline K tests 4/4 each.
+PASS TLS Pod and Deployment watch, loopback HTTP bookmark, selector boundaries, timeout, stale cursor 410.
+PASS Deployment rollback on revision failure, 12 TLS watchers converged at 47, 48 and 7 ms in three runs.
+kubectl v1.32.0 -v=6 wait --for=condition=Available on a ready zero-replica Deployment, three runs.
+Previous e31a0e4a watch=true request counts 849, 709, 751. Current 009bf68f counts 1, 1, 1.
+The bounded watch can wait approximately two seconds for a bookmark when the object is already ready.
+PASS two OrbStack instances and QEMU x86_64 Linux managed CRI smoke test.
+PASS 110 replicas, 108 replacements in 31.03 s including drain, no remaining objects, SQLite integrity ok.
+PASS same-version upgrade/downgrade and snapshot restore. Four Kiri builds passed the fresh-store
+configuration replay and rollback checks, with new UIDs and incompatible in-place schemas.
+72-hour run started 17:34:17 +0800. Check tests/check_soak.py build/ga/watch-72h before assigning a verdict.
+PASS release live cluster 3/3 and upstream YAML 8/8 scenarios across 3/3 runs. No short-watch warnings.
+
+2026-12-15 sandbox restart and node identity
+Linux ARM64 release e4e9321c8335943e00a0f2fcf9974acae45a92ecb0ee9da9f5e6b697bbd623cc
+PASS locked dependency audit, Linux ARM64 and macOS ARM64 K tests each 4/4.
+PASS GCC mapped 9663 live plus 68 fault-only, 9731 of 9731 across 25 source files.
+PASS all 8 negative report checks. Denominator excludes unmapped lines, dependencies and guest runtime.
+First parallel release run collided with coverage on 26441. Host suite lock added and contention checked.
+PASS release live 3/3, upstream manifest suites 8/8 across 3/3 runs, not upstream Go conformance.
+PASS first NotFound on server and worker, 17 Linux crash recovery cases including concurrent starts.
+Original double reply loss left 3 CRI objects. Restart now keeps 2 with one start and 0 after deletion.
+A concurrent fixture timed out once, then passed 10 diagnostic and 10 unmodified Linux repetitions.
+PASS macOS reply-loss suite with Python 3.12. System Python 3.9 failed the TLS handshake.
+PASS cross-VM registration, remote hostPort, lease expiry and recovery. QEMU x86_64 managed guest passed.
+PASS 110 replicas, 112 replacements in 31.00 s including drain, zero remaining, SQLite integrity ok.
+PASS same-version rollback and snapshot restore. Four historical builds require a fresh store and new UIDs.
+72-hour run started 17:46:54 +0800. Check tests/check_soak.py build/ga/recovery-72h before assigning a verdict.
+PASS another 10 Linux repetitions and macOS 3.12 after adding proxy restoration and Service cleanup checks.
+PASS macOS 4 start-count trials up to 8 callers, one accepted start, fork and main entry per trial.
+PASS macOS 10/10 StartContainer loss points including retained Unknown until natural guest exit.
+
+2026-12-15 preflight sandbox journal
+Linux ARM64 release bc5c06351ba3ec815aeeb1b0f871f48481eb1e61f3f4da78d3ab4a1ba7873988
+PASS locked dependency audit and K tests on Linux ARM64 and macOS ARM64, 4/4 each.
+Previous release timed out before Running after process kill at RunPodSandbox with a hostPort.
+PASS 30 Linux iterations including server kills at RunPodSandbox and CreateContainer and
+ambiguous same-attempt inventory. Added independent worker kills during the series, 17 iterations.
+PASS recovery of both worker cases in standalone runs on Linux and macOS, one execution, no leaks.
+PASS Linux 17 crash cases and server/worker first NotFound. macOS 4 concurrent starts and 10 ACK faults.
+PASS 9680 mapped lines in live suites plus 67 fault-only, 9747/9747 across 25 source files.
+All eight malformed coverage reports rejected. No claim about unmapped lines or dependency coverage.
+PASS release live 3/3, two NodePort 502 responses recovered by existing curl retries.
+PASS upstream manifest parity 8/8 across 3 runs, not upstream Go conformance.
+PASS cross-VM ARM64 worker, x86_64 control plane, independent x86_64 QEMU managed guest.
+PASS upgrade/rollback/restore and fresh-store replay from four historical builds with new UIDs.
+PASS 110 replicas, 76 replacements, 31.07 s including drain, zero residual objects, SQLite integrity ok.
+PASS standalone mixed TCP/UDP DNS, 5 Linux runs and 1 macOS run after dual-protocol port selection.
+72-hour run started 17:58:18 +0800. Do not count older runs for this executable.
+PASS additional persistent guest listener NodePort checks without retries, 3 x 128 Linux and 128 macOS.
+These checks did not reproduce the two transient single-connection nc fixture failures.
+
+2026-12-15 GC inventory and persistent listener
+Linux ARM64 d46c933b912caf00c44bdd05cb9ae33d0c72b2689195a80b2db94f72147386c7
+macOS ARM64 3fb3b68f49b510e29017adedd55ba5b294792a68d9d295e550f241282447ded6
+PASS locked audit and both K suites 4/4. Coverage 9696 live + 68 fault-only = 9764/9764
+mapped lines, 25 source files. Eight malformed coverage reports rejected.
+PASS read and bind failures retain live and orphan CRI objects. A complete retry removed only two orphans.
+PASS 110 replicas, 106 replacements, 31.09 s including drain, no residual objects, SQLite integrity ok.
+PASS upgrade/rollback, four fresh-store replays, remote worker and QEMU x86_64 guest.
+PASS 17 Linux recovery scenarios and first NotFound on server/agent. macOS 4 launch counts and 10 ACK faults.
+Comparison of one-shot nc and persistent listener in benchmarks/service-listeners-linux-arm64.jsonl.
+NodePort 502 counts were 29/128 and 0/128 respectively. No production replay logic added.
+One release attempt failed on the initial API proxy request after CRI Running.
+After observing the guest LISTENING marker, 128 consecutive API/NodePort pairs passed on Linux and macOS.
+PASS live 3/3 without NodePort retries and upstream manifest compatibility 8/8 over 3/3 runs.
+The guest readiness marker was added after the instrumented run. The server/agent sources did not change.
+Started gc-72h 2026-12-15 18:07:49 +0800. Verify the exact server binary before accepting the results.
+
+2026-12-15 +0800  PVC retirement and restart recovery
+Linux ARM64 -O2 sha256 12d19f9d80476de8e378c860daaac097b0b910552fcfc6a2c0b0e8fc5e3d8baf
+Before change, DELETE returned 200 with a live mount, erased msg and left sub/value.
+PASS Linux and macOS K tests 4/4 each, long path regression rerun on both.
+PASS Linux release live 3/3 and upstream parity 8/8 in 3/3 runs.
+PASS 3 additional Alpine PVC runs with hidden files, rollback, SIGKILL, lost acknowledgement,
+UID reuse, malformed record, namespace cascade and 64 additional claims per run.
+A symlink at one root delayed only that claim. Restoring it allowed complete cleanup.
+PASS Linux 17 local crash cases plus server/worker first NotFound. macOS 4 start counts and 10 acknowledgement faults.
+PASS cross-VM lease and hostPort recovery, QEMU x86_64 smoke, previous build upgrade and downgrade.
+PASS four historical releases with fresh API replay of ConfigMaps and Secrets only.
+PASS 110 replicas, 114 cycles in 30.79s, remaining 0, integrity ok.
+A WebSocket handshake timed out during the first instrumented suite. Release retest passed
+16 plain/mTLS pairs and 128 API/NodePort pairs. No root cause confirmed.
+OPEN Linux ls -1a /data reports ENOENT for .., ls -1A /data and ls -1a /data/sub pass.
+OPEN macOS Alpine loader exit 126. Static volume_guest.c passes PVC I/O, restart and
+64-claim cleanup but guest root listing returns no entries. Full macOS case fails.
+Started pvc-72h 2026-12-15 18:18:22 +0800. Incomplete until checked against this binary.
+PASS Linux release 3/3 with non-root 0555 directory failure and retry, plus static guest.
+PASS Linux and macOS with Homebrew SQLite upgrade, downgrade, re-upgrade, DB restore,
+unchanged PVC UID and backing file, then complete reclaim. The backing tree stayed on disk.
+Default macOS SQLite failed VACUUM INTO for WAL databases on both binaries.
+A separate DELETE/WAL comparison passed both DELETE cases and passed WAL on Homebrew SQLite.
+PASS Linux ARM64 GCC coverage 9735 live + 68 fault injection = 9803 / 9803 mapped lines in 25 files. Source digests checked.
+
+2026-12-15 +0800  krun-only endpoint and offline SQLite WAL
+Linux ARM64 -O2 sha256 a29ce0c5d09ad45cad2180599dc7fa03736437bd63305a296aa1b2b2ecc80bbe
+PASS K tests 4/4 each on Linux ARM64 and macOS ARM64, locked dependency audits.
+PASS server and agent with a forwarded real krun Version. Foreign name, duplicate name,
+wrong API, duplicate version and truncated payload rejected on both platforms.
+PASS replacing a running endpoint and restoring krun. Nonmatching connections
+carried only the Version probe. Status followed Version on the same valid connection.
+PASS Linux live 3/3, upstream manifests 8/8 in 3/3 runs, cross-VM lease recovery and QEMU x86_64.
+PASS 110 replicas, 107 cycles in 30.93s, drained to zero, SQLite integrity ok.
+PASS live and closed WAL save with default SQLite on both platforms. Pending data excluded.
+PASS Linux upgrade from the PVC build and macOS upgrade from the intermediate WAL build,
+including rollback, database restore, PVC preservation and reclaim.
+Started only-72h 2026-12-15 18:37:17 +0800. Confirm the hash before accepting final results.
+PASS Linux ARM64 GCC coverage 9748 live + 73 fault injection = 9821 / 9821 mapped lines in 25 files. Source digests checked. Eight inconsistent report mutations rejected.
+
+v1.37.8  2026-12-15 18:52 +0800
+PASS release version strings and fresh Linux ARM64 coverage 9821/9821 mapped lines
+(9748 live, 73 fault injection) over 25 files. Release live and all eight parity suites passed 3/3.
+Separate managed consumer tests passed 20/20 on each of Linux ARM64 and macOS ARM64.
+On Linux the managed worker was instrumented with GCC, with pilot, model and relay
+built by Zig from standalone C and the static guest cross-compiled on the host.

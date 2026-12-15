@@ -9,6 +9,7 @@ import os;
 import net;
 import base64;
 import kboot_ddd;
+import kboot_auth;
 import kboot_orm;
 import crypto_tls;
 
@@ -62,21 +63,47 @@ fn append_file_text(path: const u8[:], data: const u8[:]) -> bool {
 // 2. Crash-Consistent SQLite Online Snapshot (`VACUUM INTO`, Pure SQL / Zero C)
 // ---------------------------------------------------------------------------
 
-fn sqlite_snapshot(src_db: const u8[:], dst_file: const u8[:]) -> kboot_ddd::DomainError {
-    if src_db.len == 0 || dst_file.len == 0 {
-        return kboot_ddd::err_validation("snapshot", "source and destination paths required");
-    }
-    if !file_exists(src_db) {
+fn sqlite_snapshot(src_db: const u8[:], dst_file: const u8[:], saving: bool = false) -> kboot_ddd::DomainError {
+    if src_db.len == 0 || dst_file.len == 0 || !file_exists(src_db) {
         return kboot_ddd::err_infra("snapshot_failed", "source database does not exist");
     }
-    var db, oerr = kboot_orm::db_open_sqlite(src_db);
+    var src: u8[>..] = []; var dst: u8[>..] = [];
+    if stat_size(src_db,true) <= 0 || !realpath(src_db,src) {
+        return kboot_ddd::err_validation("snapshot","source database is empty or inaccessible");
+    }
+    if (realpath(dst_file,dst) && src[..] == dst[..]) || file_exists(str(dst_file,"-wal")[..]) ||
+       file_exists(str(dst_file,"-shm")[..]) || file_exists(str(dst_file,"-journal")[..]) {
+        return kboot_ddd::err_validation("snapshot","target must be separate and have no SQLite sidecars");
+    }
+    var db, oerr = kboot_orm::db_open_sqlite(src_db,true);
     if kboot_ddd::is_err(oerr) {
         return kboot_ddd::err_infra("snapshot_failed", "failed to open source sqlite database");
     }
+    // Some SQLite builds cannot reopen a quiescent WAL database read-only
+    // after the last connection has removed its sidecars. Only on save, let
+    // SQLite establish those files through an existing-file, query-only
+    // connection. VACUUM still uses the read-only handle and observes the WAL.
+    var wal_reader: u64 = 0;
+    defer { if wal_reader != 0 { let _ = kboot_orm::raw_sqlite3_close_v2(wal_reader); } }
+    // Close the read-only connection first so SQLite can retire idle WAL files.
     defer kboot_orm::db_close(db);
+    var detail: u8[>..] = [];
+    let cant_open: i32 = 14;
+    if saving && kboot_orm::sqlite_exec_raw(db.handle,"SELECT count(*) FROM sqlite_master",detail) == cant_open {
+        let read_write_existing: i32 = 2;
+        src.push(0);
+        let query = "PRAGMA query_only=ON; SELECT count(*) FROM sqlite_master;\0";
+        if kboot_orm::raw_sqlite3_open_v2(src[0],wal_reader,read_write_existing,0) != kboot_orm::SQLITE_OK ||
+           kboot_orm::raw_sqlite3_exec(wal_reader,query[0],0,0,0) != kboot_orm::SQLITE_OK {
+            return kboot_ddd::err_infra("snapshot_failed","failed opening SQLite WAL sidecars");
+        }
+    }
 
-    let tmp_dst = str(dst_file, ".snapshot.tmp");
-    let _ = delete_file(tmp_dst[..]);
+    var nonce: u8[16] = [0;16];
+    if !random_bytes(nonce[..]) { return kboot_ddd::err_infra("snapshot_failed","cannot allocate snapshot name"); }
+    var tag: u8[>..] = [];
+    kboot_auth::hex_encode(nonce[..],tag);
+    let tmp_dst = str(dst_file, ".",tag[..],".tmp");
 
     var sql: u8[>..] = [];
     sql.append("VACUUM INTO '");
@@ -92,10 +119,7 @@ fn sqlite_snapshot(src_db: const u8[:], dst_file: const u8[:]) -> kboot_ddd::Dom
         let _ = delete_file(tmp_dst[..]);
         return kboot_ddd::err_infra("snapshot_failed", "SQLite online VACUUM INTO snapshot failed");
     }
-    // Remove stale WAL/SHM sidecars before atomically swapping the destination DB file
-    let _ = delete_file(str(dst_file, "-wal")[..]);
-    let _ = delete_file(str(dst_file, "-shm")[..]);
-    if !rename_file(tmp_dst[..], dst_file) {
+    if !chmod(tmp_dst[..],384) || !rename_file(tmp_dst[..], dst_file) {
         let _ = delete_file(tmp_dst[..]);
         return kboot_ddd::err_infra("snapshot_failed", "failed atomically replacing target sqlite database");
     }
@@ -278,6 +302,21 @@ fn build_x509_p256(subj_cn: const u8[:], subj_org: const u8[:],
     let oid_eku: u8[3] = [0x55, 0x1d, 0x25]; // ExtKeyUsage
     let oid_san: u8[3] = [0x55, 0x1d, 0x11]; // SubjectAltName
 
+    // Match issuer and subject by the same SHA-256 public key identifier.
+    let oid_ski: u8[3] = [0x55, 0x1d, 0x0e];
+    let oid_aki: u8[3] = [0x55, 0x1d, 0x23];
+    let subject = kboot_auth::sha256(subj_pub65);
+    var ski: u8[>..] = [];
+    der_wrap(0x04, subject[..], ski);
+    der_ext(oid_ski[..], false, ski[..], exts_body);
+    if kind != 0 {
+        let issuer = kboot_auth::sha256(signer_sec1[56..121]);
+        var key_id: u8[>..] = []; var aki: u8[>..] = [];
+        der_wrap(0x80, issuer[..], key_id);
+        der_wrap(0x30, key_id[..], aki);
+        der_ext(oid_aki[..], false, aki[..], exts_body);
+    }
+
     if kind == 0 {
         // CA:TRUE
         let bc_ca: u8[5] = [0x30, 0x03, 0x01, 0x01, 0xff];
@@ -342,9 +381,7 @@ fn build_x509_p256(subj_cn: const u8[:], subj_org: const u8[:],
     der_wrap(0x30, tbs_body[..], tbs_der);
 
     var sig_der: u8[>..] = [];
-    if !crypto_tls::ecdsa_sign_p256(signer_sec1[7..39], signer_sec1[56..121], tbs_der[..], sig_der) {
-        return false;
-    }
+    if !crypto_tls::ecdsa_sign_p256(signer_sec1[7..39], signer_sec1[56..121], tbs_der[..], sig_der) { return false; }
 
     var cert_body: u8[>..] = [];
     cert_body.append(tbs_der[..]);
@@ -364,78 +401,70 @@ fn write_pem_pair(crt_path: const u8[:], key_path: const u8[:],
     var key_pem: u8[>..] = [];
     pem_encode("CERTIFICATE", cert_der, crt_pem);
     pem_encode("EC PRIVATE KEY", key_sec1, key_pem);
-    if !write_file(crt_path, crt_pem[..]) { return false; }
-    if !write_file(key_path, key_pem[..]) { return false; }
-    let _ = chmod(key_path, 384); // 0600
-    return true;
+    return write_file_atomic(key_path,key_pem[..]) && chmod(key_path,384) &&
+           write_file_atomic(crt_path,crt_pem[..]);
 }
 
-fn ensure_pki(tls_dir: const u8[:], extra_san: const u8[:], force_rotate: bool) -> kboot_ddd::DomainError {
-    if tls_dir.len == 0 {
-        return kboot_ddd::err_validation("tls_dir", "tls directory required");
-    }
-    let _ = mkdir_p(tls_dir);
+fn read_pair(dir: const u8[:], name: const u8[:], cert: u8[>..]&, key: u8[>..]&) -> bool {
+    var cp: u8[>..] = []; var kp: u8[>..] = [];
+    return read_file(str(dir,"/",name,".crt")[..],cp) && read_file(str(dir,"/",name,".key")[..],kp) &&
+           pem_decode(cp[..],cert) && pem_decode(kp[..],key);
+}
 
-    let ca_crt_p = str(tls_dir, "/server-ca.crt");
-    let ca_key_p = str(tls_dir, "/server-ca.key");
-    let srv_crt_p = str(tls_dir, "/serving.crt");
-    let srv_key_p = str(tls_dir, "/serving.key");
-    let cli_crt_p = str(tls_dir, "/client-admin.crt");
-    let cli_key_p = str(tls_dir, "/client-admin.key");
+fn read_root(dir: const u8[:], cert: u8[>..]&, key: u8[>..]&) -> bool {
+    if !read_pair(dir,"server-ca",cert,key) { return false; }
+    var t0: i64 = 0; var t1: i64 = 0;
+    var sig: u8[>..] = []; var pub: u8[>..] = []; var ser: u8[>..] = [];
+    var cn: u8[>..] = []; var org: u8[>..] = [];
+    return crypto_tls::x509_parse_p256(cert[..],t0,t1,sig,pub,ser,cn,org) &&
+           crypto_tls::ecdsa_matches_sec1(key[..],pub[..]) &&
+           crypto_tls::ecdsa_verify_p256(pub[..],cert[t0..t1],sig[..]);
+}
 
-    // Load or generate Cluster Root CA (ECDSA P-256)
-    var ca_key_der: u8[>..] = [];
-    var ca_crt_der: u8[>..] = [];
-    var have_ca = false;
-    if file_exists(ca_crt_p[..]) && file_exists(ca_key_p[..]) {
-        var kp: u8[>..] = []; var cp: u8[>..] = [];
-        if read_file(ca_key_p[..], kp) && read_file(ca_crt_p[..], cp) && pem_decode(kp[..], ca_key_der) && pem_decode(cp[..], ca_crt_der) && ca_key_der.len == 121 {
-            have_ca = true;
-        }
-    }
-    if !have_ca {
-        var ca_sec1: u8[121] = [0; 121];
-        if !crypto_tls::ecdsa_generate_sec1(ca_sec1[..]) {
-            return kboot_ddd::err_infra("pki_failed", "failed generating ECDSA P-256 CA key");
-        }
-        if !build_x509_p256("k3s-ca", "", "k3s-ca", "", ca_sec1[56..121], ca_sec1[..], 0, "", ca_crt_der) {
-            return kboot_ddd::err_infra("pki_failed", "failed signing ECDSA P-256 CA cert");
-        }
-        ca_key_der.clear();
-        ca_key_der.append(ca_sec1[..]);
-        if !write_pem_pair(ca_crt_p[..], ca_key_p[..], ca_crt_der[..], ca_key_der[..]) {
-            return kboot_ddd::err_infra("pki_failed", "failed writing Cluster CA PEM files");
-        }
-    }
+fn valid_leaf(ca: const u8[:], cert: const u8[:], key: const u8[:], client: bool) -> bool {
+    var pub: u8[>..] = []; var cn: u8[>..] = []; var org: u8[>..] = [];
+    return crypto_tls::x509_verify_signed_by_ca(cert,ca,client,"",pub,cn,org) &&
+           crypto_tls::ecdsa_matches_sec1(key,pub[..]) &&
+           (if client { cn[..] == "system:admin" && org[..] == "system:masters" }
+            else { cn[..] == "k3s-apiserver" });
+}
 
-    // Generate or rotate API Server Leaf + Admin mTLS Client Leaf
-    if force_rotate || !file_exists(srv_crt_p[..]) || !file_exists(srv_key_p[..]) {
-        var srv_sec1: u8[121] = [0; 121];
-        if !crypto_tls::ecdsa_generate_sec1(srv_sec1[..]) {
-            return kboot_ddd::err_infra("pki_failed", "failed generating server ECDSA P-256 key");
-        }
-        var srv_der: u8[>..] = [];
-        if !build_x509_p256("k3s-apiserver", "", "k3s-ca", "", srv_sec1[56..121], ca_key_der[..], 1, extra_san, srv_der) {
-            return kboot_ddd::err_infra("pki_failed", "failed signing API server leaf cert");
-        }
-        if !write_pem_pair(srv_crt_p[..], srv_key_p[..], srv_der[..], srv_sec1[..]) {
-            return kboot_ddd::err_infra("pki_failed", "failed writing API server PEM files");
-        }
+// Build both leaves before replacing any files. Only explicit CA rotation or
+// bootstrap may replace the trust root. Leaf renewal always requires a valid CA.
+fn issue_pki(dir: const u8[:], san: const u8[:], replace_root: bool, source: const u8[:],
+             ca: u8[>..]&, srv: u8[>..]&, srv_key: u8[>..]&) -> kboot_ddd::DomainError {
+    if !mkdir_p(dir) || !chmod(dir,448) {
+        return kboot_ddd::err_infra("pki_failed","cannot prepare TLS directory");
     }
-
-    if force_rotate || !file_exists(cli_crt_p[..]) || !file_exists(cli_key_p[..]) {
-        var cli_sec1: u8[121] = [0; 121];
-        if !crypto_tls::ecdsa_generate_sec1(cli_sec1[..]) {
-            return kboot_ddd::err_infra("pki_failed", "failed generating admin client ECDSA P-256 key");
+    ca.clear(); srv.clear(); srv_key.clear();
+    var key: u8[>..] = [];
+    if replace_root && source.len == 0 {
+        var fresh: u8[121] = [0; 121];
+        if !crypto_tls::ecdsa_generate_sec1(fresh[..]) ||
+           !build_x509_p256("k3s-ca","","k3s-ca","",fresh[56..121],fresh[..],0,"",ca) {
+            return kboot_ddd::err_infra("pki_failed","cannot generate cluster CA");
         }
-        var cli_der: u8[>..] = [];
-        if !build_x509_p256("system:admin", "system:masters", "k3s-ca", "", cli_sec1[56..121], ca_key_der[..], 2, "", cli_der) {
-            return kboot_ddd::err_infra("pki_failed", "failed signing admin mTLS client cert");
-        }
-        if !write_pem_pair(cli_crt_p[..], cli_key_p[..], cli_der[..], cli_sec1[..]) {
-            return kboot_ddd::err_infra("pki_failed", "failed writing admin client PEM files");
-        }
+        key.append(fresh[..]);
+    } else if !read_root(source,ca,key) {
+        return kboot_ddd::err_validation("ca","invalid or incomplete server-ca.crt and server-ca.key");
     }
+    var server: u8[121] = [0; 121]; var admin: u8[121] = [0; 121];
+    var cli: u8[>..] = [];
+    if !crypto_tls::ecdsa_generate_sec1(server[..]) || !crypto_tls::ecdsa_generate_sec1(admin[..]) ||
+       !build_x509_p256("k3s-apiserver","","k3s-ca","",server[56..121],key[..],1,san,srv) ||
+       !build_x509_p256("system:admin","system:masters","k3s-ca","",admin[56..121],key[..],2,"",cli) {
+        return kboot_ddd::err_infra("pki_failed","cannot issue server and admin certificates");
+    }
+    if source.len > 0 && (!valid_leaf(ca[..],srv[..],server[..],false) ||
+                          !valid_leaf(ca[..],cli[..],admin[..],true)) {
+        return kboot_ddd::err_validation("ca","CA cannot issue k3s server and admin certificates");
+    }
+    if (replace_root && !write_pem_pair(str(dir,"/server-ca.crt")[..],str(dir,"/server-ca.key")[..],ca[..],key[..])) ||
+       !write_pem_pair(str(dir,"/serving.crt")[..],str(dir,"/serving.key")[..],srv[..],server[..]) ||
+       !write_pem_pair(str(dir,"/client-admin.crt")[..],str(dir,"/client-admin.key")[..],cli[..],admin[..]) {
+        return kboot_ddd::err_infra("pki_failed","cannot persist certificate and key files");
+    }
+    srv_key.append(server[..]);
     return kboot_ddd::ok_err();
 }
 
@@ -471,68 +500,21 @@ fn cert_info(cert_path: const u8[:], out: u8[>..]&) -> kboot_ddd::DomainError {
 
 fn cert_check(tls_dir: const u8[:], out: u8[>..]&) -> kboot_ddd::DomainError {
     out.clear();
-    let files: const u8[:][3] = [
-        "/server-ca.crt",
-        "/serving.crt",
-        "/client-admin.crt",
-    ];
-    for i in 3 {
-        let p = str(tls_dir, files[i]);
-        var info: u8[>..] = [];
-        let err = cert_info(p[..], info);
-        if kboot_ddd::is_err(err) { return err; }
-        format(out, "certificate ", p[..], " is ok\n");
+    var ca: u8[>..] = []; var srv: u8[>..] = []; var key: u8[>..] = [];
+    if !load_pki_der(tls_dir,ca,srv,key) {
+        return kboot_ddd::err_infra("pki_failed","invalid or incomplete cluster PKI");
+    }
+    for name in ["server-ca","serving","client-admin"] {
+        format(out,"certificate ",tls_dir,"/",name,".crt is ok\n");
     }
     return kboot_ddd::ok_err();
 }
 
-fn rotate_ca(tls_dir: const u8[:], custom_ca_dir: const u8[:], extra_san: const u8[:]) -> kboot_ddd::DomainError {
-    if tls_dir.len == 0 {
-        return kboot_ddd::err_validation("tls_dir", "tls directory required");
-    }
-    let _ = mkdir_p(tls_dir);
-    let ca_crt_p = str(tls_dir, "/server-ca.crt");
-    let ca_key_p = str(tls_dir, "/server-ca.key");
-
-    if custom_ca_dir.len > 0 {
-        var src_crt = str(custom_ca_dir, "/server-ca.crt");
-        var src_key = str(custom_ca_dir, "/server-ca.key");
-        if !file_exists(src_crt[..]) {
-            src_crt = str(custom_ca_dir, "/root-ca.pem");
-            src_key = str(custom_ca_dir, "/root-ca.key");
-        }
-        var crt_raw: u8[>..] = [];
-        var key_raw: u8[>..] = [];
-        if !read_file(src_crt[..], crt_raw) || !read_file(src_key[..], key_raw) {
-            return kboot_ddd::err_not_found("custom_ca", custom_ca_dir);
-        }
-        var kder: u8[>..] = [];
-        var cder: u8[>..] = [];
-        if !pem_decode(key_raw[..], kder) || !pem_decode(crt_raw[..], cder) || kder.len != 121 {
-            return kboot_ddd::err_validation("custom_ca", "custom CA must be ECDSA P-256 PEM (server-ca.crt + server-ca.key)");
-        }
-        if !write_file(ca_crt_p[..], crt_raw[..]) || !write_file(ca_key_p[..], key_raw[..]) {
-            return kboot_ddd::err_infra("rotate_ca", "failed installing custom CA files");
-        }
-        let _ = chmod(ca_key_p[..], 384);
-        return ensure_pki(tls_dir, extra_san, true);
-    }
-
-    // Generate brand-new Root CA + re-sign all leaf certificates
-    let _ = delete_file(ca_crt_p[..]);
-    let _ = delete_file(ca_key_p[..]);
-    return ensure_pki(tls_dir, extra_san, true);
-}
-
-fn load_pki_der(tls_dir: const u8[:], ca_der: u8[>..]&, srv_der: u8[>..]&, srv_key_sec1: u8[>..]&) -> bool {
-    var ca_p: u8[>..] = []; var sc_p: u8[>..] = []; var sk_p: u8[>..] = [];
-    if !read_file(str(tls_dir, "/server-ca.crt")[..], ca_p) { return false; }
-    if !read_file(str(tls_dir, "/serving.crt")[..], sc_p) { return false; }
-    if !read_file(str(tls_dir, "/serving.key")[..], sk_p) { return false; }
-    if !pem_decode(ca_p[..], ca_der) { return false; }
-    if !pem_decode(sc_p[..], srv_der) { return false; }
-    if !pem_decode(sk_p[..], srv_key_sec1) || srv_key_sec1.len != 121 { return false; }
-    return true;
+fn load_pki_der(dir: const u8[:], ca: u8[>..]&, srv: u8[>..]&, key: u8[>..]&) -> bool {
+    var root: u8[>..] = []; var cli: u8[>..] = []; var admin: u8[>..] = [];
+    return read_root(dir,ca,root) &&
+           read_pair(dir,"serving",srv,key) && valid_leaf(ca[..],srv[..],key[..],false) &&
+           read_pair(dir,"client-admin",cli,admin) && valid_leaf(ca[..],cli[..],admin[..],true);
 }
 
 // ---------------------------------------------------------------------------
@@ -637,7 +619,7 @@ fn https_request(host: const u8[:], port: i32, ca_cert_path: const u8[:],
         }
         if hdr_end >= 0 && clen >= 0 && raw.len >= hdr_end + 4 + clen { break; }
     }
-    if hdr_end < 0 {
+    if hdr_end < 0 || clen < 0 || raw.len - hdr_end - 4 != clen {
         return kboot_ddd::err_infra("https_resp", "incomplete HTTPS response");
     }
     // Parse HTTP/1.1 <status>
@@ -646,11 +628,7 @@ fn https_request(host: const u8[:], port: i32, ca_cert_path: const u8[:],
         let sc, ok = parse_int(raw[sp + 1..sp + 4]);
         if ok { status_out = sc as! i32; }
     }
-    if clen >= 0 && hdr_end + 4 + clen <= raw.len {
-        resp_out.append(raw[hdr_end + 4..hdr_end + 4 + clen]);
-    } else {
-        resp_out.append(raw[hdr_end + 4..]);
-    }
+    resp_out.append(raw[hdr_end + 4..]);
     let _ = crypto_tls::shutdown(fd, ch);
     return kboot_ddd::ok_err();
 }

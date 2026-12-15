@@ -1,0 +1,16 @@
+diff --git a/src/adapters/darwin_cli.k b/src/adapters/darwin_cli.k
+index 2b49555f12659f7201832a2911ca3773901b8025..f8617b210d94a5e4ff5f6c73748bb150ff437b10 100644
+--- a/src/adapters/darwin_cli.k
++++ b/src/adapters/darwin_cli.k
+@@ -70,8 +70,10 @@ fn darwin_cli<Read>(read: Read) -> i64 {
+     let f_gid      = kcli::app_add_flag(app, kcli::FlagSpec { command: c_run, name: "gid", kind: kcli::KIND_TEXT, repeatable: true, summary: "Guest GID", .. });
+ 
+     let argv = args();
++    // The Darwin guest does not poll CLI cancellation. Keep host TERM
++    // semantics throughout `run`, including argument parsing before exec.
+     var ctx = kcli::Context { .. };
+-    kcli::ctx_init_stdio(ctx);
++    if argv.len < 2 || argv[1] != "run" { kcli::ctx_init_stdio(ctx); }
+     let empty_cfg: kcli::ConfigEntry[0] = [];
+     var inv = kcli::Invocation { .. };
+     var ok = kcli::parse_argv(app, argv[1..], inv);

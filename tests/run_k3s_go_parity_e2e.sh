@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Enterprise GA Parity E2E Test Harness for Pure-K k3s against upstream k3s-go suites & manifests
-# Runs ALL 8 upstream k3s-go E2E functional test suites against real unmodified k3s-go YAMLs:
+# Eight local integration scenarios use unmodified upstream manifests.
+# Running the upstream Go test code is a separate validation step.
 #   1. validatecluster   (2-node server+agent, ClusterIP, NodePort, LoadBalancer, Ingress, DaemonSet, DNS, kubectl exec, Local-Path PVC/PV)
 #   2. basics+storage    (version, check-config, k3s kubectl, StorageClass, PV, volume-test.yaml, auth can-i)
 #   3. token+bootstrap   (create --ttl=0/2s/10m, list, delete, auto-expiry, rotate, agent auth)
@@ -12,9 +12,10 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-K3S_GO_RES="$(cd "$ROOT_DIR/../k3s-go/tests/docker/resources" && pwd)"
-K3S_GO_E2E_RES="$(cd "$ROOT_DIR/../k3s-go/tests/e2e/amd64_resource_files" && pwd)"
-K3S_BIN="$ROOT_DIR/build/k3s"
+K3S_GO_ROOT="${K3S_GO_ROOT:-$ROOT_DIR/../k3s-go}"
+K3S_GO_RES="$(cd "$K3S_GO_ROOT/tests/docker/resources" && pwd)"
+K3S_GO_E2E_RES="$(cd "$K3S_GO_ROOT/tests/e2e/amd64_resource_files" && pwd)"
+K3S_BIN="${K3S_BIN:-$ROOT_DIR/build/k3s}"
 RUNS="${RUNS:-1}"
 
 if [[ ! -x "$K3S_BIN" ]]; then
@@ -22,18 +23,12 @@ if [[ ! -x "$K3S_BIN" ]]; then
   (cd "$ROOT_DIR" && make build)
 fi
 
-if [[ -f /tmp/ksnapdisk.qZ5axxwR/binpath ]]; then
-  export PATH="$(cat /tmp/ksnapdisk.qZ5axxwR/binpath):$PATH"
-fi
-export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.orbstack/bin:$PATH"
-
 if ! command -v kubectl >/dev/null 2>&1; then
   echo "FAIL: kubectl not found on PATH" >&2
   exit 1
 fi
 
 PIDS=()
-CLEANUP_NODES=()
 WORK_DIRS=()
 
 cleanup_all() {
@@ -42,10 +37,6 @@ cleanup_all() {
     wait "$p" 2>/dev/null || true
   done
   PIDS=()
-  for nd in "${CLEANUP_NODES[@]:-}"; do
-    docker ps -aq --filter "label=k3s.io/node=$nd" 2>/dev/null | xargs -r docker rm -f >/dev/null 2>&1 || true
-  done
-  CLEANUP_NODES=()
   for d in "${WORK_DIRS[@]:-}"; do
     rm -rf "$d" 2>/dev/null || true
   done
@@ -82,12 +73,18 @@ wait_ready() {
     sleep 0.25
   done
   echo "FAIL: API server did not become ready ($kc)" >&2
+  if [[ -f "${kc%/*}/server.log" ]]; then tail -20 "${kc%/*}/server.log" >&2; fi
   return 1
 }
 
+# A cold OCI blob fetch can take up to 300 seconds. Allow time for
+# unpacking and scheduling. Stop waiting for a named Pod when it terminates.
+readonly cold_start_seconds=360
+
 wait_pods_running() {
   local kc="$1" ns="$2" sel="$3" want="$4"
-  for _ in $(seq 1 120); do
+  local deadline=$((SECONDS + cold_start_seconds))
+  while (( SECONDS < deadline )); do
     local cnt
     cnt=$(kubectl --kubeconfig "$kc" -n "$ns" get pods -l "$sel" --field-selector=status.phase=Running -o name 2>/dev/null | grep -c "^pod/" || true)
     if [[ "$cnt" -ge "$want" ]]; then
@@ -102,12 +99,14 @@ wait_pods_running() {
 
 wait_pod_running() {
   local kc="$1" ns="$2" name="$3"
-  for _ in $(seq 1 120); do
+  local deadline=$((SECONDS + cold_start_seconds))
+  while (( SECONDS < deadline )); do
     local ph
     ph=$(kubectl --kubeconfig "$kc" -n "$ns" get pod "$name" -o jsonpath='{.status.phase}' 2>/dev/null || true)
-    if [[ "$ph" == "Running" ]]; then
-      return 0
-    fi
+    case "$ph" in
+      Running) return 0 ;;
+      Failed|Succeeded) break ;;
+    esac
     sleep 0.5
   done
   echo "FAIL: pod $ns/$name did not reach Running" >&2
@@ -127,17 +126,11 @@ wait_pod_gone() {
   return 1
 }
 
-# Pre-pull images used by upstream k3s-go manifests once so runs are fast & deterministic
-for img in \
-  "ghcr.io/k3s-io/mirrored-library-busybox:1.38.0" \
-  "ghcr.io/k3s-io/mirrored-pause:3.10.2" \
-  "registry.k8s.io/e2e-test-images/jessie-dnsutils:1.7" \
-  "docker.io/alpine/socat:1.7.4.3-r1"; do
-  if ! docker image inspect "$img" >/dev/null 2>&1; then
-    echo "Pre-pulling upstream k3s-go test image: $img ..."
-    docker pull "$img" >/dev/null
-  fi
-done
+cri_remaining() {
+  python3 -B "$ROOT_DIR/tests/cri_inventory.py" "$1"
+}
+
+"$K3S_BIN" doctor --container-runtime-endpoint "${K3S_TEST_CRI:?use run_cri_e2e.py}"
 
 run_one_pass() {
   local pass="$1"
@@ -155,17 +148,16 @@ run_one_pass() {
   WORK_DIRS+=("$d1")
   local srv_node="ga-srv-p${pass}"
   local agt_node="ga-agt-p${pass}"
-  CLEANUP_NODES+=("$srv_node" "$agt_node")
   local p_https=$((base_port + 1))
-  local p_dns=$((base_port + 2))
+  local p_dns=${K3S_TEST_DNS_PORT:-$((base_port + 2))}
   local p_ing=$((base_port + 3))
   local tok="ga-secret-token-${pass}"
   local kc="$d1/kubeconfig.yaml"
 
-  assert_grep "v1\.37\.7\+k3s1" "$K3S_BIN" --version
-  assert_grep "STATUS: pass" "$K3S_BIN" check-config
+  assert_grep "v1\.37\.8\+k3s1" "$K3S_BIN" --version
+  assert_grep "STATUS: pass" "$K3S_BIN" check-config --container-runtime-endpoint "$K3S_TEST_CRI"
 
-  "$K3S_BIN" server \
+  "$K3S_BIN" server --container-runtime-endpoint "$K3S_TEST_CRI" \
     --data-dir "$d1" \
     --https-listen-port "$p_https" \
     --dns-port "$p_dns" \
@@ -179,8 +171,8 @@ run_one_pass() {
 
   # Join second worker node (`k3s agent`) using a generated join token!
   local join_tok
-  join_tok="$("$K3S_BIN" token create --data-dir "$d1" --ttl=10m --description="s1-agent")"
-  "$K3S_BIN" agent \
+  join_tok="$("$K3S_BIN" token create --node "$agt_node" --data-dir "$d1" --ttl=10m --description="s1-agent")"
+  "$K3S_BIN" agent --container-runtime-endpoint "$K3S_TEST_CRI" \
     --server "https://127.0.0.1:${p_https}" \
     --token "$join_tok" \
     --ca-cert "$d1/tls/server-ca.crt" \
@@ -230,9 +222,16 @@ run_one_pass() {
   # 1a. ClusterIP traffic via K8s Service Proxy + DNS resolution
   local cip_body cip_host
   cip_body="$(kubectl --kubeconfig "$kc" get --raw /api/v1/namespaces/default/services/nginx-clusterip-svc:80/proxy/index.html)"
-  echo "$cip_body" | grep -q "Welcome to nginx!"
+  if ! grep -q "Welcome to nginx!" <<<"$cip_body"; then
+    echo "FAIL: ClusterIP proxy returned unexpected index.html" >&2
+    kubectl --kubeconfig "$kc" logs -l k8s-app=nginx-app-clusterip --tail=8 >&2 || true
+    return 1
+  fi
   cip_host="$(kubectl --kubeconfig "$kc" get --raw /api/v1/namespaces/default/services/nginx-clusterip-svc:80/proxy/name.html | tr -d '\r\n')"
-  echo "$cip_host" | grep -q "test-clusterip-"
+  if ! grep -q "test-clusterip-" <<<"$cip_host"; then
+    echo "FAIL: ClusterIP proxy returned an unexpected Pod hostname" >&2
+    return 1
+  fi
 
   # 1b. NodePort live TCP traffic on :30096 hitting BOTH pod hostnames round-robin!
   local np_port
@@ -269,6 +268,11 @@ run_one_pass() {
   assert_grep "10\.43\.0\.1" kubectl --kubeconfig "$kc" exec dnsutils -- getent hosts kubernetes.default
   local cip_svc
   cip_svc="$(kubectl --kubeconfig "$kc" get svc nginx-clusterip-svc -o jsonpath='{.spec.clusterIP}')"
+  resolved="$(kubectl --kubeconfig "$kc" exec dnsutils -- getent hosts nginx-clusterip-svc)"
+  [[ "${resolved%% *}" == "$cip_svc" ]]
+  local missing_rc=0
+  kubectl --kubeconfig "$kc" exec dnsutils -- getent hosts missing.default.svc.cluster.local. 2>"$d1/missing.log" || missing_rc=$?
+  [[ "$missing_rc" == 2 ]] || { cat "$d1/missing.log" >&2; return 1; }
   python3 - "$p_dns" "$cip_svc" <<'PY'
 import socket, struct, sys
 port, want_ip = int(sys.argv[1]), sys.argv[2]
@@ -316,8 +320,8 @@ PY
   kubectl --kubeconfig "$kc" delete ing test-ingress >/dev/null
   for _ in $(seq 1 60); do
     local rem_s rem_a
-    rem_s="$(docker ps -aq --filter "label=k3s.io/node=$srv_node" | wc -l | tr -d ' ')"
-    rem_a="$(docker ps -aq --filter "label=k3s.io/node=$agt_node" | wc -l | tr -d ' ')"
+    rem_s="$(cri_remaining "$srv_node")"
+    rem_a="$(cri_remaining "$agt_node")"
     if [[ "$rem_s" -eq 0 && "$rem_a" -eq 0 ]]; then
       break
     fi
@@ -326,7 +330,7 @@ PY
   stop_procs
   for nd in "$srv_node" "$agt_node"; do
     local rem
-    rem="$(docker ps -aq --filter "label=k3s.io/node=$nd" | wc -l | tr -d ' ')"
+    rem="$(cri_remaining "$nd")"
     [[ "$rem" -eq 0 ]] || { echo "FAIL: Suite 1 leaked $rem containers on $nd" >&2; return 1; }
   done
   echo "  [PASS] Suite 1 & 2 (validatecluster + basics + localstorage)"
@@ -340,14 +344,13 @@ PY
   WORK_DIRS+=("$d3")
   local p3=$((base_port + 4))
   local n3="ga-tok-p${pass}"
-  CLEANUP_NODES+=("$n3")
 
-  "$K3S_BIN" server --data-dir "$d3" --https-listen-port "$p3" --node "$n3" --token "initial-tok" --tick-ms 250 >"$d3/s.log" 2>&1 &
+  "$K3S_BIN" server --container-runtime-endpoint "$K3S_TEST_CRI" --data-dir "$d3" --https-listen-port "$p3" --node "$n3" --token "initial-tok" --tick-ms 250 >"$d3/s.log" 2>&1 &
   PIDS+=($!)
   wait_ready "$d3/kubeconfig.yaml"
 
   local t_perm t_short t_custom t_perm_id tlist
-  t_perm="$("$K3S_BIN" token create --data-dir "$d3" --ttl=0 --description="perm-desc")"
+  t_perm="$("$K3S_BIN" token create --node worker-three --data-dir "$d3" --ttl=0 --description="perm-desc")"
   t_perm_id="${t_perm%%.*}"
   assert_grep "${t_perm_id}.*<forever>.*<never>.*perm-desc" "$K3S_BIN" token list --data-dir "$d3"
   assert_grep "deleted" "$K3S_BIN" token delete --data-dir "$d3" "$t_perm_id"
@@ -356,7 +359,7 @@ PY
     echo "FAIL: deleted token still listed" >&2; return 1
   fi
 
-  t_short="$("$K3S_BIN" token create --data-dir "$d3" --ttl=2s --description="short-ttl")"
+  t_short="$("$K3S_BIN" token create --node worker-three --data-dir "$d3" --ttl=2s --description="short-ttl")"
   assert_grep "${t_short%%.*}" "$K3S_BIN" token list --data-dir "$d3"
   sleep 3
   tlist="$("$K3S_BIN" token list --data-dir "$d3")"
@@ -364,14 +367,14 @@ PY
     echo "FAIL: expired 2s token was not auto-purged" >&2; return 1
   fi
 
-  t_custom="$("$K3S_BIN" token create --data-dir "$d3" --ttl=10m --description="custom-bt" abcdef.0123456789abcdef)"
+  t_custom="$("$K3S_BIN" token create --node worker-three --data-dir "$d3" --ttl=10m --description="custom-bt" abcdef.0123456789abcdef)"
   [[ "$t_custom" == "abcdef.0123456789abcdef" ]]
   assert_grep "abcdef.*custom-bt" "$K3S_BIN" token list --data-dir "$d3"
 
   assert_grep "Token rotated" "$K3S_BIN" token rotate --data-dir "$d3" --new-token="rotated-token-ga-${pass}"
   stop_procs
   # Restart WITHOUT --token -> must load rotated token from <data-dir>/server/token!
-  "$K3S_BIN" server --data-dir "$d3" --https-listen-port "$p3" --node "$n3" --tick-ms 250 >"$d3/s2.log" 2>&1 &
+  "$K3S_BIN" server --container-runtime-endpoint "$K3S_TEST_CRI" --data-dir "$d3" --https-listen-port "$p3" --node "$n3" --tick-ms 250 >"$d3/s2.log" 2>&1 &
   PIDS+=($!)
   wait_ready "$d3/kubeconfig.yaml"
   assert_grep "$n3" kubectl --kubeconfig "$d3/kubeconfig.yaml" get nodes
@@ -391,9 +394,8 @@ PY
   WORK_DIRS+=("$d4")
   local p4=$((base_port + 5))
   local n4="ga-sec-p${pass}"
-  CLEANUP_NODES+=("$n4")
 
-  "$K3S_BIN" server --data-dir "$d4" --https-listen-port "$p4" --node "$n4" --token "sec-tok" --secrets-encryption --tick-ms 250 >"$d4/s.log" 2>&1 &
+  "$K3S_BIN" server --container-runtime-endpoint "$K3S_TEST_CRI" --data-dir "$d4" --https-listen-port "$p4" --node "$n4" --token "sec-tok" --tick-ms 250 >"$d4/s.log" 2>&1 &
   PIDS+=($!)
   wait_ready "$d4/kubeconfig.yaml"
 
@@ -436,7 +438,7 @@ PY
   fi
   # Persist across restart
   stop_procs
-  "$K3S_BIN" server --data-dir "$d4" --https-listen-port "$p4" --node "$n4" --token "sec-tok" --tick-ms 250 >"$d4/s2.log" 2>&1 &
+  "$K3S_BIN" server --container-runtime-endpoint "$K3S_TEST_CRI" --data-dir "$d4" --https-listen-port "$p4" --node "$n4" --token "sec-tok" --tick-ms 250 >"$d4/s2.log" 2>&1 &
   PIDS+=($!)
   wait_ready "$d4/kubeconfig.yaml"
   kubectl --kubeconfig "$d4/kubeconfig.yaml" get secret plain-check -o jsonpath='{.data.pw}' | base64 -d | grep -q "^during-disable$"
@@ -455,9 +457,8 @@ PY
   WORK_DIRS+=("$d5")
   local p5=$((base_port + 6))
   local n5="ga-snap-p${pass}"
-  CLEANUP_NODES+=("$n5")
 
-  "$K3S_BIN" server --data-dir "$d5" --https-listen-port "$p5" --node "$n5" --token "snap-tok" --tick-ms 250 >"$d5/s.log" 2>&1 &
+  "$K3S_BIN" server --container-runtime-endpoint "$K3S_TEST_CRI" --data-dir "$d5" --https-listen-port "$p5" --node "$n5" --token "snap-tok" --tick-ms 250 >"$d5/s.log" 2>&1 &
   PIDS+=($!)
   wait_ready "$d5/kubeconfig.yaml"
 
@@ -484,9 +485,9 @@ PY
   kubectl --kubeconfig "$d5/kubeconfig.yaml" get cm after-snap >/dev/null
   stop_procs
 
-  assert_grep "Managed etcd cluster membership has been reset" "$K3S_BIN" server --data-dir "$d5" --cluster-reset --cluster-reset-restore-path="$snap_before"
+  assert_grep "Managed etcd cluster membership has been reset" "$K3S_BIN" server --container-runtime-endpoint "$K3S_TEST_CRI" --data-dir "$d5" --cluster-reset --cluster-reset-restore-path="$snap_before"
 
-  "$K3S_BIN" server --data-dir "$d5" --https-listen-port "$p5" --node "$n5" --token "snap-tok" --tick-ms 250 >"$d5/s2.log" 2>&1 &
+  "$K3S_BIN" server --container-runtime-endpoint "$K3S_TEST_CRI" --data-dir "$d5" --https-listen-port "$p5" --node "$n5" --token "snap-tok" --tick-ms 250 >"$d5/s2.log" 2>&1 &
   PIDS+=($!)
   wait_ready "$d5/kubeconfig.yaml"
   kubectl --kubeconfig "$d5/kubeconfig.yaml" get cm before-snap -o jsonpath='{.data.state}' | grep -q "^pre$"
@@ -505,9 +506,8 @@ PY
   WORK_DIRS+=("$d6")
   local p6=$((base_port + 7))
   local n6="ga-cert-p${pass}"
-  CLEANUP_NODES+=("$n6")
 
-  "$K3S_BIN" server --data-dir "$d6" --https-listen-port "$p6" --node "$n6" --token "cert-tok" --tick-ms 250 >"$d6/s.log" 2>&1 &
+  "$K3S_BIN" server --container-runtime-endpoint "$K3S_TEST_CRI" --data-dir "$d6" --https-listen-port "$p6" --node "$n6" --token "cert-tok" --tick-ms 250 >"$d6/s.log" 2>&1 &
   PIDS+=($!)
   wait_ready "$d6/kubeconfig.yaml"
   stop_procs
@@ -534,7 +534,7 @@ PY
   ca_hash_3="$(shasum -a 256 "$d6/tls/server-ca.crt" | awk '{print $1}')"
   [[ "$ca_hash_1" != "$ca_hash_3" ]]
 
-  "$K3S_BIN" server --data-dir "$d6" --https-listen-port "$p6" --node "$n6" --token "cert-tok" --tick-ms 250 >"$d6/s2.log" 2>&1 &
+  "$K3S_BIN" server --container-runtime-endpoint "$K3S_TEST_CRI" --data-dir "$d6" --https-listen-port "$p6" --node "$n6" --token "cert-tok" --tick-ms 250 >"$d6/s2.log" 2>&1 &
   PIDS+=($!)
   wait_ready "$d6/kubeconfig.yaml"
   # New CA kubeconfig works; old CA kubeconfig fails TLS verification!
@@ -555,15 +555,13 @@ PY
   local p7=$((base_port + 8))
   local p7_ing=$((base_port + 9))
   local n7="ga-hard-p${pass}"
-  CLEANUP_NODES+=("$n7")
 
-  "$K3S_BIN" server \
+  "$K3S_BIN" server --container-runtime-endpoint "$K3S_TEST_CRI" \
     --data-dir "$d7" \
     --https-listen-port "$p7" \
     --ingress-port "$p7_ing" \
     --node "$n7" \
     --token "hard-tok" \
-    --secrets-encryption \
     --audit-log "$d7/audit.jsonl" \
     --tick-ms 250 \
     >"$d7/s.log" 2>&1 &
@@ -607,17 +605,24 @@ YAML
   local np_cnt
   np_cnt="$(kubectl --kubeconfig "$d7/kubeconfig.yaml" get netpol -A -o name | wc -l | tr -d ' ')"
   [[ "$np_cnt" -ge 9 ]]
+  kubectl --kubeconfig "$d7/kubeconfig.yaml" -n kube-system get netpol allow-all-traefik -o json | python3 -c '
+import json, sys
+spec = json.load(sys.stdin)["spec"]
+assert spec["podSelector"]["matchLabels"]["app.kubernetes.io/name"] == "traefik"
+assert spec["policyTypes"] == ["Ingress"]
+assert [(p["port"], p["protocol"]) for p in spec["ingress"][0]["ports"]] == [(8000, "TCP"), (8443, "TCP")]
+'
   [[ -s "$d7/audit.jsonl" ]]
 
   kubectl --kubeconfig "$d7/kubeconfig.yaml" delete ds example >/dev/null
   for _ in $(seq 1 30); do
-    if [[ "$(docker ps -aq --filter "label=k3s.io/node=$n7" | wc -l | tr -d ' ')" -eq 0 ]]; then
+    if [[ "$(cri_remaining "$n7")" -eq 0 ]]; then
       break
     fi
     sleep 0.5
   done
   stop_procs
-  [[ "$(docker ps -aq --filter "label=k3s.io/node=$n7" | wc -l | tr -d ' ')" -eq 0 ]]
+  [[ "$(cri_remaining "$n7")" -eq 0 ]]
   echo "  [PASS] Suite 7 (hardened)"
 
   # -------------------------------------------------------------------------
@@ -641,19 +646,18 @@ node-label: "env=prod,tier=enterprise"
 node-taint: "dedicated=ga:NoSchedule"
 YAML
 
-  "$K3S_BIN" server --config "$d8/config.yaml" --node-external-ip "203.0.113.10" --tick-ms 250 >"$d8/s.log" 2>&1 &
+  "$K3S_BIN" server --container-runtime-endpoint "$K3S_TEST_CRI" --config "$d8/config.yaml" --node-external-ip "203.0.113.10" --tick-ms 250 >"$d8/s.log" 2>&1 &
   PIDS+=($!)
   wait_ready "$kc8"
 
   local actual_node
   actual_node="$(kubectl --kubeconfig "$kc8" get nodes -o jsonpath='{.items[0].metadata.name}')"
-  CLEANUP_NODES+=("$actual_node")
   echo "$actual_node" | grep -qE "^ga-scale-p${pass}-[0-9a-f]{8}$"
   kubectl --kubeconfig "$kc8" get node "$actual_node" -o jsonpath='{.metadata.labels.tier}' | grep -q "^enterprise$"
   kubectl --kubeconfig "$kc8" get node "$actual_node" -o jsonpath='{.spec.taints[0].effect}' | grep -q "^NoSchedule$"
   kubectl --kubeconfig "$kc8" get node "$actual_node" -o jsonpath='{.status.addresses[?(@.type=="ExternalIP")].address}' | grep -q "^203\.0\.113\.10$"
 
-  # Scale: 3 namespaces x 2 deployments x 2 replicas = 12 live Kiri pods!
+  # Scale: 3 namespaces x 2 deployments x 2 replicas = 12 live krun pods!
   for ns in scale-a scale-b scale-c; do
     kubectl --kubeconfig "$kc8" create ns "$ns" >/dev/null
     for d in d1 d2; do
@@ -679,7 +683,8 @@ YAML
     done
   done
 
-  for _ in $(seq 1 120); do
+  local deadline=$((SECONDS + cold_start_seconds))
+  while (( SECONDS < deadline )); do
     local rcnt
     rcnt="$(kubectl --kubeconfig "$kc8" get pods -A --field-selector=status.phase=Running -o name | grep -c "^pod/" || true)"
     if [[ "$rcnt" -ge 12 ]]; then
@@ -697,13 +702,13 @@ YAML
   done
   for _ in $(seq 1 60); do
     local rem
-    rem="$(docker ps -aq --filter "label=k3s.io/node=$actual_node" | wc -l | tr -d ' ')"
+    rem="$(cri_remaining "$actual_node")"
     if [[ "$rem" -eq 0 ]]; then
       break
     fi
     sleep 0.5
   done
-  [[ "$(docker ps -aq --filter "label=k3s.io/node=$actual_node" | wc -l | tr -d ' ')" -eq 0 ]]
+  [[ "$(cri_remaining "$actual_node")" -eq 0 ]]
   stop_procs
   echo "  [PASS] Suite 8 (startup & 12-pod scale + 0 leaks)"
 }

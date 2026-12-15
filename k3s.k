@@ -8,7 +8,7 @@ import src.domain.runtime_ctx;
 import src.domain.enterprise_ctx;
 import src.infrastructure.secret_cipher;
 import src.infrastructure.schema;
-import src.infrastructure.kiri_runtime;
+import src.infrastructure.cri_runtime;
 import src.infrastructure.tls_pki;
 import src.application.apiserver_service;
 import src.application.enterprise_service;

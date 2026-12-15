@@ -1,0 +1,102 @@
+{
+  "system": "Linux",
+  "machine": "aarch64",
+  "suites": [
+    "managed_e2e",
+    "managed_identity_e2e"
+  ],
+  "server_missed": 0,
+  "covered": 47,
+  "files": {
+    "src/application/kubelet_service.k": {
+      "sha256": "120f7b6d61e010f61e8e5c07b3a164203fa15698f8a479a1883056a2d4b18b85",
+      "functions": {
+        "start_scheduled_pod_checked": {
+          "calls": 11,
+          "hit": 15,
+          "total": 15,
+          "lines": [
+            97,
+            101,
+            102,
+            103,
+            104,
+            105,
+            106,
+            108,
+            109,
+            110,
+            111,
+            115,
+            116,
+            117,
+            119
+          ]
+        }
+      }
+    },
+    "src/infrastructure/cri_runtime.k": {
+      "sha256": "600a557e184ff432c15cbc79b703665255e552cb0850ed5322d4fafe8e40b7fc",
+      "functions": {
+        "start_pinned_pod": {
+          "calls": 11,
+          "hit": 18,
+          "total": 18,
+          "lines": [
+            382,
+            384,
+            385,
+            386,
+            387,
+            388,
+            389,
+            390,
+            391,
+            392,
+            393,
+            394,
+            395,
+            396,
+            397,
+            398,
+            399,
+            400
+          ]
+        },
+        "container_logs_pinned": {
+          "calls": 5,
+          "hit": 8,
+          "total": 8,
+          "lines": [
+            613,
+            614,
+            615,
+            616,
+            617,
+            618,
+            619,
+            621
+          ]
+        }
+      }
+    },
+    "src/domain/runtime_ctx.k": {
+      "sha256": "173efa9ddbb945fa92f158ff9ad0232e2ce7937343dd047f0b0af9639830406f",
+      "functions": {
+        "pinned_image": {
+          "calls": 27,
+          "hit": 6,
+          "total": 6,
+          "lines": [
+            49,
+            50,
+            51,
+            52,
+            53,
+            55
+          ]
+        }
+      }
+    }
+  }
+}

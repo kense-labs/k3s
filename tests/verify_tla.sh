@@ -5,8 +5,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 export PATH="/opt/homebrew/opt/openjdk/bin:$PATH"
-export TLA2TOOLS_JAR="${TLA2TOOLS_JAR:-/Volumes/GXF-Q-8T/kense/kact/build/tla2tools.jar}"
-SCRIPTS="${DMOKA_TLA_SCRIPTS:-/Users/roylin/.gemini/config/plugins/dmoka-skills/skills/model-check-design/scripts}"
+export TLA2TOOLS_JAR="${TLA2TOOLS_JAR:-$ROOT/../kact/build/tla2tools.jar}"
+SCRIPTS="${DMOKA_TLA_SCRIPTS:-$HOME/.gemini/config/plugins/dmoka-skills/skills/model-check-design/scripts}"
 BASE_REF="${BASE_REF:-ddc5a0a1f0af}"
 
 SPECS=(
@@ -20,6 +20,7 @@ SPECS=(
 
 TMP_CFGS="$(mktemp -d "/tmp/k3s-tla-large-XXXXXX")"
 trap 'rm -rf "$TMP_CFGS"' EXIT
+export JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:-} -Djava.io.tmpdir=$TMP_CFGS"
 
 echo "=== K3s Enterprise GA Formal Verification Suite (6 TLA+ Specs / 20 Invariants, sync=$BASE_REF) ==="
 
