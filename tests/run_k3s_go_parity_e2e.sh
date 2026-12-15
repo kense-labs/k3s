@@ -16,6 +16,9 @@ K3S_GO_ROOT="${K3S_GO_ROOT:-$ROOT_DIR/../k3s-go}"
 K3S_GO_RES="$(cd "$K3S_GO_ROOT/tests/docker/resources" && pwd)"
 K3S_GO_E2E_RES="$(cd "$K3S_GO_ROOT/tests/e2e/amd64_resource_files" && pwd)"
 K3S_BIN="${K3S_BIN:-$ROOT_DIR/build/k3s}"
+release=$(awk -F'"' '/^[[:space:]]*version[[:space:]]*=/ {print $2; exit}' "$ROOT_DIR/k.kcl")
+[[ "$release" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]] || { echo "Invalid k.kcl version" >&2; exit 1; }
+expected_version="v${release}+k3s1"
 RUNS="${RUNS:-1}"
 
 if [[ ! -x "$K3S_BIN" ]]; then
@@ -154,7 +157,10 @@ run_one_pass() {
   local tok="ga-secret-token-${pass}"
   local kc="$d1/kubeconfig.yaml"
 
-  assert_grep "v1\.37\.8\+k3s1" "$K3S_BIN" --version
+  "$K3S_BIN" --version | grep -Fq "k3s $expected_version " || {
+    echo "Expected k3s $expected_version from k.kcl" >&2
+    return 1
+  }
   assert_grep "STATUS: pass" "$K3S_BIN" check-config --container-runtime-endpoint "$K3S_TEST_CRI"
 
   "$K3S_BIN" server --container-runtime-endpoint "$K3S_TEST_CRI" \

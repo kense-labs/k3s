@@ -1,14 +1,13 @@
-## K3s v1.37.8
+## K3s v1.37.9
 
-- K3s now uses krun exclusively. Server and agent check CRI v1 on every new connection. A separately managed krun is supported over a local Unix socket.
-- PVC deletion returns HTTP 409 while a Pod holds the claim. Durable reclamation survives restarts and protects replacement volumes.
-- Online snapshots include committed WAL data. Offline saves also work with the default SQLite on macOS.
-- The release includes English and Chinese architecture diagrams, test records and coverage reports.
+This patch release fixes Linux guest execution on macOS ARM64. K3s continues to support krun exclusively. The standalone package includes krun and knix.
 
-### Deployment and verification
+- Alpine 3.10 BusyBox can run shell commands and access persistent volumes on macOS ARM64. The Linux ELF loader separates executable code from read-only data on mixed pages and preserves Linux x18 for the tested instructions.
+- Root directory listings include mounted directories and image entries. Short reads retain the next entry for subsequent calls.
+- Regression tests cover interpreter startup, missing interpreters, unsupported CPU extensions, shared library loading and PVC recovery.
 
-Use a fresh data directory when moving from the old Kiri schema. Preserve the old database and volume files. Reapply manifests in the new cluster. Database snapshots do not include volume contents.
+### Scope and upgrade
 
-Linux ARM64 passed the live cluster and manifest suites. The server coverage report combines real end-to-end runs with fault injection. Formal checks are bounded. This release does not certify enterprise GA. See the included audit for limits on networking, guest execution and long-duration testing.
+Verify the archive against SHA256SUMS. Back up the database and volume files separately. After an abrupt server stop, allow the managed krun socket to disappear before restarting.
 
-macOS ARM64 supports the tested static ELF guest. The Alpine example requires Linux. Verify the downloaded tarball against SHA256SUMS before installation.
+The macOS tests cover static musl, Alpine BusyBox and a glibc 2.43 smoke test. Other images and multithreaded workloads require separate validation. The Linux ARM64 server coverage report includes live workloads and fault injection. Formal checks are bounded. This release does not certify enterprise GA.

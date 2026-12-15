@@ -513,7 +513,7 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         return;
     }
     if kboot_http::match_route("GET", "/version", req) {
-        kboot_http::resp_json(resp, 200, "{\"major\":\"1\",\"minor\":\"37\",\"gitVersion\":\"v1.37.8+k3s1\",\"platform\":\"k3s/krun\"}");
+        kboot_http::resp_json(resp, 200, "{\"major\":\"1\",\"minor\":\"37\",\"gitVersion\":\"v1.37.9+k3s1\",\"platform\":\"k3s/krun\"}");
         return;
     }
     if kboot_http::match_route("GET", "/api", req) {
@@ -584,7 +584,7 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
             kboot_http::resp_bytes(resp, 200, "application/octet-stream", pb[..]);
             return;
         }
-        kboot_http::resp_json(resp, 200, "{\"swagger\":\"2.0\",\"info\":{\"title\":\"Kubernetes\",\"version\":\"v1.37.8+k3s1\"},\"paths\":{},\"definitions\":{}}");
+        kboot_http::resp_json(resp, 200, "{\"swagger\":\"2.0\",\"info\":{\"title\":\"Kubernetes\",\"version\":\"v1.37.9+k3s1\"},\"paths\":{},\"definitions\":{}}");
         return;
     }
     if kboot_http::match_route("GET", "/openapi/v3", req) {

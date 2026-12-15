@@ -10,7 +10,7 @@ K3s 的 K 语言实现。控制面将期望状态写入 SQLite WAL（需要 SQLi
 
 - 使用新的数据目录。保护好数据库、快照和凭据。Secret 密钥和密文保存在同一个数据库中。
 - server 拒绝缺少身份列的旧数据库。请在新目录中重放原始清单。容器配置逐字段覆盖 Pod 默认值。非 root 请求需要明确的正 UID，restricted 命名空间还要求 `runAsNonRoot: true` 和 `allowPrivilegeEscalation: false`。详见[执行身份审计](CRI-AUDIT.zh-CN.md)。
-- 下方 Alpine 示例在 Linux ARM64 上验证。当前 macOS ARM64 只能确认测试静态 ELF 可执行，该 Alpine 镜像的 BusyBox 未通过 knix 的校验。
+- 下方 Alpine 示例在 Linux ARM64 上验证。macOS ARM64 的 v1.37.9 已通过 Alpine 3.10 BusyBox 卷测试、静态 Linux 客体和 glibc 2.43 共享库冒烟测试。其他镜像请在部署前单独验证。详见[验证范围](CRI-AUDIT.zh-CN.md#darwin-elf)。
 - 双节点测试使用同一主机和同一个 krun。Pod IP 在该网络内有效。尚无跨主机路由、透明 ClusterIP 转发或 NetworkPolicy 流量过滤。
 - [架构审计与实测数据](CRI-AUDIT.zh-CN.md)列出原版 K 和上游 Go 的控制面对照、已验证的工作负载、[逐文件覆盖率](benchmarks/coverage-linux-arm64.json)和剩余问题。Pod 基准另计运行时进程开销。
 
@@ -69,7 +69,7 @@ kubectl --kubeconfig kubeconfig-mtls.yaml get nodes
 
 ```text
 NAME        STATUS   ROLES                  VERSION        RUNTIME
-k3s-srv-1   Ready       control-plane,worker   v1.37.8+k3s1   krun://2.2.0-k
+k3s-srv-1   Ready       control-plane,worker   v1.37.9+k3s1   krun://2.2.0-k
 ```
 
 ### 4. 部署真实应用，验证内置 DNS-over-TCP 与 L7 Ingress
@@ -235,4 +235,8 @@ k3s-data/
 
 make test 会在独立 krun 实例运行静态 Linux 客体。make e2e 在 Linux ARM64 上使用 kubectl 和 Alpine，make e2e-parity 通过 K3S_GO_ROOT 读取上游清单。前置条件与已知限制见[架构审计](CRI-AUDIT.zh-CN.md)。
 
-make verify 执行六个冻结模型和二十五个扩展模型，覆盖清单读取中断、Service 监听端口归属、执行身份、运行时、证书发布、存储、节点写入、工作节点授权、状态上报、容器退出和 TCP 双向转发的 TLC 检查及变异测试。Z3 检查 TLS 库中 Poly1305 的算术。需要 Python 3、Z3、Java、TLA2TOOLS_JAR 和 Makefile 的 TLA_SKILL 目录下的验证脚本。模型结论限于给定的状态空间和假设。详见[架构说明](ARCHITECTURE.md)和[许可](LICENSE)。
+macOS ARM64 构建后运行 `python3.12 -B tests/darwin_elf.py`。将 `K3S_GLIBC_LIB` 指向包含动态加载器和 libc 的 Linux ARM64 库目录，可加测 25 轮共享库加载和卸载。将 `K3S_ALPINE_TAR` 指向 ARM64 Alpine 3.10 镜像归档后，运行 `KRUN_BIN="$PWD/build/runtime/krun" python3.12 -B tests/volume_reclaim.py --managed` 验证内嵌运行时。外部 krun 仅用于导入镜像。
+
+`make coverage` 统计 Linux ARM64 上 GCC 映射到 `main.k` 和 `src/` 的代码行，分别报告真实集群与清单测试的覆盖行数、故障注入新增行数。CI 在发布前校验[覆盖率报告](benchmarks/coverage-linux-arm64.json)与源码摘要。统计范围不含 knix、krun 和第三方库。
+
+make verify 执行六个冻结模型和二十五个扩展模型，覆盖清单读取中断、Service 监听端口归属、执行身份、运行时、证书发布、存储、节点写入、工作节点授权、状态上报、容器退出和 TCP 双向转发的 TLC 检查及变异测试。Z3 检查 Poly1305 算术、API 不变量、AArch64 分支位移、地址编码与寄存器替换。需要 Python 3、Z3、Java、TLA2TOOLS_JAR 和 Makefile 的 TLA_SKILL 目录下的验证脚本。模型结论限于给定的状态空间和假设。详见[架构说明](ARCHITECTURE.md)和[许可](LICENSE)。

@@ -32,6 +32,7 @@ coverage: runtime
 verify:
 	python3 -B tests/verify_poly1305.py
 	python3 -B tests/verify_api.py
+	python3 -B tests/verify_darwin_elf.py
 	PATH="$(JAVA_BIN):$$PATH" bash tests/verify_cri.sh
 	PATH="$(JAVA_BIN):$$PATH" DMOKA_TLA_SCRIPTS="$(TLA_SKILL)/scripts" bash tests/verify_tla.sh
 

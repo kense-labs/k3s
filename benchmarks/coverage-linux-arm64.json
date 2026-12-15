@@ -42,7 +42,7 @@
     "src/domain/cluster_ctx.k": {
       "total": 98,
       "missed": [],
-      "sha256": "5cf9be699cd033d75d974649cc8e2db0120ab3061906724833434aa3f3dfcb51"
+      "sha256": "2ba7f8ed2f1f5ec970a93a6a646c05eca51887673d6741112b2648c04f8afdd6"
     },
     "src/domain/config_ctx.k": {
       "total": 99,
@@ -112,7 +112,7 @@
     "src/interfaces/cli.k": {
       "total": 1287,
       "missed": [],
-      "sha256": "cc97035a51e9205da401644f69d34d6feb421a744419cd0e3b75ab21c743c1b7"
+      "sha256": "e14931cd0400f735e45e39c2a3ddc430f5f51d0357c3cbe2140f646a1a283175"
     },
     "src/interfaces/enterprise_router.k": {
       "total": 819,
@@ -122,12 +122,12 @@
     "src/interfaces/k8s_format.k": {
       "total": 786,
       "missed": [],
-      "sha256": "802901d9e9d01572cf507f0544621cafcd45b59c068412535b3d6337327dc075"
+      "sha256": "8ae98872c895d6f94d71bb1d20cdaf66db84c0ed9dcebcc97f679d21a5b63d84"
     },
     "src/interfaces/k8s_router.k": {
       "total": 1313,
       "missed": [],
-      "sha256": "ef84168f3b77ab592b94f5294928125b162a27f632969eb9cef91143426597d1"
+      "sha256": "6b3993ae022954fef9c7fd54de4fe73f1a83ae2fb18e6d65253c35b5c0356666"
     }
   },
   "live_hit": 9748,

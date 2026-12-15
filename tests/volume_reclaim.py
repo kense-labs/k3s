@@ -7,13 +7,30 @@ import subprocess
 import tempfile
 import argparse
 
-from managed_runtime import Api, command, count, process, serving, until, wait_for
+from managed_runtime import Api, ENV, RUN, command, count, free_port, process, serving, until, wait_for
+from run_cri_e2e import prepare_image
 
 
-def check(root, static):
-    endpoint = os.environ["K3S_TEST_CRI"]
-    sock = endpoint.removeprefix("unix://")
-    args = command(root,"--container-runtime-endpoint",endpoint)
+def check(root, static, managed=False):
+    if managed:
+        state = root / "krun"
+        sock = str(state / "cri.sock")
+        if static:
+            tag = prepare_image(root)
+            image = root / "demo.tar"
+        else:
+            tag = "alpine:3.10"
+            image = os.environ["K3S_ALPINE_TAR"]
+        subprocess.run([RUN, "cri", "load", image, "--tag", tag, "--state-dir", state],
+                       check=True, timeout=30)
+        # Only image import can use external binaries. All servers must
+        # start the gateway and guest runtime embedded in this K3s build.
+        ENV.update(KRUN_BIN=str(root / "missing"), KRUN_KNIX_BIN=str(root / "missing"))
+        args = command(root, "--dns-port", str(free_port()))
+    else:
+        endpoint = os.environ["K3S_TEST_CRI"]
+        sock = endpoint.removeprefix("unix://")
+        args = command(root, "--container-runtime-endpoint", endpoint)
     args[args.index("--tick-ms")+1] = "120000"
     port = int(args[args.index("--https-listen-port")+1])
     namespace = "/api/v1/namespaces/volumes"
@@ -85,6 +102,9 @@ def check(root, static):
         assert pending()==1 and (old/"msg").exists()
         server.kill()
         server.wait(timeout=5)
+        if managed:
+            # The orphaned gateway observes parent exit asynchronously.
+            until(lambda: not Path(sock).exists(), "gateway shutdown after server crash")
 
     with running() as (api,db,server):
         # Hold the old item across recreation and verify path mismatch defers cleanup.
@@ -177,6 +197,11 @@ def check(root, static):
 if __name__=="__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--static", action="store_true", help="use volume_guest.c as K3S_GUEST_ELF")
+    parser.add_argument("--managed", action="store_true", help="use the embedded krun and knix")
     options = parser.parse_args()
+    if options.managed and options.static and not os.getenv("K3S_GUEST_ELF"):
+        parser.error("--static --managed requires K3S_GUEST_ELF built from tests/volume_guest.c")
+    if options.managed and not options.static and not os.getenv("K3S_ALPINE_TAR"):
+        parser.error("--managed requires K3S_ALPINE_TAR")
     with tempfile.TemporaryDirectory(dir="/tmp",prefix="pvc-") as tmp:
-        check(Path(tmp),options.static)
+        check(Path(tmp),options.static,options.managed)
