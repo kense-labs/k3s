@@ -15,6 +15,7 @@ import src.domain.enterprise_ctx;
 import src.infrastructure.schema;
 import src.infrastructure.tls_pki;
 import src.application.apiserver_service;
+import src.application.endpoint_view;
 import src.application.enterprise_service;
 
 fn label_matches(labels_json: const u8[:], key: const u8[:], val: const u8[:]) -> bool {
@@ -453,6 +454,30 @@ fn reclaim_pvcs(db: const kboot_orm::Db&, base: const u8[:]) -> i64 {
     return removed;
 }
 
+// An opt-in local claim receives one atomic namespaced snapshot, never a
+// kubeconfig. A deleted Service disappears with the next complete replacement.
+fn project_endpoints(db:const kboot_orm::Db&, pvc:const enterprise_ctx::PvcAggregate&,
+                     base:const u8[:], expected:const u8[:], now_ms:i64) {
+    if pvc.host_path[..]!=expected || stat_kind(base,false)!=2 || stat_kind(expected,false)!=2 {return;}
+    var rows:apiserver_service::EndpointRecord[>..]=[];
+    var addresses:u8[>..]=[];
+    if kboot_ddd::is_err(apiserver_service::qry_list_endpoints(db,pvc.ns[..],rows,addresses)) {return;}
+    var data:u8[>..]=[];
+    // Round the lease down so an unchanged projection is refreshed at most
+    // once every five seconds. Readers reject a stale control plane.
+    format(data,"{\"expiresMs\":",(now_ms/5000)*5000+15000,",\"endpoints\":");
+    endpoint_view::format_endpoints_list(rows[..],addresses[..],schema::current_rv(db),data);
+    data.push('}');
+    let path=str(expected,"/endpoints.json");
+    let kind=stat_kind(path[..],false);
+    if kind!=0 && kind!=1 {return;}
+    var previous:u8[>..]=[];
+    if kind==1 && stat_size(path[..],false)<=1048576 && read_file(path[..],previous) && previous[..]==data[..] {return;}
+    if data.len>1048576 || !write_file_atomic(path[..],data[..]) {
+        write_stderr("k3s: failed to publish Service endpoints\n");
+    }
+}
+
 // Local-Path Storage Provisioner: binds Pending PVCs 1-to-1 to isolated host directories!
 fn reconcile_pvcs(db: const kboot_orm::Db&, storage_dir: const u8[:], now_ms: i64,
                   corr: const kboot_ddd::CorrelationContext&) -> i64 {
@@ -466,6 +491,10 @@ fn reconcile_pvcs(db: const kboot_orm::Db&, storage_dir: const u8[:], now_ms: i6
         format(vol_name, "pvc-", pvc.meta.id[..]);
         var hpath: u8[>..] = [];
         format(hpath, base, "/", pvc.ns[..], "_", pvc.name[..], "_", pvc.meta.id[..]);
+        if pvc.phase[..]=="Bound" && pvc.storage_class[..]=="k3s-endpoints" {
+            project_endpoints(db,pvc,base,hpath[..],now_ms);
+            continue;
+        }
         var evs = kboot_ddd::EventCollector { .. };
         if kboot_ddd::is_err(enterprise_ctx::pvc_bind(pvc, vol_name[..], hpath[..], evs, corr)) { continue; }
         if !tls_pki::mkdir_p(hpath[..]) { continue; }
@@ -496,12 +525,12 @@ fn reconcile_controllers_ext(db: const kboot_orm::Db&, hub: kboot_realtime::Wake
     }
     let corr = kboot_ddd::correlation_new("controller", "k3s-controller-manager", "cluster");
     let n1 = reconcile_node_leases(db, hub, now_ms, corr);
-    let n2 = reconcile_pvcs(db, storage_dir, now_ms, corr);
     let n3 = reconcile_deployments(db, hub, lock, now_ms, corr);
     let n4 = reconcile_daemonsets(db, hub, lock, now_ms, corr);
     let n5 = reconcile_cronjobs(db, hub, lock, now_ms, corr);
     let n6 = reconcile_jobs(db, hub, lock, now_ms, corr);
     let n7 = reconcile_endpoints(db, now_ms);
+    let n2 = reconcile_pvcs(db, storage_dir, now_ms, corr);
     let _, _ = kboot_orm::lock_release(db, lock);
     return n1 + n2 + n3 + n4 + n5 + n6 + n7;
 }

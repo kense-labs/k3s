@@ -3,6 +3,7 @@
 namespace k8s_router;
 
 import std;
+import src.application.endpoint_view;
 import net;
 import json;
 import base64;
@@ -1675,7 +1676,7 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         let err = apiserver_service::qry_list_endpoints(db, "", items, addresses);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
         var out: u8[>..] = [];
-        k8s_format::format_endpoints_list(items[..], addresses[..], schema::current_rv(db), out);
+        endpoint_view::format_endpoints_list(items[..], addresses[..], schema::current_rv(db), out);
         kboot_http::resp_json(resp, 200, out[..]);
         return;
     }
@@ -1688,7 +1689,7 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         let err = apiserver_service::qry_list_endpoints(db, ns, items, addresses);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
         var out: u8[>..] = [];
-        k8s_format::format_endpoints_list(items[..], addresses[..], schema::current_rv(db), out);
+        endpoint_view::format_endpoints_list(items[..], addresses[..], schema::current_rv(db), out);
         kboot_http::resp_json(resp, 200, out[..]);
         return;
     }
@@ -1704,7 +1705,7 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         for i in items.len {
             if items[i].name[..] == name {
                 var out: u8[>..] = [];
-                k8s_format::format_endpoints(items[i], addresses[..], out);
+                endpoint_view::format_endpoints(items[i], addresses[..], out);
                 kboot_http::resp_json(resp, 200, out[..]);
                 return;
             }

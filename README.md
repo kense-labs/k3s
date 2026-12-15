@@ -239,3 +239,9 @@ On macOS ARM64, run `python3.12 -B tests/darwin_elf.py` after building. Set `K3S
 `make coverage` measures GCC-mapped lines in `main.k` and `src/` on Linux ARM64. It reports live and manifest coverage separately from lines added by fault injection. CI checks the [report](benchmarks/coverage-linux-arm64.json) against source digests before release. The metric excludes knix, krun and third-party libraries.
 
 Run make verify with Python 3, Z3, Java, TLA2TOOLS_JAR and the verification scripts under TLA_SKILL configured in the Makefile. TLC checks six frozen models and twenty-five additional models covering incomplete inventory reads, Service listener ownership, execution identity, runtime, certificate publication, storage, node writes, worker access, status delivery, container exit handling and bidirectional TCP forwarding, with mutation tests. Z3 checks Poly1305 arithmetic, API invariants, AArch64 branch displacement, address encoding and register substitution. Results apply within the specified bounds and assumptions. See [architecture](ARCHITECTURE.md) and [license](LICENSE).
+
+### Local Service discovery
+
+An opt-in PVC with `storageClassName: k3s-endpoints` receives an atomic `endpoints.json` snapshot after endpoint reconciliation. The file contains the namespace's v1 EndpointsList under `endpoints` and an epoch-millisecond `expiresMs`. Reject missing, invalid or expired snapshots. Snapshots are capped at 1 MiB and expire after 10–15 seconds. Deleting a Service removes its entry on the next successful refresh.
+
+Use an exclusive volume for a trusted local workload and reserve this file for the controller. Routing remains local to one KRun network. Transparent ClusterIP routing and NetworkPolicy remain unsupported.
