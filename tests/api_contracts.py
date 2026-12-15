@@ -12,6 +12,24 @@ import sys
 import time
 
 
+class ApiConnection(http.client.HTTPSConnection):
+    """Retire idle sockets before the server's five-second read deadline."""
+    last_response = None
+
+    def getresponse(self):
+        response = super().getresponse()
+        self.last_response = time.monotonic()
+        return response
+
+    def request(self, *args, **kwargs):
+        # Slow, independent worker operations may leave this admin connection
+        # idle. Decide before transmitting anything. Never replay a request.
+        if self.last_response is not None and time.monotonic() - self.last_response >= 4:
+            self.close()
+            self.last_response = None
+        return super().request(*args, **kwargs)
+
+
 class Api:
     def __init__(self, port, tls, host="127.0.0.1"):
         if not ssl.HAS_TLSv1_3:
@@ -20,7 +38,7 @@ class Api:
         context.verify_flags |= ssl.VERIFY_X509_STRICT
         context.load_cert_chain(tls/"client-admin.crt", tls/"client-admin.key")
         self.context = context
-        self.conn = http.client.HTTPSConnection(host, port, context=context, timeout=10)
+        self.conn = ApiConnection(host, port, context=context, timeout=10)
 
     def call(self, path, method="GET", body=None, status=(200,), table=False):
         accept = "application/json"

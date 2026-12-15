@@ -33,7 +33,8 @@ K3S_BIN="$K3S_BIN" python3 -B "$ROOT/tests/krun_only.py"
 K3S_BIN="$K3S_BIN" python3 -B "$ROOT/tests/managed_runtime.py"
 K3S_BIN="$K3S_BIN" python3 -B "$ROOT/tests/cri_reply_loss.py"
 K3S_BIN="$K3S_BIN" python3 -B "$ROOT/tests/write_transactions.py"
-K3S_BIN="$K3S_BIN" python3 -B "$ROOT/tests/proxy_contracts.py"
+# Give the streaming tests their own gateway and verify its CRI cleanup immediately.
+K3S_BIN="$K3S_BIN" python3 -B "$ROOT/tests/run_cri_e2e.py" python3 -B tests/proxy_contracts.py
 K3S_BIN="$K3S_BIN" python3 -B "$ROOT/tests/dns_parallel.py"
 K3S_BIN="$K3S_BIN" python3 -B "$ROOT/tests/volume_reclaim.py"
 

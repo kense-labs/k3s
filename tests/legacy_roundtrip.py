@@ -23,7 +23,9 @@ def boot(root, binary):
         args.extend(["--kiri-socket",root/"absent.sock"])
     port = int(args[args.index("--https-listen-port")+1])
     with process(args) as server:
-        until(lambda: (root/"tls/client-admin.key").exists(),"bootstrap",server)
+        # The key can be published before the certificate on a fresh store.
+        required = ("server-ca.crt", "client-admin.key", "client-admin.crt")
+        until(lambda: all((root/"tls"/name).is_file() for name in required),"bootstrap",server)
         api = Api(port,root/"tls")
         if legacy:
             # Old test leaves lack AKI. CA signature and hostname remain mandatory.
