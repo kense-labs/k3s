@@ -173,12 +173,7 @@ fn node_identity_labels(n: const cluster_ctx::NodeAggregate&, out: u8[>..]&) {
     out.append(",\"node-role.kubernetes.io/control-plane\":\"true\",\"k3s.io/runtime\":\"krun\"");
 }
 
-fn format_node(n: const cluster_ctx::NodeAggregate&, out: u8[>..]&) {
-    out.append("{\"apiVersion\":\"v1\",\"kind\":\"Node\",\"metadata\":{\"name\":");
-    json::format_string(out, n.name[..]);
-    out.append(",\"uid\":");
-    json::format_string(out, n.meta.id[..]);
-    format(out, ",\"resourceVersion\":\"", n.meta.version, "\",\"creationTimestamp\":\"", timestamp(n.meta.created_at_ms), "\",\"labels\":");
+fn format_node_labels(n: const cluster_ctx::NodeAggregate&, out: u8[>..]&) {
     node_identity_labels(n,out);
     if n.labels_json.len > 2 && n.labels_json[0] == '{' {
         var lr = json::reader(n.labels_json[..]);
@@ -194,7 +189,17 @@ fn format_node(n: const cluster_ctx::NodeAggregate&, out: u8[>..]&) {
             }
         }
     }
-    out.append("}}");
+    out.push('}');
+}
+
+fn format_node(n: const cluster_ctx::NodeAggregate&, out: u8[>..]&) {
+    out.append("{\"apiVersion\":\"v1\",\"kind\":\"Node\",\"metadata\":{\"name\":");
+    json::format_string(out, n.name[..]);
+    out.append(",\"uid\":");
+    json::format_string(out, n.meta.id[..]);
+    format(out, ",\"resourceVersion\":\"", n.meta.version, "\",\"creationTimestamp\":\"", timestamp(n.meta.created_at_ms), "\",\"labels\":");
+    format_node_labels(n,out);
+    out.push('}');
     out.append(",\"spec\":{\"unschedulable\":");
     out.append(if n.schedulable { "false" } else { "true" });
     if n.taints_json.len > 2 && n.taints_json[0] == '[' {

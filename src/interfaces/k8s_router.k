@@ -494,7 +494,7 @@ fn poll_watch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     if events.len == 0 && clock_ns() < first.deadline { return true; }
     var bookmarks: u8[>..] = [];
     if events.len == 0 && query_param(req.query[..],"allowWatchBookmarks",bookmarks) && bookmarks[..] == "true" {
-        let api = if first.kind[..] == "Pod" { "v1" } else { "apps/v1" };
+        let api = if first.kind[..] == "Deployment" { "apps/v1" } else { "v1" };
         format(events,"{\"type\":\"BOOKMARK\",\"object\":{\"apiVersion\":\"",api,"\",\"kind\":\"",first.kind[..],
                       "\",\"metadata\":{\"resourceVersion\":\"",rv,"\"}}}\n");
     }
@@ -681,13 +681,55 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     }
 
     // 4. Nodes (GET list with Table support, POST agent registration/heartbeat, GET single)
-    if kboot_http::match_route("GET", "/api/v1/nodes", req) {
+    let node_watch = kboot_http::match_route("GET", "/api/v1/watch/nodes", req);
+    if node_watch || kboot_http::match_route("GET", "/api/v1/nodes", req) {
         var id = auth_middleware::AuthIdentity { .. };
         if !require_access(ctx, db, req, resp, "nodes", id) { return; }
-        var items: cluster_ctx::NodeAggregate[>..] = [];
-        let err = apiserver_service::qry_list_nodes(db, items);
+        var selector: u8[>..] = []; var labels: u8[>..] = [];
+        let _ = query_param(req.query[..], "fieldSelector", selector);
+        let _ = query_param(req.query[..], "labelSelector", labels);
+        var fields: PodField[>..] = [];
+        var valid = parse_pod_fields(selector[..],fields);
+        for field in fields {
+            if field.key[..] != "metadata.name" { valid = false; }
+        }
+        if !valid {
+            reply_err(resp,kboot_ddd::err_validation("fieldSelector","invalid Node field selector"));
+            return;
+        }
+        var inventory: cluster_ctx::NodeAggregate[>..] = [];
+        let err = apiserver_service::qry_list_nodes(db, inventory);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
+        var items: cluster_ctx::NodeAggregate[>..] = [];
         var out: u8[>..] = [];
+        let stream = node_watch || watch_requested(req);
+        if stream && follow { frame.kind = "Node"; }
+        for i in inventory.len {
+            var keep = true;
+            for field in fields {
+                if (inventory[i].name[..] == field.value[..]) == field.negate { keep = false; }
+            }
+            if !keep { continue; }
+            if labels.len > 0 {
+                var effective: u8[>..] = [];
+                k8s_format::format_node_labels(inventory[i],effective);
+                if !matches_label_selector(effective[..],labels[..]) { continue; }
+            }
+            if !stream { items.push(inventory[i]); continue; }
+            if follow {
+                let start = frame.data.len;
+                k8s_format::format_node(inventory[i],frame.data);
+                frame.rows.push(WatchRow { "",inventory[i].name,inventory[i].meta.id,0,start,frame.data.len });
+            } else {
+                out.append("{\"type\":\"ADDED\",\"object\":");
+                k8s_format::format_node(inventory[i],out);
+                out.append("}\n");
+            }
+        }
+        if stream {
+            kboot_http::resp_bytes(resp,200,"application/json",out[..]);
+            return;
+        }
         if wants_table(req) { k8s_format::format_nodes_table(items[..], schema::current_rv(db), out); }
         else { k8s_format::format_node_list(items[..], schema::current_rv(db), out); }
         kboot_http::resp_json(resp, 200, out[..]);
