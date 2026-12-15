@@ -20,7 +20,7 @@ This K implementation stores desired state in SQLite WAL (SQLite 3.35 or later) 
 
 - Sibling source trees for krun, knix and kcli, Python 3, Make, a C compiler and Zig.
 - K v0.6.0 with UDP support in both the standard library and embedded runtime. Use native tests via `k test --build`.
-- **`kubectl`** v1.32.0 was used on Linux ARM64 for the current audit.
+- Live API tests need Python with TLS 1.3 support. Check with `python3 -c 'import ssl; print(ssl.HAS_TLSv1_3)'`. The release workflow uses Python 3.12 and `kubectl` v1.32.0.
 
 ### 1. Build the executable
 

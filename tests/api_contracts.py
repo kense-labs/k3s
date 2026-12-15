@@ -14,6 +14,8 @@ import time
 
 class Api:
     def __init__(self, port, tls, host="127.0.0.1"):
+        if not ssl.HAS_TLSv1_3:
+            raise RuntimeError(f"Live API tests require TLS 1.3. {sys.executable} uses {ssl.OPENSSL_VERSION}")
         context = ssl.create_default_context(cafile=tls/"server-ca.crt")
         context.verify_flags |= ssl.VERIFY_X509_STRICT
         context.load_cert_chain(tls/"client-admin.crt", tls/"client-admin.key")
