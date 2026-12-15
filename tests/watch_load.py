@@ -16,7 +16,8 @@ def check(root):
     args[args.index("--tick-ms")+1] = "120000"
     port = int(args[args.index("--https-listen-port")+1])
     count = 12
-    connected = threading.Barrier(count, timeout=20)
+    connected = threading.Event()
+    handshakes = threading.Semaphore(0)
     ready = threading.Barrier(count+1,timeout=25)
     with process(args) as server:
         until(lambda: (root/"kubeconfig.yaml").exists() and serving(root,port),"API",server)
@@ -51,7 +52,9 @@ def check(root):
                 with closing(reader.conn):
                     reader.call("/version")
                     # Start bounded watches together after all TLS handshakes.
-                    connected.wait()
+                    handshakes.release()
+                    while not connected.wait(.5):
+                        reader.call("/version")
                     reader.conn.request("GET",DEPS+"?fieldSelector=metadata.name%3Dobserved"
                                         "&watch=1&resourceVersion="+cursor)
                     ready.wait()
@@ -63,6 +66,13 @@ def check(root):
                     return event["object"]["metadata"]["resourceVersion"]
 
             futures = [workers.submit(watch) for _ in range(count)]
+            deadline = time.monotonic()+25
+            try:
+                for _ in range(count):
+                    if not handshakes.acquire(timeout=max(0,deadline-time.monotonic())):
+                        raise TimeoutError("watch TLS setup did not finish")
+            finally:
+                connected.set()
             ready.wait()
             time.sleep(.15)
             assert not any(f.done() for f in futures)
