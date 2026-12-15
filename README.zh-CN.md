@@ -239,7 +239,7 @@ make test 会在独立 krun 实例运行静态 Linux 客体。make e2e 在 Linux
 
 macOS ARM64 构建后运行 `python3.12 -B tests/darwin_elf.py`。将 `K3S_GLIBC_LIB` 指向包含动态加载器和 libc 的 Linux ARM64 库目录，可加测 25 轮共享库加载和卸载。将 `K3S_ALPINE_TAR` 指向 ARM64 Alpine 3.10 镜像归档后，运行 `KRUN_BIN="$PWD/build/runtime/krun" python3.12 -B tests/volume_reclaim.py --managed` 验证内嵌运行时。外部 krun 仅用于导入镜像。
 
-[Go K3s 对等验收](docs/go-parity.zh-CN.md)逐项追踪每种 Linux 架构的 432 个上游 Ginkgo 用例。全量对等尚未通过。8 组本地清单测试和 GCC 行覆盖率单独统计。
+[Go K3s 对等验收](docs/go-parity.zh-CN.md)逐项追踪每种 Linux 架构的 432 个上游 Ginkgo 用例。全量对等尚未通过。8 组本地清单测试和 GCC 行覆盖率单独统计。 另有 10 个上游断言在 K 环境中独立运行，涵盖版本混用及回退再升级前后的 DNS 查询。
 
 `make coverage` 统计 Linux ARM64 上 GCC 映射到 `main.k` 和 `src/` 的代码行，分别报告真实集群与清单测试的覆盖行数、故障注入新增行数。CI 在发布前校验[覆盖率报告](benchmarks/coverage-linux-arm64.json)与源码摘要。统计范围不含 knix、krun 和第三方库。
 

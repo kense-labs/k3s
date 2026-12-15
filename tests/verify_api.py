@@ -196,6 +196,50 @@ def gc_lower_bound():
     check(model.replace("(< mid rank)","(<= mid rank)"),"sat")
 
 
+def udp_payload():
+    # Inductive step over load_iov output. Start with off=0. Only accepted
+    # spans can increase the length. Check the full unsigned 64-bit domain.
+    patch = (ROOT.parents[1]/".github/runtime/knix-linux-family.patch").read_text()
+    require(patch, "if span.size > ((65507 - off) as u64) { return true, knix_abi::ERR_MSGSIZE; }")
+    require(patch, "buf.resize(off + (span.size as i64), 0);")
+    model = """
+(declare-const off Int)
+(declare-const size Int)
+(assert (<= 0 off 65507))
+(assert (<= 0 size 18446744073709551615))
+(define-fun accept () Bool (<= size (- 65507 off)))
+(define-fun end () Int (+ off size))
+(assert (or (distinct accept (<= (+ off size) 65507))
+            (and accept (or (< end off) (> end 65507) (distinct (- end off) size)))))
+"""
+    check(model)
+    check(model.replace("(- 65507 off)", "65507"), "sat")
+    check(model.replace("(<= size", "(< size"), "sat")
+    check(model.replace("end () Int (+ off size)", "end () Int size"), "sat")
+
+
+def socket_family():
+    # Model the AF_INET/AF_INET6 branch for supported socket types. A zero
+    # result denotes fall-through to h_socket, not successful host allocation.
+    patch = (ROOT.parents[1]/".github/runtime/knix-linux-family.patch").read_text()
+    require(patch, "+ if pod && dom != AF_INET { return true, knix_abi::ERR_AFNOSUPPORT; }")
+    model = """
+(declare-const pod Bool)
+(declare-const offline Bool)
+(declare-const ipv6 Bool)
+(define-fun probe ((v6 Bool)) Int
+  (ite offline (- 97) (ite (and pod v6) (- 97) 0)))
+(define-fun supported () Bool (and (not offline) (or (not ipv6) (not pod))))
+(define-fun fallback () Bool (and (= (probe true) (- 97)) (= (probe false) 0)))
+(assert (or (distinct supported (= (probe ipv6) 0))
+            (distinct fallback (and pod (not offline)))))
+"""
+    check(model)
+    check(model.replace("(and pod v6) (- 97)", "(and pod v6) (- 101)"), "sat")
+    check(model.replace("(and pod v6)", "v6"), "sat")
+    check(model.replace("ite offline", "ite false"), "sat")
+
+
 def worker_reply():
     # Validated header, one slot per active job. Prove that all accepted
     # prefixes fit their slot and that publication requires a complete frame.
@@ -279,6 +323,10 @@ def pod_name():
 
 
 if __name__ == "__main__":
+    udp_payload()
+    print("PASS UDP scatter/gather length bound and exact fit, 3 counterexamples")
+    socket_family()
+    print("PASS IPv4 pod family probe and offline isolation, 3 counterexamples")
     worker_reply()
     print("PASS worker reply length and slot bounds, 2 counterexamples")
     exec_poll()

@@ -10,6 +10,7 @@ from build_go_assertions import REV
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = ROOT/"tests/go_specs.jsonl"
+INVENTORY_SHA256 = "7c81193aa873cc1d3d715ab73ef475b95bf17176af29655a72dfcdbe7b07b2a3"
 ARCHES = {"x86_64": 62, "aarch64": 183}
 
 
@@ -63,7 +64,10 @@ def inventory(upstream):
 
 
 def baseline():
-    rows = [tuple(json.loads(line)) for line in BASE.read_text().splitlines()]
+    source = BASE.read_text()
+    require(hashlib.sha256(source.encode()).hexdigest() == INVENTORY_SHA256,
+            "unreviewed upstream inventory change")
+    rows = [tuple(json.loads(line)) for line in source.splitlines()]
     require(len(rows) == 432 and rows == sorted(set(rows)), "empty or duplicate inventory")
     return rows
 
@@ -72,6 +76,7 @@ def check(root, rows, run, commit):
     groups = collections.defaultdict(set)
     for row in rows:
         groups[row[0]].add(row)
+    gaps = []
     for arch, machine in ARCHES.items():
         folder = root/arch
         meta = json.loads((folder/"campaign.json").read_text())
@@ -80,6 +85,7 @@ def check(root, rows, run, commit):
                 f"{arch}: wrong ELF")
         require(meta == dict(upstream=REV, commit=commit, run=run, arch=arch, runtime="krun",
                              sha256=hashlib.sha256(binary).hexdigest()), f"{arch}: wrong campaign")
+        total = 0
         for suite, expected in groups.items():
             reports = sorted((folder/suite).glob("*.json"))
             passed = set()
@@ -90,8 +96,11 @@ def check(root, rows, run, commit):
                 # Upstream conformance intentionally splits serial and parallel runs.
                 # A skip alone never earns credit. Do not union across architectures.
                 passed.update(k for k, v in statuses.items() if v == "passed")
-            require(passed == expected, f"{arch}/{suite}: {len(expected-passed)} missing or skipped")
-        print(arch, len(rows), "upstream Ginkgo cases passed")
+            total += len(passed)
+            if passed != expected:
+                gaps.append(f"{arch}/{suite}: {len(expected-passed)} missing or skipped")
+        print(f"{arch} {total}/{len(rows)} upstream Ginkgo cases with passing evidence")
+    require(not gaps, "\n".join(gaps))
 
 
 def main():

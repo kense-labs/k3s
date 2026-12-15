@@ -439,6 +439,11 @@ YAML
     ep_cnt="$("${K[@]}" -n demo get endpoints web-svc -o json | python3 -c 'import sys,json; d=json.load(sys.stdin); print(len(d["subsets"][0]["addresses"]))')"
     [ "$ep_cnt" -eq 2 ] || { echo "FAIL: expected 2 web-svc endpoints, got $ep_cnt"; exit 1; }
 
+    local dns_pod
+    dns_pod="$("${K[@]}" -n demo get pods -l app=web -o jsonpath='{.items[0].metadata.name}')"
+    "${K[@]}" -n demo exec "$dns_pod" -- /bin/hello dns | grep -Fxq dns-ok
+    echo "  [OK] IPv4 pod DNS via sendmsg, family probe and invalid datagrams"
+
     # Built-in RFC 1035 DNS-over-TCP resolution (`web-svc.demo.svc.cluster.local` -> ClusterIP!)
     local svc_ip
     svc_ip="$("${K[@]}" -n demo get svc web-svc -o jsonpath='{.spec.clusterIP}')"

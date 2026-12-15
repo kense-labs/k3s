@@ -274,6 +274,7 @@ run_one_pass() {
   assert_grep "10\.43\.0\.1" kubectl --kubeconfig "$kc" exec dnsutils -- getent hosts kubernetes.default
   local cip_svc
   cip_svc="$(kubectl --kubeconfig "$kc" get svc nginx-clusterip-svc -o jsonpath='{.spec.clusterIP}')"
+  assert_grep 'kubernetes[.]default[.]svc[.]cluster[.]local' kubectl --kubeconfig "$kc" exec dnsutils -- nslookup kubernetes.default
   resolved="$(kubectl --kubeconfig "$kc" exec dnsutils -- getent hosts nginx-clusterip-svc)"
   [[ "${resolved%% *}" == "$cip_svc" ]]
   local missing_rc=0

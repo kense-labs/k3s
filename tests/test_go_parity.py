@@ -66,6 +66,13 @@ class GoGate(unittest.TestCase):
         self.assertEqual([len(group) for group in groups], [1, 1])
         self.assertEqual(len(groups[0] | groups[1]), 2)
 
+    def test_reject_same_size_case_substitution(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = Path(tmp)/"changed.jsonl"
+            copy.write_text(gate.BASE.read_text().replace("should provision server", "other case", 1))
+            with mock.patch.object(gate, "BASE", copy), self.assertRaisesRegex(ValueError, "inventory"):
+                gate.baseline()
+
     def test_baseline(self):
         rows = gate.baseline()
         self.assertEqual(len({row[0] for row in rows}), 37)
@@ -90,9 +97,12 @@ class GoGate(unittest.TestCase):
             gate.check(root, rows, "batch", "head")
             with self.assertRaises(ValueError):
                 gate.check(root, rows, "old", "head")
-            path.unlink()
-            with self.assertRaisesRegex(ValueError, "missing"):
+            for arch in gate.ARCHES:
+                (root/arch/"docker/demo/run.json").unlink()
+            with self.assertRaisesRegex(ValueError, "missing") as error:
                 gate.check(root, rows, "batch", "head")
+            for arch in gate.ARCHES:
+                self.assertIn(arch+"/docker/demo: 1 missing", str(error.exception))
 
 
 if __name__ == "__main__":

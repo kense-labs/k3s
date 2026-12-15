@@ -1,0 +1,12 @@
+--- a/src/application/run.k
++++ b/src/application/run.k
+@@ -222,4 +222,9 @@
+     var env_views: const u8[:][>..] = [];
+     for item in env_vars { env_views.push(item); }
++    // A second glibc arena can reserve 64 MiB, the full default guest
++    // arena. Keep an explicit image or workload preference authoritative.
++    if net_cfg.pod.id.len > 0 && !knix_limit_calls::has_env_key(env_views[..], "MALLOC_ARENA_MAX=") {
++        env_views.push("MALLOC_ARENA_MAX=1");
++    }
+     if use_tty && !knix_limit_calls::has_env_key(env_views[..], "TERM=") {
+         env_views.push("TERM=xterm-256color");

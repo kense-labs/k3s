@@ -41,11 +41,24 @@ python3 -Bu tests/run_cri_e2e.py python3 -Bu tests/run_go_assertions.py \
   "build/go-$arch" "$PREVIOUS" "build/go-results-$arch"
 ```
 
-此诊断编译上游 basics 的 2 个 It 和 upgrade 的 4 个 It，保留上游 Go 客户端、清单、断言和超时。在 K 的两个逻辑节点上分别检查卷、应用就绪、DaemonSet 副本与节点数一致。旧 K 会将容器名返回为 main，因此用新 K 创建有名容器，回退旧 K 验证可读，再升级检查原对象。结束时删除工作负载并检查 CRI 清零。该路径与上游完整部署、升级编排不同，不能折算为 6 个完整用例通过。直接创建的 Pod 保存容器名，历史行默认 main。控制器模板仍有固定名称的路径。
+诊断从上游直接编译 10 个 It，保留 Go 客户端、清单、断言和超时。每次运行都检查两个逻辑节点 Ready，结束时删除工作负载并检查 CRI 清零。
+
+| 来源 | 断言数 | K 环境实测内容 |
+|---|---:|---|
+| docker/basics | 2 | 创建本地卷、确认 Pod 就绪 |
+| docker/skew | 1 | 当前服务端和上个版本的 agent 共同运行卷工作负载 |
+| e2e/validatecluster | 1 | 使用上游 e2e 客户端部署 DaemonSet 并核对就绪数 |
+| docker/upgrade | 6 | 回退再升级前后分别检查卷 Pod、DaemonSet 和 nslookup |
+
+上游 DeployWorkload 找不到文件时可能返回成功。构建器复制所选断言实际引用的清单，缺失即失败。例如该版本 docker/hardened 引用了 hardened-netpool.yaml，资源目录中只有 hardened-netpol.yaml。原样运行时还需核对策略实际落地。
+
+旧版 K 对有名容器返回 main，因此先用新 K 创建 Pod，回退旧 K 验证可读，再升级检查原 UID。直接创建的 Pod 保存容器名，历史行默认 main，控制器模板仍有固定名称的路径。跨补丁版本与上游跨次版本不同，两个逻辑节点也不能替代原始 Docker、Vagrant 拓扑。这 10 个断言全部单列，不计入完整套件。
+
+Linux IPv4 Pod 的 DNS 回归同时使用 getent 和上游 nslookup。knix 在地址族不可用时返回 EAFNOSUPPORT，未显式指定 MALLOC_ARENA_MAX 时为 Pod 设置 1，避免旧版 glibc 建立第二个大分配区。Pod UDP 的 sendmsg 复用 sendto 的地址映射和端口分配，支持多个数据段，拒绝超长数据报和辅助控制消息。此变更不提供双栈支持。
 
 ## 完整报告检查
 
-`make verify-go-parity GO_EVIDENCE=/path/to/reports RUN_ID=...` 从干净 K 提交执行。目录根放两份 tests/linux_coverage.py 生成的覆盖率报告。x86_64 和 aarch64 子目录各包含以下文件。
+`make verify-go-parity GO_EVIDENCE=/path/to/reports RUN_ID=...` 从干净 K 提交执行。清单摘要固定，更新必须对照重新发现的完整清单。有效批次中的缺失项按架构及套件汇总，任一缺口都会使验收失败。目录根放两份 tests/linux_coverage.py 生成的覆盖率报告。x86_64 和 aarch64 子目录各包含以下文件。
 
 - k3s 为实际被测 ELF，campaign.json 必须精确包含 upstream、commit、run、arch、runtime、sha256，依次为固定的上游提交、K 提交、批次、架构、krun 和二进制摘要。
 - 每个套件目录如 x86_64/e2e/validatecluster/ 存放真实 Ginkgo JSON 报告，每个文件一套。检查器逐项匹配注册位置、上下文与状态。仅 docker/conformance 的串并行互斥项允许分别运行，各项均需实际通过。

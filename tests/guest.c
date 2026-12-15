@@ -1,5 +1,9 @@
 // Static Linux test guest. Echo requests after EOF to exercise proxy half-close.
 #include <arpa/inet.h>
+#include <errno.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <sys/uio.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -70,7 +74,36 @@ static int serve(const char *body_text) {
     }
 }
 
+// Query the cluster DNS service from inside an IPv4 pod, using scatter/gather.
+static int dns_query(void) {
+    if (socket(AF_INET6, SOCK_DGRAM, 0) != -1 || errno != EAFNOSUPPORT) return 31;
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return 32;
+    struct sockaddr_in dst = {.sin_family = AF_INET, .sin_port = htons(53)};
+    if (inet_pton(AF_INET, "10.43.0.2", &dst.sin_addr) != 1) return 33;
+    unsigned char header[12] = {0x12, 0x34, 1, 0, 0, 1};
+    char question[] = "\012kubernetes\007default\003svc\007cluster\005local\000\000\001\000\001";
+    struct iovec parts[] = {{header, sizeof(header)}, {NULL, 0}, {question, sizeof(question)-1}};
+    struct msghdr msg = {.msg_name = &dst, .msg_namelen = sizeof(dst),
+                         .msg_iov = parts, .msg_iovlen = 3};
+    parts[1] = (struct iovec){data, 65507};
+    if (sendmsg(fd, &msg, 0) != -1 || errno != EMSGSIZE) return 34;
+    parts[1] = (struct iovec){NULL, 1};
+    if (sendmsg(fd, &msg, 0) != -1 || errno != EFAULT) return 35;
+    parts[1].iov_len = 0;
+    if (sendmsg(fd, &msg, 0) != (ssize_t)(sizeof(header)+sizeof(question)-1)) return 36;
+    struct pollfd p = {.fd = fd, .events = POLLIN};
+    if (poll(&p, 1, 3000) != 1) return 37;
+    ssize_t n = recv(fd, data, sizeof(data), 0);
+    close(fd);
+    if (n < 16 || data[0] != 0x12 || data[1] != 0x34 || !(data[2] & 128) ||
+        (data[3] & 15) || memcmp(data+n-4, "\012\053\000\001", 4)) return 38;
+    puts("dns-ok");
+    return 0;
+}
+
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "dns")) return dns_query();
     if (argc >= 2 && (!strcmp(argv[1], "serve") || !strcmp(argv[1], "stream") ||
                       !strcmp(argv[1], "identity"))) {
         if (getuid() != 405 || geteuid() != 405 || getgid() != 100 || getegid() != 100) {

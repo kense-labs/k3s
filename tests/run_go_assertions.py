@@ -15,7 +15,7 @@ from managed_runtime import Api, BIN, ENV, command, process, serving, until
 POD = "/api/v1/namespaces/kube-system/pods/volume-test"
 
 
-def run(root, binary, group, runner, reports, original_uid):
+def run(root, binary, agent, group, runner, reports, original_uid):
     common = ["--container-runtime-endpoint", os.environ["K3S_TEST_CRI"]]
     args = command(root, *common, "--node", "control", "--dns-port", os.environ["K3S_TEST_DNS_PORT"])
     args[0] = binary
@@ -25,7 +25,7 @@ def run(root, binary, group, runner, reports, original_uid):
         until(lambda: kube.exists() and serving(root, port), "API", server)
         token = subprocess.check_output([binary, "token", "create", "--node", "worker",
                                          "--data-dir", root, "--ttl=10m"], text=True).strip()
-        with process([binary, "agent", *common, "--server", f"https://127.0.0.1:{port}",
+        with process([agent, "agent", *common, "--server", f"https://127.0.0.1:{port}",
                       "--token", token, "--ca-cert", root/"tls/server-ca.crt", "--node", "worker",
                       "--tick-ms", "250"]) as worker:
             api = Api(port, root/"tls")
@@ -47,16 +47,19 @@ def run(root, binary, group, runner, reports, original_uid):
             report = reports/f"{group}.json"
             subprocess.run(["./assertions", "-test.v", "-ginkgo.focus=assertions "+group+" ",
                             "-ginkgo.json-report="+str(report)], cwd=runner,
-                           env=dict(ENV, KUBECONFIG=str(kube)), check=True, timeout=300)
+                           env=dict(ENV, KUBECONFIG=str(kube)), check=True, timeout=1200)
             suite, = json.loads(report.read_text())
             selected = [s for s in suite["SpecReports"] if s["LeafNodeType"] == "It"
                         and s["ContainerHierarchyTexts"] == [group]]
-            if (suite["SuiteConfig"]["DryRun"] or not suite["SuiteSucceeded"] or len(selected) != 2
-                    or any(s["State"] != "passed" or s["NumAttempts"] != 1 for s in selected)):
+            expected = {"validate": 1, "skew": 1, "basics": 2, "before": 3, "after": 3}[group]
+            if (suite["SuiteConfig"]["DryRun"] or not suite["SuiteSucceeded"] or len(selected) != expected
+                    or any(s["State"] != "passed" or s["NumAttempts"] != 1 or s["RunTime"] <= 0
+                           for s in selected)):
                 raise RuntimeError(f"incomplete {group} assertions")
             api = Api(port, root/"tls")
             try:
-                uid = api.call(POD)["metadata"]["uid"]
+                path = "/apis/apps/v1/namespaces/default/daemonsets/test-daemonset" if group == "validate" else POD
+                uid = api.call(path)["metadata"]["uid"]
             finally:
                 api.conn.close()
             if not uid or (original_uid and uid != original_uid):
@@ -65,10 +68,13 @@ def run(root, binary, group, runner, reports, original_uid):
                 def delete(kind, name, ns):
                     subprocess.run([os.getenv("KUBECTL", "kubectl"), "--kubeconfig", kube, "-n", ns,
                                     "delete", kind, name, "--timeout=20s"], check=True, timeout=30)
-                if group == "after":
+                if group in ("validate", "after"):
                     delete("ds", "test-daemonset", "default")
-                delete("pod", "volume-test", "kube-system")
-                delete("pvc", "local-path-pvc", "kube-system")
+                if group == "after":
+                    delete("pod", "dnsutils", "default")
+                if group != "validate":
+                    delete("pod", "volume-test", "kube-system")
+                    delete("pvc", "local-path-pvc", "kube-system")
                 sock = os.environ["K3S_TEST_CRI"].removeprefix("unix://")
                 until(lambda: count(sock) == 0, "empty krun inventory", worker)
             print("PASS", group, [s["LeafNodeText"] for s in selected], flush=True)
@@ -83,11 +89,13 @@ def main(bundle, previous, reports):
     if hashes[0] == hashes[1]:
         raise SystemExit("expected distinct K releases")
     print("previous, candidate", *hashes, flush=True)
-    for steps in ([(BIN, "basics")], [(BIN, "before"), (previous, "rollback"), (BIN, "after")]):
+    for steps in ([(BIN, "basics")], [(BIN, "skew")], [(BIN, "validate")],
+                   [(BIN, "before"), (previous, "rollback"), (BIN, "after")]):
         with tempfile.TemporaryDirectory(dir="/tmp", prefix="go-k-") as tmp:
             uid = None
             for binary, group in steps:
-                uid = run(Path(tmp), binary, group, bundle/"runner", reports, uid)
+                agent = previous if group == "skew" else binary
+                uid = run(Path(tmp), binary, agent, group, bundle/"runner", reports, uid)
 
 
 if __name__ == "__main__":
