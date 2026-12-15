@@ -232,6 +232,8 @@ All CLI commands use the typed declarative **`cordis_cli`** engine (`./build/k3s
 
 ## Verification
 
+See the [Linux x86_64 and ARM64 E2E acceptance plan (Chinese)](docs/linux-e2e.zh-CN.md) for the test matrix, separate coverage reports and formal checks.
+
 Run make test for the static Linux guest against an isolated krun gateway. On Linux ARM64, make e2e uses kubectl and Alpine. For make e2e-parity, point K3S_GO_ROOT to the upstream manifest tree. See the [audit](CRI-AUDIT.zh-CN.md) for prerequisites and limits.
 
 On macOS ARM64, run `python3.12 -B tests/darwin_elf.py` after building. Set `K3S_GLIBC_LIB` to a Linux ARM64 library directory containing the loader and libc to include 25 shared-library load and unload cycles. To test the embedded runtime, set `K3S_ALPINE_TAR` to the ARM64 Alpine 3.10 image archive and run `KRUN_BIN="$PWD/build/runtime/krun" python3.12 -B tests/volume_reclaim.py --managed`. The test uses the external krun binary only to import the image.

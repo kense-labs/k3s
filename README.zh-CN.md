@@ -233,6 +233,8 @@ k3s-data/
 
 ## 验证与复测
 
+[Linux x86_64 与 ARM64 全功能端到端验收计划](docs/linux-e2e.zh-CN.md)列出双端用例、独立覆盖率采集、跨机恢复、长稳和形式化验证要求。
+
 make test 会在独立 krun 实例运行静态 Linux 客体。make e2e 在 Linux ARM64 上使用 kubectl 和 Alpine，make e2e-parity 通过 K3S_GO_ROOT 读取上游清单。前置条件与已知限制见[架构审计](CRI-AUDIT.zh-CN.md)。
 
 macOS ARM64 构建后运行 `python3.12 -B tests/darwin_elf.py`。将 `K3S_GLIBC_LIB` 指向包含动态加载器和 libc 的 Linux ARM64 库目录，可加测 25 轮共享库加载和卸载。将 `K3S_ALPINE_TAR` 指向 ARM64 Alpine 3.10 镜像归档后，运行 `KRUN_BIN="$PWD/build/runtime/krun" python3.12 -B tests/volume_reclaim.py --managed` 验证内嵌运行时。外部 krun 仅用于导入镜像。

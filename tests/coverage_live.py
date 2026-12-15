@@ -14,6 +14,14 @@ PARITY = "tests/run_k3s_go_parity_e2e.sh"
 FAULTS = {"tests/entropy_failures.py", "tests/sqlite_failures.py", "tests/gateway_stop.py"}
 
 
+def elf_machine(path):
+    with path.open("rb") as binary:
+        header = binary.read(20)
+    if len(header) != 20 or header[:6] != b"\x7fELF\x02\x01":
+        raise SystemExit("Expected a 64-bit little-endian Linux coverage executable")
+    return int.from_bytes(header[18:20], "little")
+
+
 def sources():
     return {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
             for path in [ROOT/"main.k", *(ROOT/"src").rglob("*.k")]}
@@ -113,6 +121,7 @@ _Noreturn void __wrap__Exit(int code) { __gcov_dump(); __real__Exit(code); }
         subprocess.run(["gcc", "--coverage", "-pthread", "server.o", "flush.o",
                         "-Wl,--wrap=_Exit", "-lm", "-ldl", "-o", "server"],
                        cwd=work, check=True)
+        machine = elf_machine(Path(work) / "server")
         suites = [LIVE]
         if os.environ.get("K3S_GO_ROOT"):
             suites.append(PARITY)
@@ -152,6 +161,7 @@ _Noreturn void __wrap__Exit(int code) { __gcov_dump(); __real__Exit(code); }
             return {name: sorted(set(data["missed"]) - set(after["files"][name]["missed"]))
                     for name,data in before["files"].items() if data != after["files"][name]}
 
+        result["elf_machine"] = machine
         result["live_hit"] = live["hit"]
         result["fault_tests"] = {"tests/entropy_failures.py": gained(live, entropy),
                                  "tests/sqlite_failures.py": gained(entropy, sqlite),

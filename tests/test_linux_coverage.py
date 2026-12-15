@@ -1,0 +1,66 @@
+"""Synthetic guard tests only. No generated reports count as E2E evidence."""
+from pathlib import Path
+import tempfile
+from unittest import TestCase, main, mock
+
+import linux_coverage as gate
+
+
+class LinuxCoverage(TestCase):
+    def report(self, arch):
+        cov = gate.cov
+        files = {name: dict(total=1, missed=[], sha256=sha) for name, sha in cov.sources().items()}
+        return dict(campaign=dict(run="job-1", commit="abc", arch=arch, runs=3),
+                    elf_machine=gate.ARCHES[arch], suites=[cov.LIVE, cov.PARITY],
+                    files=files, hit=len(files), total=len(files), percent=100,
+                    live_hit=len(files), fault_tests={name: {} for name in cov.FAULTS})
+
+    def test_elf_header(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "server"
+            for code in gate.ARCHES.values():
+                binary.write_bytes(b"\x7fELF\x02\x01" + bytes(12) + code.to_bytes(2, "little"))
+                self.assertEqual(gate.cov.elf_machine(binary), code)
+            binary.write_bytes(b"\x7fELF")
+            with self.assertRaises(SystemExit):
+                gate.cov.elf_machine(binary)
+
+    @mock.patch("builtins.print")
+    def test_each_architecture(self, _print):
+        for arch in gate.ARCHES:
+            gate.validate(self.report(arch), "job-1", "abc", arch)
+
+    def test_wrong_provenance(self):
+        for field, value in (("run", "old"), ("commit", "prev"), ("runs", 1), ("arch", "aarch64")):
+            report = self.report("x86_64")
+            report["campaign"][field] = value
+            with self.subTest(field=field), self.assertRaises(SystemExit):
+                gate.validate(report, "job-1", "abc", "x86_64")
+
+    def test_relabeled_arm_and_missing_evidence(self):
+        for field, value in (("elf_machine", 183), ("suites", [gate.cov.LIVE]),
+                             ("fault_tests", {}), ("files", {}), ("campaign", None)):
+            report = self.report("x86_64")
+            report[field] = value
+            with self.subTest(field=field), self.assertRaises(SystemExit):
+                gate.validate(report, "job-1", "abc", "x86_64")
+
+    def test_one_miss_fails(self):
+        report = self.report("aarch64")
+        report["files"]["main.k"]["missed"] = [1]
+        report["hit"] -= 1
+        report["live_hit"] -= 1
+        report["percent"] = round(100 * report["hit"] / report["total"], 2)
+        with self.assertRaisesRegex(SystemExit, "Full E2E coverage unmet"):
+            gate.validate(report, "job-1", "abc", "aarch64")
+
+    def test_cross_compiler(self):
+        with mock.patch.object(gate.platform, "system", return_value="Linux"), \
+             mock.patch.object(gate.platform, "machine", return_value="aarch64"), \
+             mock.patch.object(gate.subprocess, "check_output", return_value="x86_64-linux-gnu"):
+            with self.assertRaises(SystemExit):
+                gate.target()
+
+
+if __name__ == "__main__":
+    main()
