@@ -86,9 +86,9 @@ def websocket(port, target, token=None, tls=None):
                     message = stream.read(length)
                     assert len(message) == length
                     channels[message[0]].extend(message[1:])
-    pattern = bytes(range(256))*129
-    assert channels[1] == pattern[:32769], (len(channels[1]),channels[3])
-    assert channels[2] == pattern[1:16510], len(channels[2])
+    pattern = bytes(range(256))*513
+    assert channels[1] == pattern[:131073], (len(channels[1]),channels[2][:120],channels[3])
+    assert channels[2] == pattern[1:65538], len(channels[2])
     status = json.loads(channels[3])
     assert status["reason"] == "NonZeroExitCode" and status["details"]["causes"][0]["message"]=="7"
 
@@ -120,7 +120,8 @@ def security_contracts(api):
         reject(dict(spec(sc),**{key:[{"name":"extra","image":"krun-demo:test"}]}),422)
         reject(dict(spec(sc),**{key:{}}),422)
     reject(dict(spec(sc),resources={"limits":{"memory":"32Mi"}}),422)
-    for extra in ({"restartPolicy":"Always"},{"resources":[]},
+    for extra in ({"name":""},{"name":"Bad.Name"},{"name":"x"*64},{"name":1},
+                  {"restartPolicy":"Always"},{"resources":[]},
                   {"resources":{"limits":{"cpu":"1"}}},{"resources":{"requests":{"memory":"32Mi"}}}):
         value = spec(sc)
         value["containers"][0].update(extra)
@@ -281,12 +282,15 @@ def check(api, ingress, plain, token, database):
     pod = {"metadata":{"name":"relay","labels":{"app":"relay"}},
            "spec":{"securityContext":{"runAsUser":400,"runAsGroup":100,"runAsNonRoot":True},
                    "containers":[{"securityContext":{"runAsUser":405,"allowPrivilegeEscalation":False,
-                                                     "readOnlyRootFilesystem":True},"name":"main","image":"krun-demo:test","command":["/bin/hello"],
+                                                     "readOnlyRootFilesystem":True},"name":"echo-server","image":"krun-demo:test","command":["/bin/hello"],
                                   "args":["serve"],"ports":[{"containerPort":8040}]}]}}
     created = api.call(ns+"/pods","POST",pod,(201,))
     assert created["spec"]["containers"][0]["securityContext"] == expected
     assert api.call(ns+"/pods/relay")["spec"]["containers"][0]["securityContext"] == expected
     wait_for(api,ns+"/pods/relay","Running")
+    for obj in (created, api.call(ns+"/pods/relay")):
+        assert obj["spec"]["containers"][0]["name"] == "echo-server"
+        assert obj["status"]["containerStatuses"][0]["name"] == "echo-server"
     # CRI Running can precede the guest's listen(2). Observe the guest
     # directly so even the first data-plane request must succeed.
     def listening():

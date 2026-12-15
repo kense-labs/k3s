@@ -264,7 +264,9 @@ fn format_pod(p: const workload_ctx::PodAggregate&, out: u8[>..]&) {
     json::format_string(out, p.node_name[..]);
     out.append(",\"restartPolicy\":");
     json::format_string(out, p.restart_policy[..]);
-    out.append(",\"containers\":[{\"name\":\"main\",\"image\":");
+    out.append(",\"containers\":[{\"name\":");
+    json::format_string(out,p.container_name[..]);
+    out.append(",\"image\":");
     json::format_string(out, p.image[..]);
     pod_wire::append_sources(p.configmap_ref[..],p.secret_ref[..],out);
     pod_wire::append_execution(p.command[..],p.args[..],p.env_json[..],p.container_port,p.host_port,p.security,out);
@@ -279,7 +281,9 @@ fn format_pod(p: const workload_ctx::PodAggregate&, out: u8[>..]&) {
     out.append(if is_ready { "\"True\"" } else { "\"False\"" });
     out.append("},{\"type\":\"ContainersReady\",\"status\":");
     out.append(if is_ready { "\"True\"" } else { "\"False\"" });
-    out.append("}],\"containerStatuses\":[{\"name\":\"main\",\"ready\":");
+    out.append("}],\"containerStatuses\":[{\"name\":");
+    json::format_string(out,p.container_name[..]);
+    out.append(",\"ready\":");
     out.append(if is_ready { "true" } else { "false" });
     format(out, ",\"restartCount\":", p.restart_count, ",\"image\":");
     json::format_string(out, p.image[..]);

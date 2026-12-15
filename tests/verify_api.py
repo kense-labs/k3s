@@ -196,7 +196,95 @@ def gc_lower_bound():
     check(model.replace("(< mid rank)","(<= mid rank)"),"sat")
 
 
+def worker_reply():
+    # Validated header, one slot per active job. Prove that all accepted
+    # prefixes fit their slot and that publication requires a complete frame.
+    patch = (ROOT.parents[1]/".github/runtime/krun-replies.patch").read_text()
+    require(patch, "let cap: i64 = 12 + 65536 + 4194304;")
+    require(patch, "let start = jslot * cap;")
+    require(patch, "if !fits || mlen > 65536 || plen > 4194304 || received > expected")
+    require(patch, "else if received < expected")
+    require(patch, "aj.reply_len[jslot] = 0;")
+    model = """
+(declare-const slot Int)
+(declare-const msg Int)
+(declare-const payload Int)
+(declare-const received Int)
+(define-fun cap () Int (+ 12 65536 4194304))
+(define-fun start () Int (* slot cap))
+(define-fun expected () Int (+ 12 msg payload))
+(assert (and (<= 0 slot) (< slot 16) (<= 0 msg 65536)
+             (<= 0 payload 4194304) (<= 12 received cap)))
+(define-fun deliver () Bool (and (not (> received expected)) (not (< received expected))))
+(assert (and deliver (or (distinct received expected)
+                         (> (+ start expected) (* (+ slot 1) cap)))))
+"""
+    check(model)
+    check(model.replace("(< received expected)", "false"), "sat")
+    check(model.replace("(* slot cap)", "(* (+ 1 slot) cap)"), "sat")
+
+
+def exec_poll():
+    # The K process API reports readable stdout/stderr in bits 0/1 and exit
+    # in bit 2. Model valid polls only. Kill and error handling are separate.
+    patch = (ROOT.parents[1]/".github/runtime/krun-exec.patch").read_text()
+    require(patch, "+        if st < 0 || (st & 4) != 0 { break; }")
+    model = """
+(declare-const stdout Bool)
+(declare-const stderr Bool)
+(declare-const exited Bool)
+(define-fun mask () (_ BitVec 3)
+    (bvor (ite stdout #b001 #b000) (ite stderr #b010 #b000) (ite exited #b100 #b000)))
+(define-fun wait () Bool (distinct (bvand mask #b100) #b000))
+(assert (distinct wait exited))
+"""
+    check(model)
+    check(model.replace("(bvand mask #b100)", "mask"), "sat")
+    check(model.replace("(bvand mask #b100)", "(bvand mask #b010)"), "sat")
+
+
+def pod_name():
+    # Model the accepted ASCII label as bytes. SQLite text round-trip and
+    # JSON encoding are assumed lossless for this alphabet.
+    app = (ROOT.parent/"application/apiserver_service.k").read_text()
+    router = (ROOT/"k8s_router.k").read_text()
+    require(router, 'if !cluster_ctx::dns_label_valid(cname)')
+    require(router, 'annotations[..], "", 0, cname)')
+    require((ROOT.parent/"domain/cluster_ctx.k").read_text(), "if s.len == 0 || s.len > 63")
+    require((ROOT.parent/"infrastructure/schema.k").read_text(),
+            "ADD COLUMN container_name TEXT NOT NULL DEFAULT 'main'")
+    select = re.search(r'POD_SELECT_COLS: .*? = "SELECT (.*?) FROM k3s_pods', app)[1].split(", ")
+    columns, values = re.search(r'INSERT INTO k3s_pods \((.*?)\) VALUES \((.*?)\)', app).groups()
+    slot = columns.split(", ").index("container_name")
+    bind = values.split(", ")[:slot+1].count("?")
+    require(app, f'sqlite_bind_text(stmt,{bind},container_name)')
+    require(app, f'col_str(stmt,{select.index("container_name")},cname)')
+    require(app, 'container_name: kboot_ddd::clip(cname[..],63)')
+    require(app, 'pod.container_name = kboot_ddd::clip(container_name,63)')
+    formatter = (ROOT/"k8s_format.k").read_text().split("fn format_pod(",1)[1].split("fn format_pod_list",1)[0]
+    if formatter.count("json::format_string(out,p.container_name[..])") != 2:
+        raise ValueError("review spec and status name projection")
+    model = """
+(declare-const requested String)
+(declare-const legacy Bool)
+(assert (and (> (str.len requested) 0) (<= (str.len requested) 63)))
+(define-fun stored () String (ite legacy "main" requested))
+(define-fun spec () String (str.substr stored 0 63))
+(define-fun status () String (str.substr stored 0 63))
+(assert (or (distinct spec stored) (distinct status spec)))
+"""
+    check(model)
+    check(model.replace("0 63", "0 62"), "sat")
+    check(model.replace('status () String (str.substr stored 0 63)', 'status () String "main"'), "sat")
+
+
 if __name__ == "__main__":
+    worker_reply()
+    print("PASS worker reply length and slot bounds, 2 counterexamples")
+    exec_poll()
+    print("PASS ExecSync readiness and exit masks, 2 counterexamples")
+    pod_name()
+    print("PASS Pod name projection and clipping, 2 counterexamples")
     gc_lower_bound()
     print("PASS orphan collection lower-bound invariant and strict progress, 3 counterexamples")
     watch_merge()

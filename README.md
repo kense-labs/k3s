@@ -238,6 +238,8 @@ Run make test for the static Linux guest against an isolated krun gateway. On Li
 
 On macOS ARM64, run `python3.12 -B tests/darwin_elf.py` after building. Set `K3S_GLIBC_LIB` to a Linux ARM64 library directory containing the loader and libc to include 25 shared-library load and unload cycles. To test the embedded runtime, set `K3S_ALPINE_TAR` to the ARM64 Alpine 3.10 image archive and run `KRUN_BIN="$PWD/build/runtime/krun" python3.12 -B tests/volume_reclaim.py --managed`. The test uses the external krun binary only to import the image.
 
+[Go K3s parity](docs/go-parity.zh-CN.md) tracks 432 upstream Ginkgo cases per Linux architecture. Full parity remains open. The eight local manifest scenarios and GCC line coverage are separate measures.
+
 `make coverage` measures GCC-mapped lines in `main.k` and `src/` on Linux ARM64. It reports live and manifest coverage separately from lines added by fault injection. CI checks the [report](benchmarks/coverage-linux-arm64.json) against source digests before release. The metric excludes knix, krun and third-party libraries.
 
 Run make verify with Python 3, Z3, Java, TLA2TOOLS_JAR and the verification scripts under TLA_SKILL configured in the Makefile. TLC checks six frozen models and twenty-five additional models covering incomplete inventory reads, Service listener ownership, execution identity, runtime, certificate publication, storage, node writes, worker access, status delivery, container exit handling and bidirectional TCP forwarding, with mutation tests. Z3 checks Poly1305 arithmetic, API invariants, AArch64 branch displacement, address encoding and register substitution. Results apply within the specified bounds and assumptions. See [architecture](ARCHITECTURE.md) and [license](LICENSE).

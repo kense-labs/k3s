@@ -514,7 +514,9 @@ fn hydrate_pod(stmt: u64) -> workload_ctx::PodAggregate {
     var liv: u8[>..] = []; col_str(stmt, 29, liv);
     let bko = kboot_orm::sqlite_col_int(stmt, 30);
     var nid: u8[>..] = []; col_str(stmt,32,nid);
+    var cname: u8[>..] = []; col_str(stmt,38,cname);
     return workload_ctx::PodAggregate {
+        container_name: kboot_ddd::clip(cname[..],63),
         security: schema::read_security(stmt,33),
         meta: kboot_ddd::aggregate_reconstitute(id[..], ver, c_at, u_at, 0),
         annotations_json: kboot_ddd::clip(read_metadata(stmt,31)[..],4095),
@@ -549,7 +551,7 @@ fn hydrate_pod(stmt: u64) -> workload_ctx::PodAggregate {
     };
 }
 
-let POD_SELECT_COLS: const u8[:] = "SELECT id, namespace, name, image, command, args, env_json, labels_json, configmap_ref, secret_ref, container_port, host_port, restart_policy, phase, node_name, runtime_container_id, pod_ip, owner_uid, finalizer, deletion_timestamp_ms, restart_count, exit_code, message, version, created_at_ms, updated_at_ms, pvc_name, mount_path, template_hash, liveness_cmd, backoff_until_ms, annotations_json, node_uid, run_uid, run_gid, non_root, deny_escalation, read_only_root FROM k3s_pods";
+let POD_SELECT_COLS: const u8[:] = "SELECT id, namespace, name, image, command, args, env_json, labels_json, configmap_ref, secret_ref, container_port, host_port, restart_policy, phase, node_name, runtime_container_id, pod_ip, owner_uid, finalizer, deletion_timestamp_ms, restart_count, exit_code, message, version, created_at_ms, updated_at_ms, pvc_name, mount_path, template_hash, liveness_cmd, backoff_until_ms, annotations_json, node_uid, run_uid, run_gid, non_root, deny_escalation, read_only_root, container_name FROM k3s_pods";
 
 @kboot_ddd::QueryHandler("GetPod")
 fn qry_get_pod(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:],
@@ -636,7 +638,7 @@ fn cmd_create_pod_ext(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                       corr: const kboot_ddd::CorrelationContext&,
                       out: workload_ctx::PodAggregate&,
                       annotations_json: const u8[:] = "{}", target_uid: const u8[:] = "",
-                      deployment_version: i64 = 0) -> kboot_ddd::DomainError {
+                      deployment_version: i64 = 0, container_name: const u8[:] = "main") -> kboot_ddd::DomainError {
     let eb = kboot_orm::db_begin(db);
     if kboot_ddd::is_err(eb) { return eb; }
     var committing = false;
@@ -691,7 +693,7 @@ fn cmd_create_pod_ext(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         let binding = workload_ctx::pod_schedule(pod,current,load,kboot_ddd::now_ms(),events,corr);
         if kboot_ddd::is_err(binding) { return binding; }
     }
-    let stmt, serr = kboot_orm::db_prepare(db, "INSERT INTO k3s_pods (id, namespace, name, image, command, args, env_json, labels_json, configmap_ref, secret_ref, container_port, host_port, restart_policy, phase, node_name, runtime_container_id, pod_ip, owner_uid, finalizer, deletion_timestamp_ms, restart_count, exit_code, message, pvc_name, mount_path, template_hash, liveness_cmd, backoff_until_ms, rv, version, created_at_ms, updated_at_ms, annotations_json, node_uid, run_uid, run_gid, non_root, deny_escalation, read_only_root) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+    let stmt, serr = kboot_orm::db_prepare(db, "INSERT INTO k3s_pods (id, namespace, name, image, command, args, env_json, labels_json, configmap_ref, secret_ref, container_port, host_port, restart_policy, phase, node_name, runtime_container_id, pod_ip, owner_uid, finalizer, deletion_timestamp_ms, restart_count, exit_code, message, pvc_name, mount_path, template_hash, liveness_cmd, backoff_until_ms, rv, version, created_at_ms, updated_at_ms, annotations_json, node_uid, run_uid, run_gid, non_root, deny_escalation, read_only_root, container_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
     if kboot_ddd::is_err(serr) { return serr; }
     let _ = kboot_orm::sqlite_bind_text(stmt, 1, pod.meta.id[..]);
     let _ = kboot_orm::sqlite_bind_text(stmt, 2, pod.ns[..]);
@@ -727,6 +729,8 @@ fn cmd_create_pod_ext(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     let _ = kboot_orm::sqlite_bind_text(stmt, 32, annotations_json);
     let _ = kboot_orm::sqlite_bind_text(stmt, 33, pod.node_uid[..]);
     schema::bind_security(stmt,34,pod.security);
+    let _ = kboot_orm::sqlite_bind_text(stmt,39,container_name);
+    pod.container_name = kboot_ddd::clip(container_name,63);
     let rc = kboot_orm::sqlite_step(stmt);
     kboot_orm::sqlite_finalize(stmt);
     if rc != kboot_orm::SQLITE_DONE || kboot_orm::sqlite_changes(db.handle) != 1 {

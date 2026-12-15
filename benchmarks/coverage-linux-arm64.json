@@ -1,7 +1,7 @@
 {
   "scope": "k3s server and agent, GCC mapped lines in main.k and src/",
-  "hit": 9821,
-  "total": 9821,
+  "hit": 9835,
+  "total": 9835,
   "percent": 100.0,
   "files": {
     "main.k": {
@@ -15,9 +15,9 @@
       "sha256": "605ffd1de5a364deb45fdcf15271cb6727eee40e3762f5cddba3bf578a08dbcf"
     },
     "src/application/apiserver_service.k": {
-      "total": 1174,
+      "total": 1177,
       "missed": [],
-      "sha256": "72352c0b529426d79555e944dc8930f250354dfc0532cdd10761caf605e00848"
+      "sha256": "f181d672cb65656679a43d99272a5fe24c5953720fd6dd2a413e53698fe97add"
     },
     "src/application/controller_service.k": {
       "total": 364,
@@ -62,7 +62,7 @@
     "src/domain/workload_ctx.k": {
       "total": 208,
       "missed": [],
-      "sha256": "51d7a188ab321609f884cd516ed874cb451991f68fd3180b1efb65cc3366629f"
+      "sha256": "2ca3e4690aa41ee58d0d49480412372505cb4d2578897dd0489d2ab6ede1eb1e"
     },
     "src/infrastructure/cri_runtime.k": {
       "total": 421,
@@ -85,9 +85,9 @@
       "sha256": "c985edc193d6bafa1eb2a786e8da427dce1f29c6c0288d9a278e770f2fd05944"
     },
     "src/infrastructure/schema.k": {
-      "total": 46,
+      "total": 50,
       "missed": [],
-      "sha256": "a42cc80dc1c0889358a77efb75561ea008a7c95573d369a2eecfbdbcbe5714e8"
+      "sha256": "aa31bcf72c5fb997c3b3f127253725f055e00d34ed0996627d1d6b2f572e716d"
     },
     "src/infrastructure/secret_cipher.k": {
       "total": 119,
@@ -120,17 +120,18 @@
       "sha256": "43fd6bf5e51fbfde90310b6586b0c8db43dc2af84fcd7c6d3755d65a5f6856d2"
     },
     "src/interfaces/k8s_format.k": {
-      "total": 786,
+      "total": 790,
       "missed": [],
-      "sha256": "8ae98872c895d6f94d71bb1d20cdaf66db84c0ed9dcebcc97f679d21a5b63d84"
+      "sha256": "dd400e672bc65c00b1eb5a1e44b66e9979664411ca389a747a7a101aadc94f47"
     },
     "src/interfaces/k8s_router.k": {
-      "total": 1313,
+      "total": 1316,
       "missed": [],
-      "sha256": "6b3993ae022954fef9c7fd54de4fe73f1a83ae2fb18e6d65253c35b5c0356666"
+      "sha256": "bc01573c2c24d06be04db59b350af97e32b000031a5a0fd5c7ad5bb0828c6015"
     }
   },
-  "live_hit": 9748,
+  "elf_machine": 183,
+  "live_hit": 9762,
   "fault_tests": {
     "tests/entropy_failures.py": {
       "src/application/enterprise_service.k": [
@@ -159,21 +160,21 @@
         413,
         449,
         450,
-        586,
-        609,
-        679,
-        686,
-        993,
-        1165,
-        1193,
-        1195,
-        1232,
-        1406,
-        1458,
-        1518,
-        1575,
-        1596,
-        1813
+        588,
+        611,
+        681,
+        688,
+        997,
+        1169,
+        1197,
+        1199,
+        1236,
+        1410,
+        1462,
+        1522,
+        1579,
+        1600,
+        1817
       ],
       "src/application/controller_service.k": [
         75,
@@ -208,17 +209,17 @@
         199
       ],
       "src/domain/workload_ctx.k": [
-        135,
-        147,
-        198,
-        201,
-        205,
-        227,
-        231,
-        383
+        136,
+        148,
+        199,
+        202,
+        206,
+        228,
+        232,
+        384
       ],
       "src/infrastructure/schema.k": [
-        555
+        563
       ],
       "src/infrastructure/tls_pki.k": [
         80,

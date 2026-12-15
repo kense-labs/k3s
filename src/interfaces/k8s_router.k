@@ -926,6 +926,10 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         let ctrs = json::member(spec,"containers");
         assert(ctrs);
         var c0 = ctrs.first;
+        let cname = if json::member(c0,"name") { jstr(c0,"name") } else { "main" };
+        if !cluster_ctx::dns_label_valid(cname) {
+            reply_err(resp,kboot_ddd::err_validation("spec.containers.name","invalid container name")); return;
+        }
         var pvc_nm: u8[..63] = ""; var mnt_p: u8[..127] = "";
         let vols = json::member(spec,"volumes");
         if vols && vols.first {
@@ -947,7 +951,7 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         }
         let err = apiserver_service::cmd_create_pod_ext(
             db, hub, ns, nm, c.image[..], c.command[..], c.args[..], c.env[..], meta_labels[..],
-            c.cm[..], c.secret[..], c.port, c.host, rp, "", pvc_nm[..], mnt_p[..], "", "", "", c.security, corr, created, annotations[..]);
+            c.cm[..], c.secret[..], c.port, c.host, rp, "", pvc_nm[..], mnt_p[..], "", "", "", c.security, corr, created, annotations[..], "", 0, cname);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
         var out: u8[>..] = [];
         k8s_format::format_pod(created, out);

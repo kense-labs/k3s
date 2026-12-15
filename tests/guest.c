@@ -84,7 +84,10 @@ int main(int argc, char **argv) {
     if (argc == 3 && !strcmp(argv[1], "web")) return serve(argv[2]);
     if (argc == 3 && !strcmp(argv[1], "stream") && !strcmp(argv[2], "a + b")) {
         for (size_t i = 0; i < sizeof(data); ++i) data[i] = i % 256;
-        if (!write_all(1, data, 32769) || !write_all(2, data+1, 16509)) return 8;
+        // First wake the reader, then exceed a 64 KiB pipe on both streams.
+        if (!write_all(1, data, 1)) return 8;
+        usleep(50000);
+        if (!write_all(1, data+1, 131072) || !write_all(2, data+1, 65537)) return 8;
         return 7;
     }
     if (argc == 2 && (!strcmp(argv[1], "exit-0") || !strcmp(argv[1], "exit-137"))) {

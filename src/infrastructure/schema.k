@@ -515,6 +515,14 @@ CREATE TABLE IF NOT EXISTS k3s_enc_state (
     let shape = kboot_orm::db_exec(db, "SELECT run_uid, run_gid, non_root, deny_escalation, read_only_root FROM k3s_pods WHERE 0 UNION ALL SELECT run_uid, run_gid, non_root, deny_escalation, read_only_root FROM k3s_deployments WHERE 0 UNION ALL SELECT run_uid, run_gid, non_root, deny_escalation, read_only_root FROM k3s_daemonsets WHERE 0 UNION ALL SELECT run_uid, run_gid, non_root, deny_escalation, read_only_root FROM k3s_jobs WHERE 0 UNION ALL SELECT run_uid, run_gid, non_root, deny_escalation, read_only_root FROM k3s_cronjobs WHERE 0");
     if kboot_ddd::is_err(shape) { return shape; }
 
+    // Pre-name stores always exposed "main". The default also lets earlier
+    // releases insert Pods when rolling back against the upgraded store.
+    let names = kboot_orm::db_exec(db, "SELECT container_name FROM k3s_pods WHERE 0");
+    if kboot_ddd::is_err(names) {
+        let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_pods ADD COLUMN container_name TEXT NOT NULL DEFAULT 'main'");
+        if kboot_ddd::is_err(added) { return added; }
+    }
+
     // One transaction publishes the complete schema and all bootstrap records.
     let seed = kboot_orm::db_exec(db, """
 WITH system(name) AS (VALUES ('default'),('kube-system'),('kube-public'),('kube-node-lease'))

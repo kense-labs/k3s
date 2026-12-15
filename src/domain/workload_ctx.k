@@ -89,6 +89,7 @@ struct DeploymentScaledEvent { ns: u8[..63] = "", name: u8[..63] = "", replicas:
 
 @kboot_ddd::Aggregate("Pod", "workload")
 struct PodAggregate {
+    container_name: u8[..63] = "main",
     security: PodSecurityPosture = PodSecurityPosture { .. },
     meta: kboot_ddd::AggregateMeta = kboot_ddd::AggregateMeta { .. },
     annotations_json: u8[..4095] = "{}",

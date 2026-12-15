@@ -40,3 +40,11 @@ all: audit test build e2e verify
 
 clean:
 	rm -rf build *.db *.db-wal *.db-shm
+
+.PHONY: verify-go-parity
+verify-go-parity:
+	@test -n "$(GO_EVIDENCE)" && test -n "$(RUN_ID)" || (echo 'Set GO_EVIDENCE and RUN_ID'; exit 1)
+	python3 -B tests/test_go_parity.py
+	python3 -B tests/go_parity.py --check "$(GO_EVIDENCE)" --run "$(RUN_ID)"
+	python3 -B tests/linux_coverage.py --run "$(RUN_ID)" --check "$(GO_EVIDENCE)/coverage-linux-x86_64.json" "$(GO_EVIDENCE)/coverage-linux-aarch64.json"
+	$(MAKE) verify
