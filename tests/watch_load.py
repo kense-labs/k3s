@@ -16,7 +16,8 @@ def check(root):
     args[args.index("--tick-ms")+1] = "120000"
     port = int(args[args.index("--https-listen-port")+1])
     count = 12
-    ready = threading.Barrier(count+1,timeout=10)
+    connected = threading.Barrier(count, timeout=20)
+    ready = threading.Barrier(count+1,timeout=25)
     with process(args) as server:
         until(lambda: (root/"kubeconfig.yaml").exists() and serving(root,port),"API",server)
         writer = Api(port,root/"tls")
@@ -41,10 +42,16 @@ def check(root):
                     db.execute("DROP TRIGGER block_rv")
             assert writer.call(DEPS)["metadata"]["resourceVersion"] == cursor
 
+            # Instrumented TLS handshakes may outlive the writer's idle
+            # connection. Reconnect once before writing, never retry a POST.
+            writer.conn.close()
+
             def watch():
                 reader = Api(port,root/"tls")
                 with closing(reader.conn):
                     reader.call("/version")
+                    # Start bounded watches together after all TLS handshakes.
+                    connected.wait()
                     reader.conn.request("GET",DEPS+"?fieldSelector=metadata.name%3Dobserved"
                                         "&watch=1&resourceVersion="+cursor)
                     ready.wait()
