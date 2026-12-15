@@ -16,6 +16,9 @@ import src.application.enterprise_service;
 struct AuthIdentity {
     authenticated: bool = false,
     subject: u8[..127] = "",
+    node_name: u8[..63] = "",
+    node_uid: u8[..63] = "",
+    worker_grant: u8[..63] = "",
     role: u8[..63] = "",
     method: u8[..31] = "", // mtls | token | join-token | jwt
 }
@@ -56,12 +59,16 @@ fn authenticate_full(db: const kboot_orm::Db&, req: const kboot_http::Request&,
         return AuthIdentity { authenticated: true, subject: "system:admin", role: "system:masters", method: "token" };
     }
     // 3. Cluster Join Token (hashed in k3s_join_tokens — grants system:nodes for `k3s agent`!)
-    var jt_role: u8[>..] = [];
-    if enterprise_service::qry_verify_join_token(db, tok, now_sec * 1000, jt_role) {
+    var grant = enterprise_service::JoinTokenRecord { .. };
+    if enterprise_service::qry_verify_join_token(db,tok,kboot_ddd::now_ms(),grant) {
+        let node = grant.node_name;
+        let subject = if node.len > 0 { str("system:node:",node[..]) } else { str("system:node-bootstrapper") };
         return AuthIdentity {
             authenticated: true,
-            subject: "system:node-bootstrapper",
-            role: kboot_ddd::clip(if jt_role.len > 0 { jt_role[..] } else { "system:nodes" }, 63),
+            subject: kboot_ddd::clip(subject[..],127),
+            node_name: node, node_uid: grant.node_uid,
+            worker_grant: if node.len > 0 { grant.id[..] } else { "" },
+            role: grant.role,
             method: "join-token",
         };
     }
@@ -93,12 +100,18 @@ fn authorize_full(db: const kboot_orm::Db&, id: const AuthIdentity&,
     if !id.authenticated { return false; }
     // Built-in `system:nodes` role for multi-node `k3s agent` workers (least-privilege)
     if id.role[..] == "system:nodes" {
-        if resource == "nodes" && (method == "GET" || method == "POST" || method == "PUT") { return true; }
+        if id.node_name.len == 0 || id.worker_grant.len == 0 { return false; }
+        if resource == "nodes" && method == "POST" { return true; }
+        if id.node_uid.len == 0 { return false; }
         if resource == "pods" && method == "GET" { return true; }
         if resource == "pods/status" && method == "PUT" { return true; }
-        if resource == "pods/finalize" && method == "POST" { return true; }
-        if resource == "configmaps" && method == "GET" { return true; }
+        if (resource == "pods/finalize" || resource == "pods/environment") && method == "POST" { return true; }
         return false;
+    }
+    if resource == "pods/environment" { return false; }
+    if resource == "pods/status" || resource == "pods/finalize" ||
+       (resource == "nodes" && method != "GET") {
+        return id.role[..] == "system:masters" || id.role[..] == "admin";
     }
     // Static policy (`system:masters`, `viewer`, `editor`)
     if cluster_ctx::policy_can_access(id.role[..], method, resource) {

@@ -339,35 +339,83 @@ fn xor_text(key: const u8[:], nonce: const u8[:], s: const u8[:], out: u8[>..]&)
     for j in (s.len + 63) / 64 { let mask = stream(key, nonce, (j + 1) as u32);
         for k in min(64, s.len - 64 * j) { out.push(s[64 * j + k] ^ mask[k]); } }
 }
-// Thirteen radix-1024 limbs. Reduce the high terms with 2^130 = 5 mod p.
-fn limbs(bytes: const u8[:]) -> i64[13] {
-    var a: i64[13] = [0; 13];
-    for j in 128 { a[j / 10] |= (((bytes[j / 8] as i64) >> (j % 8)) & 1) << (j % 10); }
-    return a;
+// RFC 8439 §2.8 pads each AEAD input to 16 bytes before Poly1305.
+// Five radix-2^26 words cover 130 bits. All intermediates are nonnegative
+// and below 2^58. The carry schedule is independent of the message and key.
+let POLY_MASK: i64 = 67108863;
+
+fn poly_words(bytes: const u8[:], base: i64) -> i64[5] {
+    let a = load32(bytes,base) as i64;
+    let b = load32(bytes,base+4) as i64;
+    let c = load32(bytes,base+8) as i64;
+    let d = load32(bytes,base+12) as i64;
+    return [a & POLY_MASK, ((a >> 26) | (b << 6)) & POLY_MASK,
+            ((b >> 20) | (c << 12)) & POLY_MASK, ((c >> 14) | (d << 18)) & POLY_MASK,
+            d >> 8];
 }
-fn normalize(a: i64[:]) {
-    for pass in 3 { for j in 12 { a[j + 1] += a[j] / 1024; a[j] %= 1024; }
-        a[0] += 5 * (a[12] / 1024); a[12] %= 1024; }
-}
+
 fn absorb(h: i64[:], r: const i64[:], s: const u8[:]) {
+    let r0 = r[0]; let r1 = r[1]; let r2 = r[2]; let r3 = r[3]; let r4 = r[4];
+    let f1 = 5*r1; let f2 = 5*r2; let f3 = 5*r3; let f4 = 5*r4;
     for chunk in (s.len + 15) / 16 {
-        var b: u8[16] = [0; 16]; for j in min(16, s.len - chunk * 16) { b[j] = s[chunk * 16 + j]; }
-        let m = limbs(b); for j in 13 { h[j] += m[j]; } h[12] += 256;
-        var v: i64[13] = [0; 13];
-        for i in 13 { for j in 13 { let k = i + j; v[k % 13] += h[i] * r[j] * (if k >= 13 { 5 } else { 1 }); } }
-        normalize(v); for i in 13 { h[i] = v[i]; }
+        let pos = chunk * 16;
+        var m: i64[5] = [0; 5];
+        if s.len - pos >= 16 {
+            m = poly_words(s,pos);
+        } else {
+            var tail: u8[16] = [0; 16];
+            for j in s.len - pos { tail[j] = s[pos+j]; }
+            m = poly_words(tail,0);
+        }
+        let a = h[0] + m[0];
+        let b = h[1] + m[1];
+        let c = h[2] + m[2];
+        let d = h[3] + m[3];
+        let e = h[4] + m[4] + 16777216;
+        // Fold terms of degree >= 5 using 2^130 = 5 mod (2^130 - 5).
+        var v0 = a*r0 + b*f4 + c*f3 + d*f2 + e*f1;
+        var v1 = a*r1 + b*r0 + c*f4 + d*f3 + e*f2;
+        var v2 = a*r2 + b*r1 + c*r0 + d*f4 + e*f3;
+        var v3 = a*r3 + b*r2 + c*r1 + d*r0 + e*f4;
+        var v4 = a*r4 + b*r3 + c*r2 + d*r1 + e*r0;
+        for pass in 3 {
+            v1 += v0 >> 26; v0 &= POLY_MASK;
+            v2 += v1 >> 26; v1 &= POLY_MASK;
+            v3 += v2 >> 26; v2 &= POLY_MASK;
+            v4 += v3 >> 26; v3 &= POLY_MASK;
+            v0 += 5 * (v4 >> 26); v4 &= POLY_MASK;
+        }
+        h[0] = v0; h[1] = v1; h[2] = v2; h[3] = v3; h[4] = v4;
     }
 }
+
 fn mac(key: const u8[:], nonce: const u8[:], aad: const u8[:], ct: const u8[:]) -> u8[16] {
-    var one = stream(key, nonce, 0); for i in 4 { one[4 * i + 3] &= 15; } for i in 1..4 { one[4 * i] &= 252; }
-    let r = limbs(one); var h: i64[13] = [0; 13]; absorb(h, r, aad); absorb(h, r, ct);
-    var lengths: u8[16] = [0; 16]; for i in 8 { lengths[i] = (aad.len >> (8 * i)) as! u8; lengths[i + 8] = (ct.len >> (8 * i)) as! u8; }
-    absorb(h, r, lengths);
-    var plus = h; plus[0] += 5; for j in 12 { plus[j + 1] += plus[j] / 1024; plus[j] %= 1024; }
-    if plus[12] >= 1024 { h = plus; }
-    var out: u8[16] = [0; 16]; var carry = 0;
-    for i in 16 { var v = carry + one[16 + i]; for j in 8 { let k = 8 * i + j; v += ((h[k / 10] >> (k % 10)) & 1) << j; }
-        out[i] = v as! u8; carry = v / 256; }
+    var one = stream(key,nonce,0);
+    for i in 4 { one[4*i+3] &= 15; }
+    for i in 1..4 { one[4*i] &= 252; }
+    let r = poly_words(one,0);
+    var h: i64[5] = [0; 5];
+    absorb(h,r,aad);
+    absorb(h,r,ct);
+    var lengths: u8[16] = [0; 16];
+    for i in 8 {
+        lengths[i] = (aad.len >> (8*i)) as! u8;
+        lengths[i+8] = (ct.len >> (8*i)) as! u8;
+    }
+    absorb(h,r,lengths);
+
+    // h >= p iff h+5 carries past bit 129. Modulo 2^128 subtracting p
+    // adds five. Propagate that correction together with the one-time pad.
+    var carry: i64 = 5;
+    for i in 5 { carry = (h[i]+carry) >> 26; }
+    carry *= 5;
+    var out: u8[16] = [0; 16];
+    for i in 4 {
+        let word = ((h[i] >> (6*i)) | (h[i+1] << (26-6*i))) & 4294967295;
+        let sum = word + load32(one,16+4*i) + carry;
+        for j in 4 { out[4*i+j] = (sum >> (8*j)) as! u8; }
+        carry = sum >> 32;
+    }
     return out;
 }
 fn aead_diagnostic(k: const u8[:], n: const u8[:], len: i64) -> const u8[:] {
@@ -945,6 +993,13 @@ fn server_path(entries: const u8[:], trust: const u8[:], host: const u8[:], now:
 
 fn ecdsa_generate_sec1(out: u8[:]) -> bool {
     return crypto_ecdsa::generate_sec1(out);
+}
+
+// Re-derive the point. The public suffix of a SEC1 file alone proves no key ownership.
+fn ecdsa_matches_sec1(key: const u8[:], point: const u8[:]) -> bool {
+    var derived: u8[121] = [0; 121];
+    return key.len == 121 && crypto_ecdsa::encode_sec1(key[7..39],derived[..]) &&
+           derived[..] == key && derived[56..121] == point;
 }
 
 fn ecdsa_sign_p256(secret: const u8[:], point: const u8[:], msg: const u8[:], out: u8[>..]&) -> bool {

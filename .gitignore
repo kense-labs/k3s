@@ -6,3 +6,8 @@ dist/
 *.db-shm
 *.log
 tmp/
+/k3s-data/
+/kubeconfig.yaml
+/kubeconfig-mtls.yaml
+
+/baseline

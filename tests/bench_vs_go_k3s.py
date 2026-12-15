@@ -7,6 +7,7 @@ TLS 1.3 + mTLS client-certificate authentication (zero side effects on host netw
 
 import base64
 import concurrent.futures
+import hashlib
 import http.client
 import json
 import os
@@ -122,8 +123,11 @@ def extract_kubeconfig_mtls(kc_path, out_dir):
 
 
 def make_ssl_ctx(ca_p, crt_p, key_p):
-    ctx = ssl.create_default_context(cafile=ca_p)
-    ctx.check_hostname = False
+    # Pin the ephemeral CA and verify the loopback SAN. Historical K builds
+    # lack key identifiers required by Python 3.13's default strict profile.
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    ctx.load_verify_locations(cafile=ca_p)
     ctx.load_cert_chain(certfile=crt_p, keyfile=key_p)
     return ctx
 
@@ -222,7 +226,7 @@ def stop_proc(proc):
             pass
 
 
-def start_k3s_k(bin_path, data_dir, https_port, http_port, dns_port, ing_port):
+def start_k3s_k(bin_path, data_dir, https_port, http_port, dns_port, ing_port, extra_args=()):
     log_f = open(os.path.join(data_dir, "server.log"), "wb")
     t0 = time.perf_counter()
     proc = subprocess.Popen(
@@ -238,6 +242,7 @@ def start_k3s_k(bin_path, data_dir, https_port, http_port, dns_port, ing_port):
             "--token", "bench-admin-token-123456",
             "--enc-key", "0123456789abcdef0123456789abcdef",
             "--tick-ms", "5000",
+            *extra_args,
         ],
         stdout=log_f, stderr=log_f, start_new_session=True,
     )
@@ -273,6 +278,7 @@ def start_k3s_go(bin_path, data_dir, https_port):
         [
             bin_path, "server",
             "--disable-agent",
+            "--bind-address", "127.0.0.1",
             "--https-listen-port", str(https_port),
             "--data-dir", data_dir,
             "--write-kubeconfig", kc_p,
@@ -300,14 +306,16 @@ def start_k3s_go(bin_path, data_dir, https_port):
                     return proc, log_f, ctx, ready_ms
             except Exception:
                 pass
-        time.sleep(0.05)
+        if proc.poll() is not None:
+            break
+        time.sleep(0.01)
     stop_proc(proc)
     log_f.close()
     tail = open(os.path.join(data_dir, "server.log"), errors="replace").read()[-2000:]
     raise RuntimeError("k3s-go failed to become ready:\n" + tail)
 
 
-def run_suite(label, bin_path, kind, https_port, cold_trials):
+def run_suite(label, bin_path, kind, https_port, cold_trials, extra_args=()):
     res = {
         "label": label,
         "binary_bytes": os.path.getsize(bin_path),
@@ -321,7 +329,7 @@ def run_suite(label, bin_path, kind, https_port, cold_trials):
         data_dir = os.path.join(tmp, "data")
         os.makedirs(data_dir, exist_ok=True)
         if kind == "k":
-            p, lf, c, ms = start_k3s_k(bin_path, data_dir, https_port, https_port + 1000, https_port + 2000, https_port + 3000)
+            p, lf, c, ms = start_k3s_k(bin_path, data_dir, https_port, https_port + 1000, https_port + 2000, https_port + 3000, extra_args)
         else:
             p, lf, c, ms = start_k3s_go(bin_path, data_dir, https_port)
         res["cold_start_trials_ms"].append(round(ms, 1))
@@ -500,7 +508,6 @@ def main():
     k_bin, go_bin = sys.argv[1], sys.argv[2]
 
     host_info = {
-        "hostname": platform.node(),
         "os": platform.platform(),
         "arch": platform.machine(),
         "cpus": os.cpu_count(),
@@ -520,8 +527,13 @@ def main():
     except Exception:
         pass
 
-    k_res = run_suite("k3s-k", k_bin, "k", 26443, cold_trials=3)
-    go_res = run_suite("k3s-go", go_bin, "go", 26444, cold_trials=2)
+    with tempfile.TemporaryDirectory() as empty:
+        k_res = run_suite("k3s-k", k_bin, "k", 26443, cold_trials=3,
+                          extra_args=["--container-runtime-endpoint", os.path.join(empty, "absent.sock")])
+    go_res = run_suite("k3s-go", go_bin, "go", 26444, cold_trials=3)
+    for binary, row in [(k_bin,k_res),(go_bin,go_res)]:
+        with open(binary, "rb") as stream:
+            row["sha256"] = hashlib.sha256(stream.read()).hexdigest()
 
     out = {"host": host_info, "k3s_k": k_res, "k3s_go": go_res}
     print(json.dumps(out, indent=2))

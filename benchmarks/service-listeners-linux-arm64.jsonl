@@ -1,0 +1,4 @@
+{"backend": "oneshot", "replicas": 1, "api_200": 2, "node_200": 47, "api_500": 62, "node_502": 17}
+{"backend": "persistent", "replicas": 1, "api_200": 64, "node_200": 64}
+{"backend": "oneshot", "replicas": 2, "api_200": 51, "node_200": 52, "node_502": 12, "api_500": 13}
+{"backend": "persistent", "replicas": 2, "api_200": 64, "node_200": 64}

@@ -11,7 +11,7 @@ import src.domain.cluster_ctx;
 @kboot_ddd::BoundedContext("workload", "1.0")
 struct WorkloadContext {}
 
-let FINALIZER_KIRI: const u8[:] = "k3s.io/kiri-cleanup";
+let FINALIZER_RUNTIME: const u8[:] = "k3s.io/runtime-cleanup";
 
 // ---------------------------------------------------------------------------
 // Value Objects & PodSecurity Admission Policy
@@ -19,35 +19,31 @@ let FINALIZER_KIRI: const u8[:] = "k3s.io/kiri-cleanup";
 
 @kboot_ddd::ValueObject("PodSecurityPosture")
 struct PodSecurityPosture {
-    host_network: bool = false,
-    host_pid: bool = false,
     privileged: bool = false,
     run_as_non_root: bool = false,
-    allow_priv_esc: bool = false,
+    uid: i64 = -1,
+    gid: i64 = -1,
+    deny_escalation: bool = false,
     read_only_root_fs: bool = false,
 }
 
 @kboot_ddd::Policy("pod", "pod_security_admission")
 fn spec_pod_security(ns_level: const u8[:], posture: const PodSecurityPosture&) -> kboot_ddd::SpecResult {
-    if ns_level == "privileged" {
-        return kboot_ddd::spec_ok();
+    if posture.privileged {
+        return kboot_ddd::spec_fail("knix does not support privileged containers");
     }
-    if ns_level == "baseline" {
-        if posture.host_network || posture.host_pid || posture.privileged {
-            return kboot_ddd::spec_fail("violates PodSecurity baseline policy (privileged/hostNetwork/hostPID forbidden)");
-        }
-        return kboot_ddd::spec_ok();
+    if posture.uid < -1 || posture.uid > 2147483647 || posture.gid < -1 || posture.gid > 2147483647 ||
+       (posture.gid >= 0 && posture.uid < 0) || (posture.run_as_non_root && posture.uid <= 0) {
+        return kboot_ddd::spec_fail("runAsGroup requires runAsUser and runAsNonRoot requires a positive runAsUser");
     }
     if ns_level == "restricted" {
-        if posture.host_network || posture.host_pid || posture.privileged {
-            return kboot_ddd::spec_fail("violates PodSecurity restricted policy (privileged/host namespaces forbidden)");
+        if !posture.run_as_non_root || !posture.deny_escalation {
+            return kboot_ddd::spec_fail("restricted requires runAsNonRoot=true and allowPrivilegeEscalation=false");
         }
-        if !posture.run_as_non_root || posture.allow_priv_esc {
-            return kboot_ddd::spec_fail("violates PodSecurity restricted policy (requires runAsNonRoot=true and allowPrivilegeEscalation=false)");
-        }
-        return kboot_ddd::spec_ok();
+    } else if ns_level != "baseline" && ns_level != "privileged" {
+        return kboot_ddd::spec_fail("unknown PodSecurity level");
     }
-    return kboot_ddd::spec_fail("unknown PodSecurity level (fail-closed)");
+    return kboot_ddd::spec_ok();
 }
 
 fn image_ref_valid(img: const u8[:]) -> bool {
@@ -93,7 +89,9 @@ struct DeploymentScaledEvent { ns: u8[..63] = "", name: u8[..63] = "", replicas:
 
 @kboot_ddd::Aggregate("Pod", "workload")
 struct PodAggregate {
+    security: PodSecurityPosture = PodSecurityPosture { .. },
     meta: kboot_ddd::AggregateMeta = kboot_ddd::AggregateMeta { .. },
+    annotations_json: u8[..4095] = "{}",
     ns: u8[..63] = "default",
     name: u8[..63] = "",
     image: u8[..255] = "",
@@ -108,10 +106,11 @@ struct PodAggregate {
     restart_policy: u8[..15] = "Always",
     phase: u8[..31] = "Pending",
     node_name: u8[..63] = "",
-    kiri_container_id: u8[..127] = "",
+    node_uid: u8[..63] = "",
+    runtime_container_id: u8[..127] = "",
     pod_ip: u8[..63] = "",
     owner_uid: u8[..63] = "",
-    finalizer: u8[..63] = "k3s.io/kiri-cleanup",
+    finalizer: u8[..63] = "k3s.io/runtime-cleanup",
     deletion_timestamp_ms: i64 = 0,
     restart_count: i64 = 0,
     exit_code: i64 = 0,
@@ -153,6 +152,7 @@ fn pod_create(ns: const cluster_ctx::NamespaceAggregate&, name: const u8[:],
     }
     let meta = kboot_ddd::aggregate_create("pod");
     let pod = PodAggregate {
+        security: posture,
         meta: meta,
         ns: ns.name,
         name: lbl.raw,
@@ -168,10 +168,10 @@ fn pod_create(ns: const cluster_ctx::NamespaceAggregate&, name: const u8[:],
         restart_policy: kboot_ddd::clip(rp, 15),
         phase: "Pending",
         node_name: "",
-        kiri_container_id: "",
+        runtime_container_id: "",
         pod_ip: "",
         owner_uid: kboot_ddd::clip(owner_uid, 63),
-        finalizer: FINALIZER_KIRI,
+        finalizer: FINALIZER_RUNTIME,
         deletion_timestamp_ms: 0,
         restart_count: 0,
         exit_code: 0,
@@ -205,6 +205,7 @@ fn pod_schedule(pod: PodAggregate&, node: const cluster_ctx::NodeAggregate&,
         return kboot_ddd::err_invariant("node_unschedulable", ns_ok.reason[..]);
     }
     pod.node_name = node.name;
+    pod.node_uid = node.meta.id;
     pod.phase = "Scheduled";
     pod.message = "bound to node";
     kboot_ddd::aggregate_touch(pod.meta);
@@ -221,22 +222,26 @@ fn pod_schedule(pod: PodAggregate&, node: const cluster_ctx::NodeAggregate&,
 }
 
 @kboot_ddd::Invariant("no_zombie_container_start")
+fn pod_bind_container(pod: PodAggregate&, container_id: const u8[:], pod_ip: const u8[:]) -> kboot_ddd::DomainError {
+    if pod.deletion_timestamp_ms > 0 || pod.node_name.len == 0 || pod.phase[..] != "Scheduled" {
+        return kboot_ddd::err_invariant("pod_not_scheduled", "only non-terminating scheduled Pods can start");
+    }
+    if pod.runtime_container_id.len > 0 { return kboot_ddd::err_concurrency("container already bound"); }
+    if container_id.len == 0 || container_id.len > 127 {
+        return kboot_ddd::err_validation("runtime_container_id", "container ID required");
+    }
+    pod.runtime_container_id = kboot_ddd::clip(container_id, 127);
+    pod.pod_ip = kboot_ddd::clip(pod_ip, 63);
+    return kboot_ddd::ok_err();
+}
+
 fn pod_mark_running(pod: PodAggregate&, container_id: const u8[:], pod_ip: const u8[:],
                     events: kboot_ddd::EventCollector&,
                     corr: const kboot_ddd::CorrelationContext&) -> kboot_ddd::DomainError {
-    if pod.deletion_timestamp_ms > 0 || pod.phase[..] == "Terminating" {
-        return kboot_ddd::err_invariant("pod_terminating", "refusing to transition terminating pod to Running");
-    }
-    if pod.node_name.len == 0 {
-        return kboot_ddd::err_invariant("pod_unscheduled", "cannot start container before node binding");
-    }
-    if container_id.len == 0 || container_id.len > 127 {
-        return kboot_ddd::err_validation("kiri_container_id", "container ID required");
-    }
-    pod.kiri_container_id = kboot_ddd::clip(container_id, 127);
-    pod.pod_ip = kboot_ddd::clip(if pod_ip.len > 0 { pod_ip } else { "127.0.0.1" }, 63);
+    let err = pod_bind_container(pod,container_id,pod_ip);
+    if kboot_ddd::is_err(err) { return err; }
     pod.phase = "Running";
-    pod.message = "container started in kiri";
+    pod.message = "container started in krun";
     kboot_ddd::aggregate_touch(pod.meta);
     var payload: u8[>..] = [];
     payload.append("{\"namespace\":");
@@ -244,20 +249,52 @@ fn pod_mark_running(pod: PodAggregate&, container_id: const u8[:], pod_ip: const
     payload.append(",\"name\":");
     json::format_string(payload, pod.name[..]);
     payload.append(",\"container_id\":");
-    json::format_string(payload, pod.kiri_container_id[..]);
+    json::format_string(payload, pod.runtime_container_id[..]);
     payload.push('}');
     let _ = kboot_ddd::collector_record(events, "workload.pod.running", "Pod", pod.meta, corr, payload[..]);
     return kboot_ddd::ok_err();
 }
 
-fn pod_mark_exited(pod: PodAggregate&, exit_code: i64, msg: const u8[:]) -> kboot_ddd::DomainError {
-    if pod.deletion_timestamp_ms > 0 || pod.phase[..] == "Terminating" {
-        return kboot_ddd::ok_err();
+fn pod_observe(pod: PodAggregate&, phase: const u8[:], cid: const u8[:], ip: const u8[:],
+               code: i64, msg: const u8[:], events: kboot_ddd::EventCollector&,
+               corr: const kboot_ddd::CorrelationContext&) -> kboot_ddd::DomainError {
+    if code < 0 || code > 255 || msg.len > 255 {
+        return kboot_ddd::err_validation("status","invalid exit code or message");
     }
-    pod.exit_code = exit_code;
-    pod.phase = if exit_code == 0 { "Succeeded" } else { "Failed" };
-    pod.message = kboot_ddd::clip(msg, 255);
+    if phase == "Running" && code == 0 && pod.phase[..] != "Running" {
+        return pod_mark_running(pod,cid,ip,events,corr);
+    }
+    let terminal = ip.len == 0 && ((code == 0 && phase == "Succeeded") || (code > 0 && phase == "Failed"));
+    // A short task can exit before the first CRI read. Bind it without emitting Running.
+    if pod.phase[..] == "Scheduled" && terminal {
+        let err = pod_bind_container(pod,cid,ip);
+        if kboot_ddd::is_err(err) { return err; }
+    } else if pod.phase[..] != "Running" || pod.deletion_timestamp_ms > 0 {
+        return kboot_ddd::err_validation("phase","expected a running Pod");
+    } else if cid.len == 0 || cid != pod.runtime_container_id[..] {
+        return kboot_ddd::err_concurrency("different container instance");
+    }
+    let address = phase == "Running" && code == 0 && ip.len > 0 && pod.pod_ip.len == 0;
+    if address {
+        pod.pod_ip = kboot_ddd::clip(ip,63);
+    } else if terminal {
+        pod.exit_code = code;
+        pod.phase = kboot_ddd::clip(phase,31);
+        pod.message = kboot_ddd::clip(msg,255);
+    } else {
+        return kboot_ddd::err_validation("phase","inconsistent Pod observation");
+    }
     kboot_ddd::aggregate_touch(pod.meta);
+    var payload: u8[>..] = [];
+    payload.append("{\"container_id\":");
+    json::format_string(payload,cid);
+    payload.append(",\"phase\":");
+    json::format_string(payload,phase);
+    payload.append(",\"podIP\":");
+    json::format_string(payload,pod.pod_ip[..]);
+    format(payload,",\"exitCode\":",code,"}");
+    let _ = kboot_ddd::collector_record(events,if address { "workload.pod.address" } else { "workload.pod.exited" },
+        "Pod",pod.meta,corr,payload[..]);
     return kboot_ddd::ok_err();
 }
 
@@ -270,7 +307,7 @@ fn pod_request_delete(pod: PodAggregate&, now_ms: i64,
     }
     pod.deletion_timestamp_ms = now_ms;
     pod.phase = "Terminating";
-    pod.message = "waiting for kiri container cleanup";
+    pod.message = "waiting for krun container cleanup";
     kboot_ddd::aggregate_touch(pod.meta);
     var payload: u8[>..] = [];
     payload.append("{\"namespace\":");
@@ -290,9 +327,9 @@ fn pod_complete_cleanup(pod: PodAggregate&, runtime_cleaned: bool,
         return false, kboot_ddd::err_invariant("not_deleting", "cannot release cleanup finalizer on non-deleting pod");
     }
     if !runtime_cleaned {
-        return false, kboot_ddd::err_invariant("runtime_still_alive", "cannot remove finalizer before kiri container removal succeeds");
+        return false, kboot_ddd::err_invariant("runtime_still_alive", "cannot remove finalizer before krun container removal succeeds");
     }
-    pod.kiri_container_id = "";
+    pod.runtime_container_id = "";
     pod.finalizer = "";
     kboot_ddd::aggregate_touch(pod.meta);
     var payload: u8[>..] = [];
@@ -306,7 +343,7 @@ fn pod_complete_cleanup(pod: PodAggregate&, runtime_cleaned: bool,
 }
 
 fn pod_can_purge(pod: const PodAggregate&) -> bool {
-    return pod.deletion_timestamp_ms > 0 && pod.finalizer.len == 0 && pod.kiri_container_id.len == 0;
+    return pod.deletion_timestamp_ms > 0 && pod.finalizer.len == 0 && pod.runtime_container_id.len == 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -315,6 +352,7 @@ fn pod_can_purge(pod: const PodAggregate&) -> bool {
 
 @kboot_ddd::Aggregate("Deployment", "workload")
 struct DeploymentAggregate {
+    security: PodSecurityPosture = PodSecurityPosture { .. },
     meta: kboot_ddd::AggregateMeta = kboot_ddd::AggregateMeta { .. },
     ns: u8[..63] = "default",
     name: u8[..63] = "",
@@ -352,9 +390,6 @@ fn deployment_create(ns: const cluster_ctx::NamespaceAggregate&, name: const u8[
     if !image_ref_valid(image) {
         return DeploymentAggregate { .. }, kboot_ddd::err_validation("image", "invalid container image reference");
     }
-    if container_port < 0 || container_port > 65535 {
-        return DeploymentAggregate { .. }, kboot_ddd::err_validation("container_port", "port must be in 0..65535");
-    }
     let sk = if selector_key.len > 0 { selector_key } else { "app" };
     let sv = if selector_val.len > 0 { selector_val } else { name };
     let meta = kboot_ddd::aggregate_create("dep");
@@ -388,47 +423,31 @@ fn deployment_create(ns: const cluster_ctx::NamespaceAggregate&, name: const u8[
     return dep, kboot_ddd::ok_err();
 }
 
-fn deployment_scale(dep: DeploymentAggregate&, new_replicas: i64,
-                    events: kboot_ddd::EventCollector&,
-                    corr: const kboot_ddd::CorrelationContext&) -> kboot_ddd::DomainError {
-    if new_replicas < 0 || new_replicas > 1024 {
-        return kboot_ddd::err_validation("replicas", "replicas must be in 0..1024");
+fn deployment_change(dep: DeploymentAggregate&, replicas: i64, image: const u8[:], args: const u8[:],
+                     events: kboot_ddd::EventCollector&, corr: const kboot_ddd::CorrelationContext&) -> kboot_ddd::DomainError {
+    if replicas < 0 || replicas > 1024 {
+        return kboot_ddd::err_validation("replicas","replicas must be in 0..1024");
     }
-    dep.replicas = new_replicas;
+    if (image.len > 0 && !image_ref_valid(image)) || args.len > 511 {
+        return kboot_ddd::err_validation("template","invalid image or arguments");
+    }
+    let rollout = image.len > 0;
+    dep.replicas = replicas;
     dep.generation += 1;
+    if rollout {
+        dep.image = image;
+        if args.len > 0 { dep.args = args; }
+        dep.template_hash = kboot_ddd::clip(str("gen-",dep.generation)[..],31);
+    }
     kboot_ddd::aggregate_touch(dep.meta);
     var payload: u8[>..] = [];
-    payload.append("{\"namespace\":");
-    json::format_string(payload, dep.ns[..]);
-    payload.append(",\"name\":");
-    json::format_string(payload, dep.name[..]);
-    payload.append(",\"replicas\":");
-    json::format_int(payload, dep.replicas);
-    payload.push('}');
-    let _ = kboot_ddd::collector_record(events, "workload.deployment.scaled", "Deployment", dep.meta, corr, payload[..]);
-    return kboot_ddd::ok_err();
-}
-
-fn deployment_update_image(dep: DeploymentAggregate&, new_image: const u8[:],
-                           new_args: const u8[:],
-                           events: kboot_ddd::EventCollector&,
-                           corr: const kboot_ddd::CorrelationContext&) -> kboot_ddd::DomainError {
-    if !image_ref_valid(new_image) {
-        return kboot_ddd::err_validation("image", "invalid container image reference");
-    }
-    dep.image = kboot_ddd::clip(new_image, 255);
-    if new_args.len > 0 { dep.args = kboot_ddd::clip(new_args, 511); }
-    dep.generation += 1;
-    var th: u8[>..] = [];
-    format(th, "gen-", dep.generation);
-    dep.template_hash = kboot_ddd::clip(th[..], 31);
-    kboot_ddd::aggregate_touch(dep.meta);
-    var payload: u8[>..] = [];
-    payload.append("{\"namespace\":"); json::format_string(payload, dep.ns[..]);
-    payload.append(",\"name\":"); json::format_string(payload, dep.name[..]);
-    payload.append(",\"image\":"); json::format_string(payload, dep.image[..]);
-    payload.push('}');
-    let _ = kboot_ddd::collector_record(events, "workload.deployment.rolled", "Deployment", dep.meta, corr, payload[..]);
+    payload.append("{\"namespace\":"); json::format_string(payload,dep.ns[..]);
+    payload.append(",\"name\":"); json::format_string(payload,dep.name[..]);
+    payload.append(",\"image\":"); json::format_string(payload,dep.image[..]);
+    format(payload,",\"replicas\":",dep.replicas,"}");
+    let _ = kboot_ddd::collector_record(events,
+        if rollout { "workload.deployment.rolled" } else { "workload.deployment.scaled" },
+        "Deployment",dep.meta,corr,payload[..]);
     return kboot_ddd::ok_err();
 }
 

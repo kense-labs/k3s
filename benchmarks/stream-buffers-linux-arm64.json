@@ -1,0 +1,117 @@
+{
+  "scope": "Separate Linux ARM64 samples of the same four Alpine Pods. PSS per process name in KiB, including the runtime supervisor tree.",
+  "knix_sha256": "281ea3c4f974eb9329d5c78621886058379029c5aca6014ef0074cfe0a6d3c8a",
+  "knix-bootstrap_sha256": "a96c1568905bf132f73090d8862e892e99361e76d24889572c6b51e796afdea2",
+  "preallocated": [
+    {
+      "round": 1,
+      "binary_sha256": "40a00ff7a7350b31049970d987ce5b110e5ee8e8e8c6d685456d8d2df152b0d0",
+      "krun_sha256": "c3e3783f8fc0782e5cb6d492fe96465609df6a948e448f8b441dd959d4003aaa",
+      "pods": 4,
+      "archive_sha256": "1278058dede7e2d8d96ec5b56d83d08789958bd89b36aba16a82863c0b08f84f",
+      "idle": {
+        "pss_kib": {
+          "k3s": 11590,
+          "krun": 9948
+        },
+        "processes": 2,
+        "rss_mib": 24.5,
+        "pss_mib": 21.03
+      },
+      "loaded": {
+        "pss_kib": {
+          "knix": 23904,
+          "krun": 46014,
+          "knix-bootstrap": 6719,
+          "k3s": 11901
+        },
+        "processes": 14,
+        "rss_mib": 111.95,
+        "pss_mib": 86.46
+      }
+    },
+    {
+      "round": 2,
+      "binary_sha256": "40a00ff7a7350b31049970d987ce5b110e5ee8e8e8c6d685456d8d2df152b0d0",
+      "krun_sha256": "c3e3783f8fc0782e5cb6d492fe96465609df6a948e448f8b441dd959d4003aaa",
+      "pods": 4,
+      "archive_sha256": "1278058dede7e2d8d96ec5b56d83d08789958bd89b36aba16a82863c0b08f84f",
+      "idle": {
+        "pss_kib": {
+          "k3s": 10251,
+          "krun": 9940
+        },
+        "processes": 2,
+        "rss_mib": 23.26,
+        "pss_mib": 19.72
+      },
+      "loaded": {
+        "pss_kib": {
+          "knix-bootstrap": 6720,
+          "k3s": 10696,
+          "krun": 46038,
+          "knix": 23897
+        },
+        "processes": 14,
+        "rss_mib": 111.02,
+        "pss_mib": 85.3
+      }
+    }
+  ],
+  "on_demand": [
+    {
+      "round": 1,
+      "binary_sha256": "de9bd557c2003e6a97bb0e8d81047d7aa24b4d1d995027ea4edf17db9e71f109",
+      "krun_sha256": "bdf25c8eb0afe25b6277ba83b01f69f90addde3ca94e6dc03a9253ee18b83ef3",
+      "pods": 4,
+      "archive_sha256": "1278058dede7e2d8d96ec5b56d83d08789958bd89b36aba16a82863c0b08f84f",
+      "idle": {
+        "pss_kib": {
+          "k3s": 9445,
+          "krun": 1424
+        },
+        "processes": 2,
+        "rss_mib": 14.9,
+        "pss_mib": 10.61
+      },
+      "loaded": {
+        "pss_kib": {
+          "krun": 3599,
+          "knix": 23858,
+          "knix-bootstrap": 6654,
+          "k3s": 9901
+        },
+        "processes": 14,
+        "rss_mib": 69.32,
+        "pss_mib": 42.98
+      }
+    },
+    {
+      "round": 2,
+      "binary_sha256": "de9bd557c2003e6a97bb0e8d81047d7aa24b4d1d995027ea4edf17db9e71f109",
+      "krun_sha256": "bdf25c8eb0afe25b6277ba83b01f69f90addde3ca94e6dc03a9253ee18b83ef3",
+      "pods": 4,
+      "archive_sha256": "1278058dede7e2d8d96ec5b56d83d08789958bd89b36aba16a82863c0b08f84f",
+      "idle": {
+        "pss_kib": {
+          "k3s": 9568,
+          "krun": 1406
+        },
+        "processes": 2,
+        "rss_mib": 14.82,
+        "pss_mib": 10.72
+      },
+      "loaded": {
+        "pss_kib": {
+          "knix": 23860,
+          "krun": 3571,
+          "knix-bootstrap": 6666,
+          "k3s": 11891
+        },
+        "processes": 14,
+        "rss_mib": 71.29,
+        "pss_mib": 44.91
+      }
+    }
+  ]
+}

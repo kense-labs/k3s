@@ -5,51 +5,58 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 case "$PLATFORM" in
-  macos-arm64) target=macos-arm64-core; digest=47abdbf65219fc5cdc23292f3de55f39d75601bce702fbfa889bf7d168e5b6e1 ;;
-  linux-x64) target=linux-x64; digest=2240ab8656f4f47071ea20b92b47c6f55124d18a22d8dbaaafc5f7d1d8dc97ab ;;
-  linux-arm64) target=linux-arm64-cloud; digest=91d36bef5b5ec45f979dfa13d8ec55d57d0d9c30b185dd346a6ee3216598e683 ;;
+  macos-arm64) target=macos-arm64-core; digest=ef4d0c1cba6f95857286183b04d98972bb2ef173cb3e57b2ba68b228729db768 ;;
+  linux-x64) target=linux-x64; digest=5de1f86d6651cb21adc6d8e763dff3ddc15cc3b45d3da00f55f9de14504eee39 ;;
+  linux-arm64) target=linux-arm64-cloud; digest=462c4f3be8d0df73a2550c37f95ac71668064b183f2c48ff953be04e1804ef9b ;;
   *) echo "Unsupported PLATFORM=$PLATFORM" >&2; exit 1 ;;
 esac
 
-compiler=klang-v0.4.1-$target
-curl -fsSL --retry 3 "https://github.com/kense-labs/klang/releases/download/v0.4.1/$compiler.tar.gz" -o "$work/k.tar.gz"
+compiler=klang-v0.6.0-$target
+if [[ -n "${K3S_COMPILER_ARCHIVE:-}" ]]; then
+  cp "$K3S_COMPILER_ARCHIVE" "$work/k.tar.gz"
+else
+  curl -fsSL --retry 3 "https://github.com/kense-labs/klang/releases/download/v0.6.0/$compiler.tar.gz" -o "$work/k.tar.gz"
+fi
 echo "$digest  $work/k.tar.gz" | shasum -a 256 -c -
 tar xzf "$work/k.tar.gz" -C "$work"
 
-mkdir -p "$work/stdlib" build dist
-cp -R "$work/$compiler/stdlib"/* "$work/stdlib/"
-for pkg in kboot-ddd kboot-config kboot-validation kboot-auth kboot-http kboot-orm kboot-realtime; do
-  mod="${pkg//-/_}"
-  cp "vendor/$pkg/${mod}.k" "$work/stdlib/"
-  if [ -f "vendor/$pkg/${mod}.build" ]; then
-    cp "vendor/$pkg/${mod}.build" "$work/stdlib/"
-  fi
-done
-cp vendor/cordis/cordis_cli.k "$work/stdlib/"
-cp -R vendor/cordis/cli "$work/stdlib/"
-cp vendor/k-crypto-tls/crypto_tls.k "$work/stdlib/"
-cp -R vendor/k-crypto-tls/internal "$work/stdlib/"
-
-export K_STDLIB="$work/stdlib" K="$work/$compiler/k"
-"$K" build -O2 main.k -o build/k3s
+mkdir -p build dist
+K="$work/$compiler/k"
+python=${PYTHON:-python3}
+"$python" -B scripts/runtime.py --compiler "$K" --target "$PLATFORM"
+"$K" build --locked --offline -O2 main.k -o build/k3s
 
 # Run all non-container pure-K test suites against the exact release compiler
 for t in tests/test_domain.k tests/test_application.k tests/test_enterprise.k; do
   echo "=== Running $t ==="
-  "$K" test "$t"
+  "$K" test --build --locked --offline "$t"
 done
 
 # Smoke-test standalone k3s binary
 ./build/k3s version
+"$python" -B ../krun/tests/cri_pull_lifetime.py --krun "$PWD/build/runtime/krun"
+export KRUN_BIN="$PWD/build/runtime/krun" KRUN_KNIX_BIN="$PWD/build/runtime/knix" K3S_BIN="$PWD/build/k3s"
+"$python" -B tests/run_cri_e2e.py "$python" -B tests/krun_only.py
+"$python" -B tests/cli_contracts.py
+KRUN_BIN="$PWD/build/runtime/krun" KRUN_KNIX_BIN="$PWD/build/runtime/knix" K3S_BIN="$PWD/build/k3s" "$python" -B tests/managed_runtime.py
+KRUN_BIN="$PWD/build/runtime/krun" KRUN_KNIX_BIN="$PWD/build/runtime/knix" K3S_BIN="$PWD/build/k3s" "$python" -B tests/write_transactions.py
+KRUN_BIN="$PWD/build/runtime/krun" KRUN_KNIX_BIN="$PWD/build/runtime/knix" K3S_BIN="$PWD/build/k3s" "$python" -B tests/run_cri_e2e.py "$python" -B tests/proxy_contracts.py
 
 tag="v$(sed -n 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' k.kcl | head -1)"
 bundle="k3s-${tag}-${PLATFORM}"
 mkdir -p "$work/$bundle"
-cp build/k3s README.md README.zh-CN.md LICENSE "$work/$bundle/"
+mkdir -p "$work/$bundle/benchmarks" "$work/$bundle/tests"
+cp tests/formal_runs.txt tests/e2e_runs.txt "$work/$bundle/tests/"
+cp benchmarks/managed-linux-arm64.json benchmarks/managed-macos-arm64.json "$work/$bundle/benchmarks/"
+cp benchmarks/knix-staging-linux-arm64.json benchmarks/stream-buffers-linux-arm64.json benchmarks/knix-macos-arm64.jsonl benchmarks/pods-linux-arm64.jsonl benchmarks/coverage-linux-arm64.json benchmarks/control-plane-linux-arm64.jsonl benchmarks/upstream-linux-arm64.json "$work/$bundle/benchmarks/"
+cp build/k3s ARCHITECTURE.md README.md README.zh-CN.md CRI-AUDIT.zh-CN.md LICENSE "$work/$bundle/"
+cp -R docs "$work/$bundle/"
+cp ../krun/LICENSE "$work/$bundle/krun-LICENSE"
+cp ../kcli/LICENSE "$work/$bundle/kcli-LICENSE"
 for notice in LICENSE LICENSE-APACHE NOTICE; do
   if [ -f "$work/$compiler/$notice" ]; then
     cp "$work/$compiler/$notice" "$work/$bundle/K-$notice"
   fi
 done
-tar czf "dist/$bundle.tar.gz" -C "$work" "$bundle"
+COPYFILE_DISABLE=1 tar czf "dist/$bundle.tar.gz" -C "$work" "$bundle"
 echo "Built release archive: dist/$bundle.tar.gz"

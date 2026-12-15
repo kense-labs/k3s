@@ -1,5 +1,5 @@
-// Application Layer: K3s Agent / Kubelet driving the Kiri Container Runtime
-// Reconciles Scheduled -> Running, Running -> Succeeded/Failed, Terminating -> Finalizer Release -> Purge,
+// Application Layer: K3s Agent / Kubelet driving the krun Container Runtime
+// Reconciles Scheduled -> Running or terminal, Running -> terminal, Terminating -> Finalizer Release -> Purge,
 // and safe k3s_*-only Orphan Garbage Collection.
 
 namespace kubelet_service;
@@ -10,278 +10,218 @@ import kboot_orm;
 import kboot_realtime;
 import src.domain.cluster_ctx;
 import src.domain.workload_ctx;
-import src.domain.config_ctx;
 import src.domain.runtime_ctx;
 import src.domain.enterprise_ctx;
 import src.infrastructure.schema;
-import src.infrastructure.kiri_runtime;
+import src.infrastructure.cri_runtime;
+import src.infrastructure.runtime_host;
 import src.application.apiserver_service;
 import src.application.enterprise_service;
 
-fn register_local_node(db: const kboot_orm::Db&, rt: const kiri_runtime::KiriClient&,
+fn register_local_node(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClient&,
                        hub: kboot_realtime::WakeHub&, node_name: const u8[:],
                        now_ms: i64) -> kboot_ddd::DomainError {
+    var node = cluster_ctx::NodeAggregate { .. };
+    return register_node_at(db,rt,hub,node_name,"127.0.0.1",now_ms,node);
+}
+
+fn register_node_at(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClient&,
+                    hub: kboot_realtime::WakeHub&, node_name: const u8[:],
+                    ip: const u8[:], now_ms: i64, node: cluster_ctx::NodeAggregate&) -> kboot_ddd::DomainError {
     var rver: u8[>..] = [];
     if rt.socket_path.len > 0 {
-        let _ = kiri_runtime::kiri_version(rt, rver);
+        let _ = cri_runtime::version(rt, rver);
     }
-    if rver.len == 0 { rver.append("kiri://offline"); }
+    if rver.len == 0 { rver.append("krun://offline"); }
     let corr = kboot_ddd::correlation_new("kubelet", node_name, "cluster");
-    var node = cluster_ctx::NodeAggregate { .. };
     return apiserver_service::cmd_register_or_renew_node(
-        db, hub, node_name, "127.0.0.1", rver[..], "arm64", 60000, now_ms, corr, node,
+        db, hub, node_name, ip, rver[..], runtime_host::architecture()[..], 60000, now_ms, corr, node, cri_runtime::ready(rt),
     );
 }
 
-fn start_scheduled_pod(db: const kboot_orm::Db&, rt: const kiri_runtime::KiriClient&,
-                       hub: kboot_realtime::WakeHub&, pod: workload_ctx::PodAggregate&,
-                       master_key: const u8[:], corr: const kboot_ddd::CorrelationContext&) -> bool {
-    // Re-check invariants before invoking Kiri
+fn prepare_pod_start(db: const kboot_orm::Db&, pod: const workload_ctx::PodAggregate&,
+                     cm_env: u8[>..]&, sec_env: u8[>..]&, bind_host_path: u8[>..]&,
+                     node: cluster_ctx::NodeAggregate&) -> bool {
     if pod.deletion_timestamp_ms > 0 || pod.phase[..] != "Scheduled" { return false; }
-
-    var cm_env: u8[>..] = [];
-    if pod.configmap_ref.len > 0 {
-        var cm = config_ctx::ConfigMapAggregate { .. };
-        let ok, err = apiserver_service::qry_get_configmap(db, pod.ns[..], pod.configmap_ref[..], cm);
-        if !kboot_ddd::is_err(err) && ok { cm_env.append(cm.data_json[..]); }
-    }
-    var sec_env: u8[>..] = [];
-    if pod.secret_ref.len > 0 {
-        var sec = config_ctx::SecretAggregate { .. };
-        let ok, err = apiserver_service::qry_get_secret_decrypted(db, master_key, pod.ns[..], pod.secret_ref[..], sec, sec_env);
-        if kboot_ddd::is_err(err) || !ok { sec_env.clear(); }
-    }
-
-    var bind_host_path: u8[>..] = [];
+    if (pod.configmap_ref.len > 0 || pod.secret_ref.len > 0) &&
+       !apiserver_service::qry_pod_environment(db,pod.ns[..],pod.name[..],pod.meta.id[..],
+            pod.node_name[..],pod.meta.loaded_version,cm_env,sec_env,pod.node_uid[..]) { return false; }
     if pod.pvc_name.len > 0 {
         var pvc = enterprise_ctx::PvcAggregate { .. };
         let ok_pvc, perr_pvc = enterprise_service::qry_get_pvc(db, pod.ns[..], pod.pvc_name[..], pvc);
         if kboot_ddd::is_err(perr_pvc) || !ok_pvc || pvc.phase[..] != "Bound" || pvc.host_path.len == 0 {
-            // Wait until local-path provisioner binds the PVC!
             return false;
         }
         bind_host_path.append(pvc.host_path[..]);
     }
+    let assigned, nerr = apiserver_service::qry_get_node(db,pod.node_name[..],node);
+    return assigned && !kboot_ddd::is_err(nerr) && node.meta.id[..] == pod.node_uid[..];
+}
 
-    var cname: u8[>..] = [];
-    if !runtime_ctx::kiri_container_name(pod, cname) { return false; }
-    var create_body: u8[>..] = [];
-    if kboot_ddd::is_err(runtime_ctx::build_kiri_create_body_with_bind(pod, cm_env[..], sec_env[..], bind_host_path[..], create_body)) {
+fn commit_pod_start(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClient&,
+                    hub: kboot_realtime::WakeHub&, pod: workload_ctx::PodAggregate&,
+                    cid: const u8[:], state: const runtime_ctx::ContainerState&,
+                    corr: const kboot_ddd::CorrelationContext&, recovered: bool = false) -> bool {
+    var saved = workload_ctx::PodAggregate { .. };
+    let phase,code,msg = runtime_ctx::observation(true,state,"",true);
+    if phase.len == 0 { return false; }
+    let err = apiserver_service::cmd_update_pod_status(db,hub,pod.ns[..],pod.name[..],phase,
+        cid,if phase == "Running" { state.ip_address[..] } else { "" },code,msg,
+        pod.meta.loaded_version,pod.meta.id[..],pod.node_name[..],saved,pod.node_uid[..],corr);
+    if kboot_ddd::is_err(err) {
+        // A recovered instance may already belong to a successful earlier write.
+        if !recovered { let _ = cri_runtime::remove_sandbox(rt,state.sandbox_id[..]); }
         return false;
     }
-
-    var cid: u8[>..] = [];
-    let cerr = kiri_runtime::kiri_create_container(rt, cname[..], create_body[..], cid);
-    if kboot_ddd::is_err(cerr) {
-        return false;
+    pod = saved;
+    if phase == "Running" {
+        enterprise_service::emit_k8s_event(db, pod.ns[..], "Pod", pod.name[..], "Started", str("Started container ", cid, " in krun")[..], "Normal");
     }
-    let serr = kiri_runtime::kiri_start_container(rt, cid[..]);
-    if kboot_ddd::is_err(serr) {
-        // Compensate: clean up created container if start fails
-        let _ = kiri_runtime::kiri_stop_and_remove(rt, cid[..]);
-        return false;
-    }
-
-    var state = runtime_ctx::KiriContainerState { .. };
-    let _, _ = kiri_runtime::kiri_inspect_container(rt, cid[..], state);
-    let pip = if state.ip_address.len > 0 { state.ip_address[..] } else { "127.0.0.1" };
-
-    var events = kboot_ddd::EventCollector { .. };
-    if kboot_ddd::is_err(workload_ctx::pod_mark_running(pod, cid[..], pip, events, corr)) {
-        let _ = kiri_runtime::kiri_stop_and_remove(rt, cid[..]);
-        return false;
-    }
-
-    var uow = kboot_ddd::UnitOfWork { .. };
-    let _ = kboot_ddd::uow_begin(uow);
-    if kboot_ddd::is_err(kboot_orm::db_begin(db)) {
-        let _ = kiri_runtime::kiri_stop_and_remove(rt, cid[..]);
-        return false;
-    }
-    let rv, rerr = schema::next_rv(db);
-    if kboot_ddd::is_err(rerr) {
-        let _ = kboot_orm::db_rollback(db);
-        let _ = kiri_runtime::kiri_stop_and_remove(rt, cid[..]);
-        return false;
-    }
-
-    // Strict CAS guard: refuses transition if Pod was deleted concurrently while Kiri started!
-    let stmt, perr = kboot_orm::db_prepare(db, "UPDATE k3s_pods SET phase = 'Running', kiri_container_id = ?, pod_ip = ?, message = ?, rv = ?, version = ?, updated_at_ms = ? WHERE id = ? AND version = ? AND phase = 'Scheduled' AND deletion_timestamp_ms = 0");
-    if kboot_ddd::is_err(perr) {
-        let _ = kboot_orm::db_rollback(db);
-        let _ = kiri_runtime::kiri_stop_and_remove(rt, cid[..]);
-        return false;
-    }
-    let _ = kboot_orm::sqlite_bind_text(stmt, 1, pod.kiri_container_id[..]);
-    let _ = kboot_orm::sqlite_bind_text(stmt, 2, pod.pod_ip[..]);
-    let _ = kboot_orm::sqlite_bind_text(stmt, 3, pod.message[..]);
-    let _ = kboot_orm::sqlite_bind_int(stmt, 4, rv);
-    let _ = kboot_orm::sqlite_bind_int(stmt, 5, pod.meta.version);
-    let _ = kboot_orm::sqlite_bind_int(stmt, 6, pod.meta.updated_at_ms);
-    let _ = kboot_orm::sqlite_bind_text(stmt, 7, pod.meta.id[..]);
-    let _ = kboot_orm::sqlite_bind_int(stmt, 8, pod.meta.loaded_version);
-    let rc = kboot_orm::sqlite_step(stmt);
-    kboot_orm::sqlite_finalize(stmt);
-    if rc != kboot_orm::SQLITE_DONE || kboot_orm::sqlite_changes(db.handle) == 0 {
-        let _ = kboot_orm::db_rollback(db);
-        // Rollback compensation: prevent zombie container leak!
-        let _ = kiri_runtime::kiri_stop_and_remove(rt, cid[..]);
-        return false;
-    }
-    let _ = kboot_ddd::uow_mark_dirty(uow);
-    if kboot_ddd::is_err(apiserver_service::commit_uow(db, uow, events, hub, "pods")) {
-        let _ = kiri_runtime::kiri_stop_and_remove(rt, cid[..]);
-        return false;
-    }
-    enterprise_service::emit_k8s_event(db, pod.ns[..], "Pod", pod.name[..], "Started", str("Started container ", cname[..], " in Kiri")[..], "Normal");
     return true;
 }
 
-fn inspect_running_pod(db: const kboot_orm::Db&, rt: const kiri_runtime::KiriClient&,
-                       pod: workload_ctx::PodAggregate&) -> bool {
-    if pod.kiri_container_id.len == 0 || pod.deletion_timestamp_ms > 0 { return false; }
-    var st = runtime_ctx::KiriContainerState { .. };
-    let exists, err = kiri_runtime::kiri_inspect_container(rt, pod.kiri_container_id[..], st);
-    if kboot_ddd::is_err(err) { return false; }
-
-    var new_phase: const u8[:] = "Running";
-    var ecode: i64 = 0;
-    var msg: const u8[:] = "running in kiri";
-    if !exists {
-        new_phase = "Failed";
-        ecode = 137;
-        msg = "container vanished in kiri";
-    } else {
-        new_phase = runtime_ctx::map_kiri_phase(st);
-        ecode = st.exit_code;
-        if new_phase == "Succeeded" { msg = "completed (exit 0)"; }
-        else if new_phase == "Failed" { msg = "exited non-zero"; }
-    }
-    if new_phase == pod.phase[..] {
-        // Update IP if newly populated
-        if st.ip_address.len > 0 && st.ip_address[..] != pod.pod_ip[..] {
-            let s2, p2 = kboot_orm::db_prepare(db, "UPDATE k3s_pods SET pod_ip = ? WHERE id = ? AND version = ?");
-            if !kboot_ddd::is_err(p2) {
-                let _ = kboot_orm::sqlite_bind_text(s2, 1, st.ip_address[..]);
-                let _ = kboot_orm::sqlite_bind_text(s2, 2, pod.meta.id[..]);
-                let _ = kboot_orm::sqlite_bind_int(s2, 3, pod.meta.loaded_version);
-                let _ = kboot_orm::sqlite_step(s2);
-                kboot_orm::sqlite_finalize(s2);
-            }
-        }
+fn start_scheduled_pod(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClient&,
+                       hub: kboot_realtime::WakeHub&, pod: workload_ctx::PodAggregate&,
+                       corr: const kboot_ddd::CorrelationContext&) -> bool {
+    var cm_env: u8[>..] = []; var sec_env: u8[>..] = []; var bind_host_path: u8[>..] = [];
+    var node = cluster_ctx::NodeAggregate { .. };
+    if !prepare_pod_start(db,pod,cm_env,sec_env,bind_host_path,node) { return false; }
+    var cid: u8[>..] = []; var state = runtime_ctx::ContainerState { .. };
+    if !cri_runtime::start_pod(rt,pod,cm_env[..],sec_env[..],bind_host_path[..],node.internal_ip[..],cid,state) {
         return false;
     }
-
-    let _ = workload_ctx::pod_mark_exited(pod, ecode, msg);
-    let stmt, perr = kboot_orm::db_prepare(db, "UPDATE k3s_pods SET phase = ?, exit_code = ?, message = ?, version = ?, updated_at_ms = ? WHERE id = ? AND version = ? AND deletion_timestamp_ms = 0");
-    if kboot_ddd::is_err(perr) { return false; }
-    let _ = kboot_orm::sqlite_bind_text(stmt, 1, pod.phase[..]);
-    let _ = kboot_orm::sqlite_bind_int(stmt, 2, pod.exit_code);
-    let _ = kboot_orm::sqlite_bind_text(stmt, 3, pod.message[..]);
-    let _ = kboot_orm::sqlite_bind_int(stmt, 4, pod.meta.version);
-    let _ = kboot_orm::sqlite_bind_int(stmt, 5, pod.meta.updated_at_ms);
-    let _ = kboot_orm::sqlite_bind_text(stmt, 6, pod.meta.id[..]);
-    let _ = kboot_orm::sqlite_bind_int(stmt, 7, pod.meta.loaded_version);
-    let rc = kboot_orm::sqlite_step(stmt);
-    kboot_orm::sqlite_finalize(stmt);
-    return rc == kboot_orm::SQLITE_DONE && kboot_orm::sqlite_changes(db.handle) > 0;
+    return commit_pod_start(db,rt,hub,pod,cid[..],state,corr);
 }
 
-// Finalizer-enforced cleanup: NEVER removes finalizer or purges Pod row until Kiri confirms removal!
-fn cleanup_terminating_pod(db: const kboot_orm::Db&, rt: const kiri_runtime::KiriClient&,
+// Library entrypoint for pinned digest-only workloads with a read-only mount (e.g. KStack managed).
+fn start_scheduled_pod_checked(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClient&,
+                       hub: kboot_realtime::WakeHub&, pod: workload_ctx::PodAggregate&,
+                       corr: const kboot_ddd::CorrelationContext&,
+                       verified_readonly_dir: const u8[:], rejected: bool&) -> bool {
+    rejected = false;
+    var cm_env: u8[>..] = []; var sec_env: u8[>..] = []; var bind_host_path: u8[>..] = [];
+    var node = cluster_ctx::NodeAggregate { .. };
+    if verified_readonly_dir.len > 0 {
+        if pod.pvc_name.len > 0 || pod.mount_path.len == 0 || verified_readonly_dir[0] != 47 { return false; }
+        bind_host_path.append(verified_readonly_dir);
+    }
+    if !prepare_pod_start(db,pod,cm_env,sec_env,bind_host_path,node) { return false; }
+    var cid: u8[>..] = []; var state = runtime_ctx::ContainerState { .. };
+    let started = if verified_readonly_dir.len > 0 {
+        cri_runtime::start_pinned_pod(rt,pod,cm_env[..],sec_env[..],bind_host_path[..],node.internal_ip[..],cid,state)
+    } else {
+        cri_runtime::start_pod(rt,pod,cm_env[..],sec_env[..],bind_host_path[..],node.internal_ip[..],cid,state)
+    };
+    if !started {
+        rejected = state.image_rejected;
+        return false;
+    }
+    return commit_pod_start(db,rt,hub,pod,cid[..],state,corr);
+}
+
+fn inspect_running_pod(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClient&,
+                       hub: kboot_realtime::WakeHub&, pod: const workload_ctx::PodAggregate&,
+                       corr: const kboot_ddd::CorrelationContext&) -> bool {
+    var st = runtime_ctx::ContainerState { .. };
+    let exists, err = cri_runtime::inspect_container(rt,pod.runtime_container_id[..],pod.meta.id[..],
+        pod.node_name[..],st,pod.node_uid[..]);
+    if kboot_ddd::is_err(err) { return false; }
+    let phase,code,msg = runtime_ctx::observation(exists,st,pod.pod_ip[..]);
+    if phase.len == 0 { return false; }
+    var saved = workload_ctx::PodAggregate { .. };
+    return !kboot_ddd::is_err(apiserver_service::cmd_update_pod_status(db,hub,pod.ns[..],pod.name[..],
+        phase,pod.runtime_container_id[..],if phase == "Running" { st.ip_address[..] } else { "" },code,msg,
+        pod.meta.loaded_version,pod.meta.id[..],pod.node_name[..],saved,pod.node_uid[..],corr));
+}
+
+// Finalizer-enforced cleanup: NEVER removes finalizer or purges Pod row until krun confirms removal!
+fn cleanup_terminating_pod(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClient&,
                            hub: kboot_realtime::WakeHub&, pod: workload_ctx::PodAggregate&,
                            corr: const kboot_ddd::CorrelationContext&) -> bool {
     if pod.deletion_timestamp_ms <= 0 { return false; }
-    if pod.kiri_container_id.len > 0 {
-        let rerr = kiri_runtime::kiri_stop_and_remove(rt, pod.kiri_container_id[..]);
-        if kboot_ddd::is_err(rerr) {
-            // Keep finalizer intact so next tick retries cleanly!
-            return false;
-        }
-    }
-    var events = kboot_ddd::EventCollector { .. };
-    let cleaned, cerr = workload_ctx::pod_complete_cleanup(pod, true, events, corr);
-    if kboot_ddd::is_err(cerr) || !cleaned || !workload_ctx::pod_can_purge(pod) {
-        return false;
-    }
-
-    var uow = kboot_ddd::UnitOfWork { .. };
-    let _ = kboot_ddd::uow_begin(uow);
-    if kboot_ddd::is_err(kboot_orm::db_begin(db)) { return false; }
-    let _, rerr = schema::next_rv(db);
-    if kboot_ddd::is_err(rerr) { let _ = kboot_orm::db_rollback(db); return false; }
-
-    let stmt, perr = kboot_orm::db_prepare(db, "DELETE FROM k3s_pods WHERE id = ? AND version = ? AND deletion_timestamp_ms > 0");
-    if kboot_ddd::is_err(perr) { let _ = kboot_orm::db_rollback(db); return false; }
-    let _ = kboot_orm::sqlite_bind_text(stmt, 1, pod.meta.id[..]);
-    let _ = kboot_orm::sqlite_bind_int(stmt, 2, pod.meta.loaded_version);
-    let rc = kboot_orm::sqlite_step(stmt);
-    kboot_orm::sqlite_finalize(stmt);
-    if rc != kboot_orm::SQLITE_DONE || kboot_orm::sqlite_changes(db.handle) == 0 {
-        let _ = kboot_orm::db_rollback(db);
-        return false;
-    }
-    let _ = kboot_ddd::uow_mark_dirty(uow);
-    return !kboot_ddd::is_err(apiserver_service::commit_uow(db, uow, events, hub, "pods"));
+    let cleaned = pod.node_name.len == 0 || cri_runtime::cleanup_pod(rt,pod.node_name[..],pod.node_uid[..],pod.meta.id[..]);
+    return !kboot_ddd::is_err(apiserver_service::cmd_finalize_pod(db,hub,pod.ns[..],pod.name[..],
+        pod.meta.id[..],pod.node_name[..],pod.meta.loaded_version,corr,pod.node_uid[..],cleaned));
 }
 
-// Garbage-collect ONLY orphaned `k3s_*` containers belonging to `node_name` that have no matching Pod row.
-fn gc_orphan_kiri_containers(db: const kboot_orm::Db&, rt: const kiri_runtime::KiriClient&, node_name: const u8[:]) -> i64 {
-    var ids: u8[..127][>..] = [];
-    var names: u8[..127][>..] = [];
-    if kboot_ddd::is_err(kiri_runtime::kiri_list_managed_for_node(rt, node_name, ids, names)) { return 0; }
-    if ids.len == 0 { return 0; }
-    var pods: workload_ctx::PodAggregate[>..] = [];
-    if kboot_ddd::is_err(apiserver_service::qry_list_pods(db, "", pods)) { return 0; }
+// Read a fresh, complete snapshot after CRI enumeration. Keep only the
+// matching node's Pod IDs, including terminating and terminal Pods.
+fn read_gc_ids(db: const kboot_orm::Db&, node: const u8[:], live: u8[..127][>..]&) -> bool {
+    let stmt, err = kboot_orm::db_prepare(db,
+        "SELECT id FROM k3s_pods WHERE node_name=? ORDER BY id COLLATE BINARY");
+    if kboot_ddd::is_err(err) { return false; }
+    defer kboot_orm::sqlite_finalize(stmt);
+    if kboot_orm::sqlite_bind_text(stmt,1,node) != 0 { return false; }
+    var uid: u8[>..] = [];
+    var rc = kboot_orm::sqlite_step(stmt);
+    while rc == kboot_orm::SQLITE_ROW {
+        uid.clear();
+        if kboot_orm::sqlite_col_text(stmt,0,uid) != 1 || uid.len == 0 || uid.len > 127 { return false; }
+        live.push(uid[..]);
+        rc = kboot_orm::sqlite_step(stmt);
+    }
+    return rc == kboot_orm::SQLITE_DONE;
+}
 
+fn gc_orphan_sandboxes(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClient&, node_name: const u8[:], node_uid: const u8[:]) -> i64 {
+    var ids: u8[..127][>..] = []; var uids: u8[..127][>..] = [];
+    if !cri_runtime::list_owned(rt,node_name,node_uid,ids,uids) || ids.len == 0 { return 0; }
+    var live: u8[..127][>..] = [];
+    if !read_gc_ids(db,node_name,live) { return 0; }
     var removed: i64 = 0;
-    for ci in ids.len {
-        var found = false;
-        for pi in pods.len {
-            if pods[pi].kiri_container_id[..] == ids[ci][..] {
-                found = true;
-                break;
-            }
-            var expected_name: u8[>..] = [];
-            if runtime_ctx::kiri_container_name(pods[pi], expected_name) {
-                var clean_nm = names[ci][..];
-                if clean_nm.len > 0 && clean_nm[0] == '/' { clean_nm = clean_nm[1..]; }
-                if clean_nm == expected_name[..] { found = true; break; }
-            }
+    for i in ids.len {
+        var lo: i64 = 0;
+        var hi = live.len;
+        while lo < hi {
+            let mid = lo + (hi-lo)/2;
+            if compare(live[mid][..],uids[i][..]) < 0 { lo = mid+1; }
+            else { hi = mid; }
         }
-        if !found {
-            if !kboot_ddd::is_err(kiri_runtime::kiri_stop_and_remove(rt, ids[ci][..])) {
-                removed += 1;
-            }
+        if (lo == live.len || live[lo][..] != uids[i][..]) && cri_runtime::remove_sandbox(rt,ids[i][..]) {
+            removed += 1;
         }
     }
     return removed;
 }
 
-// Run one complete Kubelet reconciliation cycle against Kiri.
-fn kubelet_sync_once(db: const kboot_orm::Db&, rt: const kiri_runtime::KiriClient&,
-                     hub: kboot_realtime::WakeHub&, node_name: const u8[:],
-                     master_key: const u8[:], now_ms: i64) -> i64 {
-    let _ = register_local_node(db, rt, hub, node_name, now_ms);
+// Run one complete Kubelet reconciliation cycle against krun.
+fn sync_node_at(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClient&,
+                hub: kboot_realtime::WakeHub&, node_name: const u8[:], ip: const u8[:],
+                now_ms: i64) -> i64 {
+    var current = cluster_ctx::NodeAggregate { .. };
+    if kboot_ddd::is_err(register_node_at(db,rt,hub,node_name,ip,now_ms,current)) { return 0; }
     var pods: workload_ctx::PodAggregate[>..] = [];
     if kboot_ddd::is_err(apiserver_service::qry_list_pods(db, "", pods)) { return 0; }
     let corr = kboot_ddd::correlation_new("kubelet", node_name, "cluster");
     var ops: i64 = 0;
+    var inventory: cri_runtime::WorkerContainer[>..] = [];
+    var listed = false;
+    var available = false;
 
     for i in pods.len {
         var pod = pods[i];
+        if pod.node_name.len > 0 && (pod.node_uid[..] != current.meta.id[..] || pod.node_name[..] != node_name) { continue; }
         if pod.deletion_timestamp_ms > 0 {
-            if pod.node_name.len == 0 || pod.node_name[..] == node_name {
-                if cleanup_terminating_pod(db, rt, hub, pod, corr) { ops += 1; }
+            if cleanup_terminating_pod(db, rt, hub, pod, corr) { ops += 1; }
+        } else if pod.node_uid.len > 0 && pod.phase[..] == "Scheduled" {
+            if rt.socket_path.len == 0 { continue; }
+            // Share one complete snapshot per pass. A failed list is not an empty list.
+            if !listed {
+                available = cri_runtime::worker_inventory(rt,node_name,current.meta.id[..],inventory);
+                listed = true;
             }
-        } else if pod.phase[..] == "Scheduled" && pod.node_name[..] == node_name {
-            if rt.socket_path.len > 0 && start_scheduled_pod(db, rt, hub, pod, master_key, corr) { ops += 1; }
-        } else if pod.phase[..] == "Running" && pod.node_name[..] == node_name {
-            if rt.socket_path.len > 0 && inspect_running_pod(db, rt, pod) { ops += 1; }
+            if !available { continue; }
+            var state = runtime_ctx::ContainerState { .. };
+            if !cri_runtime::recover_start(rt,inventory[..],pod,state) { continue; }
+            if state.id.len > 0 {
+                if commit_pod_start(db,rt,hub,pod,state.id[..],state,corr,true) { ops += 1; }
+            } else if start_scheduled_pod(db,rt,hub,pod,corr) { ops += 1; }
+        } else if pod.node_uid.len > 0 && pod.phase[..] == "Running" {
+            if rt.socket_path.len > 0 && inspect_running_pod(db,rt,hub,pod,corr) { ops += 1; }
         }
     }
     if rt.socket_path.len > 0 {
-        ops += gc_orphan_kiri_containers(db, rt, node_name);
+        ops += gc_orphan_sandboxes(db, rt, node_name, current.meta.id[..]);
     }
     return ops;
 }

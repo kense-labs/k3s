@@ -126,11 +126,8 @@ fn namespace_mark_terminating(ns: NamespaceAggregate&,
 }
 
 fn spec_namespace_active(ns: const NamespaceAggregate&) -> kboot_ddd::SpecResult {
-    if ns.name.len == 0 {
-        return kboot_ddd::spec_fail("namespace does not exist");
-    }
-    if ns.phase[..] != "Active" {
-        return kboot_ddd::spec_fail("namespace is terminating and rejects new workloads");
+    if ns.name.len == 0 || ns.phase[..] != "Active" {
+        return kboot_ddd::spec_fail("namespace is not Active");
     }
     return kboot_ddd::spec_ok();
 }
@@ -144,11 +141,11 @@ struct NodeAggregate {
     meta: kboot_ddd::AggregateMeta = kboot_ddd::AggregateMeta { .. },
     name: u8[..63] = "",
     internal_ip: u8[..63] = "127.0.0.1",
-    runtime_version: u8[..63] = "kiri://0.1",
-    kubelet_version: u8[..31] = "v1.37.7+k3s1",
-    os_image: u8[..63] = "k3s-kiri",
-    arch: u8[..31] = "arm64",
-    ready: bool = true,
+    runtime_version: u8[..63] = "",
+    kubelet_version: u8[..31] = "v1.37.8+k3s1",
+    os_image: u8[..63] = "k3s-krun",
+    arch: u8[..31] = "unknown",
+    ready: bool = false,
     schedulable: bool = true,
     capacity_pods: i64 = 110,
     lease_expires_at_ms: i64 = 0,
@@ -160,7 +157,7 @@ struct NodeAggregate {
 fn node_register(name: const u8[:], ip: const u8[:], runtime_ver: const u8[:],
                  arch: const u8[:], lease_ttl_ms: i64, now_ms: i64,
                  events: kboot_ddd::EventCollector&,
-                 corr: const kboot_ddd::CorrelationContext&) -> NodeAggregate, kboot_ddd::DomainError {
+                 corr: const kboot_ddd::CorrelationContext&, runtime_ready: bool) -> NodeAggregate, kboot_ddd::DomainError {
     let lbl, err = dns_label_parse(name);
     if kboot_ddd::is_err(err) { return NodeAggregate { .. }, err; }
     if ip.len == 0 || ip.len > 63 || contains(ip, 0) {
@@ -172,11 +169,11 @@ fn node_register(name: const u8[:], ip: const u8[:], runtime_ver: const u8[:],
         meta: meta,
         name: lbl.raw,
         internal_ip: kboot_ddd::clip(ip, 63),
-        runtime_version: kboot_ddd::clip(if runtime_ver.len > 0 { runtime_ver } else { "kiri://0.1" }, 63),
-        kubelet_version: "v1.37.7+k3s1",
-        os_image: "k3s-kiri",
-        arch: kboot_ddd::clip(if arch.len > 0 { arch } else { "arm64" }, 31),
-        ready: true,
+        runtime_version: kboot_ddd::clip(runtime_ver, 63),
+        kubelet_version: "v1.37.8+k3s1",
+        os_image: "k3s-krun",
+        arch: kboot_ddd::clip(if arch.len > 0 { arch } else { "unknown" }, 31),
+        ready: runtime_ready,
         schedulable: true,
         capacity_pods: 110,
         lease_expires_at_ms: now_ms + ttl,
@@ -191,11 +188,11 @@ fn node_register(name: const u8[:], ip: const u8[:], runtime_ver: const u8[:],
     return node, kboot_ddd::ok_err();
 }
 
-fn node_renew_lease(node: NodeAggregate&, lease_ttl_ms: i64, now_ms: i64) -> kboot_ddd::DomainError {
+fn node_renew_lease(node: NodeAggregate&, lease_ttl_ms: i64, now_ms: i64, runtime_ready: bool) -> kboot_ddd::DomainError {
     if lease_ttl_ms < 1000 {
         return kboot_ddd::err_validation("lease_ttl_ms", "lease TTL must be >= 1000ms");
     }
-    node.ready = true;
+    node.ready = runtime_ready;
     node.lease_expires_at_ms = now_ms + lease_ttl_ms;
     kboot_ddd::aggregate_touch(node.meta);
     return kboot_ddd::ok_err();

@@ -4,15 +4,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 K3S_BIN="${K3S_BIN:-$ROOT/build/k3s}"
 RUNS="${RUNS:-3}"
-UPSTREAM_SOCK="${UPSTREAM_SOCK:-$HOME/.orbstack/run/docker.sock}"
-if [ ! -S "$UPSTREAM_SOCK" ] && [ -S "/var/run/docker.sock" ]; then
-    UPSTREAM_SOCK="/var/run/docker.sock"
-fi
+: "${K3S_TEST_CRI:?start this suite through run_cri_e2e.py}"
 
 KCTL="${KUBECTL:-}"
-if [ -z "$KCTL" ] && [ -f /tmp/ksnapdisk.qZ5axxwR/binpath ]; then
-    KCTL="$(cat /tmp/ksnapdisk.qZ5axxwR/binpath)/kubectl"
-fi
 if [ -z "$KCTL" ] || [ ! -x "$KCTL" ]; then
     KCTL="$(command -v kubectl || true)"
 fi
@@ -24,27 +18,31 @@ if [ ! -x "$K3S_BIN" ]; then
     echo "FATAL: k3s binary not found at $K3S_BIN (run make build first)" >&2
     exit 1
 fi
-if [ ! -S "$UPSTREAM_SOCK" ]; then
-    echo "FATAL: upstream container socket not found at $UPSTREAM_SOCK" >&2
-    exit 1
-fi
-
-echo "=== K3s Enterprise GA Live E2E Suite (runs=$RUNS, 100% Pure-K TLS 1.3 + mTLS, Multi-Node, Kiri) ==="
+echo "=== K3s Enterprise GA Live E2E Suite (runs=$RUNS, 100% Pure-K TLS 1.3 + mTLS, Multi-Node, krun) ==="
 echo "k3s:      $K3S_BIN ($("$K3S_BIN" version))"
 echo "kubectl:  $KCTL ($("$KCTL" version --client 2>/dev/null | head -n 1))"
-echo "upstream: $UPSTREAM_SOCK"
+echo "CRI: $K3S_TEST_CRI"
 
-run_one() {
+K3S_BIN="$K3S_BIN" python3 -B "$ROOT/tests/cli_contracts.py"
+K3S_BIN="$K3S_BIN" python3 -B "$ROOT/tests/watch_contracts.py"
+K3S_BIN="$K3S_BIN" python3 -B "$ROOT/tests/watch_load.py"
+K3S_BIN="$K3S_BIN" python3 -B "$ROOT/tests/krun_only.py"
+K3S_BIN="$K3S_BIN" python3 -B "$ROOT/tests/managed_runtime.py"
+K3S_BIN="$K3S_BIN" python3 -B "$ROOT/tests/cri_reply_loss.py"
+K3S_BIN="$K3S_BIN" python3 -B "$ROOT/tests/write_transactions.py"
+K3S_BIN="$K3S_BIN" python3 -B "$ROOT/tests/proxy_contracts.py"
+K3S_BIN="$K3S_BIN" python3 -B "$ROOT/tests/dns_parallel.py"
+K3S_BIN="$K3S_BIN" python3 -B "$ROOT/tests/volume_reclaim.py"
+
+run_one() (
     local run_id="$1"
     local https_port=$((26440 + run_id))
     local http_port=$((27440 + run_id))
-    local dns_port=$((25350 + run_id))
+    local dns_port=${K3S_TEST_DNS_PORT:-$((25350 + run_id))}
     local ing_port=$((28080 + run_id))
-    local tmpdir
+    tmpdir=""
     tmpdir="$(mktemp -d "/tmp/k3s-ga-e2e-r${run_id}-XXXXXX")"
     local data_dir="$tmpdir/data"
-    local proxy_sock="$tmpdir/kiri-proxy.sock"
-    local proxy_log="$tmpdir/kiri-ops.log"
     local audit_log="$tmpdir/audit.jsonl"
     local db_file="$data_dir/state.db"
     local kc_bearer="$tmpdir/kubeconfig-bearer.yaml"
@@ -53,94 +51,25 @@ run_one() {
     local agt_log="$tmpdir/agent.log"
     local token="k3s-ga-admin-token-run-${run_id}"
     local enc_key="k3s-ga-master-key-32-bytes-r${run_id}!!"
-    local enc_key2="k3s-ga-rotated-key-32-bytes-r${run_id}!"
-    local server_pid=""
-    local agent_pid=""
-    local proxy_pid=""
+    server_pid=""
+    agent_pid=""
 
     cleanup_run() {
-        trap - RETURN EXIT
+        trap - EXIT
         if [ -n "${agent_pid:-}" ]; then kill "$agent_pid" 2>/dev/null || true; wait "$agent_pid" 2>/dev/null || true; fi
         if [ -n "${server_pid:-}" ]; then kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true; fi
-        if [ -n "${proxy_pid:-}" ]; then kill "$proxy_pid" 2>/dev/null || true; wait "$proxy_pid" 2>/dev/null || true; fi
         if [ -n "${tmpdir:-}" ]; then rm -rf "$tmpdir"; fi
     }
-    trap cleanup_run RETURN EXIT
+    trap cleanup_run EXIT
 
     echo ""
     echo "--- [Run $run_id/$RUNS] https=$https_port dns=$dns_port ingress=$ing_port tmp=$tmpdir ---"
 
-    # 1. Start Kiri Wire-Protocol Unix Proxy (verifies /kiri/wake + X-Kiri-Op, forwards Docker Engine API)
-    python3 - "$proxy_sock" "$UPSTREAM_SOCK" "$proxy_log" >/dev/null 2>&1 <<'PYEOF' &
-import os, sys, socket, threading
-
-listen_path, upstream_path, log_path = sys.argv[1], sys.argv[2], sys.argv[3]
-if os.path.exists(listen_path): os.unlink(listen_path)
-log_lock = threading.Lock()
-def log_line(msg):
-    with log_lock:
-        with open(log_path, "a") as f: f.write(msg + "\n")
-
-def handle(client):
-    try:
-        client.settimeout(15.0)
-        head = b""
-        while b"\r\n\r\n" not in head:
-            chunk = client.recv(4096)
-            if not chunk: return
-            head += chunk
-            if len(head) > 65536: return
-        sep = head.index(b"\r\n\r\n")
-        header_bytes, rest = head[:sep], head[sep + 4:]
-        lines = header_bytes.split(b"\r\n")
-        parts = lines[0].decode("latin1", "replace").split(" ")
-        method = parts[0] if len(parts) > 0 else ""
-        path = parts[1] if len(parts) > 1 else ""
-        clen, kiri_op = 0, ""
-        for ln in lines[1:]:
-            low = ln.lower()
-            if low.startswith(b"content-length:"): clen = int(ln.split(b":", 1)[1].strip())
-            elif low.startswith(b"x-kiri-op:"): kiri_op = ln.split(b":", 1)[1].strip().decode("latin1", "replace")
-        while len(rest) < clen:
-            chunk = client.recv(min(65536, clen - len(rest)))
-            if not chunk: break
-            rest += chunk
-        log_line(f"{method} {path} op={kiri_op}")
-        if method == "POST" and path == "/kiri/wake":
-            client.sendall(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-            return
-        up = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        up.settimeout(30.0)
-        up.connect(upstream_path)
-        try:
-            up.sendall(header_bytes + b"\r\n\r\n" + rest)
-            while True:
-                data = up.recv(65536)
-                if not data: break
-                client.sendall(data)
-        finally:
-            up.close()
-    except Exception as e:
-        log_line(f"ERR {e}")
-    finally:
-        try: client.close()
-        except Exception: pass
-
-srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-srv.bind(listen_path); srv.listen(64)
-while True:
-    c, _ = srv.accept()
-    threading.Thread(target=handle, args=(c,), daemon=True).start()
-PYEOF
-    proxy_pid=$!
-    for _ in $(seq 1 50); do [ -S "$proxy_sock" ] && break; sleep 0.05; done
-    [ -S "$proxy_sock" ] || { echo "FAIL: kiri proxy socket"; exit 1; }
-
     # 2. Verify CLI (`doctor`, `--help`, `completion bash`)
-    "$K3S_BIN" doctor --kiri-socket "$proxy_sock" | grep -F >/dev/null "[OK]   kiri runtime:"
+    "$K3S_BIN" doctor --container-runtime-endpoint "$K3S_TEST_CRI"
     "$K3S_BIN" completion bash | grep -F >/dev/null "_k3s"
 
-    # 3. Start `k3s server` with NATIVE Built-in OpenSSL 3 TLS 1.3 + mTLS, DNS, Ingress & Audit Log!
+    # 3. Start the server with TLS, mTLS, DNS, Ingress and audit logging.
     "$K3S_BIN" server \
         --data-dir "$data_dir" \
         --https-listen-port "$https_port" \
@@ -149,7 +78,7 @@ PYEOF
         --ingress-port "$ing_port" \
         --audit-log "$audit_log" \
         --node "k3s-srv-${run_id}" \
-        --kiri-socket "$proxy_sock" \
+        --container-runtime-endpoint "$K3S_TEST_CRI" \
         --token "$token" \
         --enc-key "$enc_key" \
         --tick-ms 300 >"$srv_log" 2>&1 &
@@ -170,21 +99,26 @@ PYEOF
     local K=("$KCTL" --kubeconfig "$kc_bearer")
     local KM=("$KCTL" --kubeconfig "$kc_mtls")
 
-    "${K[@]}" version 2>/dev/null | grep -F >/dev/null "v1.37.7+k3s1"
+    "${K[@]}" version 2>/dev/null | grep -F >/dev/null "v1.37.8+k3s1"
+    [ "$("${KM[@]}" auth can-i get pods)" = "yes" ]
     # Verify native Server-Side Table rendering via BOTH Bearer AND mTLS!
     "${K[@]}" get nodes | grep -F >/dev/null "Ready"
     "${KM[@]}" get nodes | grep -F >/dev/null "k3s-srv-${run_id}"
     echo "  [OK] Native TLS 1.3 Bearer + mTLS client-cert auth & Server-Side Table verified (zero external proxy)"
 
+    # Pass the same credentials through the public CLI and verify the live node.
+    PATH="$(dirname "$KCTL"):$PATH" KUBECONFIG="$kc_mtls" "$K3S_BIN" kubectl get nodes |
+        grep -F >/dev/null "k3s-srv-${run_id}"
+
     # 5. Multi-Node Cluster: Mint hashed join token + launch REAL `k3s agent` worker!
     local join_tok
-    join_tok="$("$K3S_BIN" token create --data-dir "$data_dir" --role system:nodes --ttl-sec 3600)"
+    join_tok="$("$K3S_BIN" token create --node "k3s-worker-${run_id}" --data-dir "$data_dir" --role system:nodes --ttl 1h)"
     "$K3S_BIN" agent \
         --server "https://127.0.0.1:${https_port}" \
         --ca-cert "$ca_crt" \
         --token "$join_tok" \
         --node "k3s-worker-${run_id}" \
-        --kiri-socket "$proxy_sock" \
+        --container-runtime-endpoint "$K3S_TEST_CRI" \
         --tick-ms 300 >"$agt_log" 2>&1 &
     agent_pid=$!
 
@@ -229,10 +163,10 @@ PYEOF
         -d '{"metadata":{"name":"q1"},"spec":{"hard":{"pods":"1"}}}' \
         "https://127.0.0.1:${https_port}/api/v1/namespaces/quota-ns/resourcequotas" >/dev/null
     curl -sf --cacert "$ca_crt" -X POST -H "Authorization: Bearer $token" -H "Content-Type: application/json" \
-        -d '{"metadata":{"name":"qp1"},"spec":{"containers":[{"name":"c","image":"alpine:3.10","command":["/bin/sh"],"args":["sleep 60"]}]}}' \
+        -d '{"metadata":{"name":"qp1"},"spec":{"containers":[{"name":"c","image":"alpine:3.10","command":["/bin/sh","-c"],"args":["sleep 60"]}]}}' \
         "https://127.0.0.1:${https_port}/api/v1/namespaces/quota-ns/pods" >/dev/null
     [ "$(curl -s --cacert "$ca_crt" -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $token" -H "Content-Type: application/json" \
-        -d '{"metadata":{"name":"qp2"},"spec":{"containers":[{"name":"c","image":"alpine:3.10","command":["/bin/sh"],"args":["sleep 60"]}]}}' \
+        -d '{"metadata":{"name":"qp2"},"spec":{"containers":[{"name":"c","image":"alpine:3.10","command":["/bin/sh","-c"],"args":["sleep 60"]}]}}' \
         "https://127.0.0.1:${https_port}/api/v1/namespaces/quota-ns/pods")" = "403" ]
     "${K[@]}" -n quota-ns delete --wait=false pod qp1 >/dev/null
     echo "  [OK] PSA restricted, ServiceAccount TokenRequest + Dynamic RBAC (403->200/403), ResourceQuota (403)"
@@ -257,7 +191,7 @@ assert b"audit.k8s.io/v1" in open(audit, "rb").read(), "Audit log missing entrie
 PYEOF
     echo "  [OK] Secret encrypted-at-rest & Audit Log JSONL verified (0 plaintext/b64 leaks)"
 
-    # 8. Local-Path PVC Persistence across real Kiri container lifecycle (writer -> delete -> reader!)
+    # 8. Local-Path PVC Persistence across real krun container lifecycle (writer -> delete -> reader!)
     cat > "$tmpdir/pvc.yaml" <<'YAML'
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -287,7 +221,7 @@ spec:
   containers:
     - name: w
       image: alpine:3.10
-      command: ["/bin/sh"]
+      command: ["/bin/sh","-c"]
       args: ["echo PERSIST_GA_R${run_id} > /data/msg.txt && echo WROTE_OK"]
       volumeMounts:
         - name: vol
@@ -299,6 +233,11 @@ YAML
         if [ "$("${K[@]}" -n demo get pod pvc-writer -o jsonpath='{.status.phase}' 2>/dev/null || true)" = "Succeeded" ]; then break; fi
         sleep 0.2
     done
+    [ "$("${K[@]}" -n demo get pod pvc-writer -o jsonpath='{.status.phase}')" = "Succeeded" ] || {
+        "${K[@]}" -n demo get pod pvc-writer -o json
+        "${K[@]}" -n demo logs pvc-writer || true
+        echo "FAIL: PVC writer did not complete"; exit 1
+    }
     "${K[@]}" -n demo delete --wait=false pod pvc-writer >/dev/null
     curl -sf --cacert "$ca_crt" -X POST -H "Authorization: Bearer $token" "https://127.0.0.1:${https_port}/k3s/reconcile" >/dev/null
 
@@ -317,7 +256,7 @@ spec:
   containers:
     - name: r
       image: alpine:3.10
-      command: ["/bin/sh"]
+      command: ["/bin/sh","-c"]
       args: ["cat /data/msg.txt && sleep 20"]
       volumeMounts:
         - name: vol
@@ -331,6 +270,15 @@ YAML
     done
     sleep 0.25
     "${K[@]}" -n demo logs pvc-reader | grep -F >/dev/null "PERSIST_GA_R${run_id}"
+    local exec_status=0
+    [ "$("${K[@]}" -n demo exec pvc-reader -- /bin/hostname)" = pvc-reader ]
+    [ "$("${K[@]}" -n demo exec pvc-reader -- /bin/cat /data/msg.txt)" = "PERSIST_GA_R${run_id}" ]
+    "${K[@]}" -n demo exec pvc-reader -- /bin/sh -c 'echo stdout-ok; echo stderr-ok >&2; exit 7' \
+        >"$tmpdir/exec.out" 2>"$tmpdir/exec.err" || exec_status=$?
+    [ "$exec_status" -eq 7 ]
+    grep -Fxq stdout-ok "$tmpdir/exec.out"
+    grep -Fxq stderr-ok "$tmpdir/exec.err"
+    echo "  [OK] kubectl exec verified mounted data, stdout, stderr and exit code 7"
     "${K[@]}" -n demo delete --wait=false pod pvc-reader >/dev/null
     echo "  [OK] Local-Path PVC persistence verified across containers (PERSIST_GA_R${run_id})"
 
@@ -347,7 +295,7 @@ spec:
       containers:
         - name: mon
           image: alpine:3.10
-          command: ["/bin/sh"]
+          command: ["/bin/sh","-c"]
           args: ["echo DS_NODE_OK && sleep 60"]
 YAML
     "${K[@]}" create -f "$tmpdir/ds.yaml" >/dev/null
@@ -380,8 +328,11 @@ spec:
       containers:
         - name: calc
           image: alpine:3.10
-          command: ["/bin/sh"]
-          args: ["echo JOB_COMPLETE_42"]
+          command: ["/bin/sh","-c"]
+          args: ['test "$JOB_VALUE" = "42" && echo JOB_COMPLETE_42']
+          env:
+            - name: JOB_VALUE
+              value: "42"
 ---
 apiVersion: batch/v1
 kind: CronJob
@@ -397,7 +348,7 @@ spec:
           containers:
             - name: cj
               image: alpine:3.10
-              command: ["/bin/sh"]
+              command: ["/bin/sh","-c"]
               args: ["echo CRON_OK"]
 YAML
     "${K[@]}" create -f "$tmpdir/batch.yaml" >/dev/null
@@ -407,12 +358,14 @@ YAML
         sleep 0.2
     done
     "${K[@]}" -n demo get job compute-job -o json | grep -F >/dev/null '"type": "Complete"'
+    "${K[@]}" -n demo get job compute-job -o json | python3 -c 'import sys,json; assert json.load(sys.stdin)["spec"]["template"]["spec"]["containers"][0]["env"]==[{"name":"JOB_VALUE","value":"42"}]'
+    "${K[@]}" -n demo get cronjob tick-cj -o json | python3 -c 'import sys,json; assert json.load(sys.stdin)["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]["args"]==["echo CRON_OK"]'
     local cj_jobs
     cj_jobs="$("${K[@]}" -n demo get jobs -o json | python3 -c 'import sys,json; print(sum(1 for j in json.load(sys.stdin)["items"] if j["metadata"]["name"].startswith("tick-cj-")))')"
     [ "$cj_jobs" -ge 1 ] || { echo "FAIL: CronJob did not spawn a Job"; exit 1; }
     echo "  [OK] Batch Job reached Complete (succeeded=1) & CronJob spawned Job"
 
-    # 11. Deployment (Busybox HTTP Server) + Service + UDP DNS + L7 Ingress + Rolling Update + CAS 409!
+    # 11. Deployment (persistent HTTP listener) + Service + UDP DNS + L7 Ingress + Rolling Update + CAS 409!
     cat > "$tmpdir/web.yaml" <<'YAML'
 apiVersion: apps/v1
 kind: Deployment
@@ -431,9 +384,9 @@ spec:
     spec:
       containers:
         - name: web
-          image: alpine:3.10
-          command: ["/bin/sh"]
-          args: ["while true; do printf 'HTTP/1.1 200 OK\\r\\nContent-Length: 23\\r\\nConnection: close\\r\\n\\r\\nHELLO_FROM_K3S_INGRESS\\n' | nc -l -p 8080; done"]
+          image: krun-demo:test
+          command: ["/bin/hello"]
+          args: ["web", "HELLO_FROM_K3S_INGRESS"]
           ports:
             - containerPort: 8080
 ---
@@ -443,11 +396,13 @@ metadata:
   name: web-svc
   namespace: demo
 spec:
+  type: NodePort
   selector:
     app: web
   ports:
     - port: 80
       targetPort: 8080
+      nodePort: 31658
 ---
 apiVersion: networking.k8s.io/v1
 kind: Ingress
@@ -505,6 +460,16 @@ while len(resp) < mlen:
     assert chunk, "EOF reading DNS payload"
     resp += chunk
 s.close()
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+    udp.settimeout(3)
+    udp.connect(("127.0.0.1", port))
+    udp.send(q)
+    assert udp.recv(4096) == resp
+    for invalid in (q.replace(b"web-svc", b"missing"), q.replace(b"\x05local", b""),
+                    q.replace(b"cluster", b"invalid")):
+        udp.send(invalid)
+        reply = udp.recv(4096)
+        assert reply[3] & 15 == 3 and reply[6:8] == b"\0\0", reply
 assert len(resp) >= 16 and (resp[3] & 0x0f) == 0, f"DNS error: {resp!r}"
 print(".".join(str(b) for b in resp[-4:]))
 PYEOF
@@ -514,24 +479,54 @@ PYEOF
     # Built-in L7 HTTP Ingress live traffic to running container!
     sleep 0.3
     local ing_resp
-    ing_resp="$(curl -sf -H "Host: app.k3s.local" "http://127.0.0.1:${ing_port}/")"
+    echo "  [CHECK] Ingress"
+    ing_resp="$(curl --max-time 8 -fsS -H "Host: app.k3s.local" "http://127.0.0.1:${ing_port}/")"
     echo "$ing_resp" | grep -F >/dev/null "HELLO_FROM_K3S_INGRESS"
 
+    local svc_resp
+    echo "  [CHECK] Service proxy"
+    svc_resp="$(curl --max-time 8 -fsS --cacert "$ca_crt" -H "Authorization: Bearer $token" "https://127.0.0.1:${https_port}/api/v1/namespaces/demo/services/web-svc/proxy")"
+    echo "$svc_resp" | grep -F >/dev/null "HELLO_FROM_K3S_INGRESS"
+
+    local np_resp
+    echo "  [CHECK] NodePort"
+    np_resp="$(curl --max-time 8 -fsS "http://127.0.0.1:31658/")"
+    [ "$np_resp" = "HELLO_FROM_K3S_INGRESS" ] || { echo "FAIL: NodePort response"; exit 1; }
+    echo "  [OK] Live DNS, Ingress, Service proxy and NodePort responses"
+
     # Rolling Update + CAS 409 Conflict + Scale 2->1
-    curl -sf --cacert "$ca_crt" -X PATCH -H "Authorization: Bearer $token" -H "Content-Type: application/json" \
-        -d '{"spec":{"template":{"spec":{"containers":[{"name":"web","image":"alpine:3.10","args":["while true; do printf '\''HTTP/1.1 200 OK\\r\\nContent-Length: 10\\r\\nConnection: close\\r\\n\\r\\nROLLED_V2\\n'\'' | nc -l -p 8080; done"]}]}}}}' \
+    curl -fsS --cacert "$ca_crt" -X PATCH -H "Authorization: Bearer $token" -H "Content-Type: application/merge-patch+json" \
+        -d '{"spec":{"template":{"spec":{"containers":[{"name":"web","image":"krun-demo:test","args":["web","ROLLED_V2"]}]}}}}' \
         "https://127.0.0.1:${https_port}/apis/apps/v1/namespaces/demo/deployments/web" >/dev/null
-    [ "$(curl -s --cacert "$ca_crt" -o /dev/null -w '%{http_code}' -X PATCH -H "Authorization: Bearer $token" -H "Content-Type: application/json" \
-        -d '{"spec":{"replicas":5},"expectedVersion":1}' \
+    [ "$(curl -s --cacert "$ca_crt" -o /dev/null -w '%{http_code}' -X PATCH -H "Authorization: Bearer $token" -H "Content-Type: application/merge-patch+json" \
+        -d '{"metadata":{"resourceVersion":"1"},"spec":{"replicas":5}}' \
         "https://127.0.0.1:${https_port}/apis/apps/v1/namespaces/demo/deployments/web")" = "409" ]
-    curl -sf --cacert "$ca_crt" -X PATCH -H "Authorization: Bearer $token" -H "Content-Type: application/json" \
+    # Observe two updated replicas before scaling. Otherwise a fast PATCH can
+    # collapse the rollout and the scale-down into a single replacement.
+    local updated=0
+    for _ in $(seq 1 40); do
+        curl -sf --cacert "$ca_crt" -X POST -H "Authorization: Bearer $token" "https://127.0.0.1:${https_port}/k3s/reconcile" >/dev/null
+        updated="$("${K[@]}" -n demo get pods -o json | python3 -c '
+import json,sys
+pods = [p for p in json.load(sys.stdin)["items"] if p["metadata"]["name"].startswith("web-")]
+print(sum(p["status"]["phase"] == "Running" and "ROLLED_V2" in str(p["spec"]["containers"][0].get("args",[])) for p in pods))
+')"
+        [ "$updated" -eq 2 ] && break
+        sleep 0.15
+    done
+    [ "$updated" -eq 2 ] || { echo "FAIL: two updated replicas never became ready"; exit 1; }
+    curl -sf --cacert "$ca_crt" -X PATCH -H "Authorization: Bearer $token" -H "Content-Type: application/merge-patch+json" \
         -d '{"spec":{"replicas":1}}' \
         "https://127.0.0.1:${https_port}/apis/apps/v1/namespaces/demo/deployments/web" >/dev/null
     for _ in $(seq 1 10); do
         curl -sf --cacert "$ca_crt" -X POST -H "Authorization: Bearer $token" "https://127.0.0.1:${https_port}/k3s/reconcile" >/dev/null
         sleep 0.15
     done
-    echo "  [OK] Built-in DNS-over-TCP ($dns_ip), Live L7 Ingress ($ing_resp), Rolling Update & CAS 409 verified"
+    local rolled
+    rolled="$(curl --max-time 8 -fsS -H "Host: app.k3s.local" "http://127.0.0.1:${ing_port}/")"
+    [ "$rolled" = "ROLLED_V2" ] || { echo "FAIL: did not receive updated response"; exit 1; }
+    [ "$("${K[@]}" -n demo get pods | grep -c '^web-.*Running')" -eq 1 ]
+    echo "  [OK] Built-in UDP and TCP DNS ($dns_ip), Live L7 Ingress ($ing_resp), Rolling Update, CAS 409 and 2-to-1 scale-down verified"
 
     # 12. CRD + Dynamic Custom Resource + Events
     cat > "$tmpdir/crd.yaml" <<'YAML'
@@ -559,6 +554,8 @@ YAML
     "${K[@]}" -n demo get events | grep -F >/dev/null "ProvisioningSucceeded"
     echo "  [OK] CRD + Dynamic Custom Resource & Kubernetes Events verified"
 
+    python3 -B "$ROOT/tests/api_contracts.py" "$https_port" "$data_dir/tls"
+
     # 13. Online Snapshot Save/Restore, Cert Rotate & Secret Key Rotation!
     local snap_file="$tmpdir/snap.db"
     "$K3S_BIN" etcd-snapshot save --data-dir "$data_dir" --name "$snap_file" | grep -F >/dev/null "saved"
@@ -572,11 +569,11 @@ YAML
     ser_after="$("$K3S_BIN" certificate status --data-dir "$data_dir" | grep "serial=")"
     [ "$ser_before" != "$ser_after" ]
 
-    "$K3S_BIN" secrets-encrypt rotate --data-dir "$data_dir" --old-key "$enc_key" --old-key-id k1 --new-key "$enc_key2" --new-key-id k2 | grep -F >/dev/null "rotated 1"
-    "$K3S_BIN" secrets-encrypt status --data-dir "$data_dir" | grep -F >/dev/null "key_id=k2"
-    echo "  [OK] Online Snapshot/Restore, X.509 Cert Rotate & Secret Key Rotation (k1->k2) verified"
+    "$K3S_BIN" secrets-encrypt rotate-keys --data-dir "$data_dir" | grep -F >/dev/null "1 secret(s) re-encrypted"
+    "$K3S_BIN" secrets-encrypt status --data-dir "$data_dir" | grep -F >/dev/null "key_id=key-"
+    echo "  [OK] Online Snapshot/Restore, X.509 Cert Rotate & Secret Key Rotation verified"
 
-    # 14. Clean Teardown -> 0 Pods & 0 orphaned k3s_* containers + Kiri Wire Protocol Check
+    # 14. Clean Teardown -> 0 Pods & 0 orphaned k3s_* containers + CRI inventory
     "${K[@]}" -n demo delete --wait=false cronjob tick-cj >/dev/null
     "${K[@]}" -n demo delete --wait=false deployment web >/dev/null
     "${K[@]}" -n demo delete --wait=false daemonset node-mon >/dev/null
@@ -596,39 +593,15 @@ YAML
     [ "$rem_pods" -eq 0 ] || { "${K[@]}" get pods -A; echo "FAIL: $rem_pods pods remained"; exit 1; }
 
     local orphans
-    orphans="$(python3 - "$UPSTREAM_SOCK" <<'PYEOF'
-import sys, socket, json
-s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.connect(sys.argv[1])
-s.sendall(b"GET /containers/json?all=true HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-raw = b""
-while (c := s.recv(65536)): raw += c
-s.close()
-hdr, body = raw.split(b"\r\n\r\n", 1)
-if b"chunked" in hdr.lower():
-    out = b""; i = 0
-    while i < len(body):
-        j = body.index(b"\r\n", i); sz = int(body[i:j].split(b";")[0], 16)
-        if sz == 0: break
-        out += body[j+2:j+2+sz]; i = j + 2 + sz + 2
-    body = out
-items = json.loads(body.decode())
-print(sum(1 for c in items if any(n.lstrip("/").startswith(("k3s_demo_", "k3s_default_", "k3s_psa-restricted_")) for n in c.get("Names", []))))
-PYEOF
-)"
-    [ "$orphans" -eq 0 ] || { echo "FAIL: found $orphans orphaned k3s_* containers"; exit 1; }
+    orphans="$(python3 -B "$ROOT/tests/cri_inventory.py")"
+    [ "$orphans" -eq 0 ] || { echo "FAIL: found $orphans orphaned CRI resources"; exit 1; }
+    echo "  [OK] Zero pods, containers and sandboxes"
 
-    grep -q "POST /kiri/wake op=k3s-wake" "$proxy_log"
-    grep -q "op=k3s-create" "$proxy_log"
-    grep -q "op=k3s-start" "$proxy_log"
-    grep -q "op=k3s-rm" "$proxy_log"
-    local kiri_ops
-    kiri_ops="$(wc -l < "$proxy_log" | tr -d ' ')"
-    echo "  [OK] Zero pods, zero k3s_* orphans & Kiri wire protocol verified ($kiri_ops proxy ops incl. /kiri/wake)"
-}
+)
 
 for r in $(seq 1 "$RUNS"); do
     run_one "$r"
 done
 
 echo ""
-echo "=== ALL $RUNS ENTERPRISE GA K3S + KIRI + KUBECTL E2E RUNS PASSED ==="
+echo "=== ALL $RUNS ENTERPRISE GA K3S + KRUN + KUBECTL E2E RUNS PASSED ==="

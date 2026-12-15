@@ -1,10 +1,11 @@
 package {
     name = "k3s"
-    version = "1.37.7"
+    version = "1.37.8"
     license = "MIT"
 }
 
 dependencies {
+    krun_client = { path = "../krun/sdks/k" }
     kboot_ddd = { path = "vendor/kboot-ddd" }
     kboot_config = { path = "vendor/kboot-config" }
     kboot_validation = { path = "vendor/kboot-validation" }

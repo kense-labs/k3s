@@ -36,8 +36,6 @@ fn reconcile_node_leases(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&
         var node = nodes[i];
         var events = kboot_ddd::EventCollector { .. };
         if !cluster_ctx::node_expire_if_stale(node, now_ms, events, corr) { continue; }
-        var uow = kboot_ddd::UnitOfWork { .. };
-        let _ = kboot_ddd::uow_begin(uow);
         if kboot_ddd::is_err(kboot_orm::db_begin(db)) { continue; }
         let rv, rerr = schema::next_rv(db);
         if kboot_ddd::is_err(rerr) { let _ = kboot_orm::db_rollback(db); continue; }
@@ -54,8 +52,7 @@ fn reconcile_node_leases(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&
             let _ = kboot_orm::db_rollback(db);
             continue;
         }
-        let _ = kboot_ddd::uow_mark_dirty(uow);
-        if !kboot_ddd::is_err(apiserver_service::commit_uow(db, uow, events, hub, "nodes")) {
+        if !kboot_ddd::is_err(apiserver_service::commit_uow(db, events, hub, "nodes")) {
             changed += 1;
         }
     }
@@ -101,7 +98,7 @@ fn reconcile_deployments(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&
             if !kboot_orm::lock_fence_check(db, lock, now_ms) { break; }
             let victim = owned[stale_indices[si]];
             var dummy = workload_ctx::PodAggregate { .. };
-            if !kboot_ddd::is_err(apiserver_service::cmd_delete_pod(db, hub, victim.ns[..], victim.name[..], now_ms, corr, dummy)) {
+            if !kboot_ddd::is_err(apiserver_service::cmd_delete_pod(db, hub, victim.ns[..], victim.name[..], now_ms, corr, dummy, victim.meta.id[..], str(victim.meta.version)[..])) {
                 enterprise_service::emit_k8s_event(db, dep.ns[..], "Deployment", dep.name[..], "RollingUpdate", str("Replaced stale pod ", victim.name[..])[..], "Normal");
                 actions += 1;
             }
@@ -115,7 +112,6 @@ fn reconcile_deployments(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&
             lbl.push(':');
             json::format_string(lbl, dep.selector_val[..]);
             lbl.push('}');
-            let posture = workload_ctx::PodSecurityPosture { .. };
             for _ in delta {
                 if !kboot_orm::lock_fence_check(db, lock, now_ms) { break; }
                 let qerr = enterprise_service::check_namespace_quota(db, dep.ns[..], "pods");
@@ -137,7 +133,7 @@ fn reconcile_deployments(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&
                     dep.command[..], dep.args[..], dep.env_json[..], lbl[..],
                     dep.configmap_ref[..], dep.secret_ref[..],
                     dep.container_port, 0, "Always", dep.meta.id[..],
-                    "", "", dep.template_hash[..], "", "", posture, corr, created,
+                    "", "", dep.template_hash[..], "", "", dep.security, corr, created, "{}", "", dep.meta.version,
                 );
                 if !kboot_ddd::is_err(cerr) { actions += 1; }
             }
@@ -149,7 +145,7 @@ fn reconcile_deployments(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&
                 if !kboot_orm::lock_fence_check(db, lock, now_ms) { break; }
                 let victim = owned[active_indices[idx]];
                 var dummy = workload_ctx::PodAggregate { .. };
-                if !kboot_ddd::is_err(apiserver_service::cmd_delete_pod(db, hub, victim.ns[..], victim.name[..], now_ms, corr, dummy)) {
+                if !kboot_ddd::is_err(apiserver_service::cmd_delete_pod(db, hub, victim.ns[..], victim.name[..], now_ms, corr, dummy, victim.meta.id[..], str(victim.meta.version)[..])) {
                     actions += 1;
                 }
                 rem -= 1;
@@ -177,7 +173,7 @@ fn reconcile_endpoints(db: const kboot_orm::Db&, now_ms: i64) -> i64 {
     var svcs: config_ctx::ServiceAggregate[>..] = [];
     if kboot_ddd::is_err(apiserver_service::qry_list_services(db, "", svcs)) { return 0; }
     var pods: workload_ctx::PodAggregate[>..] = [];
-    if kboot_ddd::is_err(apiserver_service::qry_list_pods(db, "", pods)) { return 0; }
+    if kboot_ddd::is_err(apiserver_service::qry_endpoint_pods(db,now_ms,pods)) { return 0; }
     var updated: i64 = 0;
 
     for si in svcs.len {
@@ -191,7 +187,7 @@ fn reconcile_endpoints(db: const kboot_orm::Db&, now_ms: i64) -> i64 {
         } else {
             for pi in pods.len {
                 let p = pods[pi];
-                if p.ns[..] != svc.ns[..] || p.phase[..] != "Running" || p.deletion_timestamp_ms > 0 || p.pod_ip.len == 0 {
+                if p.ns[..] != svc.ns[..] {
                     continue;
                 }
                 if label_matches(p.labels_json[..], svc.selector_key[..], svc.selector_val[..]) {
@@ -201,8 +197,9 @@ fn reconcile_endpoints(db: const kboot_orm::Db&, now_ms: i64) -> i64 {
                     json::format_string(ent, p.pod_ip[..]);
                     ent.append(",\"pod\":");
                     json::format_string(ent, p.name[..]);
+                    ent.append(",\"uid\":");
+                    json::format_string(ent, p.meta.id[..]);
                     ent.push('}');
-                    if addrs.len + ent.len + 1 > 1023 { break; }
                     addrs.append(ent[..]);
                     ac += 1;
                 }
@@ -211,7 +208,7 @@ fn reconcile_endpoints(db: const kboot_orm::Db&, now_ms: i64) -> i64 {
         addrs.push(']');
 
         let ep_id = str("ep_", svc.ns[..], "_", svc.name[..]);
-        let stmt, perr = kboot_orm::db_prepare(db, "INSERT INTO k3s_endpoints (id, namespace, name, addresses_json, port, rv, version, updated_at_ms) VALUES (?, ?, ?, ?, ?, 1, 1, ?) ON CONFLICT(namespace, name) DO UPDATE SET addresses_json = excluded.addresses_json, port = excluded.port, version = version + 1, updated_at_ms = excluded.updated_at_ms WHERE addresses_json != excluded.addresses_json OR port != excluded.port");
+        let stmt, perr = kboot_orm::db_prepare(db, "INSERT INTO k3s_endpoints (id, namespace, name, addresses_json, port, rv, version, updated_at_ms) SELECT ?, ?, ?, ?, ?, 1, 1, ? WHERE EXISTS (SELECT 1 FROM k3s_services WHERE id=? AND version=?) ON CONFLICT(namespace, name) DO UPDATE SET addresses_json = excluded.addresses_json, port = excluded.port, version = version + 1, updated_at_ms = excluded.updated_at_ms WHERE addresses_json != excluded.addresses_json OR port != excluded.port");
         if !kboot_ddd::is_err(perr) {
             let _ = kboot_orm::sqlite_bind_text(stmt, 1, ep_id[..]);
             let _ = kboot_orm::sqlite_bind_text(stmt, 2, svc.ns[..]);
@@ -219,6 +216,8 @@ fn reconcile_endpoints(db: const kboot_orm::Db&, now_ms: i64) -> i64 {
             let _ = kboot_orm::sqlite_bind_text(stmt, 4, addrs[..]);
             let _ = kboot_orm::sqlite_bind_int(stmt, 5, svc.target_port);
             let _ = kboot_orm::sqlite_bind_int(stmt, 6, now_ms);
+            let _ = kboot_orm::sqlite_bind_text(stmt,7,svc.meta.id[..]);
+            let _ = kboot_orm::sqlite_bind_int(stmt,8,svc.meta.version);
             if kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_DONE && kboot_orm::sqlite_changes(db.handle) > 0 { updated += 1; }
             kboot_orm::sqlite_finalize(stmt);
         }
@@ -235,13 +234,12 @@ fn reconcile_daemonsets(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     var nodes: cluster_ctx::NodeAggregate[>..] = [];
     if kboot_ddd::is_err(apiserver_service::qry_list_nodes(db, nodes)) { return 0; }
     var actions: i64 = 0;
-    let posture = workload_ctx::PodSecurityPosture { .. };
 
     for di in dsets.len {
         if !kboot_orm::lock_fence_check(db, lock, now_ms) { break; }
         let ds = dsets[di];
         var owned: workload_ctx::PodAggregate[>..] = [];
-        let _ = apiserver_service::qry_list_pods_by_owner(db, ds.meta.id[..], owned);
+        if kboot_ddd::is_err(apiserver_service::qry_list_pods_by_owner(db, ds.meta.id[..], owned)) { continue; }
         var desired: i64 = 0;
         var ready: i64 = 0;
         for ni in nodes.len {
@@ -272,7 +270,7 @@ fn reconcile_daemonsets(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                 if !kboot_ddd::is_err(apiserver_service::cmd_create_pod_ext(
                     db, hub, ds.ns[..], pname[..], ds.image[..], ds.command[..], ds.args[..],
                     ds.env_json[..], lbl[..], "", "", ds.container_port, 0, "Always",
-                    ds.meta.id[..], "", "", "", "", nd.name[..], posture, corr, created,
+                    ds.meta.id[..], "", "", "", "", nd.name[..], ds.security, corr, created, "{}", nd.meta.id[..],
                 )) {
                     enterprise_service::emit_k8s_event(db, ds.ns[..], "DaemonSet", ds.name[..], "SuccessfulCreate", str("Created pod ", pname[..], " on node ", nd.name[..])[..], "Normal");
                     actions += 1;
@@ -299,13 +297,12 @@ fn reconcile_jobs(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     var jobs: enterprise_ctx::JobAggregate[>..] = [];
     if kboot_ddd::is_err(enterprise_service::qry_list_jobs(db, "", jobs)) || jobs.len == 0 { return 0; }
     var actions: i64 = 0;
-    let posture = workload_ctx::PodSecurityPosture { .. };
 
     for ji in jobs.len {
         if !kboot_orm::lock_fence_check(db, lock, now_ms) { break; }
         var job = jobs[ji];
         var owned: workload_ctx::PodAggregate[>..] = [];
-        let _ = apiserver_service::qry_list_pods_by_owner(db, job.meta.id[..], owned);
+        if kboot_ddd::is_err(apiserver_service::qry_list_pods_by_owner(db, job.meta.id[..], owned)) { continue; }
         var act: i64 = 0; var suc: i64 = 0; var fl: i64 = 0;
         for pi in owned.len {
             let p = owned[pi];
@@ -332,7 +329,7 @@ fn reconcile_jobs(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
             var created = workload_ctx::PodAggregate { .. };
             if !kboot_ddd::is_err(apiserver_service::cmd_create_pod(
                 db, hub, job.ns[..], pname[..], job.image[..], job.command[..], job.args[..],
-                job.env_json[..], "{}", "", "", 0, 0, "Never", job.meta.id[..], posture, corr, created,
+                job.env_json[..], "{}", "", "", 0, 0, "Never", job.meta.id[..], job.security, corr, created,
             )) {
                 actions += 1;
             }
@@ -372,7 +369,7 @@ fn reconcile_cronjobs(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         format(jname, cpfx, "-", cur_min % 100000);
         var j_out = enterprise_ctx::JobAggregate { .. };
         if !kboot_ddd::is_err(enterprise_service::cmd_create_job(
-            db, hub, cj.ns[..], jname[..], cj.image[..], cj.command[..], cj.args[..], "{}", 1, 1, 1, corr, j_out,
+            db, hub, cj.ns[..], jname[..], cj.image[..], cj.command[..], cj.args[..], "{}", 1, 1, 1, cj.security, corr, j_out,
         )) {
             let st, perr = kboot_orm::db_prepare(db, "UPDATE k3s_cronjobs SET last_schedule_minute = ?, updated_at_ms = ? WHERE id = ?");
             if !kboot_ddd::is_err(perr) {
@@ -388,24 +385,91 @@ fn reconcile_cronjobs(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     return actions;
 }
 
+// Walk only descendants of a verified, retired local-path directory.
+// Never follow symlinks. Retain the work item on a partial or failed walk.
+fn remove_volume_tree(path: const u8[:]) -> bool {
+    // Store offsets into a flat buffer so deep trees need no recursive calls.
+    var paths: u8[>..] = []; var offsets: i64[>..] = [];
+    var current: u8[>..] = []; var entries: u8[>..] = [];
+    offsets.push(0); paths.append(path);
+    var i: i64 = 0;
+    while i < offsets.len {
+        let limit = if i+1 < offsets.len { offsets[i+1] } else { paths.len };
+        current.clear(); current.append(paths[offsets[i]..limit]);
+        entries.clear();
+        if stat_kind(current[..],false) != 2 || !list_dir(current[..],entries) { return false; }
+        var pos: i64 = 0;
+        while pos < entries.len {
+            var end = pos;
+            while end < entries.len && entries[end] != '\n' { end += 1; }
+            let name = entries[pos..end];
+            if name.len == 0 || name == "." || name == ".." || contains(name,47) { return false; }
+            let child = str(current[..],"/",name);
+            if stat_kind(child[..],false) == 2 {
+                offsets.push(paths.len);
+                paths.append(child[..]);
+            } else if !delete_file(child[..]) { return false; }
+            pos = end+1;
+        }
+        i += 1;
+    }
+    var limit = paths.len;
+    while i > 0 {
+        i -= 1;
+        if !delete_dir(paths[offsets[i]..limit]) { return false; }
+        limit = offsets[i];
+    }
+    return true;
+}
+
+// The trigger runs for explicit and namespace deletes in their transaction.
+// Acknowledge only after cleanup. A crash between removal and acknowledgement
+// leaves an absent directory, which is safe to acknowledge on the next pass.
+fn reclaim_pvcs(db: const kboot_orm::Db&, base: const u8[:]) -> i64 {
+    let rows, err = kboot_orm::db_prepare(db,
+        "SELECT r.id,r.namespace,r.name,r.host_path FROM k3s_pvc_reclaims r WHERE NOT EXISTS (SELECT 1 FROM k3s_pods p WHERE p.namespace=r.namespace AND p.pvc_name=r.name) AND NOT EXISTS (SELECT 1 FROM k3s_pvcs v WHERE v.id=r.id OR v.host_path=r.host_path)");
+    if kboot_ddd::is_err(err) { return 0; }
+    var done: u8[..63][>..] = [];
+    var uid: u8[>..] = []; var ns: u8[>..] = []; var name: u8[>..] = []; var path: u8[>..] = [];
+    while kboot_orm::sqlite_step(rows) == kboot_orm::SQLITE_ROW {
+        uid.clear(); ns.clear(); name.clear(); path.clear();
+        if kboot_orm::sqlite_col_text(rows,0,uid) != 1 || kboot_orm::sqlite_col_text(rows,1,ns) != 1 ||
+           kboot_orm::sqlite_col_text(rows,2,name) != 1 || kboot_orm::sqlite_col_text(rows,3,path) != 1 ||
+           uid.len != 40 || !starts_with(uid[..],"pvc_") || ns.len == 0 || name.len == 0 { continue; }
+        let leaf = str(ns[..],"_",name[..],"_",uid[..]);
+        if contains(leaf[..],47) || contains(leaf[..],0) || stat_kind(base,false) != 2 ||
+           path[..] != str(base,"/",leaf[..])[..] { continue; }
+        if stat_kind(path[..],false) == 0 || remove_volume_tree(path[..]) { done.push(uid[..]); }
+    }
+    kboot_orm::sqlite_finalize(rows);
+    var removed: i64 = 0;
+    for i in done.len {
+        let ack, failure = kboot_orm::db_prepare(db,"DELETE FROM k3s_pvc_reclaims WHERE id=?");
+        if kboot_ddd::is_err(failure) { break; }
+        if kboot_orm::sqlite_bind_text(ack,1,done[i][..]) == 0 &&
+           kboot_orm::sqlite_step(ack) == kboot_orm::SQLITE_DONE { removed += 1; }
+        kboot_orm::sqlite_finalize(ack);
+    }
+    return removed;
+}
+
 // Local-Path Storage Provisioner: binds Pending PVCs 1-to-1 to isolated host directories!
 fn reconcile_pvcs(db: const kboot_orm::Db&, storage_dir: const u8[:], now_ms: i64,
                   corr: const kboot_ddd::CorrelationContext&) -> i64 {
     var pvcs: enterprise_ctx::PvcAggregate[>..] = [];
-    if kboot_ddd::is_err(enterprise_service::qry_list_pvcs(db, "", pvcs)) || pvcs.len == 0 { return 0; }
     let base: const u8[:] = if storage_dir.len > 0 { storage_dir } else { "/tmp/k3s-storage" };
-    var bound: i64 = 0;
+    var bound = reclaim_pvcs(db,base);
+    if kboot_ddd::is_err(enterprise_service::qry_list_pvcs(db, "", pvcs)) { return bound; }
     for i in pvcs.len {
         var pvc = pvcs[i];
-        if pvc.phase[..] != "Pending" { continue; }
         var vol_name: u8[>..] = [];
         format(vol_name, "pvc-", pvc.meta.id[..]);
         var hpath: u8[>..] = [];
         format(hpath, base, "/", pvc.ns[..], "_", pvc.name[..], "_", pvc.meta.id[..]);
-        if !tls_pki::mkdir_p(hpath[..]) { continue; }
-        let _ = chmod(hpath[..], 511); // 0777 so non-root pod users can write into mounted /data
         var evs = kboot_ddd::EventCollector { .. };
         if kboot_ddd::is_err(enterprise_ctx::pvc_bind(pvc, vol_name[..], hpath[..], evs, corr)) { continue; }
+        if !tls_pki::mkdir_p(hpath[..]) { continue; }
+        let _ = chmod(hpath[..], 511); // 0777 so non-root pod users can write into mounted /data
         let st, perr = kboot_orm::db_prepare(db, "UPDATE k3s_pvcs SET phase = 'Bound', volume_name = ?, host_path = ?, version = version + 1, updated_at_ms = ? WHERE id = ? AND phase = 'Pending'");
         if !kboot_ddd::is_err(perr) {
             let _ = kboot_orm::sqlite_bind_text(st, 1, pvc.volume_name[..]);

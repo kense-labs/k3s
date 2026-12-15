@@ -5,8 +5,32 @@ namespace schema;
 import std;
 import kboot_ddd;
 import kboot_orm;
+import src.domain.workload_ctx;
+
+fn bind_security(stmt: u64, col: i32, sc: const workload_ctx::PodSecurityPosture&) {
+    let _ = kboot_orm::sqlite_bind_int(stmt,col,sc.uid);
+    let _ = kboot_orm::sqlite_bind_int(stmt,col+1,sc.gid);
+    let _ = kboot_orm::sqlite_bind_int(stmt,col+2,if sc.run_as_non_root { 1 } else { 0 });
+    let _ = kboot_orm::sqlite_bind_int(stmt,col+3,if sc.deny_escalation { 1 } else { 0 });
+    let _ = kboot_orm::sqlite_bind_int(stmt,col+4,if sc.read_only_root_fs { 1 } else { 0 });
+}
+
+fn read_security(stmt: u64, col: i32) -> workload_ctx::PodSecurityPosture {
+    return workload_ctx::PodSecurityPosture {
+        run_as_non_root: kboot_orm::sqlite_col_int(stmt,col+2) != 0,
+        uid: kboot_orm::sqlite_col_int(stmt,col),
+        gid: kboot_orm::sqlite_col_int(stmt,col+1),
+        deny_escalation: kboot_orm::sqlite_col_int(stmt,col+3) != 0,
+        read_only_root_fs: kboot_orm::sqlite_col_int(stmt,col+4) != 0,
+        ..
+    };
+}
 
 fn migrate_all(db: const kboot_orm::Db&) -> kboot_ddd::DomainError {
+    let begin = kboot_orm::db_begin(db);
+    if kboot_ddd::is_err(begin) { return begin; }
+    var committed = false;
+    defer { if !committed { let _ = kboot_orm::db_rollback(db); } }
     let e0 = kboot_orm::init_framework_tables(db);
     if kboot_ddd::is_err(e0) { return e0; }
     let e0b = kboot_orm::init_cache_and_lock_tables(db);
@@ -34,6 +58,9 @@ CREATE TABLE IF NOT EXISTS k3s_nodes (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL UNIQUE,
     internal_ip TEXT NOT NULL,
+    labels_json TEXT NOT NULL DEFAULT '{}',
+    taints_json TEXT NOT NULL DEFAULT '[]',
+    external_ip TEXT NOT NULL DEFAULT '',
     runtime_version TEXT NOT NULL,
     kubelet_version TEXT NOT NULL,
     os_image TEXT NOT NULL,
@@ -51,10 +78,16 @@ CREATE TABLE IF NOT EXISTS k3s_nodes (
 CREATE TABLE IF NOT EXISTS k3s_pods (
     id TEXT PRIMARY KEY,
     namespace TEXT NOT NULL,
+    annotations_json TEXT NOT NULL DEFAULT '{}',
     name TEXT NOT NULL,
     image TEXT NOT NULL,
     command TEXT NOT NULL DEFAULT '',
     args TEXT NOT NULL DEFAULT '',
+    run_uid INTEGER NOT NULL,
+    run_gid INTEGER NOT NULL,
+    non_root INTEGER NOT NULL,
+    deny_escalation INTEGER NOT NULL,
+    read_only_root INTEGER NOT NULL,
     env_json TEXT NOT NULL DEFAULT '{}',
     labels_json TEXT NOT NULL DEFAULT '{}',
     configmap_ref TEXT NOT NULL DEFAULT '',
@@ -64,10 +97,11 @@ CREATE TABLE IF NOT EXISTS k3s_pods (
     restart_policy TEXT NOT NULL DEFAULT 'Always',
     phase TEXT NOT NULL DEFAULT 'Pending',
     node_name TEXT NOT NULL DEFAULT '',
-    kiri_container_id TEXT NOT NULL DEFAULT '',
+    node_uid TEXT NOT NULL DEFAULT '' CHECK ((length(node_name) > 0) = (length(node_uid) > 0)),
+    runtime_container_id TEXT NOT NULL DEFAULT '',
     pod_ip TEXT NOT NULL DEFAULT '',
     owner_uid TEXT NOT NULL DEFAULT '',
-    finalizer TEXT NOT NULL DEFAULT 'k3s.io/kiri-cleanup',
+    finalizer TEXT NOT NULL DEFAULT 'k3s.io/runtime-cleanup',
     deletion_timestamp_ms INTEGER NOT NULL DEFAULT 0,
     restart_count INTEGER NOT NULL DEFAULT 0,
     exit_code INTEGER NOT NULL DEFAULT 0,
@@ -86,6 +120,9 @@ CREATE TABLE IF NOT EXISTS k3s_pods (
 CREATE INDEX IF NOT EXISTS idx_k3s_pods_ns ON k3s_pods(namespace);
 CREATE INDEX IF NOT EXISTS idx_k3s_pods_owner ON k3s_pods(owner_uid);
 CREATE INDEX IF NOT EXISTS idx_k3s_pods_phase ON k3s_pods(phase);
+CREATE INDEX IF NOT EXISTS idx_k3s_pods_node_uid ON k3s_pods(node_uid) WHERE node_uid != '';
+CREATE INDEX IF NOT EXISTS idx_k3s_pods_active_node ON k3s_pods(node_name)
+    WHERE deletion_timestamp_ms = 0 AND phase != 'Succeeded' AND phase != 'Failed';
 
 CREATE TABLE IF NOT EXISTS k3s_deployments (
     id TEXT PRIMARY KEY,
@@ -95,6 +132,11 @@ CREATE TABLE IF NOT EXISTS k3s_deployments (
     image TEXT NOT NULL,
     command TEXT NOT NULL DEFAULT '',
     args TEXT NOT NULL DEFAULT '',
+    run_uid INTEGER NOT NULL,
+    run_gid INTEGER NOT NULL,
+    non_root INTEGER NOT NULL,
+    deny_escalation INTEGER NOT NULL,
+    read_only_root INTEGER NOT NULL,
     env_json TEXT NOT NULL DEFAULT '{}',
     configmap_ref TEXT NOT NULL DEFAULT '',
     secret_ref TEXT NOT NULL DEFAULT '',
@@ -111,6 +153,15 @@ CREATE TABLE IF NOT EXISTS k3s_deployments (
     updated_at_ms INTEGER NOT NULL,
     UNIQUE(namespace, name)
 );
+
+CREATE TRIGGER IF NOT EXISTS k3s_deployment_status_rv
+AFTER UPDATE OF ready_replicas,observed_generation ON k3s_deployments
+WHEN OLD.ready_replicas != NEW.ready_replicas OR OLD.observed_generation != NEW.observed_generation
+BEGIN
+    UPDATE k3s_seq SET rv=rv+1 WHERE id=1 AND rv BETWEEN 0 AND 9223372036854775806;
+    SELECT CASE WHEN changes()!=1 THEN RAISE(ABORT,'cannot advance deployment revision') END;
+    UPDATE k3s_deployments SET rv=(SELECT rv FROM k3s_seq WHERE id=1) WHERE id=NEW.id;
+END;
 
 CREATE TABLE IF NOT EXISTS k3s_configmaps (
     id TEXT PRIMARY KEY,
@@ -142,12 +193,16 @@ CREATE TABLE IF NOT EXISTS k3s_secrets (
 CREATE TABLE IF NOT EXISTS k3s_services (
     id TEXT PRIMARY KEY,
     namespace TEXT NOT NULL,
+    labels_json TEXT NOT NULL DEFAULT '{}',
+    annotations_json TEXT NOT NULL DEFAULT '{}',
     name TEXT NOT NULL,
     service_type TEXT NOT NULL DEFAULT 'ClusterIP',
-    cluster_ip TEXT NOT NULL UNIQUE,
+    cluster_slot INTEGER NOT NULL UNIQUE CHECK(cluster_slot BETWEEN 0 AND 65015 AND ((cluster_slot=0)=(namespace='default' AND name='kubernetes') AND (cluster_slot=0)=(id='svc_sys_kubernetes'))),
     port INTEGER NOT NULL,
     target_port INTEGER NOT NULL,
-    node_port INTEGER NOT NULL DEFAULT 0,
+    node_port INTEGER NOT NULL DEFAULT 0 CHECK(
+        (service_type='ClusterIP' AND node_port=0) OR
+        (service_type IN ('NodePort','LoadBalancer') AND node_port BETWEEN 30000 AND 32767)),
     port_name TEXT NOT NULL DEFAULT '',
     selector_key TEXT NOT NULL DEFAULT 'app',
     selector_val TEXT NOT NULL DEFAULT '',
@@ -157,6 +212,13 @@ CREATE TABLE IF NOT EXISTS k3s_services (
     updated_at_ms INTEGER NOT NULL,
     UNIQUE(namespace, name)
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS k3s_node_port ON k3s_services(node_port) WHERE node_port>0;
+CREATE UNIQUE INDEX IF NOT EXISTS k3s_lb_port ON k3s_services(port) WHERE service_type='LoadBalancer';
+CREATE VIEW IF NOT EXISTS k3s_listeners AS
+    SELECT node_port AS listen_port, id AS service_id FROM k3s_services WHERE node_port>0
+    UNION ALL
+    SELECT port, id FROM k3s_services WHERE service_type='LoadBalancer' AND port<>node_port;
 
 CREATE TABLE IF NOT EXISTS k3s_endpoints (
     id TEXT PRIMARY KEY,
@@ -228,10 +290,17 @@ CREATE TABLE IF NOT EXISTS k3s_resource_quotas (
 CREATE TABLE IF NOT EXISTS k3s_daemonsets (
     id TEXT PRIMARY KEY,
     namespace TEXT NOT NULL,
+    labels_json TEXT NOT NULL DEFAULT '{}',
+    annotations_json TEXT NOT NULL DEFAULT '{}',
     name TEXT NOT NULL,
     image TEXT NOT NULL,
     command TEXT NOT NULL DEFAULT '',
     args TEXT NOT NULL DEFAULT '',
+    run_uid INTEGER NOT NULL,
+    run_gid INTEGER NOT NULL,
+    non_root INTEGER NOT NULL,
+    deny_escalation INTEGER NOT NULL,
+    read_only_root INTEGER NOT NULL,
     env_json TEXT NOT NULL DEFAULT '{}',
     selector_key TEXT NOT NULL DEFAULT 'app',
     selector_val TEXT NOT NULL DEFAULT '',
@@ -252,6 +321,11 @@ CREATE TABLE IF NOT EXISTS k3s_jobs (
     image TEXT NOT NULL,
     command TEXT NOT NULL DEFAULT '',
     args TEXT NOT NULL DEFAULT '',
+    run_uid INTEGER NOT NULL,
+    run_gid INTEGER NOT NULL,
+    non_root INTEGER NOT NULL,
+    deny_escalation INTEGER NOT NULL,
+    read_only_root INTEGER NOT NULL,
     env_json TEXT NOT NULL DEFAULT '{}',
     completions INTEGER NOT NULL DEFAULT 1,
     parallelism INTEGER NOT NULL DEFAULT 1,
@@ -275,6 +349,11 @@ CREATE TABLE IF NOT EXISTS k3s_cronjobs (
     image TEXT NOT NULL,
     command TEXT NOT NULL DEFAULT '',
     args TEXT NOT NULL DEFAULT '',
+    run_uid INTEGER NOT NULL,
+    run_gid INTEGER NOT NULL,
+    non_root INTEGER NOT NULL,
+    deny_escalation INTEGER NOT NULL,
+    read_only_root INTEGER NOT NULL,
     concurrency_policy TEXT NOT NULL DEFAULT 'Allow',
     suspend INTEGER NOT NULL DEFAULT 0,
     last_schedule_minute INTEGER NOT NULL DEFAULT 0,
@@ -288,6 +367,8 @@ CREATE TABLE IF NOT EXISTS k3s_cronjobs (
 CREATE TABLE IF NOT EXISTS k3s_pvcs (
     id TEXT PRIMARY KEY,
     namespace TEXT NOT NULL,
+    labels_json TEXT NOT NULL DEFAULT '{}',
+    annotations_json TEXT NOT NULL DEFAULT '{}',
     name TEXT NOT NULL,
     storage_class TEXT NOT NULL DEFAULT 'local-path',
     access_mode TEXT NOT NULL DEFAULT 'ReadWriteOnce',
@@ -302,9 +383,24 @@ CREATE TABLE IF NOT EXISTS k3s_pvcs (
     UNIQUE(namespace, name)
 );
 
+CREATE TABLE IF NOT EXISTS k3s_pvc_reclaims (
+    id TEXT PRIMARY KEY,
+    namespace TEXT NOT NULL,
+    name TEXT NOT NULL,
+    host_path TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS k3s_queue_pvc_reclaim
+AFTER DELETE ON k3s_pvcs WHEN OLD.phase='Bound' AND OLD.host_path<>''
+BEGIN
+    INSERT INTO k3s_pvc_reclaims(id, namespace, name, host_path)
+    VALUES(OLD.id, OLD.namespace, OLD.name, OLD.host_path);
+END;
+
 CREATE TABLE IF NOT EXISTS k3s_ingresses (
     id TEXT PRIMARY KEY,
     namespace TEXT NOT NULL,
+    labels_json TEXT NOT NULL DEFAULT '{}',
+    annotations_json TEXT NOT NULL DEFAULT '{}',
     name TEXT NOT NULL,
     host TEXT NOT NULL DEFAULT '',
     path_prefix TEXT NOT NULL DEFAULT '/',
@@ -366,7 +462,9 @@ CREATE TABLE IF NOT EXISTS k3s_join_tokens (
     id TEXT PRIMARY KEY,
     token_id TEXT NOT NULL DEFAULT '',
     token_hash TEXT NOT NULL UNIQUE,
-    role TEXT NOT NULL DEFAULT 'system:nodes',
+    role TEXT NOT NULL,
+    node_name TEXT NOT NULL CHECK ((role = 'system:nodes') = (length(node_name) > 0)),
+    node_uid TEXT NOT NULL CHECK (node_uid = '' OR role = 'system:nodes'),
     description TEXT NOT NULL DEFAULT '',
     expires_at_ms INTEGER NOT NULL,
     revoked INTEGER NOT NULL DEFAULT 0,
@@ -377,8 +475,6 @@ CREATE TABLE IF NOT EXISTS k3s_network_policies (
     id TEXT PRIMARY KEY,
     namespace TEXT NOT NULL,
     name TEXT NOT NULL,
-    pod_selector_json TEXT NOT NULL DEFAULT '{}',
-    policy_types_json TEXT NOT NULL DEFAULT '["Ingress"]',
     spec_json TEXT NOT NULL DEFAULT '{}',
     rv INTEGER NOT NULL DEFAULT 1,
     version INTEGER NOT NULL DEFAULT 1,
@@ -404,7 +500,7 @@ CREATE TABLE IF NOT EXISTS k3s_enc_state (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     enabled INTEGER NOT NULL DEFAULT 1,
     stage TEXT NOT NULL DEFAULT 'reencrypt_finished',
-    provider TEXT NOT NULL DEFAULT 'aescbc',
+    provider TEXT NOT NULL DEFAULT 'k3s:enc:v1',
     primary_key_id TEXT NOT NULL DEFAULT 'k1',
     primary_key TEXT NOT NULL DEFAULT '',
     prev_key_id TEXT NOT NULL DEFAULT '',
@@ -415,71 +511,50 @@ CREATE TABLE IF NOT EXISTS k3s_enc_state (
     let e1 = kboot_orm::db_exec(db, ddl);
     if kboot_ddd::is_err(e1) { return e1; }
 
-    // Idempotent column upgrades for existing databases
-    let _ = kboot_orm::db_exec(db, "ALTER TABLE k3s_services ADD COLUMN node_port INTEGER NOT NULL DEFAULT 0");
-    let _ = kboot_orm::db_exec(db, "ALTER TABLE k3s_services ADD COLUMN port_name TEXT NOT NULL DEFAULT ''");
-    let _ = kboot_orm::db_exec(db, "ALTER TABLE k3s_join_tokens ADD COLUMN token_id TEXT NOT NULL DEFAULT ''");
-    let _ = kboot_orm::db_exec(db, "ALTER TABLE k3s_join_tokens ADD COLUMN description TEXT NOT NULL DEFAULT ''");
-    let _ = kboot_orm::db_exec(db, "ALTER TABLE k3s_nodes ADD COLUMN labels_json TEXT NOT NULL DEFAULT '{}'");
-    let _ = kboot_orm::db_exec(db, "ALTER TABLE k3s_nodes ADD COLUMN taints_json TEXT NOT NULL DEFAULT '[]'");
-    let _ = kboot_orm::db_exec(db, "ALTER TABLE k3s_nodes ADD COLUMN external_ip TEXT NOT NULL DEFAULT ''");
+    // Reject incompatible stores before serving requests.
+    let shape = kboot_orm::db_exec(db, "SELECT run_uid, run_gid, non_root, deny_escalation, read_only_root FROM k3s_pods WHERE 0 UNION ALL SELECT run_uid, run_gid, non_root, deny_escalation, read_only_root FROM k3s_deployments WHERE 0 UNION ALL SELECT run_uid, run_gid, non_root, deny_escalation, read_only_root FROM k3s_daemonsets WHERE 0 UNION ALL SELECT run_uid, run_gid, non_root, deny_escalation, read_only_root FROM k3s_jobs WHERE 0 UNION ALL SELECT run_uid, run_gid, non_root, deny_escalation, read_only_root FROM k3s_cronjobs WHERE 0");
+    if kboot_ddd::is_err(shape) { return shape; }
 
-    // Seed system namespaces & kubernetes Service (idempotent)
-    let now = kboot_ddd::now_ms();
-    let sys_ns: const u8[:][4] = ["default", "kube-system", "kube-public", "kube-node-lease"];
-    for i in 4 {
-        let stmt, perr = kboot_orm::db_prepare(db, "INSERT OR IGNORE INTO k3s_namespaces (id, name, phase, psa_enforce, rv, version, created_at_ms, updated_at_ms) VALUES (?, ?, 'Active', 'baseline', 1, 1, ?, ?)");
-        if kboot_ddd::is_err(perr) { return perr; }
-        let id = str("ns_sys_", sys_ns[i]);
-        let _ = kboot_orm::sqlite_bind_text(stmt, 1, id[..]);
-        let _ = kboot_orm::sqlite_bind_text(stmt, 2, sys_ns[i]);
-        let _ = kboot_orm::sqlite_bind_int(stmt, 3, now);
-        let _ = kboot_orm::sqlite_bind_int(stmt, 4, now);
-        let _ = kboot_orm::sqlite_step(stmt);
-        kboot_orm::sqlite_finalize(stmt);
+    // One transaction publishes the complete schema and all bootstrap records.
+    let seed = kboot_orm::db_exec(db, """
+WITH system(name) AS (VALUES ('default'),('kube-system'),('kube-public'),('kube-node-lease'))
+INSERT INTO k3s_namespaces (id,name,created_at_ms,updated_at_ms)
+SELECT 'ns_sys_'||name,name,strftime('%s','now')*1000,strftime('%s','now')*1000 FROM system WHERE true
+ON CONFLICT(name) DO NOTHING;
 
-        let sa_stmt, sa_err = kboot_orm::db_prepare(db, "INSERT OR IGNORE INTO k3s_service_accounts (id, namespace, name, automount_token, rv, version, created_at_ms, updated_at_ms) VALUES (?, ?, 'default', 1, 1, 1, ?, ?)");
-        if !kboot_ddd::is_err(sa_err) {
-            let sid = str("sa_sys_", sys_ns[i]);
-            let _ = kboot_orm::sqlite_bind_text(sa_stmt, 1, sid[..]);
-            let _ = kboot_orm::sqlite_bind_text(sa_stmt, 2, sys_ns[i]);
-            let _ = kboot_orm::sqlite_bind_int(sa_stmt, 3, now);
-            let _ = kboot_orm::sqlite_bind_int(sa_stmt, 4, now);
-            let _ = kboot_orm::sqlite_step(sa_stmt);
-            kboot_orm::sqlite_finalize(sa_stmt);
-        }
-    }
-    let s_stmt, serr = kboot_orm::db_prepare(db, "INSERT OR IGNORE INTO k3s_services (id, namespace, name, service_type, cluster_ip, port, target_port, selector_key, selector_val, rv, version, created_at_ms, updated_at_ms) VALUES ('svc_sys_kubernetes', 'default', 'kubernetes', 'ClusterIP', '10.43.0.1', 443, 6443, 'component', 'apiserver', 1, 1, ?, ?)");
-    if kboot_ddd::is_err(serr) { return serr; }
-    let _ = kboot_orm::sqlite_bind_int(s_stmt, 1, now);
-    let _ = kboot_orm::sqlite_bind_int(s_stmt, 2, now);
-    let _ = kboot_orm::sqlite_step(s_stmt);
-    kboot_orm::sqlite_finalize(s_stmt);
+INSERT INTO k3s_service_accounts (id,namespace,name,created_at_ms,updated_at_ms)
+SELECT 'sa_sys_'||name,name,'default',created_at_ms,created_at_ms FROM k3s_namespaces
+WHERE name IN ('default','kube-system','kube-public','kube-node-lease')
+ON CONFLICT(namespace,name) DO NOTHING;
 
-    // Seed default local-path StorageClass (matching K3s default)
-    let sc_stmt, sc_err = kboot_orm::db_prepare(db, "INSERT OR IGNORE INTO k3s_storage_classes (id, name, provisioner, reclaim_policy, volume_binding_mode, is_default, rv, version, created_at_ms, updated_at_ms) VALUES ('sc_local_path', 'local-path', 'rancher.io/local-path', 'Delete', 'WaitForFirstConsumer', 1, 1, 1, ?, ?)");
-    if !kboot_ddd::is_err(sc_err) {
-        let _ = kboot_orm::sqlite_bind_int(sc_stmt, 1, now);
-        let _ = kboot_orm::sqlite_bind_int(sc_stmt, 2, now);
-        let _ = kboot_orm::sqlite_step(sc_stmt);
-        kboot_orm::sqlite_finalize(sc_stmt);
-    }
+INSERT INTO k3s_services (id,namespace,name,cluster_slot,port,target_port,selector_key,selector_val,created_at_ms,updated_at_ms)
+VALUES ('svc_sys_kubernetes','default','kubernetes',0,443,6443,'component','apiserver',strftime('%s','now')*1000,strftime('%s','now')*1000)
+ON CONFLICT(id) DO NOTHING;
 
-    return kboot_ddd::ok_err();
+INSERT INTO k3s_storage_classes (id,name,provisioner,reclaim_policy,volume_binding_mode,is_default,rv,version,created_at_ms,updated_at_ms)
+VALUES ('sc_local_path','local-path','rancher.io/local-path','Delete','WaitForFirstConsumer',1,1,1,strftime('%s','now')*1000,strftime('%s','now')*1000)
+ON CONFLICT(name) DO NOTHING;
+""");
+    if kboot_ddd::is_err(seed) { return seed; }
+    let finish = kboot_orm::db_commit(db);
+    committed = !kboot_ddd::is_err(finish);
+    return finish;
 }
 
 // Atomically bump and return the monotonic cluster-wide resourceVersion.
 fn next_rv(db: const kboot_orm::Db&) -> i64, kboot_ddd::DomainError {
-    let e1 = kboot_orm::db_exec(db, "UPDATE k3s_seq SET rv = rv + 1 WHERE id = 1");
-    if kboot_ddd::is_err(e1) { return 0, e1; }
-    let stmt, err = kboot_orm::db_prepare(db, "SELECT rv FROM k3s_seq WHERE id = 1");
-    if kboot_ddd::is_err(err) { return 0, err; }
-    var rv: i64 = 1;
-    if kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_ROW {
-        rv = kboot_orm::sqlite_col_int(stmt, 0);
+    let stmt, err = kboot_orm::db_prepare(db,
+        "UPDATE k3s_seq SET rv=rv+1 WHERE id=1 AND rv BETWEEN 0 AND 9223372036854775806 RETURNING rv");
+    if kboot_ddd::is_err(err) { return 0,err; }
+    defer kboot_orm::sqlite_finalize(stmt);
+    if kboot_orm::sqlite_step(stmt) != kboot_orm::SQLITE_ROW {
+        return 0,kboot_ddd::err_infra("resource_version","cannot advance the cluster revision");
     }
-    kboot_orm::sqlite_finalize(stmt);
-    return rv, kboot_ddd::ok_err();
+    let rv = kboot_orm::sqlite_col_int(stmt,0);
+    if kboot_orm::sqlite_step(stmt) != kboot_orm::SQLITE_DONE {
+        return 0,kboot_ddd::err_infra("resource_version","cannot commit the cluster revision");
+    }
+    return rv,kboot_ddd::ok_err();
 }
 
 fn current_rv(db: const kboot_orm::Db&) -> i64 {

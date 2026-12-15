@@ -19,7 +19,7 @@ concurrency:
 
 jobs:
   tla-verify:
-    name: Formal Verification (6 TLA+ Specs / 20 Invariants)
+    name: TLA+ baseline, gateway ownership, cleanup, key rotation and metadata mutations
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -27,11 +27,19 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+      - name: Verify arithmetic and scheduling invariants
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y z3
+          python3 -B tests/verify_poly1305.py
+          python3 -B tests/verify_api.py
       - name: Download TLA2Tools
         run: |
           mkdir -p .tools
           curl -fsSL https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar -o .tools/tla2tools.jar
-      - name: Verify All 6 TLA+ Specs with TLC
+      - name: Verify worker access, node writes, gateway ownership, CRI cleanup, namespace cleanup, Secret rotation and metadata writes
+        run: TLA2TOOLS_JAR=.tools/tla2tools.jar bash tests/verify_cri.sh
+      - name: Verify six frozen TLA+ models with TLC
         run: |
           for spec in PodLifecycleFinalizer DeploymentReconcile ResourceVersionCAS SecretEncryptionAtRest AgentJoinAndLeaseFailover PvcBindingAndJobCompletion; do
             echo "=== Checking $spec ==="
@@ -57,13 +65,41 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          path: k3s
           persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: kense-labs/krun
+          ref: c3c87eea5f71c866220403336dad0c572772a404
+          path: krun
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: kense-labs/knix
+          ref: b5d9f23c8f92ab9ac0877064d98b8927e1b02fed
+          path: knix
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: kense-labs/kcli
+          ref: 3973a6ded9ebf55cc8fd36f13f85d7d1212fd650
+          path: kcli
+          persist-credentials: false
+      - name: Prepare pinned krun sources
+        run: bash k3s/scripts/prepare_runtime_sources.sh
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.14.0
       - name: Build and test standalone k3s
+        working-directory: k3s
         run: bash .github/release.sh
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.platform }}
-          path: dist/*.tar.gz
+          path: k3s/dist/*.tar.gz
           if-no-files-found: error
 
   publish:
@@ -73,6 +109,10 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          path: k3s
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -98,5 +138,5 @@ jobs:
             test -s "k3s-$tag-$platform.tar.gz"
           done
           sha256sum *.tar.gz > SHA256SUMS
-          gh release create "$tag" --target "$GITHUB_SHA" --draft --title "K3s $tag" --generate-notes *.tar.gz SHA256SUMS
+          gh release create "$tag" --target "$GITHUB_SHA" --draft --title "K3s $tag" --notes-file ../k3s/.github/release-notes.md *.tar.gz SHA256SUMS
           gh release edit "$tag" --draft=false

@@ -11,6 +11,24 @@ import src.domain.workload_ctx;
 import src.infrastructure.schema;
 import src.application.apiserver_service;
 
+fn prepare_binding(db: const kboot_orm::Db&) -> u64 {
+    return kboot_orm::db_prepare_fast(db, """
+        UPDATE k3s_pods SET phase = 'Scheduled', node_name = ?1, node_uid = ?8, message = ?2,
+            rv = ?3, version = ?4, updated_at_ms = ?5
+        WHERE id = ?6 AND version = ?7 AND phase = 'Pending'
+          AND deletion_timestamp_ms = 0 AND node_name = ''
+          AND EXISTS (
+              SELECT 1 FROM k3s_nodes AS n
+              WHERE n.name = ?1 AND n.id = ?8 AND n.ready = 1
+                AND n.schedulable = 1 AND n.lease_expires_at_ms >= ?9
+                AND n.capacity_pods > (
+                    SELECT COUNT(*) FROM k3s_pods WHERE node_name = ?1
+                      AND deletion_timestamp_ms = 0 AND phase != 'Succeeded' AND phase != 'Failed'
+                )
+          )
+    """);
+}
+
 fn schedule_pending_pods_local(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                                local_node: const u8[:], now_ms: i64) -> i64 {
     var nodes: cluster_ctx::NodeAggregate[>..] = [];
@@ -23,18 +41,35 @@ fn schedule_pending_pods_local(db: const kboot_orm::Db&, hub: kboot_realtime::Wa
     }
     let corr = kboot_ddd::correlation_new("controller", "k3s-scheduler", "cluster");
     var scheduled_count: i64 = 0;
+    // Snapshot loads once per cycle. Only advance a load on durable binding.
+    // The SQL guard below independently checks current capacity under the
+    // writer transaction in case another scheduler changed this snapshot.
+    var loads: i64[>..] = [];
+    var stmt: u64 = 0;
+    defer { if stmt != 0 { kboot_orm::sqlite_finalize(stmt); } }
 
     for pi in pods.len {
         var pod = pods[pi];
-        if pod.phase[..] != "Pending" || pod.deletion_timestamp_ms > 0 || pod.node_name.len > 0 {
+        if pod.phase[..] != "Pending" {
             continue;
+        }
+        if loads.len == 0 {
+            // Prepare lazily once per non-empty cycle. The statement is
+            // longer than the ORM statement cache's SQL length limit.
+            stmt = prepare_binding(db);
+            if stmt == 0 { return 0; }
+            for ni in nodes.len {
+                let count, count_err = apiserver_service::qry_count_node_pods(db,nodes[ni].name[..]);
+                if kboot_ddd::is_err(count_err) { return 0; }
+                loads.push(count);
+            }
         }
         // Pick least-loaded Ready & schedulable Node (pinning local-path PVC pods to local_node)
         var best_idx: i64 = -1;
         var best_load: i64 = 999999;
         for ni in nodes.len {
             if pod.pvc_name.len > 0 && local_node.len > 0 && nodes[ni].name[..] != local_node { continue; }
-            let load = apiserver_service::qry_count_node_pods(db, nodes[ni].name[..]);
+            let load = loads[ni];
             let spec = cluster_ctx::spec_node_schedulable(nodes[ni], load, now_ms);
             if spec.satisfied && load < best_load {
                 best_load = load;
@@ -47,16 +82,11 @@ fn schedule_pending_pods_local(db: const kboot_orm::Db&, hub: kboot_realtime::Wa
         let serr = workload_ctx::pod_schedule(pod, nodes[best_idx], best_load, now_ms, events, corr);
         if kboot_ddd::is_err(serr) { continue; }
 
-        var uow = kboot_ddd::UnitOfWork { .. };
-        let _ = kboot_ddd::uow_begin(uow);
         if kboot_ddd::is_err(kboot_orm::db_begin(db)) { continue; }
 
         let rv, rerr = schema::next_rv(db);
         if kboot_ddd::is_err(rerr) { let _ = kboot_orm::db_rollback(db); continue; }
 
-        // Atomic CAS binding: guarantees single node binding even under concurrent schedulers
-        let stmt, perr = kboot_orm::db_prepare(db, "UPDATE k3s_pods SET phase = 'Scheduled', node_name = ?, message = ?, rv = ?, version = ?, updated_at_ms = ? WHERE id = ? AND version = ? AND phase = 'Pending' AND deletion_timestamp_ms = 0");
-        if kboot_ddd::is_err(perr) { let _ = kboot_orm::db_rollback(db); continue; }
         let _ = kboot_orm::sqlite_bind_text(stmt, 1, pod.node_name[..]);
         let _ = kboot_orm::sqlite_bind_text(stmt, 2, pod.message[..]);
         let _ = kboot_orm::sqlite_bind_int(stmt, 3, rv);
@@ -64,14 +94,16 @@ fn schedule_pending_pods_local(db: const kboot_orm::Db&, hub: kboot_realtime::Wa
         let _ = kboot_orm::sqlite_bind_int(stmt, 5, pod.meta.updated_at_ms);
         let _ = kboot_orm::sqlite_bind_text(stmt, 6, pod.meta.id[..]);
         let _ = kboot_orm::sqlite_bind_int(stmt, 7, pod.meta.loaded_version);
+        let _ = kboot_orm::sqlite_bind_text(stmt, 8, nodes[best_idx].meta.id[..]);
+        let _ = kboot_orm::sqlite_bind_int(stmt, 9, now_ms);
         let rc = kboot_orm::sqlite_step(stmt);
-        kboot_orm::sqlite_finalize(stmt);
+        let _ = kboot_orm::sqlite_reset(stmt);
         if rc != kboot_orm::SQLITE_DONE || kboot_orm::sqlite_changes(db.handle) == 0 {
             let _ = kboot_orm::db_rollback(db);
             continue;
         }
-        let _ = kboot_ddd::uow_mark_dirty(uow);
-        if !kboot_ddd::is_err(apiserver_service::commit_uow(db, uow, events, hub, "pods")) {
+        if !kboot_ddd::is_err(apiserver_service::commit_uow(db, events, hub, "pods")) {
+            loads[best_idx] += 1;
             scheduled_count += 1;
         }
     }

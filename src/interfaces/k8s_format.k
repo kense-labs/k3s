@@ -3,7 +3,9 @@
 namespace k8s_format;
 
 import std;
+import time;
 import json;
+import src.infrastructure.pod_wire;
 import base64;
 import kboot_ddd;
 import src.domain.cluster_ctx;
@@ -12,6 +14,12 @@ import src.domain.config_ctx;
 import src.domain.enterprise_ctx;
 import src.application.apiserver_service;
 import src.application.enterprise_service;
+
+fn timestamp(ms: i64) -> u8[..20] {
+    var out: u8[>..] = [];
+    if ms <= 0 || !time::format_rfc3339(ms / 1000, out) { return ""; }
+    return kboot_ddd::clip(out[..],20);
+}
 
 fn format_k8s_status(code: i32, reason: const u8[:], message: const u8[:], out: u8[>..]&) {
     out.append("{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"metadata\":{},\"status\":\"Failure\",\"message\":");
@@ -105,7 +113,7 @@ fn format_batch_v1_resources(out: u8[>..]&) {
 fn format_networking_v1_resources(out: u8[>..]&) {
     out.append("{\"kind\":\"APIResourceList\",\"apiVersion\":\"v1\",\"groupVersion\":\"networking.k8s.io/v1\",\"resources\":[");
     out.append("{\"name\":\"ingresses\",\"singularName\":\"ingress\",\"shortNames\":[\"ing\"],\"namespaced\":true,\"kind\":\"Ingress\",\"verbs\":[\"get\",\"list\",\"create\",\"delete\"]},");
-    out.append("{\"name\":\"networkpolicies\",\"singularName\":\"networkpolicy\",\"shortNames\":[\"netpol\"],\"namespaced\":true,\"kind\":\"NetworkPolicy\",\"verbs\":[\"get\",\"list\",\"create\",\"update\",\"delete\"]}");
+    out.append("{\"name\":\"networkpolicies\",\"singularName\":\"networkpolicy\",\"shortNames\":[\"netpol\"],\"namespaced\":true,\"kind\":\"NetworkPolicy\",\"verbs\":[\"get\",\"list\",\"create\",\"update\",\"patch\",\"delete\"]}");
     out.append("]}");
 }
 
@@ -141,7 +149,7 @@ fn format_namespace(ns: const cluster_ctx::NamespaceAggregate&, out: u8[>..]&) {
     json::format_string(out, ns.name[..]);
     out.append(",\"uid\":");
     json::format_string(out, ns.meta.id[..]);
-    format(out, ",\"resourceVersion\":\"", ns.meta.version, "\",\"creationTimestamp\":\"2026-12-13T00:00:00Z\",\"labels\":{\"pod-security.kubernetes.io/enforce\":");
+    format(out, ",\"resourceVersion\":\"", ns.meta.version, "\",\"creationTimestamp\":\"", timestamp(ns.meta.created_at_ms), "\",\"labels\":{\"pod-security.kubernetes.io/enforce\":");
     json::format_string(out, ns.psa_enforce[..]);
     out.append("}},\"status\":{\"phase\":");
     json::format_string(out, ns.phase[..]);
@@ -157,16 +165,21 @@ fn format_namespace_list(items: const cluster_ctx::NamespaceAggregate[:], rv: i6
     out.append("]}");
 }
 
+fn node_identity_labels(n: const cluster_ctx::NodeAggregate&, out: u8[>..]&) {
+    out.append("{\"kubernetes.io/os\":\"linux\",\"kubernetes.io/arch\":");
+    json::format_string(out, n.arch[..]);
+    out.append(",\"kubernetes.io/hostname\":");
+    json::format_string(out, n.name[..]);
+    out.append(",\"node-role.kubernetes.io/control-plane\":\"true\",\"k3s.io/runtime\":\"krun\"");
+}
+
 fn format_node(n: const cluster_ctx::NodeAggregate&, out: u8[>..]&) {
     out.append("{\"apiVersion\":\"v1\",\"kind\":\"Node\",\"metadata\":{\"name\":");
     json::format_string(out, n.name[..]);
     out.append(",\"uid\":");
     json::format_string(out, n.meta.id[..]);
-    format(out, ",\"resourceVersion\":\"", n.meta.version, "\",\"creationTimestamp\":\"2026-12-13T00:00:00Z\",\"labels\":{\"kubernetes.io/os\":\"linux\",\"kubernetes.io/arch\":");
-    json::format_string(out, n.arch[..]);
-    out.append(",\"kubernetes.io/hostname\":");
-    json::format_string(out, n.name[..]);
-    out.append(",\"node-role.kubernetes.io/control-plane\":\"true\",\"k3s.io/runtime\":\"kiri\"");
+    format(out, ",\"resourceVersion\":\"", n.meta.version, "\",\"creationTimestamp\":\"", timestamp(n.meta.created_at_ms), "\",\"labels\":");
+    node_identity_labels(n,out);
     if n.labels_json.len > 2 && n.labels_json[0] == '{' {
         var lr = json::reader(n.labels_json[..]);
         var ls: u8[>..] = [];
@@ -198,7 +211,8 @@ fn format_node(n: const cluster_ctx::NodeAggregate&, out: u8[>..]&) {
     }
     out.append("},{\"type\":\"Hostname\",\"address\":");
     json::format_string(out, n.name[..]);
-    out.append("}],\"capacity\":{\"pods\":\"110\"},\"allocatable\":{\"pods\":\"110\"},\"nodeInfo\":{\"kubeletVersion\":");
+    format(out, "}],\"capacity\":{\"pods\":\"", n.capacity_pods, "\"},\"allocatable\":{\"pods\":\"",
+           n.capacity_pods, "\"},\"nodeInfo\":{\"kubeletVersion\":");
     json::format_string(out, n.kubelet_version[..]);
     out.append(",\"containerRuntimeVersion\":");
     json::format_string(out, n.runtime_version[..]);
@@ -225,9 +239,9 @@ fn format_pod(p: const workload_ctx::PodAggregate&, out: u8[>..]&) {
     json::format_string(out, p.ns[..]);
     out.append(",\"uid\":");
     json::format_string(out, p.meta.id[..]);
-    format(out, ",\"resourceVersion\":\"", p.meta.version, "\",\"creationTimestamp\":\"2026-12-13T00:00:00Z\"");
+    format(out, ",\"resourceVersion\":\"", p.meta.version, "\",\"creationTimestamp\":\"", timestamp(p.meta.created_at_ms), "\"");
     if p.deletion_timestamp_ms > 0 {
-        out.append(",\"deletionTimestamp\":\"2026-12-13T00:00:01Z\"");
+        format(out, ",\"deletionTimestamp\":\"", timestamp(p.deletion_timestamp_ms), "\"");
     }
     if p.finalizer.len > 0 {
         out.append(",\"finalizers\":[");
@@ -237,6 +251,9 @@ fn format_pod(p: const workload_ctx::PodAggregate&, out: u8[>..]&) {
     if p.labels_json.len >= 2 && p.labels_json[0] == '{' {
         out.append(",\"labels\":");
         out.append(p.labels_json[..]);
+    }
+    if p.annotations_json.len > 2 {
+        out.append(",\"annotations\":"); out.append(p.annotations_json[..]);
     }
     if p.owner_uid.len > 0 {
         out.append(",\"ownerReferences\":[{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"uid\":");
@@ -249,12 +266,8 @@ fn format_pod(p: const workload_ctx::PodAggregate&, out: u8[>..]&) {
     json::format_string(out, p.restart_policy[..]);
     out.append(",\"containers\":[{\"name\":\"main\",\"image\":");
     json::format_string(out, p.image[..]);
-    if p.command.len > 0 { out.append(",\"k3sCommand\":"); json::format_string(out, p.command[..]); }
-    if p.args.len > 0 { out.append(",\"k3sArgs\":"); json::format_string(out, p.args[..]); }
-    if p.env_json.len > 2 { out.append(",\"k3sEnv\":"); json::format_string(out, p.env_json[..]); }
-    if p.container_port > 0 {
-        format(out, ",\"ports\":[{\"containerPort\":", p.container_port, "}]");
-    }
+    pod_wire::append_sources(p.configmap_ref[..],p.secret_ref[..],out);
+    pod_wire::append_execution(p.command[..],p.args[..],p.env_json[..],p.container_port,p.host_port,p.security,out);
     out.append("}]},\"status\":{\"phase\":");
     json::format_string(out, p.phase[..]);
     out.append(",\"podIP\":");
@@ -272,12 +285,20 @@ fn format_pod(p: const workload_ctx::PodAggregate&, out: u8[>..]&) {
     json::format_string(out, p.image[..]);
     out.append(",\"containerID\":");
     var cid_uri: u8[>..] = [];
-    if p.kiri_container_id.len > 0 {
-        format(cid_uri, "kiri://", p.kiri_container_id[..]);
+    if p.runtime_container_id.len > 0 {
+        format(cid_uri, "krun://", p.runtime_container_id[..]);
     }
     json::format_string(out, cid_uri[..]);
     if is_ready {
-        out.append(",\"state\":{\"running\":{\"startedAt\":\"2026-12-13T00:00:00Z\"}}");
+        out.append(",\"state\":{\"running\":{}}");
+    } else if p.phase[..] == "Succeeded" || p.phase[..] == "Failed" {
+        format(out,",\"state\":{\"terminated\":{\"exitCode\":",p.exit_code,",\"reason\":");
+        json::format_string(out,if p.exit_code == 0 { "Completed" } else { "Error" });
+        out.append(",\"message\":");
+        json::format_string(out,p.message[..]);
+        out.append(",\"containerID\":");
+        json::format_string(out,cid_uri[..]);
+        out.append("}}");
     }
     out.append("}]}}");
 }
@@ -298,7 +319,7 @@ fn format_deployment(d: const workload_ctx::DeploymentAggregate&, out: u8[>..]&)
     json::format_string(out, d.ns[..]);
     out.append(",\"uid\":");
     json::format_string(out, d.meta.id[..]);
-    format(out, ",\"resourceVersion\":\"", d.meta.version, "\",\"generation\":", d.generation, ",\"creationTimestamp\":\"2026-12-13T00:00:00Z\"}");
+    format(out, ",\"resourceVersion\":\"", d.meta.version, "\",\"generation\":", d.generation, ",\"creationTimestamp\":\"", timestamp(d.meta.created_at_ms), "\"}");
     format(out, ",\"spec\":{\"replicas\":", d.replicas, ",\"selector\":{\"matchLabels\":{");
     json::format_string(out, d.selector_key[..]);
     out.push(':');
@@ -309,6 +330,8 @@ fn format_deployment(d: const workload_ctx::DeploymentAggregate&, out: u8[>..]&)
     json::format_string(out, d.selector_val[..]);
     out.append("}},\"spec\":{\"containers\":[{\"name\":\"main\",\"image\":");
     json::format_string(out, d.image[..]);
+    pod_wire::append_sources(d.configmap_ref[..],d.secret_ref[..],out);
+    pod_wire::append_execution(d.command[..],d.args[..],d.env_json[..],d.container_port,0,d.security,out);
     out.append("}]}}}");
     let unavail = if d.replicas > d.ready_replicas { d.replicas - d.ready_replicas } else { 0 };
     let is_avail = d.ready_replicas >= d.replicas && d.observed_generation >= d.generation;
@@ -333,7 +356,7 @@ fn format_configmap(cm: const config_ctx::ConfigMapAggregate&, out: u8[>..]&) {
     json::format_string(out, cm.ns[..]);
     out.append(",\"uid\":");
     json::format_string(out, cm.meta.id[..]);
-    format(out, ",\"resourceVersion\":\"", cm.meta.version, "\",\"creationTimestamp\":\"2026-12-13T00:00:00Z\"},\"immutable\":");
+    format(out, ",\"resourceVersion\":\"", cm.meta.version, "\",\"creationTimestamp\":\"", timestamp(cm.meta.created_at_ms), "\"},\"immutable\":");
     out.append(if cm.immutable { "true" } else { "false" });
     out.append(",\"data\":");
     out.append(cm.data_json[..]);
@@ -356,7 +379,7 @@ fn format_secret(s: const config_ctx::SecretAggregate&, data_json: const u8[:], 
     json::format_string(out, s.ns[..]);
     out.append(",\"uid\":");
     json::format_string(out, s.meta.id[..]);
-    format(out, ",\"resourceVersion\":\"", s.meta.version, "\",\"creationTimestamp\":\"2026-12-13T00:00:00Z\"},\"type\":");
+    format(out, ",\"resourceVersion\":\"", s.meta.version, "\",\"creationTimestamp\":\"", timestamp(s.meta.created_at_ms), "\"},\"type\":");
     json::format_string(out, s.secret_type[..]);
     out.append(",\"data\":{");
     if data_json.len >= 2 && data_json[0] == '{' {
@@ -387,7 +410,9 @@ fn format_service(s: const config_ctx::ServiceAggregate&, out: u8[>..]&) {
     json::format_string(out, s.ns[..]);
     out.append(",\"uid\":");
     json::format_string(out, s.meta.id[..]);
-    format(out, ",\"resourceVersion\":\"", s.meta.version, "\",\"creationTimestamp\":\"2026-12-13T00:00:00Z\"}");
+    format(out, ",\"resourceVersion\":\"", s.meta.version, "\",\"creationTimestamp\":\"", timestamp(s.meta.created_at_ms), "\"");
+    append_metadata(out, s.labels_json[..], s.annotations_json[..]);
+    format(out, "}");
     out.append(",\"spec\":{\"type\":");
     json::format_string(out, s.service_type[..]);
     out.append(",\"clusterIP\":");
@@ -424,21 +449,21 @@ fn format_service_list(items: const config_ctx::ServiceAggregate[:], rv: i64, ou
     out.append("]}");
 }
 
-fn format_endpoints(ep: const apiserver_service::EndpointRecord&, out: u8[>..]&) {
+fn format_endpoints(ep: const apiserver_service::EndpointRecord&, addresses: const u8[:], out: u8[>..]&) {
     out.append("{\"apiVersion\":\"v1\",\"kind\":\"Endpoints\",\"metadata\":{\"name\":");
     json::format_string(out, ep.name[..]);
     out.append(",\"namespace\":");
     json::format_string(out, ep.ns[..]);
     format(out, ",\"resourceVersion\":\"", ep.version, "\"},\"subsets\":[{\"addresses\":");
-    out.append(ep.addresses_json[..]);
+    out.append(addresses[ep.address_start..ep.address_end]);
     format(out, ",\"ports\":[{\"port\":", ep.port, ",\"protocol\":\"TCP\"}]}]}");
 }
 
-fn format_endpoints_list(items: const apiserver_service::EndpointRecord[:], rv: i64, out: u8[>..]&) {
+fn format_endpoints_list(items: const apiserver_service::EndpointRecord[:], addresses: const u8[:], rv: i64, out: u8[>..]&) {
     format(out, "{\"apiVersion\":\"v1\",\"kind\":\"EndpointsList\",\"metadata\":{\"resourceVersion\":\"", rv, "\"},\"items\":[");
     for i in items.len {
         if i > 0 { out.push(','); }
-        format_endpoints(items[i], out);
+        format_endpoints(items[i], addresses, out);
     }
     out.append("]}");
 }
@@ -447,12 +472,24 @@ fn format_endpoints_list(items: const apiserver_service::EndpointRecord[:], rv: 
 // Enterprise Resource Formatters (DaemonSet, Job, CronJob, PVC, Ingress, SA, RBAC, CRD, Event)
 // ---------------------------------------------------------------------------
 
+fn append_template(image: const u8[:], command: const u8[:], args: const u8[:],
+                   env: const u8[:], port: i64, security: const workload_ctx::PodSecurityPosture&, out: u8[>..]&) {
+    out.append("\"template\":{\"spec\":{\"containers\":[{\"name\":\"main\",\"image\":");
+    json::format_string(out,image);
+    pod_wire::append_execution(command,args,env,port,0,security,out);
+    out.append("}]}}");
+}
+
 fn format_daemonset(d: const enterprise_ctx::DaemonSetAggregate&, out: u8[>..]&) {
     out.append("{\"apiVersion\":\"apps/v1\",\"kind\":\"DaemonSet\",\"metadata\":{\"name\":");
     json::format_string(out, d.name[..]);
     out.append(",\"namespace\":"); json::format_string(out, d.ns[..]);
     out.append(",\"uid\":"); json::format_string(out, d.meta.id[..]);
-    format(out, ",\"resourceVersion\":\"", d.meta.version, "\",\"creationTimestamp\":\"2026-12-13T00:00:00Z\"},\"status\":{\"desiredNumberScheduled\":", d.desired_scheduled, ",\"currentNumberScheduled\":", d.desired_scheduled, ",\"numberReady\":", d.ready_count, "}}");
+    format(out, ",\"resourceVersion\":\"", d.meta.version, "\",\"creationTimestamp\":\"", timestamp(d.meta.created_at_ms), "\"");
+    append_metadata(out, d.labels_json[..], d.annotations_json[..]);
+    out.append("},\"spec\":{");
+    append_template(d.image[..],d.command[..],d.args[..],d.env_json[..],d.container_port,d.security,out);
+    format(out, "},\"status\":{\"desiredNumberScheduled\":", d.desired_scheduled, ",\"currentNumberScheduled\":", d.desired_scheduled, ",\"numberReady\":", d.ready_count, "}}");
 }
 
 fn format_daemonset_list(items: const enterprise_ctx::DaemonSetAggregate[:], rv: i64, out: u8[>..]&) {
@@ -466,7 +503,9 @@ fn format_job(j: const enterprise_ctx::JobAggregate&, out: u8[>..]&) {
     json::format_string(out, j.name[..]);
     out.append(",\"namespace\":"); json::format_string(out, j.ns[..]);
     out.append(",\"uid\":"); json::format_string(out, j.meta.id[..]);
-    format(out, ",\"resourceVersion\":\"", j.meta.version, "\",\"creationTimestamp\":\"2026-12-13T00:00:00Z\"},\"spec\":{\"completions\":", j.completions, ",\"parallelism\":", j.parallelism, ",\"backoffLimit\":", j.backoff_limit, "},\"status\":{\"active\":", j.active, ",\"succeeded\":", j.succeeded, ",\"failed\":", j.failed);
+    format(out, ",\"resourceVersion\":\"", j.meta.version, "\",\"creationTimestamp\":\"", timestamp(j.meta.created_at_ms), "\"},\"spec\":{\"completions\":", j.completions, ",\"parallelism\":", j.parallelism, ",\"backoffLimit\":", j.backoff_limit, ",");
+    append_template(j.image[..],j.command[..],j.args[..],j.env_json[..],0,j.security,out);
+    format(out, "},\"status\":{\"active\":", j.active, ",\"succeeded\":", j.succeeded, ",\"failed\":", j.failed);
     if j.status[..] == "Complete" { out.append(",\"conditions\":[{\"type\":\"Complete\",\"status\":\"True\"}]"); }
     else if j.status[..] == "Failed" { out.append(",\"conditions\":[{\"type\":\"Failed\",\"status\":\"True\"}]"); }
     out.append("}}");
@@ -483,10 +522,13 @@ fn format_cronjob(c: const enterprise_ctx::CronJobAggregate&, out: u8[>..]&) {
     json::format_string(out, c.name[..]);
     out.append(",\"namespace\":"); json::format_string(out, c.ns[..]);
     out.append(",\"uid\":"); json::format_string(out, c.meta.id[..]);
-    format(out, ",\"resourceVersion\":\"", c.meta.version, "\",\"creationTimestamp\":\"2026-12-13T00:00:00Z\"},\"spec\":{\"schedule\":");
+    format(out, ",\"resourceVersion\":\"", c.meta.version, "\",\"creationTimestamp\":\"", timestamp(c.meta.created_at_ms), "\"},\"spec\":{\"schedule\":");
     json::format_string(out, c.schedule[..]);
     out.append(",\"suspend\":"); out.append(if c.suspend { "true" } else { "false" });
-    out.append("}}");
+    out.append(",\"concurrencyPolicy\":"); json::format_string(out,c.concurrency_policy[..]);
+    out.append(",\"jobTemplate\":{\"spec\":{");
+    append_template(c.image[..],c.command[..],c.args[..],"{}",0,c.security,out);
+    out.append("}}}}");
 }
 
 fn format_cronjob_list(items: const enterprise_ctx::CronJobAggregate[:], rv: i64, out: u8[>..]&) {
@@ -500,9 +542,12 @@ fn format_pvc(p: const enterprise_ctx::PvcAggregate&, out: u8[>..]&) {
     json::format_string(out, p.name[..]);
     out.append(",\"namespace\":"); json::format_string(out, p.ns[..]);
     out.append(",\"uid\":"); json::format_string(out, p.meta.id[..]);
-    format(out, ",\"resourceVersion\":\"", p.meta.version, "\",\"creationTimestamp\":\"2026-12-13T00:00:00Z\"},\"spec\":{\"storageClassName\":");
+    format(out, ",\"resourceVersion\":\"", p.meta.version, "\",\"creationTimestamp\":\"", timestamp(p.meta.created_at_ms), "\"");
+    append_metadata(out, p.labels_json[..], p.annotations_json[..]);
+    format(out, "},\"spec\":{\"storageClassName\":");
     json::format_string(out, p.storage_class[..]);
     out.append(",\"volumeName\":"); json::format_string(out, p.volume_name[..]);
+    format(out, ",\"resources\":{\"requests\":{\"storage\":\"", p.capacity_mb, "Mi\"}}");
     out.append(",\"accessModes\":[\"ReadWriteOnce\"]},\"status\":{\"phase\":");
     json::format_string(out, p.phase[..]);
     format(out, ",\"capacity\":{\"storage\":\"", p.capacity_mb, "Mi\"}}}");
@@ -519,7 +564,9 @@ fn format_ingress(ing: const enterprise_ctx::IngressAggregate&, out: u8[>..]&) {
     json::format_string(out, ing.name[..]);
     out.append(",\"namespace\":"); json::format_string(out, ing.ns[..]);
     out.append(",\"uid\":"); json::format_string(out, ing.meta.id[..]);
-    format(out, ",\"resourceVersion\":\"", ing.meta.version, "\",\"creationTimestamp\":\"2026-12-13T00:00:00Z\"},\"spec\":{\"ingressClassName\":");
+    format(out, ",\"resourceVersion\":\"", ing.meta.version, "\",\"creationTimestamp\":\"", timestamp(ing.meta.created_at_ms), "\"");
+    append_metadata(out, ing.labels_json[..], ing.annotations_json[..]);
+    format(out, "},\"spec\":{\"ingressClassName\":");
     json::format_string(out, ing.ingress_class[..]);
     out.append(",\"rules\":[{\"host\":"); json::format_string(out, ing.host[..]);
     out.append(",\"http\":{\"paths\":[{\"path\":"); json::format_string(out, ing.path_prefix[..]);
@@ -538,7 +585,7 @@ fn format_sa(sa: const enterprise_ctx::ServiceAccountAggregate&, out: u8[>..]&) 
     json::format_string(out, sa.name[..]);
     out.append(",\"namespace\":"); json::format_string(out, sa.ns[..]);
     out.append(",\"uid\":"); json::format_string(out, sa.meta.id[..]);
-    format(out, ",\"resourceVersion\":\"", sa.meta.version, "\",\"creationTimestamp\":\"2026-12-13T00:00:00Z\"}}");
+    format(out, ",\"resourceVersion\":\"", sa.meta.version, "\",\"creationTimestamp\":\"", timestamp(sa.meta.created_at_ms), "\"}}");
 }
 
 fn format_sa_list(items: const enterprise_ctx::ServiceAccountAggregate[:], rv: i64, out: u8[>..]&) {
@@ -551,7 +598,7 @@ fn format_crd(c: const enterprise_ctx::CrdAggregate&, out: u8[>..]&) {
     out.append("{\"apiVersion\":\"apiextensions.k8s.io/v1\",\"kind\":\"CustomResourceDefinition\",\"metadata\":{\"name\":");
     json::format_string(out, c.name[..]);
     out.append(",\"uid\":"); json::format_string(out, c.meta.id[..]);
-    format(out, ",\"resourceVersion\":\"", c.meta.version, "\",\"creationTimestamp\":\"2026-12-13T00:00:00Z\"},\"spec\":{\"group\":");
+    format(out, ",\"resourceVersion\":\"", c.meta.version, "\",\"creationTimestamp\":\"", timestamp(c.meta.created_at_ms), "\"},\"spec\":{\"group\":");
     json::format_string(out, c.group_name[..]);
     out.append(",\"scope\":"); json::format_string(out, c.scope[..]);
     out.append(",\"names\":{\"plural\":"); json::format_string(out, c.plural[..]);
@@ -572,7 +619,7 @@ fn format_custom_obj(o: const enterprise_ctx::CustomObjectAggregate&, out: u8[>.
     out.append(",\"metadata\":{\"name\":"); json::format_string(out, o.name[..]);
     out.append(",\"namespace\":"); json::format_string(out, o.ns[..]);
     out.append(",\"uid\":"); json::format_string(out, o.meta.id[..]);
-    format(out, ",\"resourceVersion\":\"", o.meta.version, "\",\"creationTimestamp\":\"2026-12-13T00:00:00Z\"},\"spec\":");
+    format(out, ",\"resourceVersion\":\"", o.meta.version, "\",\"creationTimestamp\":\"", timestamp(o.meta.created_at_ms), "\"},\"spec\":");
     if o.spec_json.len >= 2 && o.spec_json[0] == '{' { out.append(o.spec_json[..]); } else { out.append("{}"); }
     out.push('}');
 }
@@ -630,7 +677,7 @@ fn format_nodes_table(items: const cluster_ctx::NodeAggregate[:], rv: i64, out: 
         json::format_string(out, n.name[..]); out.push(',');
         json::format_string(out, if n.ready { "Ready" } else { "NotReady" }); out.push(',');
         json::format_string(out, "control-plane,worker"); out.push(',');
-        json::format_string(out, "v1.37.7+k3s1"); out.push(',');
+        json::format_string(out, "v1.37.8+k3s1"); out.push(',');
         json::format_string(out, n.runtime_version[..]);
         out.append("],\"object\":");
         format_node(n, out);
@@ -680,13 +727,10 @@ fn format_events_table(items: const enterprise_ctx::K8sEventRecord[:], rv: i64, 
 }
 
 fn format_pv_from_pvc(p: const enterprise_ctx::PvcAggregate&, out: u8[>..]&) {
-    var vname_buf: u8[>..] = [];
-    if p.volume_name.len > 0 { vname_buf.append(p.volume_name[..]); }
-    else { format(vname_buf, "pvc-", p.meta.id[..]); }
     out.append("{\"apiVersion\":\"v1\",\"kind\":\"PersistentVolume\",\"metadata\":{\"name\":");
-    json::format_string(out, vname_buf[..]);
+    json::format_string(out, p.volume_name[..]);
     out.append(",\"uid\":"); json::format_string(out, p.meta.id[..]);
-    format(out, ",\"resourceVersion\":\"", p.meta.version, "\",\"creationTimestamp\":\"2026-12-13T00:00:00Z\"},\"spec\":{\"capacity\":{\"storage\":\"", p.capacity_mb, "Mi\"},\"accessModes\":[\"ReadWriteOnce\"],\"persistentVolumeReclaimPolicy\":\"Delete\",\"storageClassName\":");
+    format(out, ",\"resourceVersion\":\"", p.meta.version, "\",\"creationTimestamp\":\"", timestamp(p.meta.created_at_ms), "\"},\"spec\":{\"capacity\":{\"storage\":\"", p.capacity_mb, "Mi\"},\"accessModes\":[\"ReadWriteOnce\"],\"persistentVolumeReclaimPolicy\":\"Delete\",\"storageClassName\":");
     json::format_string(out, p.storage_class[..]);
     out.append(",\"hostPath\":{\"path\":"); json::format_string(out, p.host_path[..]);
     out.append("},\"claimRef\":{\"namespace\":"); json::format_string(out, p.ns[..]);
@@ -712,7 +756,7 @@ fn format_storage_class(sc: const enterprise_service::StorageClassRecord&, out: 
     out.append("{\"apiVersion\":\"storage.k8s.io/v1\",\"kind\":\"StorageClass\",\"metadata\":{\"name\":");
     json::format_string(out, sc.name[..]);
     out.append(",\"uid\":"); json::format_string(out, sc.id[..]);
-    format(out, ",\"resourceVersion\":\"", sc.version, "\",\"creationTimestamp\":\"2026-12-13T00:00:00Z\"");
+    format(out, ",\"resourceVersion\":\"", sc.version, "\",\"creationTimestamp\":\"", timestamp(sc.created_at_ms), "\"");
     if sc.is_default {
         out.append(",\"annotations\":{\"storageclass.kubernetes.io/is-default-class\":\"true\"}");
     }
@@ -733,16 +777,8 @@ fn format_network_policy(np: const enterprise_service::NetworkPolicyRecord&, out
     json::format_string(out, np.name[..]);
     out.append(",\"namespace\":"); json::format_string(out, np.ns[..]);
     out.append(",\"uid\":"); json::format_string(out, np.id[..]);
-    format(out, ",\"resourceVersion\":\"", np.version, "\",\"creationTimestamp\":\"2026-12-13T00:00:00Z\"},\"spec\":");
-    if np.spec_json.len >= 2 && np.spec_json[0] == '{' {
-        out.append(np.spec_json[..]);
-    } else {
-        out.append("{\"podSelector\":");
-        out.append(np.pod_selector_json[..]);
-        out.append(",\"policyTypes\":");
-        out.append(np.policy_types_json[..]);
-        out.push('}');
-    }
+    format(out, ",\"resourceVersion\":\"", np.version, "\",\"creationTimestamp\":\"", timestamp(np.created_at_ms), "\"},\"spec\":");
+    out.append(np.spec_json[..]);
     out.push('}');
 }
 
@@ -886,4 +922,9 @@ fn format_network_policies_table(items: const enterprise_service::NetworkPolicyR
         out.push('}');
     }
     out.append("]}");
+}
+
+fn append_metadata(out: u8[>..]&, labels: const u8[:], annotations: const u8[:]) {
+    if labels.len > 2 { out.append(",\"labels\":"); out.append(labels); }
+    if annotations.len > 2 { out.append(",\"annotations\":"); out.append(annotations); }
 }

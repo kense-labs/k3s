@@ -53,12 +53,11 @@ fn csv_contains_or_star(csv: const u8[:], token: const u8[:]) -> bool {
 }
 
 fn http_method_to_verb(method: const u8[:], is_list: bool) -> const u8[:] {
-    if method == "GET" { return if is_list { "list" } else { "get" }; }
     if method == "POST" { return "create"; }
     if method == "PUT" { return "update"; }
     if method == "PATCH" { return "patch"; }
     if method == "DELETE" { return "delete"; }
-    return "get";
+    return if is_list { "list" } else { "get" };
 }
 
 @kboot_ddd::Policy("rbac_dynamic_evaluation", "enterprise")
@@ -122,7 +121,10 @@ fn spec_quota_allows(q: const ResourceQuotaAggregate&, resource: const u8[:], cu
 
 @kboot_ddd::Aggregate("DaemonSet", "enterprise")
 struct DaemonSetAggregate {
+    security: workload_ctx::PodSecurityPosture = workload_ctx::PodSecurityPosture { .. },
     meta: kboot_ddd::AggregateMeta = kboot_ddd::AggregateMeta { .. },
+    labels_json: u8[..511] = "{}",
+    annotations_json: u8[..4095] = "{}",
     ns: u8[..63] = "default",
     name: u8[..63] = "",
     image: u8[..255] = "",
@@ -171,6 +173,7 @@ fn daemonset_create(ns: const cluster_ctx::NamespaceAggregate&, name: const u8[:
 
 @kboot_ddd::Aggregate("Job", "enterprise")
 struct JobAggregate {
+    security: workload_ctx::PodSecurityPosture = workload_ctx::PodSecurityPosture { .. },
     meta: kboot_ddd::AggregateMeta = kboot_ddd::AggregateMeta { .. },
     ns: u8[..63] = "default",
     name: u8[..63] = "",
@@ -248,6 +251,7 @@ fn job_reconcile_evaluate(job: JobAggregate&, active_cnt: i64, succeeded_cnt: i6
 
 @kboot_ddd::Aggregate("CronJob", "enterprise")
 struct CronJobAggregate {
+    security: workload_ctx::PodSecurityPosture = workload_ctx::PodSecurityPosture { .. },
     meta: kboot_ddd::AggregateMeta = kboot_ddd::AggregateMeta { .. },
     ns: u8[..63] = "default",
     name: u8[..63] = "",
@@ -328,6 +332,8 @@ fn cron_matches_epoch_minute(expr: const u8[:], epoch_min: i64) -> bool {
 @kboot_ddd::Aggregate("PersistentVolumeClaim", "enterprise")
 struct PvcAggregate {
     meta: kboot_ddd::AggregateMeta = kboot_ddd::AggregateMeta { .. },
+    labels_json: u8[..511] = "{}",
+    annotations_json: u8[..4095] = "{}",
     ns: u8[..63] = "default",
     name: u8[..63] = "",
     storage_class: u8[..63] = "local-path",
@@ -342,11 +348,8 @@ struct PvcAggregate {
 fn pvc_bind(pvc: PvcAggregate&, volume_name: const u8[:], host_path: const u8[:],
             events: kboot_ddd::EventCollector&,
             corr: const kboot_ddd::CorrelationContext&) -> kboot_ddd::DomainError {
-    if pvc.phase[..] != "Pending" || pvc.volume_name.len > 0 {
-        return kboot_ddd::err_invariant("pvc_already_bound", "PVC is already bound to a PersistentVolume");
-    }
-    if volume_name.len == 0 || host_path.len == 0 {
-        return kboot_ddd::err_validation("volume", "volume_name and host_path are required");
+    if pvc.phase[..] != "Pending" || pvc.volume_name.len > 0 || volume_name.len == 0 || host_path.len == 0 || host_path.len > 255 {
+        return kboot_ddd::err_invariant("pvc_bind_invalid", "PVC must be Pending with non-empty volume_name and host_path");
     }
     pvc.volume_name = kboot_ddd::clip(volume_name, 63);
     pvc.host_path = kboot_ddd::clip(host_path, 255);
@@ -363,6 +366,8 @@ fn pvc_bind(pvc: PvcAggregate&, volume_name: const u8[:], host_path: const u8[:]
 @kboot_ddd::Aggregate("Ingress", "enterprise")
 struct IngressAggregate {
     meta: kboot_ddd::AggregateMeta = kboot_ddd::AggregateMeta { .. },
+    labels_json: u8[..511] = "{}",
+    annotations_json: u8[..4095] = "{}",
     ns: u8[..63] = "default",
     name: u8[..63] = "",
     host: u8[..127] = "",
