@@ -25,6 +25,7 @@ import src.application.apiserver_service;
 import src.application.enterprise_service;
 import src.application.scheduler_service;
 import src.application.controller_service;
+import src.domain.runtime_ctx;
 import src.application.kubelet_service;
 import src.interfaces.k8s_format;
 import src.interfaces.api_write;
@@ -377,8 +378,10 @@ fn run_reconcile_pass(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                       out_json: u8[>..]&) {
     let c_ops = controller_service::reconcile_controllers_ext(db, hub, ctx.storage_dir[..], now_ms);
     let s_ops = scheduler_service::schedule_pending_pods_local(db, hub, ctx.node_name[..], now_ms);
-    let k_ops = kubelet_service::sync_node_at(db, ctx.krun, hub, ctx.node_name[..], ctx.node_ip[..], now_ms);
+    var live:runtime_ctx::RuntimeIdentity[>..]=[];
+    let k_ops = kubelet_service::sync_observed(db,ctx.krun,hub,ctx.node_name[..],ctx.node_ip[..],now_ms,live);
     let e_ops = controller_service::reconcile_endpoints(db, now_ms);
+    controller_service::project_runtime(db,ctx.storage_dir[..],now_ms,live[..]);
     format(out_json, "{\"controller_ops\":", c_ops, ",\"scheduled\":", s_ops, ",\"kubelet_ops\":", k_ops, ",\"endpoints_synced\":", e_ops, "}");
 }
 

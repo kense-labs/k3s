@@ -47,8 +47,11 @@ struct ContainerState {
 
 // KRun's digest-only, read-only workload policy.
 fn pinned_image(st: const ContainerState&, expected: const u8[:]) -> bool {
-    if expected.len != 71 || !starts_with(expected,"sha256:") ||
-       st.image_ref[..] != expected || st.image_id[..] != expected { return false; }
+    return st.image_ref[..] == expected && st.image_id[..] == expected && valid_digest(expected);
+}
+
+fn valid_digest(expected:const u8[:]) -> bool {
+    if expected.len != 71 || !starts_with(expected,"sha256:") { return false; }
     for ch in expected[7..] {
         if !(ch >= 48 && ch <= 57 || ch >= 97 && ch <= 102) { return false; }
     }
@@ -64,4 +67,28 @@ fn observation(exists: bool, st: const ContainerState&, known_ip: const u8[:], i
     }
     if st.running && (initial || (known_ip.len == 0 && st.ip_address.len > 0)) { return "Running",0,""; }
     return "",0,"";
+}
+
+// Only a local, live CRI observation can supply runtime identity. Never
+// reconstruct this record from the persisted Pod status after a restart.
+struct RuntimeIdentity {
+    ns:u8[..63]="",
+    uid:u8[..63]="",
+    node:u8[..63]="",
+    ip:u8[..63]="",
+    container:u8[..127]="",
+    digest:u8[..71]="",
+}
+
+fn live_identity(pod:const workload_ctx::PodAggregate&,st:const ContainerState&,
+                 out:RuntimeIdentity&) -> bool {
+    if pod.phase[..]!="Running" || pod.deletion_timestamp_ms!=0 || !st.running ||
+       pod.ns.len==0 || pod.node_uid.len==0 || pod.meta.id.len==0 ||
+       pod.runtime_container_id.len==0 || pod.pod_ip.len==0 ||
+       pod.meta.id[..]!=st.uid[..] || pod.runtime_container_id[..]!=st.id[..] ||
+       pod.pod_ip[..]!=st.ip_address[..] || pod.image[..]!=st.image_ref[..] ||
+       !valid_digest(st.image_id[..]) {return false;}
+    out=RuntimeIdentity {ns:pod.ns[..],uid:pod.meta.id[..],node:pod.node_uid[..],
+        ip:pod.pod_ip[..],container:st.id[..],digest:st.image_id[..]};
+    return true;
 }

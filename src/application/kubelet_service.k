@@ -121,11 +121,14 @@ fn start_scheduled_pod_checked(db: const kboot_orm::Db&, rt: const cri_runtime::
 
 fn inspect_running_pod(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClient&,
                        hub: kboot_realtime::WakeHub&, pod: const workload_ctx::PodAggregate&,
-                       corr: const kboot_ddd::CorrelationContext&) -> bool {
+                       corr: const kboot_ddd::CorrelationContext&,
+                       observations:runtime_ctx::RuntimeIdentity[>..]&) -> bool {
     var st = runtime_ctx::ContainerState { .. };
     let exists, err = cri_runtime::inspect_container(rt,pod.runtime_container_id[..],pod.meta.id[..],
         pod.node_name[..],st,pod.node_uid[..]);
     if kboot_ddd::is_err(err) { return false; }
+    var record=runtime_ctx::RuntimeIdentity { .. };
+    if exists && runtime_ctx::live_identity(pod,st,record) {observations.push(record);}
     let phase,code,msg = runtime_ctx::observation(exists,st,pod.pod_ip[..]);
     if phase.len == 0 { return false; }
     var saved = workload_ctx::PodAggregate { .. };
@@ -188,6 +191,14 @@ fn gc_orphan_sandboxes(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeC
 fn sync_node_at(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClient&,
                 hub: kboot_realtime::WakeHub&, node_name: const u8[:], ip: const u8[:],
                 now_ms: i64) -> i64 {
+    var observations:runtime_ctx::RuntimeIdentity[>..]=[];
+    return sync_observed(db,rt,hub,node_name,ip,now_ms,observations);
+}
+
+fn sync_observed(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClient&,
+                 hub: kboot_realtime::WakeHub&, node_name: const u8[:], ip: const u8[:],
+                 now_ms: i64, observations:runtime_ctx::RuntimeIdentity[>..]&) -> i64 {
+    observations.clear();
     var current = cluster_ctx::NodeAggregate { .. };
     if kboot_ddd::is_err(register_node_at(db,rt,hub,node_name,ip,now_ms,current)) { return 0; }
     var pods: workload_ctx::PodAggregate[>..] = [];
@@ -217,7 +228,7 @@ fn sync_node_at(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClient&,
                 if commit_pod_start(db,rt,hub,pod,state.id[..],state,corr,true) { ops += 1; }
             } else if start_scheduled_pod(db,rt,hub,pod,corr) { ops += 1; }
         } else if pod.node_uid.len > 0 && pod.phase[..] == "Running" {
-            if rt.socket_path.len > 0 && inspect_running_pod(db,rt,hub,pod,corr) { ops += 1; }
+            if rt.socket_path.len > 0 && inspect_running_pod(db,rt,hub,pod,corr,observations) { ops += 1; }
         }
     }
     if rt.socket_path.len > 0 {

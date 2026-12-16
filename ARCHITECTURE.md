@@ -88,3 +88,16 @@ The create API accepts a single TCP port in spec.ports and assigns the ClusterIP
 - **NodePort** forwards both TCP directions independently. Each direction holds up to 16 KiB of pending data and forwards EOF after the pending bytes drain. Four service workers each handle one connection, with a 30-second idle timeout. `tests/guest.c` is a static Linux workload used only in tests. Its echo service verifies the exact byte stream that reaches a Pod through krun and knix.
 - **Isolation** relies on the host user and permissions of private directories. Supervisors launch knix per container. ExecSync uses a new process on the same snapshot. Read-only executable directories and virtual root restrictions affect which images can run. See the [audit and test matrix](CRI-AUDIT.zh-CN.md).
 - **Key custody.** The local encryption envelope uses HMAC-SHA256 in secret_cipher.k. SQLite holds the keys and encrypted values together. The models check abstract state transitions under bounded assumptions. They provide no proof of cryptographic strength or protection against theft of a full snapshot.
+
+### Local runtime endpoint projection
+
+The opt-in `k3s-runtime-endpoints` claim includes a namespaced `runtime` array
+alongside the Service endpoints in `endpoints.json`. Each local reconciliation
+starts with an empty collection. Only running containers confirmed through
+ContainerStatus and PodSandboxStatus for that pass contribute a Pod UID,
+node UID, IP, raw container ID and resolved image ID. A failed inspection or
+a different node contributes no record. The snapshot expires within five
+seconds of the start of the pass. Remote workers require a separate source
+of runtime observations. The ordinary `k3s-endpoints` claim and public API
+do not include this array. Treat the projected volume as controller-owned
+and give it a single trusted reader.
