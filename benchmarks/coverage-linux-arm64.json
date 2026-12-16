@@ -1,7 +1,7 @@
 {
   "scope": "k3s server and agent, GCC mapped lines in main.k and src/",
-  "hit": 9835,
-  "total": 9835,
+  "hit": 9888,
+  "total": 9888,
   "percent": 100.0,
   "files": {
     "main.k": {
@@ -110,9 +110,9 @@
       "sha256": "29d445f2f9cbf39d064d0a0a4bb141911409baaba814ec7bd3bf1e9d18b78490"
     },
     "src/interfaces/cli.k": {
-      "total": 1287,
+      "total": 1340,
       "missed": [],
-      "sha256": "e14931cd0400f735e45e39c2a3ddc430f5f51d0357c3cbe2140f646a1a283175"
+      "sha256": "df76807f86d9bd7c57ac484bc0378a995df2cabd3b000f5e35904b778010ad08"
     },
     "src/interfaces/enterprise_router.k": {
       "total": 819,
@@ -131,7 +131,7 @@
     }
   },
   "elf_machine": 183,
-  "live_hit": 9762,
+  "live_hit": 9815,
   "fault_tests": {
     "tests/entropy_failures.py": {
       "src/application/enterprise_service.k": [
@@ -147,9 +147,9 @@
       "src/interfaces/cli.k": [
         482,
         493,
-        1279,
-        1310,
-        1311
+        1350,
+        1381,
+        1382
       ]
     },
     "tests/sqlite_failures.py": {

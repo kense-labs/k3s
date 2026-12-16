@@ -72,6 +72,14 @@ def baseline():
     return rows
 
 
+def complete_suite(report, suite, rows):
+    expected = {row for row in rows if row[0] == suite}
+    statuses = cases(report, suite, False)
+    require(statuses.keys() == expected, f"{suite}: registration mismatch")
+    require(set(statuses.values()) == {"passed"}, f"{suite}: incomplete run")
+    return len(statuses)
+
+
 def check(root, rows, run, commit):
     groups = collections.defaultdict(set)
     for row in rows:
@@ -108,6 +116,7 @@ def main():
     mode = cli.add_mutually_exclusive_group(required=True)
     mode.add_argument("--discover", type=Path)
     mode.add_argument("--check", type=Path)
+    mode.add_argument("--suite-report", nargs=2, metavar=("SUITE", "REPORT"))
     mode.add_argument("--summary", action="store_true")
     cli.add_argument("--run")
     args = cli.parse_args()
@@ -116,6 +125,12 @@ def main():
             print(json.dumps(row, ensure_ascii=False))
         return
     rows = baseline()
+    if args.suite_report:
+        suite, path = args.suite_report
+        report, = json.loads(Path(path).read_text())
+        count = complete_suite(report, suite, rows)
+        print(f"{suite}: {count}/{count} passed (single report only)")
+        return
     if args.summary:
         for suite, n in sorted(collections.Counter(r[0] for r in rows).items()):
             print(suite, n)

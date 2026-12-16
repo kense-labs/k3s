@@ -68,14 +68,15 @@ def online_rotation(root, conn, path, headers):
         assert response.status == 200
 
 
-def start(root, previous=None, rotate=False):
+def start(root, previous=None, rotate=False, *, auto_ip=None, env=None):
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
-    with subprocess.Popen([BIN,"server","--disable-tls","--bind-address","127.0.0.1",
+    bind = [] if auto_ip else ["--bind-address","127.0.0.1"]
+    with subprocess.Popen([BIN,"server","--disable-tls",*bind,
                            "--port",str(port),"--data-dir",root,
                            "--container-runtime-endpoint",str(root/"absent.sock")],
-                          cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as proc:
+                          cwd=root, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as proc:
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
         try:
             deadline = time.monotonic()+10
@@ -103,6 +104,11 @@ def start(root, previous=None, rotate=False):
                     assert any(n["metadata"]["name"] == "default" for n in data["items"])
             path = "/api/v1/namespaces/default/secrets"
             headers = {"Authorization":"Bearer "+values[0], "Content-Type":"application/json"}
+            if auto_ip:
+                conn.request("GET","/api/v1/nodes",headers=headers)
+                node, = json.loads(conn.getresponse().read())["items"]
+                assert {"type":"InternalIP","address":auto_ip} in node["status"]["addresses"]
+                return values
             if previous is None:
                 conn.request("GET","/api/v1/pods",headers=headers)
                 rv = json.loads(conn.getresponse().read())["metadata"]["resourceVersion"]
@@ -180,6 +186,52 @@ def start(root, previous=None, rotate=False):
             except subprocess.TimeoutExpired:
                 proc.kill()
                 raise
+
+
+def route_selection(root):
+    if not Path("/proc/net/route").exists():
+        return
+    tool = root/"ip"
+    env = dict(os.environ, PATH=str(root)+":"+os.environ["PATH"])
+    args = ("server","--data-dir",root,"--dns-port","65536")
+    tool.write_text("""#!/bin/sh
+case "$3" in
+  route)
+    if [ ! -f seen ]; then : >seen; exit 0; fi
+    echo 'default dev lo'
+    echo 'default dev gone'
+    echo 'default  dev eth0 src 192.0.2.4'
+    ;;
+  addr)
+    [ "$6" = eth0 ] || exit 1
+    echo '1: eth0 inet 192.0.2.3/24'
+    echo '1: eth0 inet 192.0.2.4/24'
+    ;;
+esac
+""")
+    tool.chmod(0o700)
+    output = run(root,*args,env=env,error="Invalid --dns-port")
+    assert output.count("waiting up to 60 seconds") == 1
+    start(root, auto_ip="192.0.2.4", env=env)
+    tool.write_text("#!/bin/sh\nexit 0\n")
+    with subprocess.Popen([BIN,*args],cwd=root,env=env,stderr=subprocess.PIPE,text=True) as proc:
+        try:
+            import select
+            assert select.select([proc.stderr],[],[],5)[0]
+            assert "waiting up to 60 seconds" in proc.stderr.readline()
+            proc.terminate()
+            assert proc.wait(timeout=3) == 1
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+    for body in ("exit 1","exec /bin/sleep 15"):
+        before = time.monotonic()
+        tool.write_text("#!/bin/sh\n"+body+"\n")
+        run(root,*args,env=env,error="cannot detect node IPv4")
+        if "sleep" in body:
+            assert 1.9 <= time.monotonic()-before < 6
+    run(root,*args,"--node-ip","192.0.2.9",env=env,error="Invalid --dns-port")
+    run(root,*args,"--bind-address","127.0.0.1",env=env,error="Invalid --dns-port")
 
 
 def startup_failures(root):
@@ -608,7 +660,7 @@ def main(root):
         passthrough(Path(directory))
     with TemporaryDirectory(dir=root) as directory:
         startup_failures(Path(directory))
-    for exercise in (identity_failures,snapshot_failures,snapshot_wal):
+    for exercise in (route_selection,identity_failures,snapshot_failures,snapshot_wal):
         with TemporaryDirectory(dir=root) as directory:
             exercise(Path(directory))
     run(root,"agent",error="are required")

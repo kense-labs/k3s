@@ -1128,6 +1128,69 @@ fn format_node_taints_json(spec: const u8[:], out: u8[>..]&) {
     out.push(']');
 }
 
+// Query iproute2 directly without invoking a shell. Empty output is distinct
+// from a failed query. Bound each child even if a network tool stalls.
+fn ip_query(args: const u8[:][:], output: u8[>..]&, deadline: i64) -> bool {
+    var argv: u8[>..] = [];
+    for arg in args { argv.append(arg); argv.push(0); }
+    let pid = proc_spawn_ex(argv[..], "", "", true, "", true, false);
+    if pid <= 0 { return false; }
+    defer proc_close(pid);
+    let end = min(deadline, clock_ns() + 2000000000);
+    while !is_cancelled() && clock_ns() < end && output.len < 65536 {
+        let flags = proc_poll(pid, 50);
+        if flags < 0 { break; }
+        let _ = proc_read_out(pid, output, 65536);
+        if (flags & 4) != 0 { return proc_wait(pid) == 0 && output.len < 65536; }
+    }
+    let _ = proc_kill(pid, 9);
+    let _ = proc_wait(pid);
+    return false;
+}
+
+fn route_word(line: const u8[:], key: const u8[:]) -> const u8[:] {
+    var next = false;
+    for word in split(line, ' ') {
+        if word.len == 0 { continue; }
+        if next { return word; }
+        next = word == key;
+    }
+    return "";
+}
+
+fn detect_node_ip(ip: const u8[:], address: u8[>..]&) -> bool {
+    let deadline = clock_ns() + 60000000000;
+    var waiting = false;
+    while !is_cancelled() && clock_ns() < deadline {
+        var routes: u8[>..] = [];
+        let query: const u8[:][6] = [ip,"-o","-4","route","show","default"];
+        if !ip_query(query[..],routes,deadline) { return false; }
+        for route in split(routes[..], '\n') {
+            if !starts_with(route, "default ") { continue; }
+            let dev = route_word(route, "dev");
+            if dev.len == 0 || dev == "lo" { continue; }
+            let preferred = route_word(route, "src");
+            var addrs: u8[>..] = [];
+            let lookup: const u8[:][9] = [ip,"-o","-4","addr","show","dev",dev,"scope","global"];
+            if !ip_query(lookup[..],addrs,deadline) { continue; }
+            for line in split(addrs[..], '\n') {
+                let host, _, cidr = split_once(route_word(line, "inet"), '/');
+                var octets: u8[4] = [0;4];
+                if cidr && (preferred.len == 0 || preferred == host) && tls_pki::parse_ipv4(host,octets[..]) {
+                    address.append(host);
+                    return true;
+                }
+            }
+        }
+        if !waiting {
+            write_stderr("Node address auto-detection requires default route but no default route is available, waiting up to 60 seconds for it to appear...\n");
+            waiting = true;
+        }
+        sleep_ms(250);
+    }
+    return false;
+}
+
 fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::Invocation&) -> i64 {
     tls_pki::install_signals();
     var cfg = kboot_config::Config { .. };
@@ -1195,6 +1258,14 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
     var configured_ip: u8[>..] = [];
     if cli_ip.len > 0 { configured_ip.append(cli_ip); }
     else if cfg_yaml.len > 0 { let _ = read_yaml_key(cfg_yaml[..], "node-ip", configured_ip); }
+    var ip_tool: u8[>..] = [];
+    if configured_ip.len == 0 && cordis_cli::count(inv,F_BIND_ADDR) == 0 &&
+       file_exists("/proc/net/route") && find_on_path("ip",ip_tool) {
+        if !detect_node_ip(ip_tool[..],configured_ip) {
+            write_stderr("k3s: cannot detect node IPv4 address, specify --node-ip for an isolated node\n");
+            return 1;
+        }
+    }
     if configured_ip.len == 0 { configured_ip.append("127.0.0.1"); }
     var octets: u8[4] = [0;4];
     if !tls_pki::parse_ipv4(configured_ip[..],octets[..]) {

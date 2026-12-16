@@ -607,8 +607,11 @@ YAML
   sleep 1
 
   # Verify Downward API + named targetPort `http`->8080 + NodePort :30096 + Ingress `example.com`!
-  assert_grep "127\.0\.0\.1 default/example-" curl -sf --max-time 3 "http://127.0.0.1:30096/"
-  assert_grep "127\.0\.0\.1 default/example-" curl -sf --max-time 3 -H "Host: example.com" "http://127.0.0.1:${p7_ing}/"
+  local host_ip expected
+  host_ip="$(kubectl --kubeconfig "$d7/kubeconfig.yaml" get node "$n7" -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}')"
+  expected="$(python3 -c 'import ipaddress,re,sys; print("^"+re.escape(str(ipaddress.IPv4Address(sys.argv[1])))+" default/example-")' "$host_ip")"
+  assert_grep "$expected" curl -sf --max-time 3 "http://127.0.0.1:30096/"
+  assert_grep "$expected" curl -sf --max-time 3 -H "Host: example.com" "http://127.0.0.1:${p7_ing}/"
   local np_cnt
   np_cnt="$(kubectl --kubeconfig "$d7/kubeconfig.yaml" get netpol -A -o name | wc -l | tr -d ' ')"
   [[ "$np_cnt" -ge 9 ]]

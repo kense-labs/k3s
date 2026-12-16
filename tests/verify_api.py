@@ -348,7 +348,43 @@ def pod_name():
     check(model.replace('status () String (str.substr stored 0 63)', 'status () String "main"'), "sat")
 
 
+def node_address():
+    source = (ROOT/"cli.k").read_text()
+    require(source, 'configured_ip.len == 0 && cordis_cli::count(inv,F_BIND_ADDR) == 0 && file_exists("/proc/net/route") && find_on_path("ip",ip_tool)')
+    require(source, 'if dev.len == 0 || dev == "lo" { continue; }')
+    require(source, 'if cidr && (preferred.len == 0 || preferred == host) && tls_pki::parse_ipv4(host,octets[..]) { address.append(host); return true; }')
+    require(source, 'let end = min(deadline, clock_ns() + 2000000000);')
+    # Model a candidate on a selected default route and the child time budget.
+    # Booleans abstract iproute2 output. Assume no i64 clock overflow.
+    model = """
+(set-logic QF_LIA)
+(declare-const now Int)
+(declare-const deadline Int)
+(declare-const explicit Bool)
+(declare-const bound Bool)
+(declare-const linuxTool Bool)
+(declare-const device Bool)
+(declare-const validCIDR Bool)
+(declare-const preferred Bool)
+(declare-const matches Bool)
+(assert (< now deadline))
+(define-fun end () Int (ite (< deadline (+ now 2000000000)) deadline (+ now 2000000000)))
+(define-fun detect () Bool (and (not explicit) (not bound) linuxTool))
+(define-fun selectIP () Bool (and detect device validCIDR (or (not preferred) matches)))
+(assert (or (> end deadline) (> (- end now) 2000000000) (<= end now)
+            (and selectIP (or explicit bound (not linuxTool) (not device)
+                              (not validCIDR) (and preferred (not matches))))))
+"""
+    check(model)
+    for mutant in (model.replace("deadline (+ now 2000000000)))", "(+ now 2000000000) deadline))"),
+                   model.replace("(not explicit)", "true"),
+                   model.replace("(not preferred)", "true")):
+        check(mutant, "sat")
+
+
 if __name__ == "__main__":
+    node_address()
+    print("PASS node address priority, preferred source and child budget, 3 counterexamples")
     dynamic_arena()
     print("PASS explicit guest memory grants and dynamic x86 Pod default, 3 counterexamples")
     udp_payload()

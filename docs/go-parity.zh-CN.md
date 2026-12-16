@@ -2,7 +2,7 @@
 
 对照 [k3s-io/k3s v1.37.3+k3s1](https://github.com/k3s-io/k3s/tree/77c474604bef328a4fd421fd5161c9ab3acedf32/tests)，与此前二进制对照版本一致。K 版的发布号单独维护。上游升级时重新发现并逐条审查变更。
 
-| 上游目录 | Ginkgo 套件 | 注册用例 | 每端验收 |
+| 上游目录 | Ginkgo 套件 | 注册用例 | 每端验收目标 |
 |---|---:|---:|---|
 | tests/e2e | 16 | 177 | 177/177 |
 | tests/docker | 21 | 255 | 255/255 |
@@ -57,6 +57,38 @@ python3 -Bu tests/run_cri_e2e.py python3 -Bu tests/run_go_assertions.py \
 Linux IPv4 Pod 的 DNS 回归同时使用 getent 和上游 nslookup。knix 在地址族不可用时返回 EAFNOSUPPORT，未显式指定 MALLOC_ARENA_MAX 时为 Pod 设置 1，避免旧版 glibc 建立第二个大分配区。Pod UDP 的 sendmsg 复用 sendto 的地址映射和端口分配，支持多个数据段，拒绝超长数据报和辅助控制消息。此变更不提供双栈支持。
 
 Linux x86_64 动态 ELF Pod 在未指定内存限制时使用 128 MiB 虚拟地址分配区，以容纳旧版动态加载器的共享库对齐空隙。显式限制优先，静态程序和 ARM64 保留原有默认值。旧 glibc 的 time 和 gettimeofday 均通过客体时钟接口读取时间。
+
+## 完整运行 docker/network
+
+在 Linux x86_64 和 ARM64 上，每端均通过本套件 5/5 项。旧版 de3132b 在移除默认路由后直接启动，两端均未通过第 2 项等待检查。修复后依次验证移除路由、等待、恢复路由、查询节点及清理。其余 36 套件仍需独立报告。
+
+使用独占的同架构 Docker 测试环境。原始上游用例会强制删除名为 k3s-network-test 的容器并以 privileged 模式运行新节点。执行器检测到同名容器会退出。Docker 只承载测试节点，节点内的 K 服务端使用 krun。需安装 bash、flock、iproute2、kubectl、SQLite 动态库、glibc 工具及 Python 3。构建和执行路径请避开空格，使用新的输出目录。
+
+```sh
+set -eu
+ref="$PWD/build/go-assert-ref"
+test "$(git -C "$ref" rev-parse HEAD)" = 77c474604bef328a4fd421fd5161c9ab3acedf32
+test -z "$(git -C "$ref" status --porcelain)"
+suite="$PWD/build/network.test"
+(cd "$ref" && CGO_ENABLED=0 GOWORK=off go test -mod=readonly -c -ldflags='-s -w' -o "$suite" ./tests/docker/network)
+bash tests/run_go_network.sh "$suite" build/k3s build/network-run
+python3 -B tests/go_parity.py --suite-report docker/network build/network-run/report.json
+```
+
+报告检查逐条比对注册信息，要求每项首次运行通过。inputs.sha256 记录测试程序、K 服务端和 kubectl 的摘要。此单份检查不校验整批双架构证据。Linux 未指定节点 IP 和绑定地址且可用 iproute2 时，自动选址最多等待 60 秒，按默认路由接口和首选源地址选择全局 IPv4。无默认路由的独立节点可指定 --node-ip。未安装 iproute2 时仍采用原有回环默认值。
+
+## 检查其他套件的部署前提
+
+上游 19 个 Docker 套件调用 tests.CheckDefaultDeployments，涉及 228 项注册用例。可从上述固定版本的干净工作树运行以下只读诊断。KUBECONFIG 指向待测集群。退出码 2 表示参数或节点列表异常，1 表示默认部署检查未通过。检查结果不计入套件通过数。
+
+```sh
+probe="$PWD/tests/probe_go_deployments.go"
+out="$PWD/build/probe-deployments"
+(cd "$ref" && GOWORK=off go build -mod=readonly -o "$out" "$probe")
+"$out" "$KUBECONFIG"
+```
+
+检查要求 kube-system 中存在 coredns、local-path-provisioner、metrics-server、traefik 四个 Deployment，且就绪副本数等于副本数。当前默认 K 节点可以 Ready，但未部署这四个对象。内置 DNS、存储和入口功能的测试不能代替真实部署检查。其余缺口为 docker/selinux 的 22 个安装脚本用例以及 tests/e2e 的 177 个用例。SELinux 套件使用占位二进制并跳过启动，应核对实际交付的安装脚本。
 
 ## 完整报告检查
 

@@ -19,6 +19,13 @@ def report():
 
 
 class GoGate(unittest.TestCase):
+    def test_complete_suite_requires_exact_registration(self):
+        row = ("docker/demo", "test.go", 42, "case", "one")
+        self.assertEqual(gate.complete_suite(report(), row[0], [row]), 1)
+        for rows in ([], [row, (*row[:-1], "two")], [(*row[:-1], "other")]):
+            with self.assertRaisesRegex(ValueError, "registration mismatch"):
+                gate.complete_suite(report(), row[0], rows)
+
     def test_dry_run_is_only_inventory(self):
         r = report()
         r["SuiteConfig"]["DryRun"] = True
