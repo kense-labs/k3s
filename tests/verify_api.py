@@ -196,6 +196,32 @@ def gc_lower_bound():
     check(model.replace("(< mid rank)","(<= mid rank)"),"sat")
 
 
+def dynamic_arena():
+    # The grant uses zero to select a default. Check the entire valid range.
+    patch = (ROOT.parents[1]/".github/runtime/knix-linux-time.patch").read_text()
+    require(patch, "if machine == knix_elf::X86_64 && plan.interpreter_base != 0 &&")
+    require(patch, "net_cfg.pod.id.len > 0 && scheduling.mem_limit_mb == 0")
+    require(patch, "effective.mem_limit_mb = 128;")
+    require(patch, "knix_limit_calls::arena_bytes(effective)")
+    require(patch, "machine, effective, credentials")
+    model = """
+(declare-const pod Bool)
+(declare-const dynamic Bool)
+(declare-const x86 Bool)
+(declare-const mb Int)
+(assert (<= 0 mb 256))
+(define-fun effective () Int (ite (and x86 dynamic pod (= mb 0)) 128 mb))
+(define-fun arena () Int (ite (= effective 0) 64 effective))
+(assert (or (not (<= 1 arena 256))
+            (and (> mb 0) (distinct arena mb))
+            (and (= mb 0) (distinct arena (ite (and pod dynamic x86) 128 64)))))
+"""
+    check(model)
+    check(model.replace("pod (= mb 0)", "pod true"), "sat")
+    check(model.replace("x86 dynamic pod", "x86 pod"), "sat")
+    check(model.replace("x86 dynamic pod", "dynamic pod"), "sat")
+
+
 def udp_payload():
     # Inductive step over load_iov output. Start with off=0. Only accepted
     # spans can increase the length. Check the full unsigned 64-bit domain.
@@ -323,6 +349,8 @@ def pod_name():
 
 
 if __name__ == "__main__":
+    dynamic_arena()
+    print("PASS explicit guest memory grants and dynamic x86 Pod default, 3 counterexamples")
     udp_payload()
     print("PASS UDP scatter/gather length bound and exact fit, 3 counterexamples")
     socket_family()

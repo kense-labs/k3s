@@ -56,6 +56,8 @@ python3 -Bu tests/run_cri_e2e.py python3 -Bu tests/run_go_assertions.py \
 
 Linux IPv4 Pod 的 DNS 回归同时使用 getent 和上游 nslookup。knix 在地址族不可用时返回 EAFNOSUPPORT，未显式指定 MALLOC_ARENA_MAX 时为 Pod 设置 1，避免旧版 glibc 建立第二个大分配区。Pod UDP 的 sendmsg 复用 sendto 的地址映射和端口分配，支持多个数据段，拒绝超长数据报和辅助控制消息。此变更不提供双栈支持。
 
+Linux x86_64 动态 ELF Pod 在未指定内存限制时使用 128 MiB 虚拟地址分配区，以容纳旧版动态加载器的共享库对齐空隙。显式限制优先，静态程序和 ARM64 保留原有默认值。旧 glibc 的 time 和 gettimeofday 均通过客体时钟接口读取时间。
+
 ## 完整报告检查
 
 `make verify-go-parity GO_EVIDENCE=/path/to/reports RUN_ID=...` 从干净 K 提交执行。清单摘要固定，更新必须对照重新发现的完整清单。有效批次中的缺失项按架构及套件汇总，任一缺口都会使验收失败。目录根放两份 tests/linux_coverage.py 生成的覆盖率报告。x86_64 和 aarch64 子目录各包含以下文件。

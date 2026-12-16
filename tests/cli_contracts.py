@@ -217,6 +217,8 @@ def startup_failures(root):
         run(root,*args,"--https-listen-port",port,error="failed binding pure-K TLS")
         run(root,*args,"--disable-tls","--port",port,error="failed binding HTTP port")
         run(root,*args,"--disable-tls","--port",free,"--dns-port",port,error="failed binding UDP/TCP DNS")
+    # These cases must reach node settings even on a host already serving 6443.
+    args += ("--https-listen-port", "0")
     run(root,*args,"--node-label","k3s.io/runtime=other",error="invalid node labels")
     run(root,*args,"--node-external-ip","invalid",error="cannot apply node settings")
     with closing(sqlite3.connect(db)) as conn:
