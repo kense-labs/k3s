@@ -43,6 +43,20 @@ fn main() {
     assert(sa_jwt.len > 40);
 
     assert(!enterprise_service::authorize_dynamic_rbac(db, "system:serviceaccount:default:ci-bot", "GET", "pods", "default"));
+    // RBAC system names must survive storage and exact roleRef joins.
+    assert(!cluster_ctx::dns_label_valid("system:coredns"));
+    var system_role = enterprise_ctx::RbacRoleAggregate { .. };
+    var system_binding = enterprise_ctx::RbacBindingAggregate { .. };
+    assert(!kboot_ddd::is_err(enterprise_service::cmd_create_role(db, true, "", "system:coredns", "list", "services", system_role)));
+    assert(system_role.name[..] == "system:coredns");
+    assert(!kboot_ddd::is_err(enterprise_service::cmd_create_role_binding(db, true, "", "dns:reader", "system:coredns", "dns-worker", system_binding)));
+    assert(system_binding.role_name[..] == "system:coredns");
+    assert(enterprise_service::authorize_dynamic_rbac(db, "dns-worker", "GET", "services", ""));
+    assert(!enterprise_service::authorize_dynamic_rbac(db, "dns-worker", "DELETE", "services", ""));
+    assert(!enterprise_service::authorize_dynamic_rbac(db, "other-worker", "GET", "services", ""));
+    assert(kboot_ddd::is_err(enterprise_service::cmd_create_role_binding(db, true, "", "dns:reader", "system/coredns", "other-worker", system_binding)));
+    assert(enterprise_service::authorize_dynamic_rbac(db, "dns-worker", "GET", "services", ""));
+
     var role = enterprise_ctx::RbacRoleAggregate { .. };
     assert(!kboot_ddd::is_err(enterprise_service::cmd_create_role(db, false, "default", "pod-reader", "get,list", "pods", role)));
     var rb = enterprise_ctx::RbacBindingAggregate { .. };

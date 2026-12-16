@@ -1,7 +1,7 @@
 {
   "scope": "k3s server and agent, GCC mapped lines in main.k and src/",
-  "hit": 9888,
-  "total": 9888,
+  "hit": 9894,
+  "total": 9894,
   "percent": 100.0,
   "files": {
     "main.k": {
@@ -27,7 +27,7 @@
     "src/application/enterprise_service.k": {
       "total": 931,
       "missed": [],
-      "sha256": "6479ebb4338b160342acb05743fa4fbae869c52ab7f7fa5ed6c716d00bc4fbcd"
+      "sha256": "39d564ec78a0df681bd65c1d8ac4441e91dbcdf973d6d62a9c810037ca4650ef"
     },
     "src/application/kubelet_service.k": {
       "total": 111,
@@ -50,9 +50,9 @@
       "sha256": "bcbe0fc1f32b467c5a3d744e78374eb4b27672c68a3de8edba921eb1d3f11733"
     },
     "src/domain/enterprise_ctx.k": {
-      "total": 142,
+      "total": 148,
       "missed": [],
-      "sha256": "1835fbd4c347ae58a83f883aac8e103371a35dd43d3e69d0557a23b4c830a623"
+      "sha256": "b705efe7bfef4b4d9817b017d58868157a7b71050e5f9211d6ae02a2801f5dd8"
     },
     "src/domain/runtime_ctx.k": {
       "total": 26,
@@ -131,7 +131,7 @@
     }
   },
   "elf_machine": 183,
-  "live_hit": 9815,
+  "live_hit": 9822,
   "fault_tests": {
     "tests/entropy_failures.py": {
       "src/application/enterprise_service.k": [
@@ -182,15 +182,15 @@
       ],
       "src/application/enterprise_service.k": [
         256,
-        585,
-        699,
-        893,
-        1225,
-        1386,
-        1387,
-        1401,
-        1402,
-        1403
+        587,
+        701,
+        895,
+        1227,
+        1388,
+        1389,
+        1403,
+        1404,
+        1405
       ],
       "src/application/scheduler_service.k": [
         36,
@@ -205,8 +205,8 @@
         197
       ],
       "src/domain/enterprise_ctx.k": [
-        147,
-        199
+        158,
+        210
       ],
       "src/domain/workload_ctx.k": [
         136,
@@ -241,9 +241,6 @@
         125,
         126,
         127
-      ],
-      "src/infrastructure/tls_pki.k": [
-        604
       ]
     }
   },

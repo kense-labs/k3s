@@ -16,6 +16,17 @@ struct EnterpriseContext {}
 // 1. Dynamic Kubernetes RBAC (Role / ClusterRole & RoleBinding / ClusterRoleBinding)
 // ---------------------------------------------------------------------------
 
+// RBAC identifiers are path segments, not DNS labels. Accept the bounded
+// ASCII subset used by system add-ons. Never truncate role references.
+fn rbac_name_valid(name: const u8[:]) -> bool {
+    if name.len == 0 || name.len > 63 || name == "." || name == ".." { return false; }
+    for c in name {
+        let alnum = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+        if !alnum && c != '-' && c != '_' && c != '.' && c != ':' { return false; }
+    }
+    return true;
+}
+
 @kboot_ddd::Aggregate("RbacRole", "enterprise")
 struct RbacRoleAggregate {
     meta: kboot_ddd::AggregateMeta = kboot_ddd::AggregateMeta { .. },

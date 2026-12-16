@@ -348,6 +348,38 @@ def pod_name():
     check(model.replace('status () String (str.substr stored 0 63)', 'status () String "main"'), "sat")
 
 
+def rbac_names():
+    domain = (ROOT.parent/"domain/enterprise_ctx.k").read_text()
+    service = (ROOT.parent/"application/enterprise_service.k").read_text()
+    require(domain, 'if name.len == 0 || name.len > 63 || name == "." || name == ".." { return false; }')
+    require(domain, "let alnum = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');")
+    require(domain, "if !alnum && c != '-' && c != '_' && c != '.' && c != ':' { return false; }")
+    for cmd in ("cmd_create_role", "cmd_create_role_binding"):
+        body = service.split("fn "+cmd+"(",1)[1].split("let meta =",1)[0]
+        require(body, "if !enterprise_ctx::rbac_name_valid(name)")
+        if cmd.endswith("binding"):
+            require(body, "if !enterprise_ctx::rbac_name_valid(role_name) || subject_name.len == 0")
+    # Arbitrary byte of an accepted identifier. The model represents the two
+    # dot-only comparisons by a Boolean and does not model RBAC permissions.
+    model = """
+(set-logic QF_LIA)
+(declare-const n Int)
+(declare-const c Int)
+(declare-const dotOnly Bool)
+(assert (and (>= n 0) (>= c 0) (<= c 255)))
+(define-fun allowed () Bool (or (<= 97 c 122) (<= 65 c 90) (<= 48 c 57)
+                              (= c 45) (= c 95) (= c 46) (= c 58)))
+(define-fun valid () Bool (and (> n 0) (<= n 63) (not dotOnly) allowed))
+(assert (or (and valid (or (> n 63) dotOnly (= c 47) (= c 37) (= c 0) (= c 92)))
+            (and (= n 14) (not dotOnly) (= c 58) (not valid))))
+"""
+    check(model)
+    for mutant in (model.replace("(<= n 63)", "(<= n 64)"),
+                   model.replace("(= c 58)", "(= c 47)", 1),
+                   model.replace("(not dotOnly)", "true", 1)):
+        check(mutant, "sat")
+
+
 def node_address():
     source = (ROOT/"cli.k").read_text()
     require(source, 'configured_ip.len == 0 && cordis_cli::count(inv,F_BIND_ADDR) == 0 && file_exists("/proc/net/route") && find_on_path("ip",ip_tool)')
@@ -383,6 +415,8 @@ def node_address():
 
 
 if __name__ == "__main__":
+    rbac_names()
+    print("PASS bounded RBAC names, path separators and colon support, 3 counterexamples")
     node_address()
     print("PASS node address priority, preferred source and child budget, 3 counterexamples")
     dynamic_arena()

@@ -93,6 +93,29 @@ bash tests/install_linux.sh build/k3s
 
 完整批次的 docker/selinux 目录须同时提供 report.json 和 inputs.sha256。门禁检查安装脚本摘要与当前源码一致。真实安装测试另用临时目录、跳过宿主机 RPM 操作，比对二进制、验证拒绝覆盖并查询节点 Ready 状态和 krun 运行时。它不增加上游注册用例计数。
 
+## 完整执行 docker/basics
+
+在独立的 Linux 测试环境使用前述固定提交和全新输出目录。要求 Docker 守护进程与执行测试的 Linux 主机共享回环端口映射。上游会启动 privileged 容器，在失败日志中记录启动参数和 Docker 状态，请限制报告访问。OrbStack 跨虚拟机执行时需另外转发宿主机发布的 API 端口。
+
+```sh
+set -eu
+suite="$PWD/build/basics.test"
+(cd "$ref" && CGO_ENABLED=0 GOWORK=off go test -mod=readonly -c -ldflags='-s -w' -o "$suite" ./tests/docker/basics)
+bash tests/run_go_basics.sh "$suite" build/k3s build/basics-run "$ref/tests/docker/resources/volume-test.yaml"
+```
+
+执行器保留原版 Go 测试、超时、上游节点名和地址。专用 Docker 网桥仅在宿主机回环地址发布端口。单服务器测试镜像用 K 参数指定监听地址、证书 SAN 和 kubeconfig 路径，读取上游 K3S_URL，用 K 签发的节点专用短期凭证替换测试夹具中的共享令牌。agent 只读挂载该凭证及公开 CA。该适配未改变 K 二进制的生产默认值，也未验证 Go 版共享令牌引导协议。
+
+独立的节点检查要求两台上游节点均 Ready、运行时均为 krun 且 InternalIP 不同。该结果不计为 Ginkgo 用例。即使双节点成功入群，默认部署检查失败仍使整套测试失败。套件还要求 ctr、crictl 和离线镜像清单，当前测试镜像没有添加其他运行时或替代命令。
+
+## 默认组件清单诊断
+
+```sh
+bash tests/probe_go_addons.sh build/k3s "$ref/manifests" build/addon-probe
+```
+
+需要离线运行时，可设置 K3S_ADDON_IMAGE_STORE 指向预载了同架构镜像的 krun images 目录。诊断创建独立的本地 K 集群，按上游默认单栈模板展开 CoreDNS、metrics-server、Traefik 和本地存储清单，并采样 6 次 Deployment 与 Pod 状态。资源不支持、缺失或 Pod 身份变化都不能判为稳定。上游系统角色使用冒号，K 的 RBAC 对象名与角色引用允许 1 至 63 个 ASCII 字母、数字及 `-_.:`，拒绝单独的 `.` 和 `..`。节点名称仍执行 DNS 标签规则。角色和绑定创建成功仅证明名字能被接收和保存。当前 RBAC 仅处理首条规则和首个主体，尚未实现完整 API 组和多规则语义。
+
 ## 检查其他套件的部署前提
 
 上游 19 个 Docker 套件调用 tests.CheckDefaultDeployments，涉及 228 项注册用例。可从上述固定版本的干净工作树运行以下只读诊断。KUBECONFIG 指向待测集群。退出码 2 表示参数或节点列表异常，1 表示默认部署检查未通过。检查结果不计入套件通过数。

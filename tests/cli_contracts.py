@@ -104,6 +104,8 @@ def start(root, previous=None, rotate=False, *, auto_ip=None, env=None):
                     assert any(n["metadata"]["name"] == "default" for n in data["items"])
             path = "/api/v1/namespaces/default/secrets"
             headers = {"Authorization":"Bearer "+values[0], "Content-Type":"application/json"}
+            if previous is None and not auto_ip:
+                rbac_names(conn, headers)
             if auto_ip:
                 conn.request("GET","/api/v1/nodes",headers=headers)
                 node, = json.loads(conn.getresponse().read())["items"]
@@ -186,6 +188,29 @@ def start(root, previous=None, rotate=False, *, auto_ip=None, env=None):
             except subprocess.TimeoutExpired:
                 proc.kill()
                 raise
+
+
+def rbac_names(conn, headers):
+    base = "/apis/rbac.authorization.k8s.io/v1/"
+    subject = {"kind":"ServiceAccount","name":"dns","namespace":"kube-system"}
+    for name, valid in (("system:coredns",True),("metrics-server:system:auth-delegator",True),
+                        ("Test_1.x",True),("a"*63,True),("a"*64,False),(".",False),("..",False),
+                        ("bad/name",False),("bad%2Fname",False),("bad name",False)):
+        role = {"metadata":{"name":name},"rules":[{"verbs":["get"],"resources":["pods"]}]}
+        binding = {"metadata":{"name":name},"roleRef":{"name":name},"subjects":[subject]}
+        for kind, obj in (("clusterroles",role),("clusterrolebindings",binding)):
+            conn.request("POST",base+kind,json.dumps(obj),headers)
+            response = conn.getresponse()
+            data = json.loads(response.read())
+            assert response.status == (201 if valid else 422), (kind,name,response.status)
+            if valid:
+                assert data["metadata"]["name"] == name
+    binding["metadata"]["name"] = "valid-binding"
+    binding["roleRef"]["name"] = "x"*64
+    conn.request("POST",base+"clusterrolebindings",json.dumps(binding),headers)
+    response = conn.getresponse()
+    response.read()
+    assert response.status == 422
 
 
 def route_selection(root):

@@ -270,8 +270,9 @@ fn qry_verify_join_token(db: const kboot_orm::Db&, raw_tok: const u8[:], now_ms:
 fn cmd_create_role(db: const kboot_orm::Db&, cluster_scoped: bool, ns: const u8[:],
                    name: const u8[:], verbs_csv: const u8[:], resources_csv: const u8[:],
                    out: enterprise_ctx::RbacRoleAggregate&) -> kboot_ddd::DomainError {
-    let lbl, err = cluster_ctx::dns_label_parse(name);
-    if kboot_ddd::is_err(err) { return err; }
+    if !enterprise_ctx::rbac_name_valid(name) {
+        return kboot_ddd::err_validation("name", "invalid RBAC name");
+    }
     let meta = kboot_ddd::aggregate_create("role");
     let rv, rerr = schema::next_rv(db);
     if kboot_ddd::is_err(rerr) { return rerr; }
@@ -283,7 +284,7 @@ fn cmd_create_role(db: const kboot_orm::Db&, cluster_scoped: bool, ns: const u8[
     let _ = kboot_orm::sqlite_bind_text(stmt, 1, meta.id[..]);
     let _ = kboot_orm::sqlite_bind_int(stmt, 2, if cluster_scoped { 1 } else { 0 });
     let _ = kboot_orm::sqlite_bind_text(stmt, 3, nsv);
-    let _ = kboot_orm::sqlite_bind_text(stmt, 4, lbl.raw[..]);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 4, name);
     let _ = kboot_orm::sqlite_bind_text(stmt, 5, vcsv);
     let _ = kboot_orm::sqlite_bind_text(stmt, 6, rcsv);
     let _ = kboot_orm::sqlite_bind_int(stmt, 7, rv);
@@ -294,7 +295,7 @@ fn cmd_create_role(db: const kboot_orm::Db&, cluster_scoped: bool, ns: const u8[
     if rc != kboot_orm::SQLITE_DONE { return kboot_ddd::err_infra("role_save_failed", "failed saving Role"); }
     out = enterprise_ctx::RbacRoleAggregate {
         meta: meta, cluster_scoped: cluster_scoped, ns: kboot_ddd::clip(nsv, 63),
-        name: lbl.raw, verbs_csv: kboot_ddd::clip(vcsv, 127), resources_csv: kboot_ddd::clip(rcsv, 255),
+        name: kboot_ddd::clip(name, 63), verbs_csv: kboot_ddd::clip(vcsv, 127), resources_csv: kboot_ddd::clip(rcsv, 255),
     };
     return kboot_ddd::ok_err();
 }
@@ -302,10 +303,11 @@ fn cmd_create_role(db: const kboot_orm::Db&, cluster_scoped: bool, ns: const u8[
 fn cmd_create_role_binding(db: const kboot_orm::Db&, cluster_scoped: bool, ns: const u8[:],
                            name: const u8[:], role_name: const u8[:], subject_name: const u8[:],
                            out: enterprise_ctx::RbacBindingAggregate&) -> kboot_ddd::DomainError {
-    let lbl, err = cluster_ctx::dns_label_parse(name);
-    if kboot_ddd::is_err(err) { return err; }
-    if role_name.len == 0 || subject_name.len == 0 {
-        return kboot_ddd::err_validation("binding", "roleRef.name and subjects[0].name are required");
+    if !enterprise_ctx::rbac_name_valid(name) {
+        return kboot_ddd::err_validation("name", "invalid RBAC name");
+    }
+    if !enterprise_ctx::rbac_name_valid(role_name) || subject_name.len == 0 {
+        return kboot_ddd::err_validation("binding", "valid roleRef.name and subjects[0].name are required");
     }
     let meta = kboot_ddd::aggregate_create("rb");
     let rv, rerr = schema::next_rv(db);
@@ -316,7 +318,7 @@ fn cmd_create_role_binding(db: const kboot_orm::Db&, cluster_scoped: bool, ns: c
     let _ = kboot_orm::sqlite_bind_text(stmt, 1, meta.id[..]);
     let _ = kboot_orm::sqlite_bind_int(stmt, 2, if cluster_scoped { 1 } else { 0 });
     let _ = kboot_orm::sqlite_bind_text(stmt, 3, nsv);
-    let _ = kboot_orm::sqlite_bind_text(stmt, 4, lbl.raw[..]);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 4, name);
     let _ = kboot_orm::sqlite_bind_text(stmt, 5, role_name);
     let _ = kboot_orm::sqlite_bind_text(stmt, 6, subject_name);
     let _ = kboot_orm::sqlite_bind_int(stmt, 7, rv);
@@ -327,7 +329,7 @@ fn cmd_create_role_binding(db: const kboot_orm::Db&, cluster_scoped: bool, ns: c
     if rc != kboot_orm::SQLITE_DONE { return kboot_ddd::err_infra("rb_save_failed", "failed saving RoleBinding"); }
     out = enterprise_ctx::RbacBindingAggregate {
         meta: meta, cluster_scoped: cluster_scoped, ns: kboot_ddd::clip(nsv, 63),
-        name: lbl.raw, role_name: kboot_ddd::clip(role_name, 63), subject_name: kboot_ddd::clip(subject_name, 127),
+        name: kboot_ddd::clip(name, 63), role_name: kboot_ddd::clip(role_name, 63), subject_name: kboot_ddd::clip(subject_name, 127),
     };
     return kboot_ddd::ok_err();
 }
