@@ -80,6 +80,19 @@ class GoGate(unittest.TestCase):
             with mock.patch.object(gate, "BASE", copy), self.assertRaisesRegex(ValueError, "inventory"):
                 gate.baseline()
 
+    def test_installer_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            digest = hashlib.sha256((gate.ROOT/"install.sh").read_bytes()).hexdigest()
+            path = folder/"inputs.sha256"
+            valid = "0"*64+"  suite\n"+digest+"  /work/install.sh\n"
+            path.write_text(valid)
+            gate.check_installer(folder)
+            for bad in ("", valid.replace(digest, "0"*64), valid.replace("install.sh","other.sh")):
+                path.write_text(bad)
+                with self.assertRaises(ValueError):
+                    gate.check_installer(folder)
+
     def test_baseline(self):
         rows = gate.baseline()
         self.assertEqual(len({row[0] for row in rows}), 37)

@@ -80,6 +80,17 @@ def complete_suite(report, suite, rows):
     return len(statuses)
 
 
+def check_installer(folder):
+    # The upstream suite uses a placeholder binary. Bind its evidence to the
+    # actual installer in this release, independently of the server ELF.
+    inputs = (folder/"inputs.sha256").read_text().splitlines()
+    require(len(inputs) == 2, f"{folder}: expected suite and installer digests")
+    digest = hashlib.sha256((ROOT/"install.sh").read_bytes()).hexdigest()
+    fields = inputs[1].split(maxsplit=1)
+    require(len(fields) == 2 and fields[0] == digest and Path(fields[1]).name == "install.sh",
+            f"{folder}: wrong installer")
+
+
 def check(root, rows, run, commit):
     groups = collections.defaultdict(set)
     for row in rows:
@@ -96,6 +107,8 @@ def check(root, rows, run, commit):
         total = 0
         for suite, expected in groups.items():
             reports = sorted((folder/suite).glob("*.json"))
+            if reports and suite == "docker/selinux":
+                check_installer(folder/suite)
             passed = set()
             for path in reports:
                 report, = json.loads(path.read_text())

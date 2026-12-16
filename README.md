@@ -14,6 +14,12 @@ This K implementation stores desired state in SQLite WAL (SQLite 3.35 or later) 
 - The two logical nodes in the live test share one host and one krun instance. Pod IP routing is local to this network. Cross-host routing, transparent ClusterIP forwarding and NetworkPolicy traffic filtering remain unavailable.
 - The [audit](CRI-AUDIT.zh-CN.md) records control-plane comparisons with the original K and upstream Go builds, [per-file coverage](benchmarks/coverage-linux-arm64.json), tested workloads and remaining gaps. The Pod benchmark includes runtime processes.
 
+## Linux installation
+
+Extract the Linux release and run `sudo sh ./install.sh server` beside the bundled executable. The installer copies the K binary to `/usr/local/bin/k3s`, refuses to replace an existing file and leaves startup manual. Set `INSTALL_K3S_BIN_DIR` to an absolute path for a different destination. No systemd unit is created.
+
+On supported RPM distributions with `/usr/share/selinux`, the installer configures the Rancher stable repository and requests k3s-selinux. The repository publishes unsigned metadata. RPM package signature checking stays enabled. Set `INSTALL_K3S_SKIP_SELINUX_RPM=true` to manage policy separately. Test your host policy before deployment.
+
 ## Local build and startup
 
 ### Prerequisites
@@ -238,7 +244,7 @@ Run make test for the static Linux guest against an isolated krun gateway. On Li
 
 On macOS ARM64, run `python3.12 -B tests/darwin_elf.py` after building. Set `K3S_GLIBC_LIB` to a Linux ARM64 library directory containing the loader and libc to include 25 shared-library load and unload cycles. To test the embedded runtime, set `K3S_ALPINE_TAR` to the ARM64 Alpine 3.10 image archive and run `KRUN_BIN="$PWD/build/runtime/krun" python3.12 -B tests/volume_reclaim.py --managed`. The test uses the external krun binary only to import the image.
 
-[Go K3s parity](docs/go-parity.zh-CN.md) tracks 432 upstream Ginkgo cases per Linux architecture. The unmodified docker/network suite passed 5/5 on both x86_64 and ARM64. Full parity remains open for the other 36 suites. The eight local manifest scenarios and GCC line coverage are separate measures. Ten upstream assertions run separately on a K fixture, including version skew and DNS before and after rollback and re-upgrade.
+[Go K3s parity](docs/go-parity.zh-CN.md) tracks 432 upstream Ginkgo cases per Linux architecture. The unmodified docker/network suite passed 5/5 on both x86_64 and ARM64. The Linux installer has a separate 22-case docker/selinux suite. Full parity remains open. The eight local manifest scenarios and GCC line coverage are separate measures. Ten upstream assertions run separately on a K fixture, including version skew and DNS before and after rollback and re-upgrade.
 
 `make coverage` measures GCC-mapped lines in `main.k` and `src/` on Linux ARM64. It reports live and manifest coverage separately from lines added by fault injection. CI checks the [report](benchmarks/coverage-linux-arm64.json) against source digests before release. The metric excludes knix, krun and third-party libraries.
 

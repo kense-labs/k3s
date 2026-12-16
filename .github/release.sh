@@ -54,6 +54,10 @@ mkdir -p "$work/$bundle/benchmarks" "$work/$bundle/tests"
 cp tests/formal_runs.txt tests/e2e_runs.txt "$work/$bundle/tests/"
 cp benchmarks/managed-linux-arm64.json benchmarks/managed-macos-arm64.json "$work/$bundle/benchmarks/"
 cp benchmarks/knix-staging-linux-arm64.json benchmarks/stream-buffers-linux-arm64.json benchmarks/knix-macos-arm64.jsonl benchmarks/pods-linux-arm64.jsonl benchmarks/coverage-linux-arm64.json benchmarks/control-plane-linux-arm64.jsonl benchmarks/upstream-linux-arm64.json "$work/$bundle/benchmarks/"
+if [[ "$PLATFORM" == linux-* ]]; then
+  bash tests/install_linux.sh build/k3s
+  cp install.sh "$work/$bundle/"
+fi
 cp build/k3s ARCHITECTURE.md README.md README.zh-CN.md CRI-AUDIT.zh-CN.md LICENSE "$work/$bundle/"
 cp -R docs "$work/$bundle/"
 cp ../krun/LICENSE "$work/$bundle/krun-LICENSE"

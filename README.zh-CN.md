@@ -14,6 +14,12 @@ K3s 的 K 语言实现。控制面将期望状态写入 SQLite WAL（需要 SQLi
 - 双节点测试使用同一主机和同一个 krun。Pod IP 在该网络内有效。尚无跨主机路由、透明 ClusterIP 转发或 NetworkPolicy 流量过滤。
 - [架构审计与实测数据](CRI-AUDIT.zh-CN.md)列出原版 K 和上游 Go 的控制面对照、已验证的工作负载、[逐文件覆盖率](benchmarks/coverage-linux-arm64.json)和剩余问题。Pod 基准另计运行时进程开销。
 
+## Linux 安装
+
+解压 Linux 发布包后，在可执行文件所在目录运行 `sudo sh ./install.sh server`。脚本将包内 K 二进制安装到 `/usr/local/bin/k3s`，拒绝覆盖已有文件。可通过 `INSTALL_K3S_BIN_DIR` 指定其他绝对路径。安装后需手动启动，不创建 systemd 服务。
+
+在受支持且包含 `/usr/share/selinux` 的 RPM 发行版上，脚本配置 Rancher 稳定版仓库并请求安装 k3s-selinux。该仓库元数据未签名，RPM 包签名校验保持启用。自行管理策略时设置 `INSTALL_K3S_SKIP_SELINUX_RPM=true`。部署前需实测宿主机策略。
+
 ## 本地构建与启动
 
 ### 环境要求
@@ -239,7 +245,7 @@ make test 会在独立 krun 实例运行静态 Linux 客体。make e2e 在 Linux
 
 macOS ARM64 构建后运行 `python3.12 -B tests/darwin_elf.py`。将 `K3S_GLIBC_LIB` 指向包含动态加载器和 libc 的 Linux ARM64 库目录，可加测 25 轮共享库加载和卸载。将 `K3S_ALPINE_TAR` 指向 ARM64 Alpine 3.10 镜像归档后，运行 `KRUN_BIN="$PWD/build/runtime/krun" python3.12 -B tests/volume_reclaim.py --managed` 验证内嵌运行时。外部 krun 仅用于导入镜像。
 
-[Go K3s 对等验收](docs/go-parity.zh-CN.md)逐项追踪每种 Linux 架构的 432 个上游 Ginkgo 用例。原版 docker/network 套件已在 x86_64 和 ARM64 分别通过 5/5，另有 36 套件待验收。8 组本地清单测试和 GCC 行覆盖率单独统计。 另有 10 个上游断言在 K 环境中独立运行，涵盖版本混用及回退再升级前后的 DNS 查询。
+[Go K3s 对等验收](docs/go-parity.zh-CN.md)逐项追踪每种 Linux 架构的 432 个上游 Ginkgo 用例。原版 docker/network 套件已在 x86_64 和 ARM64 分别通过 5/5，Linux 安装脚本另有 docker/selinux 的 22 项测试。全量对等尚未通过。8 组本地清单测试和 GCC 行覆盖率单独统计。 另有 10 个上游断言在 K 环境中独立运行，涵盖版本混用及回退再升级前后的 DNS 查询。
 
 `make coverage` 统计 Linux ARM64 上 GCC 映射到 `main.k` 和 `src/` 的代码行，分别报告真实集群与清单测试的覆盖行数、故障注入新增行数。CI 在发布前校验[覆盖率报告](benchmarks/coverage-linux-arm64.json)与源码摘要。统计范围不含 knix、krun 和第三方库。
 

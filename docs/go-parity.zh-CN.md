@@ -60,7 +60,7 @@ Linux x86_64 动态 ELF Pod 在未指定内存限制时使用 128 MiB 虚拟地�
 
 ## 完整运行 docker/network
 
-在 Linux x86_64 和 ARM64 上，每端均通过本套件 5/5 项。旧版 de3132b 在移除默认路由后直接启动，两端均未通过第 2 项等待检查。修复后依次验证移除路由、等待、恢复路由、查询节点及清理。其余 36 套件仍需独立报告。
+在 Linux x86_64 和 ARM64 上，每端均通过本套件 5/5 项。旧版 de3132b 在移除默认路由后直接启动，两端均未通过第 2 项等待检查。修复后依次验证移除路由、等待、恢复路由、查询节点及清理。其余套件须分别提交完整报告。
 
 使用独占的同架构 Docker 测试环境。原始上游用例会强制删除名为 k3s-network-test 的容器并以 privileged 模式运行新节点。执行器检测到同名容器会退出。Docker 只承载测试节点，节点内的 K 服务端使用 krun。需安装 bash、flock、iproute2、kubectl、SQLite 动态库、glibc 工具及 Python 3。构建和执行路径请避开空格，使用新的输出目录。
 
@@ -76,6 +76,22 @@ python3 -B tests/go_parity.py --suite-report docker/network build/network-run/re
 ```
 
 报告检查逐条比对注册信息，要求每项首次运行通过。inputs.sha256 记录测试程序、K 服务端和 kubectl 的摘要。此单份检查不校验整批双架构证据。Linux 未指定节点 IP 和绑定地址且可用 iproute2 时，自动选址最多等待 60 秒，按默认路由接口和首选源地址选择全局 IPv4。无默认路由的独立节点可指定 --node-ip。未安装 iproute2 时仍采用原有回环默认值。
+
+## 完整运行 docker/selinux
+
+该套件在 7 个原版发行版镜像中测试安装脚本和仓库解析，共 21 项，另有 1 项跳过 RPM 安装的行为测试。上游测试创建占位 k3s 文件、关闭服务启动并允许 RPM 安装警告。因此 22 项只能证明脚本进入预期分支、写入预期仓库且包管理器从该仓库解析到包，不能证明实际策略生效或服务端可用。
+
+在与 Docker 守护进程同架构的 Linux 主机运行。沿用上面的固定版本、干净工作树和 ref 变量。需要能从 SUSE、Docker Hub、发行版软件源和 rpm.rancher.io 下载镜像和软件包。临时目录须能绑定挂载到测试容器。执行器在容器内测试仓库配置，不改写宿主机策略。
+
+```sh
+set -eu
+suite="$PWD/build/selinux.test"
+(cd "$ref" && CGO_ENABLED=0 GOWORK=off go test -mod=readonly -c -ldflags='-s -w' -o "$suite" ./tests/docker/selinux)
+bash tests/run_go_selinux.sh "$suite" build/selinux-run
+bash tests/install_linux.sh build/k3s
+```
+
+完整批次的 docker/selinux 目录须同时提供 report.json 和 inputs.sha256。门禁检查安装脚本摘要与当前源码一致。真实安装测试另用临时目录、跳过宿主机 RPM 操作，比对二进制、验证拒绝覆盖并查询节点 Ready 状态和 krun 运行时。它不增加上游注册用例计数。
 
 ## 检查其他套件的部署前提
 
