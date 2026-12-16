@@ -924,11 +924,18 @@ fn qry_get_pvc(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:],
     return false, kboot_ddd::ok_err();
 }
 
-fn cmd_delete_pvc(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:]) -> kboot_ddd::DomainError {
+fn cmd_delete_pvc(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:],
+                  uid: const u8[:], version: const u8[:]) -> kboot_ddd::DomainError {
     var pvc = enterprise_ctx::PvcAggregate { .. };
     let found, qerr = qry_get_pvc(db, ns, name, pvc);
     if kboot_ddd::is_err(qerr) { return qerr; }
     if !found { return kboot_ddd::err_not_found("persistentvolumeclaim", name); }
+    // Check the caller's snapshot before the SQL compare-and-delete. The
+    // SQL predicate below protects that same snapshot during concurrent writes.
+    if (uid.len > 0 && uid != pvc.meta.id[..]) ||
+       (version.len > 0 && version != str(pvc.meta.version)[..]) {
+        return kboot_ddd::err_conflict("preconditions","claim identity or revision changed");
+    }
     // Check references and lifetime in the same statement that enqueues
     // reclamation. A Pod retains its claim until finalizer cleanup completes.
     let st, perr = kboot_orm::db_prepare(db,

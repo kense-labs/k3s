@@ -68,6 +68,7 @@ def check(root, static, managed=False):
 
     with running() as (api,db,server):
         api.create("/api/v1/namespaces","volumes")
+        assert api.call("/k3s/ddd")["pvc_delete_preconditions"] is True
         old = claim()
         guest = dict(name="main",image="alpine:3.10",command=["/bin/sh","-c"],
                      args=["mkdir -p /data/sub/inner && echo keep > /data/sub/inner/item && echo live > /data/msg && sleep 120"],
@@ -98,7 +99,15 @@ def check(root, static, managed=False):
 
     with running() as (api,db,server):
         assert api.call(claims+"/disk")["status"]["phase"]=="Bound" and not pending()
-        api.call(claims+"/disk","DELETE")
+        disk = claims+"/disk"
+        meta = api.call(disk)["metadata"]
+        expected = {k:meta[k] for k in ("uid","resourceVersion")}
+        for invalid in (False, {"uid":""}, {"uid":1}, {"resourceVersion":0}):
+            api.call(disk,"DELETE",{"preconditions":invalid},(422,))
+        for stale in ({"uid":"other"}, {"resourceVersion":"0"}, dict(expected,resourceVersion="0")):
+            api.call(disk,"DELETE",{"preconditions":stale},(409,))
+        assert api.call(disk)["metadata"]==meta and not pending()
+        api.call(disk,"DELETE",{"preconditions":expected})
         assert pending()==1 and (old/"msg").exists()
         server.kill()
         server.wait(timeout=5)
@@ -119,6 +128,12 @@ def check(root, static, managed=False):
         db.execute("UPDATE k3s_pvc_reclaims SET id=?,host_path=?",(uid,str(other)))
         new = claim()
         assert new!=old and old.exists() and pending()==1
+        replacement = api.call(disk)["metadata"]
+        assert replacement["uid"]!=expected["uid"]
+        api.call(disk,"DELETE",{"preconditions":expected},(409,))
+        api.call(disk,"DELETE",{"preconditions":dict(expected,resourceVersion=replacement["resourceVersion"])},(409,))
+        assert api.call(disk)["metadata"]==replacement and pending()==1
+        print("  [OK] PVC delete preconditions reject stale revisions and same-name replacement")
         (new/"new").write_text("new")
         db.execute("UPDATE k3s_pvc_reclaims SET host_path=?",(str(old),))
         # A line-delimited directory listing cannot represent this filename.
