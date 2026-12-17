@@ -19,7 +19,7 @@ K3s 的 K 语言实现。控制面将期望状态写入 SQLite WAL（需要 SQLi
 ### 环境要求
 
 - 将 krun、knix 和 kcli 源码置于 k3s 同级目录，安装 Python 3、Make、C 编译器和 Zig。
-- K v0.6.0 编译器内嵌运行时和标准库均须支持 UDP。线程测试使用 `k test --build`。
+- K v0.8.3 编译器内嵌运行时和标准库均须支持 UDP。线程测试使用 `k test --build`。
 - 真实 API 测试要求 Python 支持 TLS 1.3。运行 `python3 -c 'import ssl; print(ssl.HAS_TLSv1_3)'` 应输出 `True`。发布工作流使用 Python 3.12 和 `kubectl` v1.32.0。
 
 ### 1. 构建可执行文件
