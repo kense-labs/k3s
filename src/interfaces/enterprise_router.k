@@ -1117,7 +1117,11 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         let name = kboot_http::req_param(req, "name");
         var id = auth_middleware::AuthIdentity { .. };
         if !check_auth(db, req, resp, admin_tok, jwt_sec, tls_sec, audit_log, "persistentvolumeclaims", ns, id) { return true; }
-        let err = enterprise_service::cmd_delete_pvc(db, ns, name);
+        var uid: u8[>..] = []; var version: u8[>..] = [];
+        if !api_write::delete_options(req.body[..],uid,version) {
+            reply_err(resp,kboot_ddd::err_validation("body","invalid DeleteOptions")); return true;
+        }
+        let err = enterprise_service::cmd_delete_pvc(db, ns, name, uid[..], version[..]);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return true; }
         kboot_http::resp_json(resp, 200, "{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"status\":\"Success\"}");
         return true;

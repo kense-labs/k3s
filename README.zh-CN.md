@@ -250,3 +250,9 @@ macOS ARM64 构建后运行 `python3.12 -B tests/darwin_elf.py`。将 `K3S_GLIBC
 `make coverage` 统计 Linux ARM64 上 GCC 映射到 `main.k` 和 `src/` 的代码行，分别报告真实集群与清单测试的覆盖行数、故障注入新增行数。CI 在发布前校验[覆盖率报告](benchmarks/coverage-linux-arm64.json)与源码摘要。统计范围不含 knix、krun 和第三方库。
 
 make verify 执行六个冻结模型和二十五个扩展模型，覆盖清单读取中断、Service 监听端口归属、执行身份、运行时、证书发布、存储、节点写入、工作节点授权、状态上报、容器退出和 TCP 双向转发的 TLC 检查及变异测试。Z3 检查 Poly1305 算术、API 不变量、AArch64 分支位移、地址编码与寄存器替换。需要 Python 3、Z3、Java、TLA2TOOLS_JAR 和 Makefile 的 TLA_SKILL 目录下的验证脚本。模型结论限于给定的状态空间和假设。详见[架构说明](ARCHITECTURE.md)和[许可](LICENSE)。
+
+### 本机 Service 发现
+
+同一 KRun 网络内，显式选择 `storageClassName: k3s-endpoints` 的 PVC 可挂载同命名空间的 `endpoints.json`。控制器在 Endpoints 调谐后原子替换完整列表。顶层包含毫秒时间戳 `expiresMs` 和 Kubernetes v1 `endpoints` 列表。使用方在过期、缺失或解析失败时应停止转发。控制器最多发布 1 MiB 的快照，按 5 秒窗口续期，有效期为 10 至 15 秒。删除 Service 后下次完整快照会移除其记录。
+
+这项本地扩展仅用于受信任的隔离工作负载。使用独占 PVC，保留文件名 `endpoints.json` 给控制器。它不提供透明 ClusterIP 转发、跨主机路由或 NetworkPolicy。

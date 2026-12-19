@@ -1,6 +1,7 @@
 namespace api_write;
 
 import std;
+import krun_client.wire;
 import src.domain.cluster_ctx;
 import src.interfaces.k8s_format;
 import json;
@@ -603,4 +604,54 @@ fn edit_node(req: const kboot_http::Request&, node: cluster_ctx::NodeAggregate&)
         field .= field.next;
     }
     return kboot_ddd::ok_err();
+}
+
+// Return one length-delimited field, rejecting truncation and ambiguous duplicates.
+fn pb_part(buf: const u8[:], wanted: u32, out: u8[>..]&) -> bool {
+    var p: i64 = 0;
+    var found = false;
+    out.clear();
+    while p < buf.len {
+        let tag, wt, next, ok = krun_cri::pb_read_tag(buf,p,buf.len);
+        if !ok { return false; }
+        if tag == wanted {
+            if found || wt != krun_cri::PB_WIRE_BYTES { return false; }
+            let start, n, end, good = krun_cri::pb_read_bytes_range(buf,next,buf.len);
+            if !good { return false; }
+            out.append(buf[start..start+n]); found = true; p = end;
+        } else {
+            let end, good = krun_cri::pb_skip_field(buf,next,buf.len,wt,1);
+            if !good { return false; }
+            p = end;
+        }
+    }
+    return true;
+}
+
+fn delete_options(body: const u8[:], uid: u8[>..]&, version: u8[>..]&) -> bool {
+    if body.len == 0 { return true; }
+    if body.len >= 4 && body[..3] == "k8s" && body[3] == 0 {
+        var payload: u8[>..] = []; var pre: u8[>..] = [];
+        return pb_part(body[4..],2,payload) && pb_part(payload[..],2,pre) &&
+               pb_part(pre[..],1,uid) && pb_part(pre[..],2,version);
+    }
+    var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
+    let root, err = json::parse(body,nodes,buf);
+    if err.len > 0 || !object(root) { return false; }
+    let pre = json::member(root,"preconditions");
+    guard pre else { return true; }
+    if !object(pre) { return false; }
+    let u = json::member(pre,"uid");
+    let rv = json::member(pre,"resourceVersion");
+    if u {
+        let value, ok = json::as_string(u);
+        if !ok || value.len == 0 { return false; }
+        uid.append(value);
+    }
+    if rv {
+        let value, ok = json::as_string(rv);
+        if !ok || value.len == 0 { return false; }
+        version.append(value);
+    }
+    return true;
 }

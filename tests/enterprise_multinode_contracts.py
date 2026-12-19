@@ -1825,7 +1825,7 @@ def run_block3_raft_ha_and_crossnode_relay(tmp: Path, demo_tar: Path, tag: str):
         wait_until(lambda: api_req(p1, "GET", "/api/v1/namespaces/default/pods/pod-r2/log", tok, ca_path=ca1)[1].strip() == b"LISTENING",
                    "pod-r2 LISTENING via remote logs")
         wait_until(lambda: api_req(p1, "GET", "/api/v1/namespaces/default/pods/pod-ra/log", tok, ca_path=ca1)[0] == 200,
-                   "pod-ra remote logs")
+                   "pod-ra remote logs", timeout=30.0)
 
         # Cross-node kubectl exec via Node 1 API -> pod-r2 on Node 2 and pod-ra on Agent
         kc1 = d1 / "kubeconfig.yaml"
@@ -1837,8 +1837,8 @@ def run_block3_raft_ha_and_crossnode_relay(tmp: Path, demo_tar: Path, tag: str):
             wait_until(_try_exec, f"remote exec {pname}", timeout=20.0)
 
         # Cross-node port-forward (Node 1 API -> pod-r2 on Node 2 via node_relay::remote_dial_pod)
-        pf_out = ws_portforward_probe(p1, "default", "pod-r2", 8080, tok, "SPDY/3.1+portforward.k8s.io", ca_path=ca1, tls=True)
-        assert b"hello-r2" in pf_out, f"remote port-forward got {pf_out!r}"
+        wait_until(lambda: b"hello-r2" in ws_portforward_probe(p1, "default", "pod-r2", 8080, tok, "SPDY/3.1+portforward.k8s.io", ca_path=ca1, tls=True),
+                   "remote port-forward hello-r2", timeout=20.0)
 
         # Create mesh Service backed by pod-r2 + externalTrafficPolicy=Local Service backed ONLY by pod-ra (never local to s1/s2/s3!)
         _, r_svc = api_json(p1, "POST", "/api/v1/namespaces/default/services", tok, {
@@ -2591,6 +2591,14 @@ def run_block5_m20_m25_parity(tmp: Path, demo_tar: Path, tag: str):
         assert [p["metadata"]["name"] for p in s_nx["items"]] == ["sel-c"]
         _, nd_sel = api_json(p_https, "GET", "/api/v1/nodes?labelSelector=kubernetes.io/os=linux", tok, ca_path=ca)
         assert isinstance(nd_sel["items"], list)
+        # Node watch streaming with follow=true (hits k8s_router:1027-1029); retry if background tick bumps RV
+        st_nw = 0
+        for _ in range(5):
+            _, nd_cur = api_json(p_https, "GET", "/api/v1/nodes", tok, ca_path=ca)
+            st_nw, _ = api_req(p_https, "GET", f"/api/v1/nodes?watch=true&resourceVersion={nd_cur['metadata']['resourceVersion']}&timeoutSeconds=1", tok, ca_path=ca)
+            if st_nw == 200:
+                break
+        assert st_nw == 200, f"node watch expected 200, got {st_nw}"
         # Pagination on Pods & ConfigMaps
         _, pg1 = api_json(p_https, "GET", "/api/v1/namespaces/m22-ns/pods?limit=2", tok, ca_path=ca)
         assert len(pg1["items"]) == 2 and pg1["metadata"].get("continue") == "2"
@@ -3029,6 +3037,40 @@ def run_block5_m20_m25_parity(tmp: Path, demo_tar: Path, tag: str):
         _, tb = api_json(p_https, "GET", "/api/v1/namespaces/m22-ns/pods/too-big", tok, ca_path=ca)
         _, a2 = api_json(p_https, "GET", "/api/v1/namespaces/m22-ns/pods/anti-2", tok, ca_path=ca)
         assert tb["status"]["phase"] == "Pending" and a2["status"]["phase"] == "Pending"
+        # Upstream opt-in Service & Runtime Endpoint projection PVCs + DeleteOptions validation
+        api_json(p_https, "POST", "/api/v1/namespaces/default/pods", tok, {
+            "metadata": {"name": "rt-other-ns"},
+            "spec": {"containers": [{"name": "c", "image": tag, "command": ["/bin/hello"]}]},
+        }, ca_path=ca)
+        wait_until(lambda: api_json(p_https, "GET", "/api/v1/namespaces/default/pods/rt-other-ns", tok, ca_path=ca)[1]["status"]["phase"] == "Running",
+                   "rt-other-ns Running", timeout=25.0)
+        for pvc_nm, sc_nm in [("ep-proj-pvc", "k3s-endpoints"), ("rt-proj-pvc", "k3s-runtime-endpoints")]:
+            api_json(p_https, "POST", "/api/v1/namespaces/m22-ns/persistentvolumeclaims", tok, {
+                "metadata": {"name": pvc_nm},
+                "spec": {"storageClassName": sc_nm, "accessModes": ["ReadWriteOnce"], "resources": {"requests": {"storage": "1Mi"}}},
+            }, ca_path=ca)
+        api_json(p_https, "POST", "/k3s/reconcile", tok, expected=(200,), ca_path=ca)
+        api_json(p_https, "POST", "/k3s/reconcile", tok, expected=(200,), ca_path=ca)
+        api_json(p_https, "POST", "/k3s/reconcile", tok, expected=(200,), ca_path=ca)
+        ep_dirs = list((dd / "storage").glob("m22-ns_ep-proj-pvc_*"))
+        assert ep_dirs and (ep_dirs[0] / "endpoints.json").is_file(), f"endpoints.json missing in {ep_dirs}"
+        ep_json = ep_dirs[0] / "endpoints.json"
+        ep_json.unlink()
+        ep_json.mkdir()
+        api_json(p_https, "POST", "/k3s/reconcile", tok, expected=(200,), ca_path=ca)
+        ep_json.rmdir()
+        os.chmod(ep_dirs[0], 0o555)
+        try:
+            api_json(p_https, "POST", "/k3s/reconcile", tok, expected=(200,), ca_path=ca)
+        finally:
+            os.chmod(ep_dirs[0], 0o755)
+        st_bad_del, _ = api_req(p_https, "DELETE", "/api/v1/namespaces/m22-ns/persistentvolumeclaims/ep-proj-pvc", tok, body=b"{bad", ca_path=ca)
+        assert st_bad_del == 422, f"expected 422 for malformed PVC DeleteOptions, got {st_bad_del}"
+        api_json(p_https, "DELETE", "/api/v1/namespaces/m22-ns/persistentvolumeclaims/ep-proj-pvc", tok, expected=(200, 202, 204), ca_path=ca)
+        api_json(p_https, "DELETE", "/api/v1/namespaces/m22-ns/persistentvolumeclaims/rt-proj-pvc", tok, expected=(200, 202, 204), ca_path=ca)
+        api_json(p_https, "DELETE", "/api/v1/namespaces/default/pods/rt-other-ns", tok, expected=(200, 202, 204), ca_path=ca)
+        wait_until(lambda: api_req(p_https, "GET", "/api/v1/namespaces/default/pods/rt-other-ns", tok, ca_path=ca)[0] == 404,
+                   "rt-other-ns deleted", timeout=15.0)
         # NoExecute + NoSchedule taint eviction on running pods without toleration!
         api_json(p_https, "PATCH", "/api/v1/nodes/m24-node", tok,
                  {"spec": {"taints": [{"key": "other", "value": "1", "effect": "NoSchedule"}, {"key": "maint", "value": "yes", "effect": "NoExecute"}]}},

@@ -137,6 +137,13 @@ def node_writes(api, db_path):
     original = api.call(collection,"POST",registration)
     api.call(collection,"POST",dict(registration,runtimeVersion="other://1",ready=True),(422,))
     assert api.call(path) == original
+    query = "?fieldSelector=metadata.name%3D" + name
+    for route in (collection+query+"&watch=true", "/api/v1/watch/nodes"+query):
+        event = api.call(route)
+        assert event == {"type":"ADDED","object":original}
+    assert api.call(collection+query)["items"] == [original]
+    assert api.call(collection+query+"&labelSelector=kubernetes.io%2Fhostname%3Dmissing")["items"] == []
+    api.call(collection+"?watch=true&fieldSelector=status.phase%3DReady",status=(422,))
     uid = original["metadata"]["uid"]
     rv = original["metadata"]["resourceVersion"]
     patch = {"metadata":{"uid":uid,"resourceVersion":rv,"labels":{"team":"blue","keep":"yes"}},

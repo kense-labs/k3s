@@ -164,6 +164,25 @@ fn test_runtime_ctx() {
     var sandbox: u8[>..] = [];
     cri_runtime::sandbox_config(pod,sandbox);
     assert(cri_runtime::value(sandbox[..],5,v) && v.len > 0);
+
+    var live=pod;
+    live.phase="Running";live.node_uid="worker";live.pod_ip="10.88.0.2";live.runtime_container_id="cid";
+    var state=runtime_ctx::ContainerState {image_ref:pod.image[..],
+        image_id:"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        id:"cid",uid:pod.meta.id[..],running:true,ip_address:"10.88.0.2",..};
+    var witness=runtime_ctx::RuntimeIdentity { .. };
+    assert(runtime_ctx::live_identity(live,state,witness));
+    assert(witness.node[..]=="worker" && witness.container[..]=="cid" && witness.digest[..]==state.image_id[..]);
+    state.running=false;
+    assert(!runtime_ctx::live_identity(live,state,witness));
+    state.running=true;state.id="old";
+    assert(!runtime_ctx::live_identity(live,state,witness));
+    state.id="cid";state.ip_address="10.88.0.3";
+    assert(!runtime_ctx::live_identity(live,state,witness));
+    state.ip_address="10.88.0.2";state.uid="other";
+    assert(!runtime_ctx::live_identity(live,state,witness));
+    state.uid=pod.meta.id[..];state.image_id="sha256:bad";
+    assert(!runtime_ctx::live_identity(live,state,witness));
 }
 
 fn test_tls_records() {

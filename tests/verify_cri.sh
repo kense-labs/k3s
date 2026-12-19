@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 jar="$(realpath "${TLA2TOOLS_JAR:-../kact/build/tla2tools.jar}")"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
-cp specs/tla/{EndpointLease,KrunConnection,PvcReclaim,SandboxReceipt,SandboxRestart,SandboxJournal,RecoveryIdempotency,RecoveryBinding,FirstNotFound,InventoryRead,CriCleanup,NamespaceCleanup,SecretRotation,MetadataWrite,NodeWrite,NodeLifetime,StartReceipt,DeploymentWrite,PodObservation,ServiceListener,ContainerIdentity,ProxyRelay,PkiPublication,WorkerScope,GatewayOwner}.{tla,cfg} "$tmp/"
+cp specs/tla/{EndpointLease,KrunConnection,PvcDelete,PvcReclaim,SandboxReceipt,SandboxRestart,SandboxJournal,RecoveryIdempotency,RecoveryBinding,FirstNotFound,InventoryRead,CriCleanup,NamespaceCleanup,SecretRotation,MetadataWrite,NodeWrite,NodeLifetime,StartReceipt,DeploymentWrite,PodObservation,ServiceListener,ContainerIdentity,ProxyRelay,PkiPublication,WorkerScope,GatewayOwner}.{tla,cfg} "$tmp/"
 cd "$tmp"
 # TLC extracts standard modules to java.io.tmpdir. Keep concurrent runs isolated.
 mkdir modules
@@ -266,6 +266,13 @@ bounded_model KrunConnection 2 3
 counterexample OnlyKrun 's/IF peer = "krun"/IF peer # "offline"/'
 counterexample OnlyKrun 's/delivered .*{peer}/delivered \\cup {endpoint}/'
 counterexample FreshProbe "s/checked' = epoch/checked' = checked/"
+bounded_model PvcDelete 2 3
+counterexample SameClaim '/^ .*client\[1\] = uid/d'
+counterexample SameRevision '/^ .*client\[2\] = rev/d'
+counterexample SameClaim '/^ .*snapshot\[1\] = uid/d'
+counterexample SameRevision '/^ .*snapshot\[2\] = rev/d'
+counterexample Detached '/^ .*~mounted$/d'
+
 bounded_model PvcReclaim 2 3
 counterexample KeepMounted '/^Remove(i)/,/dirs.* = dirs/s/mounted = 0/TRUE/'
 counterexample KeepReplacement "/dirs' = dirs .*{i}/s/{i}/{generation}/"
