@@ -97,7 +97,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: kense-labs/k-crypto-tls
-          ref: 2a9ec8a63bd447d8aeca53827834b74e356253bf
+          ref: 1b7fb4586379b73351cc56628cf4a2685599407d
           path: k-crypto-tls
           persist-credentials: false
       - uses: actions/checkout@v4
