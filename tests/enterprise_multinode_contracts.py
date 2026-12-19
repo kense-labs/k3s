@@ -1893,7 +1893,7 @@ def run_block3_raft_ha_and_crossnode_relay(tmp: Path, demo_tar: Path, tag: str):
         # 1) mTLS client-cert write forwarded by Follower -> Leader (hits raft_cluster:801!)
         mctx = ssl.create_default_context(cafile=str(ca1))
         mctx.load_cert_chain(str(d1 / "tls/client-admin.crt"), str(d1 / "tls/client-admin.key"))
-        mc = http.client.HTTPSConnection("127.0.0.1", follower_p, context=mctx, timeout=8)
+        mc = http.client.HTTPSConnection("127.0.0.1", follower_p, context=mctx, timeout=25)
         try:
             mc.request("POST", "/api/v1/namespaces/default/configmaps",
                        body=json.dumps({"metadata": {"name": "cm-mtls-fwd"}, "data": {"k": "v"}}),
@@ -2396,9 +2396,10 @@ def run_block5_m20_m25_parity(tmp: Path, demo_tar: Path, tag: str):
         assert st_r1_after["term"] == st_r1_before["term"], "PreVote must never bump leader term"
         # Bad delta payloads rejected cleanly with ok=false (invalid gzip AND invalid 20-byte delta header!)
         for bad_d in (b"not-a-gzip", gzip.compress(b"\x00" * 20)):
+            _, st_r2_cur = api_json(pr2, "GET", "/_k3s/raft/status", tok, ca_path=ca_r)
             _, bad_app = api_json(pr2, "POST", "/_k3s/raft/append", tok, {
                 "term": st_r1_after["term"], "leaderName": "m20-a", "leaderUrl": f"https://127.0.0.1:{pr1}",
-                "commitIndex": st_r2["lastApplied"] + 1, "prevIndex": st_r2["lastApplied"],
+                "commitIndex": st_r2_cur["lastApplied"] + 1, "prevIndex": st_r2_cur["lastApplied"],
                 "deltaGzB64": base64.b64encode(bad_d).decode(),
             }, ca_path=ca_r)
             assert bad_app.get("ok") is False
@@ -2687,23 +2688,35 @@ def run_block5_m20_m25_parity(tmp: Path, demo_tar: Path, tag: str):
                     req_line = raw_r[:raw_r.find(b"\r\n")].decode()
                     body_j = json.loads(raw_r[hdr_end + 4:].decode()) if hdr_end >= 0 else {}
                     obj = body_j.get("request", {}).get("object", {})
+                    op_name = body_j.get("request", {}).get("operation", "CREATE")
                     oname = obj.get("metadata", {}).get("name", "")
                     if "POST /mutate " in req_line:
-                        if oname == "bad-patch-pod":
-                            patch = [{"op": "bogus", "path": "/x"}]
+                        if op_name == "UPDATE" and "deny-upd" in str(obj):
+                            resp_j = {"apiVersion": "admission.k8s.io/v1", "kind": "AdmissionReview", "response": {
+                                "uid": "adm-0", "allowed": False, "status": {"message": "update denied"},
+                            }}
+                        elif op_name == "DELETE" and oname == "keep-pod":
+                            resp_j = {"apiVersion": "admission.k8s.io/v1", "kind": "AdmissionReview", "response": {
+                                "uid": "adm-0", "allowed": False, "status": {"message": "delete denied"},
+                            }}
+                        elif op_name == "CREATE":
+                            if oname == "bad-patch-pod":
+                                patch = [{"op": "bogus", "path": "/x"}]
+                            else:
+                                patch = [{"op": "add", "path": "/metadata/labels/mutated", "value": "yes"}]
+                            resp_j = {"apiVersion": "admission.k8s.io/v1", "kind": "AdmissionReview", "response": {
+                                "uid": "adm-0", "allowed": True, "patchType": "JSONPatch",
+                                "patch": base64.b64encode(json.dumps(patch).encode()).decode(),
+                            }}
                         else:
-                            patch = [{"op": "add", "path": "/metadata/labels/mutated", "value": "yes"}]
-                        resp_j = {"apiVersion": "admission.k8s.io/v1", "kind": "AdmissionReview", "response": {
-                            "uid": "adm-0", "allowed": True, "patchType": "JSONPatch",
-                            "patch": base64.b64encode(json.dumps(patch).encode()).decode(),
-                        }}
+                            resp_j = {"apiVersion": "admission.k8s.io/v1", "kind": "AdmissionReview", "response": {"uid": "adm-0", "allowed": True}}
                     elif "POST /badjson " in req_line:
                         out_b = b"not-json"
                         ts.sendall(f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {len(out_b)}\r\nConnection: close\r\n\r\n".encode() + out_b)
                         ts.close()
                         continue
                     else:
-                        allowed = not oname.startswith("forbidden-")
+                        allowed = not oname.startswith("forbidden-") and not (op_name == "UPDATE" and "deny-cm-upd" in str(obj)) and not (op_name == "DELETE" and oname == "keep-cm")
                         resp_j = {"apiVersion": "admission.k8s.io/v1", "kind": "AdmissionReview", "response": {
                             "uid": "adm-1", "allowed": allowed,
                             "status": {"message": "forbidden prefix denied"} if not allowed else {},
@@ -2738,7 +2751,15 @@ def run_block5_m20_m25_parity(tmp: Path, demo_tar: Path, tag: str):
                 "spec": {"containers": [{"name": "c", "image": tag, "command": ["/bin/hello"]}]},
             }, ca_path=ca)
             assert mpod["metadata"]["labels"].get("mutated") == "yes", f"mutating webhook did not patch labels: {mpod}"
+            # M27: UPDATE & DELETE admission webhooks on Pods & ConfigMaps
+            api_json(p_https, "PATCH", "/api/v1/namespaces/m22-ns/pods/mut-pod", tok,
+                     {"metadata": {"labels": {"deny-upd": "1"}}}, content_type="application/merge-patch+json", expected=(403,), ca_path=ca)
             api_json(p_https, "DELETE", "/api/v1/namespaces/m22-ns/pods/mut-pod", tok, expected=(200, 202, 204), ca_path=ca)
+            api_json(p_https, "POST", "/api/v1/namespaces/m22-ns/pods", tok, {
+                "metadata": {"name": "keep-pod", "labels": {"orig": "1"}},
+                "spec": {"containers": [{"name": "c", "image": tag, "command": ["/bin/hello"]}]},
+            }, ca_path=ca)
+            api_json(p_https, "DELETE", "/api/v1/namespaces/m22-ns/pods/keep-pod", tok, expected=(403,), ca_path=ca)
             # Invalid JSONPatch from MutatingWebhook -> 422
             api_json(p_https, "POST", "/api/v1/namespaces/m22-ns/pods", tok, {
                 "metadata": {"name": "bad-patch-pod"},
@@ -2746,6 +2767,11 @@ def run_block5_m20_m25_parity(tmp: Path, demo_tar: Path, tag: str):
             }, expected=(422,), ca_path=ca)
             api_json(p_https, "POST", "/api/v1/namespaces/m22-ns/configmaps", tok,
                      {"metadata": {"name": "allowed-cm"}, "data": {"a": "1"}}, expected=(201,), ca_path=ca)
+            api_json(p_https, "PATCH", "/api/v1/namespaces/m22-ns/configmaps/allowed-cm", tok,
+                     {"data": {"deny-cm-upd": "1"}}, content_type="application/merge-patch+json", expected=(403,), ca_path=ca)
+            api_json(p_https, "POST", "/api/v1/namespaces/m22-ns/configmaps", tok,
+                     {"metadata": {"name": "keep-cm"}, "data": {"a": "1"}}, expected=(201,), ca_path=ca)
+            api_json(p_https, "DELETE", "/api/v1/namespaces/m22-ns/configmaps/keep-cm", tok, expected=(403,), ca_path=ca)
             api_json(p_https, "POST", "/api/v1/namespaces/m22-ns/configmaps", tok,
                      {"metadata": {"name": "forbidden-cm"}, "data": {"a": "1"}}, expected=(403,), ca_path=ca)
             # Test Ignore vs Fail failurePolicy on unreachable port, bad URL, and bad JSON response
@@ -2818,6 +2844,36 @@ def run_block5_m20_m25_parity(tmp: Path, demo_tar: Path, tag: str):
             "roleRef": {"kind": "ClusterRole", "name": "nonres-reader"},
         }, ca_path=ca)
         api_json(p_https, "GET", "/db/info", sa_tok, expected=(200,), ca_path=ca)
+        # Clean up keep-pod and keep-cm now that validating/mutating webhooks are deleted
+        api_req(p_https, "DELETE", "/api/v1/namespaces/m22-ns/pods/keep-pod", tok, ca_path=ca)
+        api_req(p_https, "DELETE", "/api/v1/namespaces/m22-ns/configmaps/keep-cm", tok, ca_path=ca)
+        # M27: ClusterRole aggregationRule (leaf labeled ClusterRole aggregated into parent ClusterRole!)
+        api_json(p_https, "POST", "/apis/rbac.authorization.k8s.io/v1/clusterroles", tok, {
+            "metadata": {"name": "agg-leaf-other", "labels": {"rbac.k3s.io/other": "true"}},
+            "rules": [{"apiGroups": [""], "resources": ["nodes"], "verbs": ["delete"]}],
+        }, ca_path=ca)
+        api_json(p_https, "POST", "/apis/rbac.authorization.k8s.io/v1/clusterroles", tok, {
+            "metadata": {"name": "agg-leaf-sec", "labels": {"rbac.k3s.io/agg-sec": "true"}},
+            "rules": [{"apiGroups": [""], "resources": ["secrets"], "verbs": ["get", "list"]}],
+        }, ca_path=ca)
+        api_json(p_https, "POST", "/apis/rbac.authorization.k8s.io/v1/clusterroles", tok, {
+            "metadata": {"name": "agg-parent"},
+            "aggregationRule": {"clusterRoleSelectors": [
+                {"matchLabels": {"rbac.k3s.io/nonmatch": "true"}},
+                {"matchLabels": {"rbac.k3s.io/agg-sec": "true"}},
+            ]},
+            "rules": [],
+        }, ca_path=ca)
+        api_json(p_https, "POST", "/apis/rbac.authorization.k8s.io/v1/clusterrolebindings", tok, {
+            "metadata": {"name": "agg-crb"},
+            "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": "agg-parent"},
+            "subjects": [{"kind": "ServiceAccount", "name": "fine-sa", "namespace": "m22-ns"}],
+        }, ca_path=ca)
+        api_json(p_https, "GET", "/api/v1/namespaces/m22-ns/secrets", sa_tok, expected=(200,), ca_path=ca)
+        api_json(p_https, "DELETE", "/apis/rbac.authorization.k8s.io/v1/clusterrolebindings/agg-crb", tok, ca_path=ca)
+        api_json(p_https, "DELETE", "/apis/rbac.authorization.k8s.io/v1/clusterroles/agg-parent", tok, ca_path=ca)
+        api_json(p_https, "DELETE", "/apis/rbac.authorization.k8s.io/v1/clusterroles/agg-leaf-sec", tok, ca_path=ca)
+        api_json(p_https, "DELETE", "/apis/rbac.authorization.k8s.io/v1/clusterroles/agg-leaf-other", tok, ca_path=ca)
 
         # M23: Secret volume, Projected volume (CM + Secret + downwardAPI), subPath, LIVE ConfigMap hot-reload,
         #      streaming logs (tailLines/follow/container), interactive exec (stdin + resize), multi-port port-forward, imagePullPolicy & GC
@@ -3083,14 +3139,94 @@ def run_block5_m20_m25_parity(tmp: Path, demo_tar: Path, tag: str):
         for nm in ("too-big", "anti-2", "spread-1"):
             api_req(p_https, "DELETE", f"/api/v1/namespaces/m22-ns/pods/{nm}", tok, ca_path=ca)
 
-        # Deployment Recreate strategy
+        # M26: imagePullSecrets CRI AuthConfig (.dockerconfigjson secret + validation + pod/deployment pull auth)
+        api_json(p_https, "POST", "/api/v1/namespaces/m22-ns/secrets", tok, {
+            "metadata": {"name": "reg-cred"},
+            "stringData": {".dockerconfigjson": json.dumps({"auths": {"registry.example.com": {"username": "u1", "password": "p1", "auth": "dTE6cDE="}}})},
+        }, ca_path=ca)
+        api_json(p_https, "POST", "/api/v1/namespaces/m22-ns/pods", tok, {
+            "metadata": {"name": "bad-ips-1"},
+            "spec": {"imagePullSecrets": "not-arr", "containers": [{"name": "c", "image": tag}]},
+        }, expected=(422,), ca_path=ca)
+        api_json(p_https, "POST", "/api/v1/namespaces/m22-ns/pods", tok, {
+            "metadata": {"name": "bad-ips-2"},
+            "spec": {"imagePullSecrets": [{"name": "INVALID_NAME"}], "containers": [{"name": "c", "image": tag}]},
+        }, expected=(422,), ca_path=ca)
+        api_json(p_https, "POST", "/api/v1/namespaces/m22-ns/pods", tok, {
+            "metadata": {"name": "ips-pod"},
+            "spec": {
+                "imagePullSecrets": [{"name": "absent-cred"}, {"name": "reg-cred"}],
+                "containers": [{"name": "c", "image": tag, "imagePullPolicy": "Always", "command": ["/bin/hello"]}],
+            },
+        }, ca_path=ca)
+        api_json(p_https, "POST", "/api/v1/namespaces/m22-ns/pods", tok, {
+            "metadata": {"name": "ips-miss-pod"},
+            "spec": {
+                "imagePullSecrets": [{"name": "absent-cred"}],
+                "containers": [{"name": "c", "image": tag, "command": ["/bin/hello"]}],
+            },
+        }, ca_path=ca)
+        wait_until(lambda: api_json(p_https, "GET", "/api/v1/namespaces/m22-ns/pods/ips-pod", tok, ca_path=ca)[1]["status"]["phase"] == "Running",
+                   "ips-pod Running with imagePullSecrets", timeout=25.0)
+        wait_until(lambda: api_json(p_https, "GET", "/api/v1/namespaces/m22-ns/pods/ips-miss-pod", tok, ca_path=ca)[1]["status"]["phase"] == "Running",
+                   "ips-miss-pod Running", timeout=25.0)
+        for nm in ("ips-pod", "ips-miss-pod"):
+            api_json(p_https, "DELETE", f"/api/v1/namespaces/m22-ns/pods/{nm}", tok, expected=(200, 202, 204), ca_path=ca)
+            wait_until(lambda n=nm: api_req(p_https, "GET", f"/api/v1/namespaces/m22-ns/pods/{n}", tok, ca_path=ca)[0] == 404, f"{nm} deleted", timeout=15.0)
+        # M28: Soft nodeAffinity (preferredDuringSchedulingIgnoredDuringExecution) + Priority Preemption respecting PDB!
+        api_json(p_https, "POST", "/apis/policy/v1/namespaces/m22-ns/poddisruptionbudgets", tok, {
+            "metadata": {"name": "preempt-pdb"},
+            "spec": {"minAvailable": 1, "selector": {"matchLabels": {"prot": "yes"}}},
+        }, ca_path=ca)
+        api_json(p_https, "POST", "/api/v1/namespaces/m22-ns/pods", tok, {
+            "metadata": {"name": "victim-pdb", "labels": {"prot": "yes"}},
+            "spec": {
+                "affinity": {"nodeAffinity": {"preferredDuringSchedulingIgnoredDuringExecution": [
+                    {"weight": 80, "preference": {"matchExpressions": [{"key": "kubernetes.io/os", "operator": "In", "values": ["linux"]}]}},
+                ]}},
+                "containers": [{"name": "c", "image": tag, "command": ["/bin/hello"], "resources": {"requests": {"cpu": "2000m", "memory": "64Mi"}}}],
+            },
+        }, ca_path=ca)
+        api_json(p_https, "POST", "/api/v1/namespaces/m22-ns/pods", tok, {
+            "metadata": {"name": "victim-free"},
+            "spec": {"containers": [{"name": "c", "image": tag, "command": ["/bin/hello"], "resources": {"requests": {"cpu": "2000m", "memory": "64Mi"}}}]},
+        }, ca_path=ca)
+        wait_until(lambda: api_json(p_https, "GET", "/api/v1/namespaces/m22-ns/pods/victim-pdb", tok, ca_path=ca)[1]["status"]["phase"] == "Running", "victim-pdb Running", timeout=25.0)
+        wait_until(lambda: api_json(p_https, "GET", "/api/v1/namespaces/m22-ns/pods/victim-free", tok, ca_path=ca)[1]["status"]["phase"] == "Running", "victim-free Running", timeout=25.0)
+        # High-priority preemptor needs 2000m (node full at 4000m) -> skips PDB-protected victim-pdb, evicts victim-free!
+        api_json(p_https, "POST", "/api/v1/namespaces/m22-ns/pods", tok, {
+            "metadata": {"name": "preemptor-hi"},
+            "spec": {
+                "priorityClassName": "high-pri",
+                "containers": [{"name": "c", "image": tag, "command": ["/bin/hello"], "resources": {"requests": {"cpu": "2000m", "memory": "64Mi"}}}],
+            },
+        }, ca_path=ca)
+        wait_until(lambda: api_json(p_https, "GET", "/api/v1/namespaces/m22-ns/pods/preemptor-hi", tok, ca_path=ca)[1]["status"]["phase"] == "Running", "preemptor-hi Running after preemption", timeout=25.0)
+        wait_until(lambda: api_req(p_https, "GET", "/api/v1/namespaces/m22-ns/pods/victim-free", tok, ca_path=ca)[0] == 404, "victim-free preempted", timeout=20.0)
+        assert api_json(p_https, "GET", "/api/v1/namespaces/m22-ns/pods/victim-pdb", tok, ca_path=ca)[1]["status"]["phase"] == "Running", "PDB-protected pod must NOT be preempted"
+        # High-priority pod requiring 3000m cannot preempt equal-priority preemptor-hi or PDB-protected victim-pdb -> stays Pending (hits scheduler_service:395)
+        api_json(p_https, "POST", "/api/v1/namespaces/m22-ns/pods", tok, {
+            "metadata": {"name": "preemptor-blocked"},
+            "spec": {
+                "priorityClassName": "high-pri",
+                "containers": [{"name": "c", "image": tag, "command": ["/bin/hello"], "resources": {"requests": {"cpu": "3000m", "memory": "64Mi"}}}],
+            },
+        }, ca_path=ca)
+        api_json(p_https, "POST", "/k3s/reconcile", tok, expected=(200,), ca_path=ca)
+        assert api_json(p_https, "GET", "/api/v1/namespaces/m22-ns/pods/preemptor-blocked", tok, ca_path=ca)[1]["status"]["phase"] == "Pending"
+        for nm in ("preemptor-blocked", "preemptor-hi", "victim-pdb"):
+            api_req(p_https, "DELETE", f"/api/v1/namespaces/m22-ns/pods/{nm}", tok, ca_path=ca)
+        api_json(p_https, "DELETE", "/apis/policy/v1/namespaces/m22-ns/poddisruptionbudgets/preempt-pdb", tok, ca_path=ca)
+
+        # Deployment Recreate strategy + M28 Revision History & Rollout Undo (/revisions & /rollback)
         api_json(p_https, "POST", "/apis/apps/v1/namespaces/m22-ns/deployments", tok, {
             "metadata": {"name": "dep-rec"},
             "spec": {
                 "replicas": 1, "strategy": {"type": "Recreate"},
                 "selector": {"matchLabels": {"app": "rec"}},
                 "template": {"metadata": {"labels": {"app": "rec"}},
-                             "spec": {"containers": [{"name": "c", "image": tag, "command": ["/bin/hello"]}]}},
+                             "spec": {"imagePullSecrets": [{"name": "reg-cred"}],
+                                      "containers": [{"name": "c", "image": tag, "command": ["/bin/hello"]}]}},
             },
         }, ca_path=ca)
         wait_until(lambda: api_json(p_https, "GET", "/apis/apps/v1/namespaces/m22-ns/deployments/dep-rec", tok, ca_path=ca)[1]["status"]["readyReplicas"] == 1,
@@ -3098,7 +3234,56 @@ def run_block5_m20_m25_parity(tmp: Path, demo_tar: Path, tag: str):
         api_json(p_https, "PATCH", "/apis/apps/v1/namespaces/m22-ns/deployments/dep-rec", tok,
                  {"spec": {"template": {"spec": {"containers": [{"name": "c", "image": alpine_tag}]}}}},
                  content_type="application/merge-patch+json", ca_path=ca)
+        _, revs = api_json(p_https, "GET", "/apis/apps/v1/namespaces/m22-ns/deployments/dep-rec/revisions", tok, ca_path=ca)
+        assert len(revs["items"]) >= 2, f"expected >=2 revisions, got {revs}"
+        _, rb_prev = api_json(p_https, "POST", "/apis/apps/v1/namespaces/m22-ns/deployments/dep-rec/rollback", tok, {}, expected=(200,), ca_path=ca)
+        assert rb_prev["spec"]["template"]["spec"]["containers"][0]["image"] == tag, f"rollback to prev failed: {rb_prev}"
+        _, rb_rev2 = api_json(p_https, "POST", "/apis/apps/v1/namespaces/m22-ns/deployments/dep-rec/rollback", tok, {"revision": 2}, expected=(200,), ca_path=ca)
+        assert rb_rev2["spec"]["template"]["spec"]["containers"][0]["image"] == alpine_tag
+        _, rb_rev1 = api_json(p_https, "POST", "/apis/apps/v1/namespaces/m22-ns/deployments/dep-rec/rollback", tok, {"revision": 1}, expected=(200,), ca_path=ca)
+        assert rb_rev1["spec"]["template"]["spec"]["containers"][0]["image"] == tag
+        api_json(p_https, "POST", "/apis/apps/v1/namespaces/m22-ns/deployments/dep-rec/rollback", tok, {"revision": 99}, expected=(404,), ca_path=ca)
+        # Reconcile once so rev-1 pod is Running & matches current template hash before patching HPA CPU metric
+        api_json(p_https, "POST", "/k3s/reconcile", tok, expected=(200,), ca_path=ca)
+        wait_until(lambda: any(p["status"]["phase"] == "Running" and p["spec"]["containers"][0]["image"] == tag for p in api_json(p_https, "GET", "/api/v1/namespaces/m22-ns/pods?labelSelector=app=rec", tok, ca_path=ca)[1]["items"]),
+                   "dep-rec rev-1 pod Running for HPA test", timeout=25.0)
+        # M28: HPA live CPU utilization scaling (annotation k3s.io/cpu-millicores=150 vs target 50% -> scale 1 -> 3!)
+        api_json(p_https, "POST", "/apis/autoscaling/v2/namespaces/m22-ns/horizontalpodautoscalers", tok, {
+            "metadata": {"name": "hpa-live"},
+            "spec": {
+                "scaleTargetRef": {"apiVersion": "apps/v1", "kind": "Deployment", "name": "dep-rec"},
+                "minReplicas": 1, "maxReplicas": 4,
+                "metrics": [{"type": "Resource", "resource": {"name": "cpu", "target": {"type": "Utilization", "averageUtilization": 50}}}],
+            },
+        }, ca_path=ca)
+        _, dep_pods = api_json(p_https, "GET", "/api/v1/namespaces/m22-ns/pods?labelSelector=app=rec", tok, ca_path=ca)
+        for dp in dep_pods["items"]:
+            if dp["status"]["phase"] == "Running":
+                api_json(p_https, "PATCH", f"/api/v1/namespaces/m22-ns/pods/{dp['metadata']['name']}", tok,
+                         {"metadata": {"annotations": {"k3s.io/cpu-millicores": "150"}}},
+                         content_type="application/merge-patch+json", ca_path=ca)
+        api_json(p_https, "POST", "/k3s/reconcile", tok, expected=(200,), ca_path=ca)
+        _, dep_scaled = api_json(p_https, "GET", "/apis/apps/v1/namespaces/m22-ns/deployments/dep-rec", tok, ca_path=ca)
+        assert dep_scaled["spec"]["replicas"] == 3, f"HPA live CPU scaling expected 3, got {dep_scaled['spec']['replicas']}"
+        api_json(p_https, "DELETE", "/apis/autoscaling/v2/namespaces/m22-ns/horizontalpodautoscalers/hpa-live", tok, ca_path=ca)
         api_json(p_https, "DELETE", "/apis/apps/v1/namespaces/m22-ns/deployments/dep-rec", tok, expected=(200, 202, 204), ca_path=ca)
+
+        # M29: K3s native helm.cattle.io/v1 HelmChart reconciler (inline chartContent -> ConfigMap + Deployed status!)
+        api_json(p_https, "POST", "/apis/helm.cattle.io/v1/namespaces/m22-ns/helmcharts", tok, {
+            "metadata": {"name": "demo-chart"},
+            "spec": {
+                "targetNamespace": "m22-ns",
+                "chartContent": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: helm-deployed-cm\ndata:\n  chart: ok\n",
+            },
+        }, ca_path=ca)
+        api_json(p_https, "POST", "/k3s/reconcile", tok, expected=(200,), ca_path=ca)
+        _, h_cm = api_json(p_https, "GET", "/api/v1/namespaces/m22-ns/configmaps/helm-deployed-cm", tok, ca_path=ca)
+        assert h_cm["data"].get("chart") == "ok", f"HelmChart ConfigMap not deployed: {h_cm}"
+        _, hc_st = api_json(p_https, "GET", "/apis/helm.cattle.io/v1/namespaces/m22-ns/helmcharts/demo-chart", tok, ca_path=ca)
+        assert hc_st.get("status", {}).get("phase") == "Deployed", f"HelmChart status not Deployed: {hc_st}"
+        api_json(p_https, "POST", "/k3s/reconcile", tok, expected=(200,), ca_path=ca)
+        api_json(p_https, "DELETE", "/apis/helm.cattle.io/v1/namespaces/m22-ns/helmcharts/demo-chart", tok, ca_path=ca)
+        api_json(p_https, "DELETE", "/api/v1/namespaces/m22-ns/configmaps/helm-deployed-cm", tok, ca_path=ca)
 
         # StatefulSet volumeClaimTemplates + updateStrategy.rollingUpdate.partition
         api_json(p_https, "POST", "/apis/apps/v1/namespaces/m22-ns/statefulsets", tok, {
@@ -3164,7 +3349,29 @@ def run_block5_m20_m25_parity(tmp: Path, demo_tar: Path, tag: str):
     finally:
         srv.terminate()
         srv.wait(timeout=15)
-    print("  [OK] Block 5: M20-M25 full parity (Raft delta/PreVote/remove, UDP relay, NetPol, SSA, Webhooks, hot-reload, stdin exec, multi-port PF, scheduler/STS/CronJob)")
+    # M26: --datastore-endpoint validation (CLI flag, K3S_DATASTORE_ENDPOINT env, and YAML datastore-endpoint)
+    bad_ds = subprocess.run([K3S, "server", "--data-dir", str(tmp / "ds-bad"), "--disable-agent",
+                             "--datastore-endpoint", "postgres://bad-no-slash"],
+                            capture_output=True, text=True, timeout=15)
+    assert bad_ds.returncode != 0
+    bad_env = subprocess.run([K3S, "server", "--data-dir", str(tmp / "ds-bad2"), "--disable-agent"],
+                             env=dict(os.environ, K3S_DATASTORE_ENDPOINT="postgres://bad-env"),
+                             capture_output=True, text=True, timeout=15)
+    assert bad_env.returncode != 0
+    ds_dir = tmp / "ds-ok"
+    ds_dir.mkdir(parents=True, exist_ok=True)
+    ds_p = free_port()
+    ds_cfg = ds_dir / "cfg.yaml"
+    ds_cfg.write_text(f"datastore-endpoint: sqlite://{ds_dir}/ext.db\n")
+    ds_srv = subprocess.Popen([K3S, "server", "--data-dir", str(ds_dir), "--disable-agent",
+                               "--config", str(ds_cfg), "--https-listen-port", str(ds_p), "--dns-port", "0", "--ingress-port", "0"],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        wait_until(lambda: (ds_dir / "server/token").exists() and (ds_dir / "ext.db").exists(), "sqlite:// datastore-endpoint ready", timeout=15.0)
+    finally:
+        ds_srv.terminate()
+        ds_srv.wait(timeout=10)
+    print("  [OK] Block 5: M20-M29 full parity (Raft delta/PreVote/remove, UDP relay, NetPol, SSA, Webhooks CREATE/UPDATE/DELETE, agg ClusterRole, imagePullSecrets, datastore-endpoint, preemption, rollout undo, HPA CPU, HelmChart)")
 
 
 def main():

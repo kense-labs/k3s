@@ -1071,23 +1071,25 @@ fn dial_backend(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClient&,
     }
     kboot_orm::sqlite_finalize(stmt);
     if cid.len == 0 || node_uid.len == 0 { return -1; }
-    if !enterprise_service::networkpolicy_allows_ingress(db, pod_ns[..], pod_labels[..], port, src_ns, src_ip, src_labels) {
-        return -1;
-    }
+    var r_src_ns: u8[>..] = []; var r_src_lbl: u8[>..] = [];
+    var has_cross_src = false;
     if local_node.len > 0 && node[..] != local_node {
-        let est, eerr = kboot_orm::db_prepare(db, "SELECT labels_json FROM k3s_pods WHERE node_name=? AND namespace=? AND phase='Running' AND deletion_timestamp_ms=0 LIMIT 1");
+        let est, eerr = kboot_orm::db_prepare(db, "SELECT namespace,labels_json FROM k3s_pods WHERE node_name=? AND namespace=? AND phase='Running' AND deletion_timestamp_ms=0 LIMIT 1");
         if !kboot_ddd::is_err(eerr) {
             let _ = kboot_orm::sqlite_bind_text(est, 1, local_node);
             let _ = kboot_orm::sqlite_bind_text(est, 2, pod_ns[..]);
-            var slbl: u8[>..] = [];
-            let has_src = kboot_orm::sqlite_step(est) == kboot_orm::SQLITE_ROW;
-            if has_src { let _ = kboot_orm::sqlite_col_text(est, 0, slbl); }
-            kboot_orm::sqlite_finalize(est);
-            if has_src && !enterprise_service::networkpolicy_allows_egress(db, pod_ns[..], slbl[..], port, pod_ns[..], ip, pod_labels[..]) {
-                return -1;
+            has_cross_src = kboot_orm::sqlite_step(est) == kboot_orm::SQLITE_ROW;
+            if has_cross_src {
+                let _ = kboot_orm::sqlite_col_text(est, 0, r_src_ns);
+                let _ = kboot_orm::sqlite_col_text(est, 1, r_src_lbl);
             }
+            kboot_orm::sqlite_finalize(est);
         }
     }
+    let eff_src_ns: const u8[:] = if has_cross_src && r_src_ns.len > 0 { r_src_ns[..] } else { src_ns };
+    let eff_src_lbl: const u8[:] = if has_cross_src && r_src_lbl.len > 0 { r_src_lbl[..] } else { src_labels };
+    if !enterprise_service::networkpolicy_allows_ingress(db, pod_ns[..], pod_labels[..], port, eff_src_ns, src_ip, eff_src_lbl) ||
+       (has_cross_src && !enterprise_service::networkpolicy_allows_egress(db, pod_ns[..], r_src_lbl[..], port, pod_ns[..], ip, pod_labels[..])) { return -1; }
     if local_node.len > 0 && node[..] != local_node && kport > 0 && relay_secret.len > 0 {
         return node_relay::remote_dial_pod(node_ip[..], kport as! i32, relay_secret, cid[..], uid, node[..], ip, port, node_uid[..]);
     }

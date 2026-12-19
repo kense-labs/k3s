@@ -281,42 +281,116 @@ fn node_matches_pod_constraints(node: const cluster_ctx::NodeAggregate&, pod_ext
     if terms && terms.first {
         var any_term = false;
         var term .= terms.first;
-        var lv: u8[>..] = [];
         while term {
-            let exprs = json::member(term, "matchExpressions");
-            var term_ok = true;
-            if exprs {
-                var ex .= exprs.first;
-                while ex {
-                    let ek = jstr(ex, "key");
-                    let op = jstr(ex, "operator");
-                    let has_l = node_label_value(node, ek, lv);
-                    if op == "Exists" {
-                        if !has_l { term_ok = false; break; }
-                    } else if op == "DoesNotExist" {
-                        if has_l { term_ok = false; break; }
-                    } else if op == "In" || op == "NotIn" {
-                        let vals = json::member(ex, "values");
-                        var in_set = false;
-                        if has_l && vals {
-                            var vn .= vals.first;
-                            while vn {
-                                let vs, vok = json::as_string(vn);
-                                if vok && vs == lv[..] { in_set = true; break; }
-                                vn .= vn.next;
-                            }
-                        }
-                        if (op == "In" && !in_set) || (op == "NotIn" && in_set) { term_ok = false; break; }
-                    }
-                    ex .= ex.next;
-                }
-            }
-            if term_ok { any_term = true; break; }
+            if node_matches_term(node, term) { any_term = true; break; }
             term .= term.next;
         }
         if !any_term { return false; }
     }
     return true;
+}
+
+fn node_matches_term(node: const cluster_ctx::NodeAggregate&, term: json::Node?) -> bool {
+    let exprs = json::member(term, "matchExpressions");
+    if !exprs { return true; }
+    var lv: u8[>..] = [];
+    var ex .= exprs.first;
+    while ex {
+        let ek = jstr(ex, "key");
+        let op = jstr(ex, "operator");
+        let has_l = node_label_value(node, ek, lv);
+        if op == "Exists" {
+            if !has_l { return false; }
+        } else if op == "DoesNotExist" {
+            if has_l { return false; }
+        } else if op == "In" || op == "NotIn" {
+            let vals = json::member(ex, "values");
+            var in_set = false;
+            if has_l && vals {
+                var vn .= vals.first;
+                while vn {
+                    let vs, vok = json::as_string(vn);
+                    if vok && vs == lv[..] { in_set = true; break; }
+                    vn .= vn.next;
+                }
+            }
+            if (op == "In" && !in_set) || (op == "NotIn" && in_set) { return false; }
+        }
+        ex .= ex.next;
+    }
+    return true;
+}
+
+// Compute soft nodeAffinity score (`preferredDuringSchedulingIgnoredDuringExecution`).
+fn node_soft_affinity_score(node: const cluster_ctx::NodeAggregate&, pod_extra: const u8[:]) -> i64 {
+    if pod_extra.len < 30 || find(pod_extra, "preferredDuringSchedulingIgnoredDuringExecution") < 0 { return 0; }
+    var en: json::Node[>..] = []; var eb: u8[>..] = [];
+    let extra, eerr = json::parse(pod_extra, en, eb);
+    if eerr.len > 0 || !extra { return 0; }
+    let aff = json::member(extra, "affinity");
+    let na = if aff { json::member(aff, "nodeAffinity") } else { null };
+    let prefs = if na { json::member(na, "preferredDuringSchedulingIgnoredDuringExecution") } else { null };
+    if !prefs || !prefs.first { return 0; }
+    var total: i64 = 0;
+    var p .= prefs.first;
+    while p {
+        let w, ok = json::as_i64(json::member(p, "weight"));
+        let pref = json::member(p, "preference");
+        if ok && w > 0 && w <= 100 && pref && node_matches_term(node, pref) { total += w; }
+        p .= p.next;
+    }
+    return total;
+}
+
+// Try priority-based preemption when a high-priority Pod cannot fit due to CPU/memory capacity.
+// Never preempts Pods of equal/higher priority or Pods protected by a PodDisruptionBudget.
+fn try_preempt_for_pod(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
+                       nodes: const cluster_ctx::NodeAggregate[:], pods: workload_ctx::PodAggregate[>..]&,
+                       pcs: const enterprise_service::PriorityClassRecord[:],
+                       loads: i64[>..]&, used_cpu: i64[>..]&, used_mem: i64[>..]&,
+                       pod: const workload_ctx::PodAggregate&, pod_pri: i64,
+                       req_cpu: i64, req_mem: i64, local_node: const u8[:], now_ms: i64,
+                       corr: const kboot_ddd::CorrelationContext&) -> i64 {
+    let cap_cpu: i64 = 4000;
+    let cap_mem: i64 = 4096 * 1048576;
+    if pod_pri <= 0 || req_cpu > cap_cpu || req_mem > cap_mem { return -1; }
+    for ni in nodes.len {
+        if pod.pvc_name.len > 0 && local_node.len > 0 && nodes[ni].name[..] != local_node { continue; }
+        if !nodes[ni].ready || !nodes[ni].schedulable || nodes[ni].lease_expires_at_ms < now_ms { continue; }
+        if !node_matches_pod_constraints(nodes[ni], pod.extra[..]) || !node_matches_pod_affinity_and_spread(nodes, ni, pods[..], pod.extra[..]) { continue; }
+        var free_cpu = used_cpu[ni];
+        var free_mem = used_mem[ni];
+        var victims: i64[>..] = [];
+        for vi in pods.len {
+            let vp = pods[vi];
+            if vp.deletion_timestamp_ms > 0 || vp.node_name[..] != nodes[ni].name[..] || vp.phase[..] == "Succeeded" || vp.phase[..] == "Failed" { continue; }
+            if pod_priority_value(vp.extra[..], pcs) >= pod_pri { continue; }
+            if !enterprise_service::pdb_allows_eviction(db, vp) { continue; }
+            var vc: i64 = 0; var vm: i64 = 0;
+            pod_resource_requests(vp.extra[..], vc, vm);
+            if vc == 0 && vm == 0 { continue; }
+            victims.push(vi);
+            free_cpu -= vc;
+            free_mem -= vm;
+            if pod_fits_resources(free_cpu, req_cpu, cap_cpu, free_mem, req_mem, cap_mem) { break; }
+        }
+        if victims.len > 0 && pod_fits_resources(free_cpu, req_cpu, cap_cpu, free_mem, req_mem, cap_mem) {
+            for k in victims.len {
+                let vi = victims[k];
+                var v_out = workload_ctx::PodAggregate { .. };
+                if !kboot_ddd::is_err(apiserver_service::cmd_delete_pod(db, hub, pods[vi].ns[..], pods[vi].name[..], now_ms, corr, v_out, "", "")) {
+                    pods[vi].deletion_timestamp_ms = now_ms;
+                    var vc: i64 = 0; var vm: i64 = 0;
+                    pod_resource_requests(pods[vi].extra[..], vc, vm);
+                    used_cpu[ni] -= vc;
+                    used_mem[ni] -= vm;
+                    if loads[ni] > 0 { loads[ni] -= 1; }
+                }
+            }
+            return ni;
+        }
+    }
+    return -1;
 }
 
 fn prepare_binding(db: const kboot_orm::Db&) -> u64 {
@@ -403,7 +477,7 @@ fn schedule_pending_pods_local(db: const kboot_orm::Db&, hub: kboot_realtime::Wa
         var req_cpu: i64 = 0; var req_mem: i64 = 0;
         pod_resource_requests(pod.extra[..], req_cpu, req_mem);
         var best_idx: i64 = -1;
-        var best_load: i64 = 999999;
+        var best_score: i64 = -99999999;
         for ni in nodes.len {
             if pod.pvc_name.len > 0 && local_node.len > 0 && nodes[ni].name[..] != local_node { continue; }
             let load = loads[ni];
@@ -412,12 +486,19 @@ fn schedule_pending_pods_local(db: const kboot_orm::Db&, hub: kboot_realtime::Wa
             let cap_mem: i64 = 4096 * 1048576;
             if spec.satisfied && pod_fits_resources(used_cpu[ni], req_cpu, cap_cpu, used_mem[ni], req_mem, cap_mem) &&
                node_matches_pod_constraints(nodes[ni], pod.extra[..]) &&
-               node_matches_pod_affinity_and_spread(nodes[..], ni, pods[..], pod.extra[..]) && load < best_load {
-                best_load = load;
-                best_idx = ni;
+               node_matches_pod_affinity_and_spread(nodes[..], ni, pods[..], pod.extra[..]) {
+                let score = node_soft_affinity_score(nodes[ni], pod.extra[..]) * 100 - load;
+                if score > best_score {
+                    best_score = score;
+                    best_idx = ni;
+                }
             }
         }
+        if best_idx < 0 {
+            best_idx = try_preempt_for_pod(db, hub, nodes[..], pods, pcs[..], loads, used_cpu, used_mem, pod, pending_pri[oi], req_cpu, req_mem, local_node, now_ms, corr);
+        }
         if best_idx < 0 { continue; }
+        let best_load = loads[best_idx];
 
         var events = kboot_ddd::EventCollector { .. };
         let serr = workload_ctx::pod_schedule(pod, nodes[best_idx], best_load, now_ms, events, corr);

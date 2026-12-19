@@ -11,6 +11,7 @@ import kboot_ddd;
 import kboot_orm;
 import kboot_realtime;
 import src.domain.cluster_ctx;
+import src.domain.config_ctx;
 import src.domain.workload_ctx;
 import src.domain.runtime_ctx;
 import src.domain.enterprise_ctx;
@@ -86,6 +87,32 @@ fn commit_pod_start(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClie
     return true;
 }
 
+fn resolve_pull_auth(db: const kboot_orm::Db&, pod: const workload_ctx::PodAggregate&, auth_pb: u8[>..]&) {
+    if pod.extra.len < 20 || find(pod.extra[..], "\"imagePullSecrets\"") < 0 { return; }
+    var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
+    let root, perr = json::parse(pod.extra[..], nodes, buf);
+    let arr = json::member(root, "imagePullSecrets");
+    if perr.len > 0 || !arr { return; }
+    var cur .= arr.first;
+    while cur {
+        let sname = pod_wire::field(cur, "name");
+        if sname.len > 0 {
+            var sec = config_ctx::SecretAggregate { .. };
+            var plain: u8[>..] = [];
+            let found, serr = apiserver_service::qry_get_secret_decrypted(db, pod.ns[..], sname, sec, plain);
+            if !kboot_ddd::is_err(serr) && found && plain.len > 2 {
+                var sn: json::Node[>..] = []; var sb: u8[>..] = [];
+                let sroot, sperr = json::parse(plain[..], sn, sb);
+                if sperr.len == 0 && sroot {
+                    let dcfg = pod_wire::field(sroot, ".dockerconfigjson");
+                    if dcfg.len > 2 && cri_runtime::encode_dockerconfig_auth(dcfg, pod.image[..], auth_pb) { return; }
+                }
+            }
+        }
+        cur .= cur.next;
+    }
+}
+
 fn start_scheduled_pod(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClient&,
                        hub: kboot_realtime::WakeHub&, pod: workload_ctx::PodAggregate&,
                        corr: const kboot_ddd::CorrelationContext&) -> bool {
@@ -96,8 +123,10 @@ fn start_scheduled_pod(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeC
     if rt.ca_cert_path.len > 0 && rt.jwt_secret.len > 0 && rt.receipt_dir.len > 0 {
         let _ = configmap_projection::project_sa(rt.receipt_dir[..], rt.ca_cert_path[..], rt.jwt_secret[..], pod, sa_dir);
     }
+    var pull_auth: u8[>..] = [];
+    resolve_pull_auth(db, pod, pull_auth);
     var cid: u8[>..] = []; var state = runtime_ctx::ContainerState { .. };
-    if !cri_runtime::start_pod(rt,pod,cm_env[..],sec_env[..],bind_host_path[..],node.internal_ip[..],cid,state,sa_dir[..]) {
+    if !cri_runtime::start_pod(rt,pod,cm_env[..],sec_env[..],bind_host_path[..],node.internal_ip[..],cid,state,sa_dir[..],pull_auth[..]) {
         return false;
     }
     return commit_pod_start(db,rt,hub,pod,cid[..],state,corr);

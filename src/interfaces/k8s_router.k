@@ -1477,6 +1477,9 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         var out: u8[>..] = [];
         k8s_format::format_pod(pod, out);
         if req.method[..] != "GET" {
+            var adm_upd: u8[>..] = [];
+            let aerr = enterprise_router::evaluate_admission_webhooks(db, ctx.ca_cert_path[..], "pods", ns, req.body[..], adm_upd, "UPDATE");
+            if kboot_ddd::is_err(aerr) { reply_err(resp, aerr); return; }
             let we = api_write::metadata_update(req,db,hub,apiserver_service::MetaResource.Pods,ns,name,id.subject[..],out[..],
                                                 pod.meta,pod.labels_json,pod.annotations_json);
             if kboot_ddd::is_err(we) { reply_err(resp,we); return; }
@@ -1497,6 +1500,9 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         if !api_write::delete_options(req.body[..],uid,version) {
             reply_err(resp,kboot_ddd::err_validation("body","invalid DeleteOptions")); return;
         }
+        var adm_del: u8[>..] = [];
+        let aderr = enterprise_router::evaluate_admission_webhooks(db, ctx.ca_cert_path[..], "pods", ns, str("{\"metadata\":{\"name\":\"", name, "\"}}")[..], adm_del, "DELETE");
+        if kboot_ddd::is_err(aderr) { reply_err(resp, aderr); return; }
         let err = apiserver_service::cmd_delete_pod(db, hub, ns, name, kboot_ddd::now_ms(), corr, pod, uid[..], version[..]);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
         var out: u8[>..] = [];
@@ -1602,6 +1608,35 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         var out: u8[>..] = [];
         k8s_format::format_deployment(created, out);
         kboot_http::resp_json(resp, 201, out[..]);
+        return;
+    }
+    if kboot_http::match_route("GET", "/apis/apps/v1/namespaces/{ns}/deployments/{name}/revisions", req) {
+        var id = auth_middleware::AuthIdentity { .. };
+        if !require_access(ctx, db, req, resp, "deployments", id) { return; }
+        var out: u8[>..] = [];
+        let err = apiserver_service::qry_deployment_revisions_json(db, kboot_http::req_param(req, "ns"), kboot_http::req_param(req, "name"), out);
+        if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
+        kboot_http::resp_json(resp, 200, out[..]);
+        return;
+    }
+    if kboot_http::match_route("POST", "/apis/apps/v1/namespaces/{ns}/deployments/{name}/rollback", req) {
+        var id = auth_middleware::AuthIdentity { .. };
+        if !require_access(ctx, db, req, resp, "deployments", id) { return; }
+        let ns = kboot_http::req_param(req, "ns");
+        let name = kboot_http::req_param(req, "name");
+        var target_rev: i64 = 0;
+        if req.body.len > 2 {
+            var rn: json::Node[>..] = []; var rb: u8[>..] = [];
+            let rroot, rerr = json::parse(req.body[..], rn, rb);
+            if rerr.len == 0 && rroot { target_rev = jint(rroot, "revision", 0); }
+        }
+        let corr = kboot_ddd::correlation_new("user", id.subject[..], ns);
+        var dep = workload_ctx::DeploymentAggregate { .. };
+        let err = apiserver_service::cmd_rollback_deployment(db, hub, ns, name, target_rev, corr, dep);
+        if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
+        var out: u8[>..] = [];
+        k8s_format::format_deployment(dep, out);
+        kboot_http::resp_json(resp, 200, out[..]);
         return;
     }
     if kboot_http::match_route("PUT", "/apis/apps/v1/namespaces/{ns}/deployments/{name}/scale", req) || kboot_http::match_route("PATCH", "/apis/apps/v1/namespaces/{ns}/deployments/{name}/scale", req) || kboot_http::match_route("PATCH", "/apis/apps/v1/namespaces/{ns}/deployments/{name}", req) {
@@ -1817,8 +1852,11 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         var is_jp = false;
         let p_err = api_write::prepare_patch_body(req, cur_cm[..], eff_body, is_jp);
         if kboot_ddd::is_err(p_err) { reply_err(resp, p_err); return; }
+        var adm_cm: u8[>..] = [];
+        let acm_err = enterprise_router::evaluate_admission_webhooks(db, ctx.ca_cert_path[..], "configmaps", ns, eff_body[..], adm_cm, "UPDATE");
+        if kboot_ddd::is_err(acm_err) { reply_err(resp, acm_err); return; }
         var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
-        let root, perr = json::parse(eff_body[..], nodes, buf);
+        let root, perr = json::parse(adm_cm[..], nodes, buf);
         if perr.len > 0 { reply_err(resp, kboot_ddd::err_validation("body", perr)); return; }
         let pre = api_write::check_identity(req,root,ns,name,cm.meta);
         if kboot_ddd::is_err(pre) { reply_err(resp,pre); return; }
@@ -1845,6 +1883,9 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         if !api_write::delete_options(req.body[..],uid,version) {
             reply_err(resp,kboot_ddd::err_validation("body","invalid DeleteOptions")); return;
         }
+        var adm_cmd: u8[>..] = [];
+        let acmd_err = enterprise_router::evaluate_admission_webhooks(db, ctx.ca_cert_path[..], "configmaps", ns, str("{\"metadata\":{\"name\":\"", name, "\"}}")[..], adm_cmd, "DELETE");
+        if kboot_ddd::is_err(acmd_err) { reply_err(resp, acmd_err); return; }
         let corr = kboot_ddd::correlation_new("user",id.subject[..],ns);
         let err = apiserver_service::cmd_delete_core(db,hub,apiserver_service::CoreResource.ConfigMaps,ns,name,uid[..],version[..],corr);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }

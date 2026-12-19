@@ -704,6 +704,17 @@ fn container(spec: json::Node?, result: Container&, deployment: bool = false) ->
     if lprobe && !valid_probe(lprobe) { return false; }
     let ipp = field(c, "imagePullPolicy");
     if json::member(c, "imagePullPolicy") && ipp != "Always" && ipp != "IfNotPresent" && ipp != "Never" { return false; }
+    let ips_node = json::member(spec, "imagePullSecrets");
+    if ips_node {
+        if !array(ips_node) { return false; }
+        var is_cur .= ips_node.first;
+        var is_cnt = 0;
+        while is_cur {
+            is_cnt += 1;
+            if is_cnt > 16 || !only(is_cur, "name") || !cluster_ctx::dns_label_valid(field(is_cur, "name")) { return false; }
+            is_cur .= is_cur.next;
+        }
+    }
 
     // Check if Pod volumes are non-PVC (`emptyDir` / `configMap`) so we retain them in `extra`
     let spec_vols = json::member(spec, "volumes");
@@ -719,7 +730,7 @@ fn container(spec: json::Node?, result: Container&, deployment: bool = false) ->
 
     if deployment {
         if !deployment_extra(spec,c,retained) { return false; }
-        if ns_node || tols_node || aff_node || tsc_node || pc_name.len > 0 || rprobe || lprobe || has_init || has_sidecars || ipp.len > 0 {
+        if ns_node || tols_node || aff_node || tsc_node || pc_name.len > 0 || rprobe || lprobe || has_init || has_sidecars || ipp.len > 0 || ips_node {
             if retained.len > 1 && retained[retained.len - 1] == '}' { retained.pop(); }
             append_raw_member(spec, "nodeSelector", retained);
             append_raw_member(spec, "tolerations", retained);
@@ -729,6 +740,7 @@ fn container(spec: json::Node?, result: Container&, deployment: bool = false) ->
             append_raw_member(c, "readinessProbe", retained);
             append_raw_member(c, "livenessProbe", retained);
             if ipp.len > 0 { append_member(c, "imagePullPolicy", retained); }
+            if ips_node { append_member(spec, "imagePullSecrets", retained); }
             if has_init { append_raw_member(spec, "initContainers", retained); }
             if has_sidecars {
                 if retained.len > 1 { retained.push(','); }
@@ -745,12 +757,13 @@ fn container(spec: json::Node?, result: Container&, deployment: bool = false) ->
             if retained.len > 4095 { return false; }
         }
     } else if policy.len > 0 || sa_node || auto_node || ns_node || tols_node || aff_node || tsc_node || pc_name.len > 0 ||
-              resources || rprobe || lprobe || has_init || has_sidecars || pod_non_pvc_vols || ipp.len > 0 {
+              resources || rprobe || lprobe || has_init || has_sidecars || pod_non_pvc_vols || ipp.len > 0 || ips_node {
         retained.push('{');
         append_member(spec,"dnsPolicy",retained);
         append_member(spec,"serviceAccountName",retained);
         append_member(spec,"automountServiceAccountToken",retained);
         if ipp.len > 0 { append_member(c, "imagePullPolicy", retained); }
+        if ips_node { append_member(spec, "imagePullSecrets", retained); }
         if resources { append_member(c, "resources", retained); }
         if pc_name.len > 0 { append_member(spec, "priorityClassName", retained); }
         if pod_non_pvc_vols {

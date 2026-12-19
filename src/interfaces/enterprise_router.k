@@ -135,7 +135,7 @@ fn check_worker(id: const auth_middleware::AuthIdentity&, node: const u8[:],
 
 fn evaluate_admission_webhooks(db: const kboot_orm::Db&, ca_cert_path: const u8[:],
                                resource: const u8[:], ns: const u8[:], raw_body: const u8[:],
-                               out_body: u8[>..]&) -> kboot_ddd::DomainError {
+                               out_body: u8[>..]&, operation: const u8[:] = "CREATE") -> kboot_ddd::DomainError {
     out_body.clear();
     out_body.append(raw_body);
     var hooks: enterprise_service::AdmissionWebhookRecord[>..] = [];
@@ -154,12 +154,14 @@ fn evaluate_admission_webhooks(db: const kboot_orm::Db&, ca_cert_path: const u8[
         let path_s: const u8[:] = if sl >= 0 { body_u[sl..] } else { "/" };
         var rev_req: u8[>..] = [];
         format(rev_req, "{\"apiVersion\":\"admission.k8s.io/v1\",\"kind\":\"AdmissionReview\",\"request\":{\"uid\":\"adm-", i,
-               "\",\"operation\":\"CREATE\",\"namespace\":");
+               "\",\"operation\":");
+        json::format_string(rev_req, operation);
+        rev_req.append(",\"namespace\":");
         json::format_string(rev_req, ns);
         rev_req.append(",\"resource\":{\"resource\":");
         json::format_string(rev_req, resource);
         rev_req.append("},\"object\":");
-        rev_req.append(out_body[..]);
+        rev_req.append(if out_body.len > 0 { out_body[..] } else { "{}" });
         rev_req.append("}}");
         var st: i32 = 0; var rbody: u8[>..] = [];
         let herr = tls_pki::https_request(host[..], port, ca_cert_path, "POST", path_s, "", rev_req[..], st, rbody, "", 3000);
@@ -180,7 +182,7 @@ fn evaluate_admission_webhooks(db: const kboot_orm::Db&, ca_cert_path: const u8[
             let msg = jstr(json::member(resp_n, "status"), "message");
             return kboot_ddd::err_forbidden(if msg.len > 0 { msg } else { "denied by admission webhook" });
         }
-        if h.kind[..] == "MutatingWebhookConfiguration" {
+        if h.kind[..] == "MutatingWebhookConfiguration" && operation != "DELETE" {
             let ptype = jstr(resp_n, "patchType");
             let pb64 = jstr(resp_n, "patch");
             if ptype == "JSONPatch" && pb64.len > 0 {
@@ -571,7 +573,12 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
             }
         }
         var role = enterprise_ctx::RbacRoleAggregate { .. };
-        let err = enterprise_service::cmd_create_role(db, is_cluster, ns, nm, verbs[..], rescs[..], role, rules_j[..]);
+        var lbls_j: u8[>..] = []; var agg_j: u8[>..] = [];
+        let m_lbls = json::member(json::member(root, "metadata"), "labels");
+        if m_lbls { pod_wire::append_raw_json(m_lbls, lbls_j, 0); }
+        let agg_n = json::member(root, "aggregationRule");
+        if is_cluster && agg_n { pod_wire::append_raw_json(agg_n, agg_j, 0); }
+        let err = enterprise_service::cmd_create_role(db, is_cluster, ns, nm, verbs[..], rescs[..], role, rules_j[..], lbls_j[..], agg_j[..]);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return true; }
         var out: u8[>..] = [];
         format_rbac_role_json(role, out);

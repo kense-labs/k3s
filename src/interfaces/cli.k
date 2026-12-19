@@ -137,8 +137,9 @@ let F_CLUSTER_CIDR: i64     = 55;
 let F_SERVICE_CIDR: i64     = 56;
 let F_KUBELET_PORT: i64     = 57;
 let F_POD_CIDR: i64         = 58;
+let F_DATASTORE_EP: i64     = 59;
 
-let CLI_FLAGS: const cordis_cli::Flag[59] = [
+let CLI_FLAGS: const cordis_cli::Flag[60] = [
     cordis_cli::Flag { name: "data-dir", short: 'd', kind: cordis_cli::TEXT, value_name: "DIR", default_value: "./k3s-data", has_default: true, inherit: true, summary: "Cluster state directory (DB, TLS PKI, local-path storage)" },
     cordis_cli::Flag { name: "db", kind: cordis_cli::TEXT, value_name: "PATH", inherit: true, summary: "Explicit SQLite WAL database path (defaults to <data-dir>/state.db)" },
     cordis_cli::Flag { name: "container-runtime-endpoint", kind: cordis_cli::TEXT, value_name: "PATH", inherit: true, summary: "Connect to an existing krun CRI v1 Unix socket (krun only)" },
@@ -198,6 +199,7 @@ let CLI_FLAGS: const cordis_cli::Flag[59] = [
     cordis_cli::Flag { command: CMD_SERVER, name: "service-cidr", kind: cordis_cli::TEXT, value_name: "CIDRS", summary: "IPv4/IPv6 Service cluster CIDR(s) (comma-separated for dual-stack)" },
     cordis_cli::Flag { name: "kubelet-port", kind: cordis_cli::INTEGER, value_name: "PORT", default_value: "0", has_default: true, inherit: true, summary: "Cross-node kubelet/relay TCP port (0 = auto ephemeral)" },
     cordis_cli::Flag { name: "pod-cidr", kind: cordis_cli::TEXT, value_name: "CIDR", inherit: true, summary: "Explicit per-node Pod IPv4 CIDR (e.g. 10.88.2.0/24)" },
+    cordis_cli::Flag { command: CMD_SERVER, name: "datastore-endpoint", kind: cordis_cli::TEXT, value_name: "URL", summary: "External datastore URL (postgres://... or sqlite://...)" },
 ];
 
 fn resolve_db_path(app: cordis_cli::App&, inv: cordis_cli::Invocation&, out: u8[>..]&) {
@@ -2393,7 +2395,15 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
     let tick_i64, _ = cordis_cli::get_int(app, inv, F_TICK_MS);
     let tick_ms = if tick_i64 >= 100 { tick_i64 as! i32 } else { 500 };
 
-    var db, eopen = kboot_orm::db_open_sqlite(db_path[..]);
+    var ds_ep: u8[>..] = [];
+    let ds_arg = cordis_cli::get(app, inv, F_DATASTORE_EP);
+    var ds_env: u8[>..] = [];
+    var y_ds: u8[>..] = [];
+    if ds_arg.len > 0 { ds_ep.append(ds_arg); }
+    else if env("K3S_DATASTORE_ENDPOINT", ds_env) && ds_env.len > 0 { ds_ep.append(ds_env[..]); }
+    else if cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "datastore-endpoint", y_ds) && y_ds.len > 0 { ds_ep.append(y_ds[..]); }
+    let db_target: const u8[:] = if ds_ep.len > 0 { ds_ep[..] } else { db_path[..] };
+    var db, eopen = kboot_orm::db_open_url(db_target);
     if kboot_ddd::is_err(eopen) {
         write_stderr(str("fatal: failed opening database: ", eopen.message[..], "\n"));
         return 1;

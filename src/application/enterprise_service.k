@@ -269,7 +269,8 @@ fn qry_verify_join_token(db: const kboot_orm::Db&, raw_tok: const u8[:], now_ms:
 
 fn cmd_create_role(db: const kboot_orm::Db&, cluster_scoped: bool, ns: const u8[:],
                    name: const u8[:], verbs_csv: const u8[:], resources_csv: const u8[:],
-                   out: enterprise_ctx::RbacRoleAggregate&, rules_json: const u8[:] = "") -> kboot_ddd::DomainError {
+                   out: enterprise_ctx::RbacRoleAggregate&, rules_json: const u8[:] = "",
+                   labels_json: const u8[:] = "{}", aggregation_json: const u8[:] = "") -> kboot_ddd::DomainError {
     if !enterprise_ctx::rbac_name_valid(name) {
         return kboot_ddd::err_validation("name", "invalid RBAC name");
     }
@@ -282,7 +283,8 @@ fn cmd_create_role(db: const kboot_orm::Db&, cluster_scoped: bool, ns: const u8[
     let nsv: const u8[:] = if cluster_scoped { "" } else if ns.len > 0 { ns } else { "default" };
     let vcsv: const u8[:] = if verbs_csv.len > 0 { verbs_csv } else { "get,list" };
     let rcsv: const u8[:] = if resources_csv.len > 0 { resources_csv } else { "pods" };
-    let stmt, perr = kboot_orm::db_prepare(db, "INSERT OR REPLACE INTO k3s_roles (id, cluster_scoped, namespace, name, verbs_csv, resources_csv, rules_json, rv, version, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)");
+    let ljs: const u8[:] = if labels_json.len > 0 { labels_json } else { "{}" };
+    let stmt, perr = kboot_orm::db_prepare(db, "INSERT OR REPLACE INTO k3s_roles (id, cluster_scoped, namespace, name, verbs_csv, resources_csv, rules_json, labels_json, aggregation_json, rv, version, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)");
     if kboot_ddd::is_err(perr) { return perr; }
     let _ = kboot_orm::sqlite_bind_text(stmt, 1, meta.id[..]);
     let _ = kboot_orm::sqlite_bind_int(stmt, 2, if cluster_scoped { 1 } else { 0 });
@@ -291,9 +293,11 @@ fn cmd_create_role(db: const kboot_orm::Db&, cluster_scoped: bool, ns: const u8[
     let _ = kboot_orm::sqlite_bind_text(stmt, 5, vcsv);
     let _ = kboot_orm::sqlite_bind_text(stmt, 6, rcsv);
     let _ = kboot_orm::sqlite_bind_text(stmt, 7, rules_json);
-    let _ = kboot_orm::sqlite_bind_int(stmt, 8, rv);
-    let _ = kboot_orm::sqlite_bind_int(stmt, 9, meta.created_at_ms);
-    let _ = kboot_orm::sqlite_bind_int(stmt, 10, meta.updated_at_ms);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 8, ljs);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 9, aggregation_json);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 10, rv);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 11, meta.created_at_ms);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 12, meta.updated_at_ms);
     let rc = kboot_orm::sqlite_step(stmt);
     kboot_orm::sqlite_finalize(stmt);
     if rc != kboot_orm::SQLITE_DONE { return kboot_ddd::err_infra("role_save_failed", "failed saving Role"); }
@@ -301,6 +305,7 @@ fn cmd_create_role(db: const kboot_orm::Db&, cluster_scoped: bool, ns: const u8[
         meta: meta, cluster_scoped: cluster_scoped, ns: kboot_ddd::clip(nsv, 63),
         name: kboot_ddd::clip(name, 63), verbs_csv: kboot_ddd::clip(vcsv, 127),
         resources_csv: kboot_ddd::clip(rcsv, 255), rules_json: kboot_ddd::clip(rules_json, 4095),
+        labels_json: kboot_ddd::clip(ljs, 511), aggregation_json: kboot_ddd::clip(aggregation_json, 511),
     };
     return kboot_ddd::ok_err();
 }
@@ -309,11 +314,11 @@ fn qry_list_roles(db: const kboot_orm::Db&, cluster_scoped: bool, ns: const u8[:
                   out: enterprise_ctx::RbacRoleAggregate[>..]&) -> kboot_ddd::DomainError {
     out.clear();
     let sql = if cluster_scoped {
-        "SELECT id, cluster_scoped, namespace, name, verbs_csv, resources_csv, rules_json, created_at_ms, updated_at_ms FROM k3s_roles WHERE cluster_scoped = 1 ORDER BY name"
+        "SELECT id, cluster_scoped, namespace, name, verbs_csv, resources_csv, rules_json, created_at_ms, updated_at_ms, labels_json, aggregation_json FROM k3s_roles WHERE cluster_scoped = 1 ORDER BY name"
     } else if ns.len > 0 {
-        "SELECT id, cluster_scoped, namespace, name, verbs_csv, resources_csv, rules_json, created_at_ms, updated_at_ms FROM k3s_roles WHERE cluster_scoped = 0 AND namespace = ? ORDER BY name"
+        "SELECT id, cluster_scoped, namespace, name, verbs_csv, resources_csv, rules_json, created_at_ms, updated_at_ms, labels_json, aggregation_json FROM k3s_roles WHERE cluster_scoped = 0 AND namespace = ? ORDER BY name"
     } else {
-        "SELECT id, cluster_scoped, namespace, name, verbs_csv, resources_csv, rules_json, created_at_ms, updated_at_ms FROM k3s_roles WHERE cluster_scoped = 0 ORDER BY namespace, name"
+        "SELECT id, cluster_scoped, namespace, name, verbs_csv, resources_csv, rules_json, created_at_ms, updated_at_ms, labels_json, aggregation_json FROM k3s_roles WHERE cluster_scoped = 0 ORDER BY namespace, name"
     };
     let stmt, perr = kboot_orm::db_prepare(db, sql);
     if kboot_ddd::is_err(perr) { return perr; }
@@ -321,9 +326,11 @@ fn qry_list_roles(db: const kboot_orm::Db&, cluster_scoped: bool, ns: const u8[:
     if !cluster_scoped && ns.len > 0 { let _ = kboot_orm::sqlite_bind_text(stmt, 1, ns); }
     var id: u8[>..] = []; var rns: u8[>..] = []; var nm: u8[>..] = [];
     var vc: u8[>..] = []; var rc_s: u8[>..] = []; var rj: u8[>..] = [];
+    var lj: u8[>..] = []; var aj: u8[>..] = [];
     while kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_ROW {
         col_s(stmt, 0, id); col_s(stmt, 2, rns); col_s(stmt, 3, nm);
         col_s(stmt, 4, vc); col_s(stmt, 5, rc_s); col_s(stmt, 6, rj);
+        col_s(stmt, 9, lj); col_s(stmt, 10, aj);
         out.push(enterprise_ctx::RbacRoleAggregate {
             meta: kboot_ddd::AggregateMeta {
                 id: kboot_ddd::clip(id[..], 63),
@@ -334,6 +341,8 @@ fn qry_list_roles(db: const kboot_orm::Db&, cluster_scoped: bool, ns: const u8[:
             ns: kboot_ddd::clip(rns[..], 63), name: kboot_ddd::clip(nm[..], 63),
             verbs_csv: kboot_ddd::clip(vc[..], 127), resources_csv: kboot_ddd::clip(rc_s[..], 255),
             rules_json: kboot_ddd::clip(rj[..], 4095),
+            labels_json: kboot_ddd::clip(if lj.len > 0 { lj[..] } else { "{}" }, 511),
+            aggregation_json: kboot_ddd::clip(aj[..], 511),
         });
     }
     return kboot_ddd::ok_err();
@@ -342,7 +351,7 @@ fn qry_list_roles(db: const kboot_orm::Db&, cluster_scoped: bool, ns: const u8[:
 fn qry_get_role(db: const kboot_orm::Db&, cluster_scoped: bool, ns: const u8[:], name: const u8[:],
                 out: enterprise_ctx::RbacRoleAggregate&) -> bool, kboot_ddd::DomainError {
     let nsv: const u8[:] = if cluster_scoped { "" } else { ns };
-    let stmt, perr = kboot_orm::db_prepare(db, "SELECT id, cluster_scoped, namespace, name, verbs_csv, resources_csv, rules_json, created_at_ms, updated_at_ms FROM k3s_roles WHERE cluster_scoped = ? AND namespace = ? AND name = ?");
+    let stmt, perr = kboot_orm::db_prepare(db, "SELECT id, cluster_scoped, namespace, name, verbs_csv, resources_csv, rules_json, created_at_ms, updated_at_ms, labels_json, aggregation_json FROM k3s_roles WHERE cluster_scoped = ? AND namespace = ? AND name = ?");
     if kboot_ddd::is_err(perr) { return false, perr; }
     defer kboot_orm::sqlite_finalize(stmt);
     let _ = kboot_orm::sqlite_bind_int(stmt, 1, if cluster_scoped { 1 } else { 0 });
@@ -351,8 +360,10 @@ fn qry_get_role(db: const kboot_orm::Db&, cluster_scoped: bool, ns: const u8[:],
     if kboot_orm::sqlite_step(stmt) != kboot_orm::SQLITE_ROW { return false, kboot_ddd::ok_err(); }
     var id: u8[>..] = []; var rns: u8[>..] = []; var nm: u8[>..] = [];
     var vc: u8[>..] = []; var rc_s: u8[>..] = []; var rj: u8[>..] = [];
+    var lj: u8[>..] = []; var aj: u8[>..] = [];
     col_s(stmt, 0, id); col_s(stmt, 2, rns); col_s(stmt, 3, nm);
     col_s(stmt, 4, vc); col_s(stmt, 5, rc_s); col_s(stmt, 6, rj);
+    col_s(stmt, 9, lj); col_s(stmt, 10, aj);
     out = enterprise_ctx::RbacRoleAggregate {
         meta: kboot_ddd::AggregateMeta {
             id: kboot_ddd::clip(id[..], 63),
@@ -363,6 +374,8 @@ fn qry_get_role(db: const kboot_orm::Db&, cluster_scoped: bool, ns: const u8[:],
         ns: kboot_ddd::clip(rns[..], 63), name: kboot_ddd::clip(nm[..], 63),
         verbs_csv: kboot_ddd::clip(vc[..], 127), resources_csv: kboot_ddd::clip(rc_s[..], 255),
         rules_json: kboot_ddd::clip(rj[..], 4095),
+        labels_json: kboot_ddd::clip(if lj.len > 0 { lj[..] } else { "{}" }, 511),
+        aggregation_json: kboot_ddd::clip(aj[..], 511),
     };
     return true, kboot_ddd::ok_err();
 }
@@ -504,7 +517,7 @@ fn authorize_dynamic_rbac(db: const kboot_orm::Db&, subject: const u8[:],
     if subject.len == 0 { return false; }
     let stmt, err = kboot_orm::db_prepare(db, """
         SELECT r.cluster_scoped, r.namespace, r.name, r.verbs_csv, r.resources_csv, r.rules_json,
-               b.namespace, b.subject_name, b.subjects_json
+               b.namespace, b.subject_name, b.subjects_json, r.aggregation_json
         FROM k3s_role_bindings b
         JOIN k3s_roles r ON r.name = b.role_name AND (r.cluster_scoped = 1 OR r.namespace = b.namespace)
         WHERE b.cluster_scoped = 1 OR b.namespace = ?
@@ -513,11 +526,13 @@ fn authorize_dynamic_rbac(db: const kboot_orm::Db&, subject: const u8[:],
     let _ = kboot_orm::sqlite_bind_text(stmt, 1, req_ns);
     var rns: u8[>..] = []; var rnm: u8[>..] = []; var vcsv: u8[>..] = []; var rcsv: u8[>..] = [];
     var rj: u8[>..] = []; var bns: u8[>..] = []; var bsub: u8[>..] = []; var bsj: u8[>..] = [];
+    var agg_j: u8[>..] = [];
+    var agg_pending: u8[..511][>..] = [];
     var allowed = false;
     while kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_ROW {
         let cs = kboot_orm::sqlite_col_int(stmt, 0) != 0;
         col_s(stmt, 1, rns); col_s(stmt, 2, rnm); col_s(stmt, 3, vcsv); col_s(stmt, 4, rcsv);
-        col_s(stmt, 5, rj); col_s(stmt, 6, bns); col_s(stmt, 7, bsub); col_s(stmt, 8, bsj);
+        col_s(stmt, 5, rj); col_s(stmt, 6, bns); col_s(stmt, 7, bsub); col_s(stmt, 8, bsj); col_s(stmt, 9, agg_j);
         if !enterprise_ctx::rbac_subject_matches(bsj[..], bsub[..], bns[..], subject, group) { continue; }
         let role = enterprise_ctx::RbacRoleAggregate {
             cluster_scoped: cs,
@@ -531,8 +546,22 @@ fn authorize_dynamic_rbac(db: const kboot_orm::Db&, subject: const u8[:],
             allowed = true;
             break;
         }
+        if cs && agg_j.len > 4 { agg_pending.push(kboot_ddd::clip(agg_j[..], 511)); }
     }
     kboot_orm::sqlite_finalize(stmt);
+    if !allowed && agg_pending.len > 0 {
+        var all_cr: enterprise_ctx::RbacRoleAggregate[>..] = [];
+        if !kboot_ddd::is_err(qry_list_roles(db, true, "", all_cr)) {
+            for ai in agg_pending.len {
+                for ci in all_cr.len {
+                    if enterprise_ctx::rbac_aggregation_matches(agg_pending[ai][..], all_cr[ci].labels_json[..]) &&
+                       enterprise_ctx::rbac_role_allows(all_cr[ci], method, resource, req_ns, req_name, api_group, req_path) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
     return allowed;
 }
 

@@ -1,7 +1,7 @@
 {
   "scope": "k3s server and agent, GCC mapped lines in main.k and src/",
-  "hit": 18952,
-  "total": 18952,
+  "hit": 19296,
+  "total": 19296,
   "percent": 100.0,
   "files": {
     "main.k": {
@@ -15,9 +15,9 @@
       "sha256": "a2a914ef2f9c44221b47cfeb572c53178180bbbdc827e8bc12bbe878b8ba8b1b"
     },
     "src/application/apiserver_service.k": {
-      "total": 1334,
+      "total": 1395,
       "missed": [],
-      "sha256": "e6382bc097198823968e8ca3d8b0063635eacbcfd9585373f1758500f8f54eff"
+      "sha256": "9d301eca70275559edae59b7d578e792ce9c8745eeccff0396e5c71e4dd26f23"
     },
     "src/application/configmap_projection.k": {
       "total": 295,
@@ -25,9 +25,9 @@
       "sha256": "0cc317c96aa09b3f961ba21a4540e4a4bdc7d557cbec51a8789ec83ae80f4b0b"
     },
     "src/application/controller_service.k": {
-      "total": 533,
+      "total": 597,
       "missed": [],
-      "sha256": "597e54a48d1d9e7bccba2ec920b444002cf0347697abbd7addad4a8bb1e9af01"
+      "sha256": "effd0ed345f66e1c84f1d1df2bdf34ff7ed3c6d1539017b1654439e24debe84a"
     },
     "src/application/endpoint_view.k": {
       "total": 35,
@@ -35,19 +35,19 @@
       "sha256": "821ea1178f8c4f8044b84948843c35f5826d6d2b341082c9653b70d9dd4809f9"
     },
     "src/application/enterprise_service.k": {
-      "total": 1856,
+      "total": 1875,
       "missed": [],
-      "sha256": "c91952a51a6b65435e9eba056341e11c1abcc36fceeefac4e202e64affbc0dce"
+      "sha256": "026f99ce076c106441a3ce96f84c759a562b3eb152d58c3e0394bf6a897a652e"
     },
     "src/application/kubelet_service.k": {
-      "total": 179,
+      "total": 202,
       "missed": [],
-      "sha256": "3437609dc80129fac6c6b3890d2145d5eae15d0a51ec5064b16e28672a7c76ee"
+      "sha256": "45d22639d7609fc9f044ff5e8c5985a06044861856d65f3d3177568d202c8664"
     },
     "src/application/scheduler_service.k": {
-      "total": 324,
+      "total": 383,
       "missed": [],
-      "sha256": "644c12db755e9c1ff76d2cb845e5cd1e913bc0e03b5c172bd29a83ec7c6f96ed"
+      "sha256": "80c9948fb9d68b3b3a5c9e0b8184ec70cea034910fb372b2552961c6e2bbc285"
     },
     "src/application/service_routes.k": {
       "total": 90,
@@ -65,9 +65,9 @@
       "sha256": "f1d483dd8c05e02fde5d0fdfede36c556f6c959c66c7ac3429c97d5e30c7c86e"
     },
     "src/domain/enterprise_ctx.k": {
-      "total": 348,
+      "total": 363,
       "missed": [],
-      "sha256": "f2e4193d96e3ae5fa26a85b35fa9ba75352e5f06ce48ba76d025583fb3e2bcd7"
+      "sha256": "327bf239a48a01472649409d0826b6aaf861560af882fce49561d585c9e0e69c"
     },
     "src/domain/runtime_ctx.k": {
       "total": 36,
@@ -80,14 +80,14 @@
       "sha256": "effdd01c29125b06a47422518b6058b8f927274d6c2fe0b6ea8af77d757cc250"
     },
     "src/infrastructure/cri_runtime.k": {
-      "total": 612,
+      "total": 635,
       "missed": [],
-      "sha256": "32f55672654dbb04b372ce6bdc00d50d77289892b60ce20c941d78eca3735b7a"
+      "sha256": "b8e0180654842862f7330e22f736ca827108625a24a66ee9c52595004e349faa"
     },
     "src/infrastructure/net_services.k": {
-      "total": 1250,
+      "total": 1253,
       "missed": [],
-      "sha256": "140a9c80660b30b1901fd4999fbb5a2b5732eca8644935adbf23d1e70c26b5c6"
+      "sha256": "4dfb2646faaf756a5450de66b71c4c75a00c63eea8ead01d3dea729ebb9a964b"
     },
     "src/infrastructure/node_relay.k": {
       "total": 257,
@@ -95,9 +95,9 @@
       "sha256": "79c5a38927b3b38c12ae27d049797e30e8ed0d0944679f73d619beae3d953158"
     },
     "src/infrastructure/pod_wire.k": {
-      "total": 694,
+      "total": 705,
       "missed": [],
-      "sha256": "c1d8c21d53bad8c8f418164ee64f6974b52dc6836e99abd166d3231e403ba79d"
+      "sha256": "b60d10eae7422cf4f3c07f5cdb3bd0dd74cadfeba509d9090add19ad9ef23399"
     },
     "src/infrastructure/raft_cluster.k": {
       "total": 749,
@@ -110,9 +110,9 @@
       "sha256": "dee41b6bec14f8e00fb5396e2708c4d4949e5d9b613bceed02cd412b6f0a87cc"
     },
     "src/infrastructure/schema.k": {
-      "total": 116,
+      "total": 124,
       "missed": [],
-      "sha256": "da34366bdd81862c0a59576de3ba7cf09dbfb0c97a7162ead513f39a0b58303f"
+      "sha256": "1200c5e1cbb5668f681b919a47bcf54bdd40de2404f2a0534e750fce42af7d4e"
     },
     "src/infrastructure/secret_cipher.k": {
       "total": 119,
@@ -145,14 +145,14 @@
       "sha256": "5b4225a127cb529bec342c918b2f9bee6cec75d14cb0286e5daf7740b6a77f9a"
     },
     "src/interfaces/cli.k": {
-      "total": 2352,
+      "total": 2365,
       "missed": [],
-      "sha256": "b0c93c941369baa1c83e954b59cbcc76d1ea0d90eb7c9605adea36ef9081461f"
+      "sha256": "89fedd819465a036534e00520c6c29fddfea63b196f3f7fd0989eebbe005749e"
     },
     "src/interfaces/enterprise_router.k": {
-      "total": 1913,
+      "total": 1920,
       "missed": [],
-      "sha256": "d9a48f551a7350bc464a0b1db276898624fe9b4ad0e38c564700b510da4c9dd6"
+      "sha256": "bf80dbf406072d59f345d19ab474332896a021578e683ab9f41f0e43aeccb9cb"
     },
     "src/interfaces/k8s_format.k": {
       "total": 1200,
@@ -160,13 +160,13 @@
       "sha256": "5fd196dfd9f378b7a32cb6b1f732069ab73ddedcef25fe533b3e0665bb73b2f7"
     },
     "src/interfaces/k8s_router.k": {
-      "total": 1951,
+      "total": 1989,
       "missed": [],
-      "sha256": "80cdae4087fb2aab5f3cf28a68ea0e83e8a564fdc2478d98e4738d9e418b7209"
+      "sha256": "c24d135f663bf64c9ae6a5be3fbeb495586e99674d446966bc297218cd4fa671"
     }
   },
   "elf_machine": 183,
-  "live_hit": 18870,
+  "live_hit": 19214,
   "fault_tests": {
     "tests/entropy_failures.py": {
       "src/application/enterprise_service.k": [
@@ -180,11 +180,11 @@
         496
       ],
       "src/interfaces/cli.k": [
-        533,
-        544,
-        2429,
-        2471,
-        2472
+        535,
+        546,
+        2439,
+        2481,
+        2482
       ]
     },
     "tests/sqlite_failures.py": {
@@ -201,47 +201,47 @@
         783,
         876,
         1125,
-        1299,
-        1327,
-        1329,
-        1366,
-        1540,
-        1592,
-        1652,
-        1752,
-        1773,
-        2033
+        1373,
+        1401,
+        1403,
+        1440,
+        1614,
+        1666,
+        1726,
+        1826,
+        1847,
+        2107
       ],
       "src/application/configmap_projection.k": [
         50
       ],
       "src/application/controller_service.k": [
-        79,
-        746
+        80,
+        826
       ],
       "src/application/enterprise_service.k": [
         256,
-        755,
-        869,
-        1063,
-        1402,
-        1756,
-        1757,
-        1771,
-        1772,
-        1773,
-        2071,
-        2183,
-        2320,
-        2477,
-        2499,
-        2882
+        784,
+        898,
+        1092,
+        1431,
+        1785,
+        1786,
+        1800,
+        1801,
+        1802,
+        2100,
+        2212,
+        2349,
+        2506,
+        2528,
+        2911
       ],
       "src/application/kubelet_service.k": [
-        164
+        193
       ],
       "src/application/scheduler_service.k": [
-        348
+        422
       ],
       "src/domain/cluster_ctx.k": [
         130,
@@ -252,9 +252,9 @@
         247
       ],
       "src/domain/enterprise_ctx.k": [
-        235,
-        287,
-        725
+        256,
+        308,
+        746
       ],
       "src/domain/workload_ctx.k": [
         140,
@@ -270,7 +270,7 @@
         346
       ],
       "src/infrastructure/schema.k": [
-        847
+        872
       ],
       "src/infrastructure/tls_pki.k": [
         80,
@@ -281,9 +281,9 @@
         98
       ],
       "src/interfaces/cli.k": [
-        348,
-        349,
-        350
+        350,
+        351,
+        352
       ]
     },
     "tests/gateway_stop.py": {

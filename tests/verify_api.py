@@ -553,6 +553,30 @@ def pdb_eviction_safety():
     check(model.replace("(> allowedOut 0)", "(>= allowedOut 0)"), "sat")
 
 
+def scheduler_preemption_safety():
+    """Prove M28 priority preemption never evicts equal/higher priority or PDB-protected pods, and only succeeds when freed capacity fits."""
+    sched = (ROOT.parent / "application/scheduler_service.k").read_text()
+    require(sched, "if pod_priority_value(vp.extra[..], pcs) >= pod_pri { continue; }")
+    require(sched, "if !enterprise_service::pdb_allows_eviction(db, vp) { continue; }")
+    require(sched, "if victims.len > 0 && pod_fits_resources(free_cpu, req_cpu, cap_cpu, free_mem, req_mem, cap_mem)")
+    model = """
+(set-logic QF_LIA)
+(declare-const pPri Int)
+(declare-const vPri Int)
+(declare-const used Int)
+(declare-const vReq Int)
+(declare-const pReq Int)
+(declare-const cap Int)
+(declare-const pdbOk Bool)
+(assert (and (> pPri 0) (>= used 0) (> vReq 0) (> pReq 0) (> cap 0) (<= vReq used) (<= used cap)))
+(define-fun canEvict () Bool (and (< vPri pPri) pdbOk (<= (+ (- used vReq) pReq) cap)))
+(assert (and canEvict (or (>= vPri pPri) (not pdbOk) (> (+ (- used vReq) pReq) cap))))
+"""
+    check(model)
+    check(model.replace("(< vPri pPri)", "(<= vPri pPri)"), "sat")
+    check(model.replace("(< vPri pPri) pdbOk", "(< vPri pPri) true"), "sat")
+
+
 if __name__ == "__main__":
     raft_quorum_safety()
     print("PASS Raft quorum intersection safety for all N>=1, 2 counterexamples")
@@ -564,6 +588,8 @@ if __name__ == "__main__":
     print("PASS Scheduler CPU/Memory bin-packing non-oversubscription, 2 counterexamples")
     pdb_eviction_safety()
     print("PASS PodDisruptionBudget eviction minAvailable safety, 2 counterexamples")
+    scheduler_preemption_safety()
+    print("PASS Scheduler priority preemption PDB & capacity safety, 2 counterexamples")
     pod_cidr_disjointness()
     print("PASS per-node /24 Pod CIDR disjointness for slots 1..254, 2 counterexamples")
     taint_toleration_safety()

@@ -42,9 +42,9 @@ jobs:
           curl -fsSL https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar -o .tools/tla2tools.jar
       - name: Verify worker access, node writes, gateway ownership, CRI cleanup, namespace cleanup, Secret rotation and metadata writes
         run: TLA2TOOLS_JAR=.tools/tla2tools.jar bash tests/verify_cri.sh
-      - name: Verify six frozen TLA+ models with TLC
+      - name: Verify all ten K3s TLA+ models with TLC
         run: |
-          for spec in PodLifecycleFinalizer DeploymentReconcile ResourceVersionCAS SecretEncryptionAtRest AgentJoinAndLeaseFailover PvcBindingAndJobCompletion; do
+          for spec in PodLifecycleFinalizer DeploymentReconcile ResourceVersionCAS SecretEncryptionAtRest AgentJoinAndLeaseFailover PvcBindingAndJobCompletion K3sRaftHA K3sCrossNodeNet K3sRaftDeltaPreVote K3sNetPolicyAndSched; do
             echo "=== Checking $spec ==="
             java -XX:+UseParallelGC -cp .tools/tla2tools.jar tlc2.TLC -workers auto -cleanup -config "specs/tla/${spec}.cfg" "specs/tla/${spec}.tla"
           done
@@ -73,20 +73,38 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: kense-labs/krun
-          ref: c3c87eea5f71c866220403336dad0c572772a404
+          ref: 232d0d469df6aee13e956f0098ae8975ca6d6de5
           path: krun
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: kense-labs/knix
-          ref: b5d9f23c8f92ab9ac0877064d98b8927e1b02fed
+          ref: 05c89a4cdc9e37b09e82f04f2d5028d029270944
           path: knix
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: kense-labs/kcli
-          ref: 3973a6ded9ebf55cc8fd36f13f85d7d1212fd650
+          ref: 0bb2e0aab72d3ac5579569d1cd83d9a1c9fd249b
           path: kcli
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: kense-labs/kboot
+          ref: 2a4c9042ad3d6a2df2c143e11b31352bbdccb10b
+          path: kboot
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: kense-labs/k-crypto-tls
+          ref: 2a9ec8a63bd447d8aeca53827834b74e356253bf
+          path: k-crypto-tls
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: kense-labs/klang
+          ref: d756cff4658cd3e067ac7abaa71cdc8fdda1de74
+          path: klang
           persist-credentials: false
       - name: Prepare pinned krun sources
         run: bash k3s/scripts/prepare_runtime_sources.sh

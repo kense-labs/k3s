@@ -1202,8 +1202,81 @@ fn cmd_create_deployment(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&
     committing = true;
     let ec = commit_uow(db, events, hub, "deployments");
     if kboot_ddd::is_err(ec) { return ec; }
+    save_deployment_revision(db, dep);
     out = dep;
     return kboot_ddd::ok_err();
+}
+
+fn save_deployment_revision(db: const kboot_orm::Db&, dep: const workload_ctx::DeploymentAggregate&) {
+    let st, pe = kboot_orm::db_prepare(db, "INSERT OR REPLACE INTO k3s_deployment_revisions (id,namespace,name,revision,image,args,extra_json,replicas,created_at_ms) VALUES (?,?,?,?,?,?,?,?,?)");
+    if kboot_ddd::is_err(pe) { return; }
+    let rid = str(dep.meta.id[..], "-rev-", dep.generation);
+    let _ = kboot_orm::sqlite_bind_text(st, 1, rid[..]);
+    let _ = kboot_orm::sqlite_bind_text(st, 2, dep.ns[..]);
+    let _ = kboot_orm::sqlite_bind_text(st, 3, dep.name[..]);
+    let _ = kboot_orm::sqlite_bind_int(st, 4, dep.generation);
+    let _ = kboot_orm::sqlite_bind_text(st, 5, dep.image[..]);
+    let _ = kboot_orm::sqlite_bind_text(st, 6, dep.args[..]);
+    let _ = kboot_orm::sqlite_bind_text(st, 7, dep.extra[..]);
+    let _ = kboot_orm::sqlite_bind_int(st, 8, dep.replicas);
+    let _ = kboot_orm::sqlite_bind_int(st, 9, dep.meta.updated_at_ms);
+    let _ = kboot_orm::sqlite_step(st);
+    kboot_orm::sqlite_finalize(st);
+}
+
+fn qry_deployment_revisions_json(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:], out: u8[>..]&) -> kboot_ddd::DomainError {
+    let st, pe = kboot_orm::db_prepare(db, "SELECT revision,image,args,replicas,created_at_ms FROM k3s_deployment_revisions WHERE namespace=? AND name=? ORDER BY revision ASC");
+    if kboot_ddd::is_err(pe) { return pe; }
+    defer kboot_orm::sqlite_finalize(st);
+    let _ = kboot_orm::sqlite_bind_text(st, 1, ns);
+    let _ = kboot_orm::sqlite_bind_text(st, 2, name);
+    out.append("{\"apiVersion\":\"apps/v1\",\"kind\":\"DeploymentRevisionList\",\"items\":[");
+    var first = true;
+    var img: u8[>..] = []; var args: u8[>..] = [];
+    while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
+        if !first { out.push(','); }
+        first = false;
+        let rev = kboot_orm::sqlite_col_int(st, 0);
+        img.clear(); args.clear();
+        let _ = kboot_orm::sqlite_col_text(st, 1, img);
+        let _ = kboot_orm::sqlite_col_text(st, 2, args);
+        let reps = kboot_orm::sqlite_col_int(st, 3);
+        format(out, "{\"revision\":", rev, ",\"replicas\":", reps, ",\"image\":");
+        json::format_string(out, img[..]);
+        out.append(",\"args\":");
+        json::format_string(out, args[..]);
+        out.push('}');
+    }
+    out.append("]}");
+    return kboot_ddd::ok_err();
+}
+
+fn cmd_rollback_deployment(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
+                           ns: const u8[:], name: const u8[:], target_rev: i64,
+                           corr: const kboot_ddd::CorrelationContext&,
+                           dep_out: workload_ctx::DeploymentAggregate&) -> kboot_ddd::DomainError {
+    let found, qe = qry_get_deployment(db, ns, name, dep_out);
+    if kboot_ddd::is_err(qe) { return qe; }
+    if !found { return kboot_ddd::err_not_found("deployment", name); }
+    let sql = if target_rev > 0 {
+        "SELECT image,args FROM k3s_deployment_revisions WHERE namespace=? AND name=? AND revision=?"
+    } else {
+        "SELECT image,args FROM k3s_deployment_revisions WHERE namespace=? AND name=? AND revision<? ORDER BY revision DESC LIMIT 1"
+    };
+    let st, pe = kboot_orm::db_prepare(db, sql);
+    if kboot_ddd::is_err(pe) { return pe; }
+    let _ = kboot_orm::sqlite_bind_text(st, 1, ns);
+    let _ = kboot_orm::sqlite_bind_text(st, 2, name);
+    let _ = kboot_orm::sqlite_bind_int(st, 3, if target_rev > 0 { target_rev } else { dep_out.generation });
+    var img: u8[>..] = []; var args: u8[>..] = [];
+    let has_row = kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW;
+    if has_row {
+        let _ = kboot_orm::sqlite_col_text(st, 0, img);
+        let _ = kboot_orm::sqlite_col_text(st, 1, args);
+    }
+    kboot_orm::sqlite_finalize(st);
+    if !has_row { return kboot_ddd::err_not_found("revision", name); }
+    return cmd_change_deployment(db, hub, dep_out, dep_out.replicas, img[..], args[..], corr);
 }
 
 @kboot_ddd::CommandHandler("ChangeDeployment")
@@ -1241,6 +1314,7 @@ fn cmd_change_deployment(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&
     let ec = commit_uow(db,events,hub,"deployments");
     if kboot_ddd::is_err(ec) { return ec; }
     kboot_ddd::aggregate_mark_persisted(next.meta);
+    save_deployment_revision(db, next);
     dep = next;
     return kboot_ddd::ok_err();
 }

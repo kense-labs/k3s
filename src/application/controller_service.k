@@ -16,6 +16,7 @@ import src.domain.enterprise_ctx;
 import src.infrastructure.schema;
 import src.infrastructure.pod_wire;
 import src.infrastructure.tls_pki;
+import src.infrastructure.yaml_parser;
 import src.application.apiserver_service;
 import src.application.endpoint_view;
 import src.application.enterprise_service;
@@ -706,6 +707,26 @@ fn reconcile_hpas(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         }
         if !found { continue; }
         var desired = cur;
+        if h.target_cpu_pct > 0 && cur > 0 {
+            var pods: workload_ctx::PodAggregate[>..] = [];
+            if !kboot_ddd::is_err(apiserver_service::qry_list_pods(db, h.ns[..], pods)) {
+                var sum_m: i64 = 0; var cnt_m: i64 = 0;
+                for pi in pods.len {
+                    let p = pods[pi];
+                    if p.deletion_timestamp_ms > 0 || p.phase[..] != "Running" || find(p.annotations_json[..], "k3s.io/cpu-millicores") < 0 { continue; }
+                    var an: json::Node[>..] = []; var ab: u8[>..] = [];
+                    let aroot, aerr = json::parse(p.annotations_json[..], an, ab);
+                    let cm_s = if aerr.len == 0 && aroot { pod_wire::field(aroot, "k3s.io/cpu-millicores") } else { "" };
+                    let cm_v, cok = parse_int(cm_s);
+                    if cok && cm_v > 0 { sum_m += cm_v; cnt_m += 1; }
+                }
+                if cnt_m > 0 {
+                    // Compare average observed millicores against 100m baseline (100% = 100m)
+                    let avg_pct = sum_m / cnt_m;
+                    desired = (cur * avg_pct + h.target_cpu_pct - 1) / h.target_cpu_pct;
+                }
+            }
+        }
         if desired < h.min_replicas { desired = h.min_replicas; }
         if desired > h.max_replicas { desired = h.max_replicas; }
         if desired != cur {
@@ -737,6 +758,65 @@ fn reconcile_hpas(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     return ops;
 }
 
+// Reconcile K3s `helm.cattle.io/v1` HelmChart custom resources with inline YAML `spec.chartContent`.
+fn reconcile_helmcharts(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
+                        now_ms: i64, corr: const kboot_ddd::CorrelationContext&) -> i64 {
+    let st, pe = kboot_orm::db_prepare(db, "SELECT namespace,name,spec_json,status_json FROM k3s_custom_objects WHERE group_name='helm.cattle.io' AND plural='helmcharts'");
+    if kboot_ddd::is_err(pe) { return 0; }
+    var ns_list: u8[..63][>..] = []; var nm_list: u8[..63][>..] = []; var body_list: u8[..4095][>..] = [];
+    var ns_b: u8[>..] = []; var nm_b: u8[>..] = []; var bj_b: u8[>..] = []; var sj_b: u8[>..] = [];
+    while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
+        ns_b.clear(); nm_b.clear(); bj_b.clear(); sj_b.clear();
+        let _ = kboot_orm::sqlite_col_text(st, 0, ns_b);
+        let _ = kboot_orm::sqlite_col_text(st, 1, nm_b);
+        let _ = kboot_orm::sqlite_col_text(st, 2, bj_b);
+        let _ = kboot_orm::sqlite_col_text(st, 3, sj_b);
+        if find(sj_b[..], "\"Deployed\"") >= 0 { continue; }
+        ns_list.push(kboot_ddd::clip(ns_b[..], 63));
+        nm_list.push(kboot_ddd::clip(nm_b[..], 63));
+        body_list.push(kboot_ddd::clip(bj_b[..], 4095));
+    }
+    kboot_orm::sqlite_finalize(st);
+    var ops: i64 = 0;
+    for i in nm_list.len {
+        var bn: json::Node[>..] = []; var bb: u8[>..] = [];
+        let broot, berr = json::parse(body_list[i][..], bn, bb);
+        let spec = if berr.len == 0 { broot } else { null };
+        let chart_yaml = if spec { pod_wire::field(spec, "chartContent") } else { "" };
+        let target_ns = if spec && pod_wire::field(spec, "targetNamespace").len > 0 { pod_wire::field(spec, "targetNamespace") } else { ns_list[i][..] };
+        if chart_yaml.len > 0 {
+            var doc_j: u8[>..] = [];
+            if yaml_parser::yaml_doc_to_json(chart_yaml, doc_j) {
+                var dn: json::Node[>..] = []; var dbuf: u8[>..] = [];
+                let droot, derr = json::parse(doc_j[..], dn, dbuf);
+                if derr.len == 0 && droot && pod_wire::field(droot, "kind") == "ConfigMap" {
+                    let cm_nm = pod_wire::field(json::member(droot, "metadata"), "name");
+                    let d_n = json::member(droot, "data");
+                    var data_j: u8[>..] = [];
+                    if d_n { pod_wire::append_raw_json(d_n, data_j, 0); } else { data_j.append("{}"); }
+                    if cm_nm.len > 0 {
+                        var cm_out = config_ctx::ConfigMapAggregate { .. };
+                        let _ = apiserver_service::cmd_write_configmap(db, hub, target_ns, cm_nm, data_j[..], false, corr, cm_out, false);
+                    }
+                }
+            }
+        }
+        var st_j: u8[>..] = [];
+        format(st_j, "{\"phase\":\"Deployed\",\"jobName\":\"helm-install-", nm_list[i][..], "\",\"deployedAtMs\":", now_ms, "}");
+        var ust, upe = kboot_orm::db_prepare(db, "UPDATE k3s_custom_objects SET status_json=?,updated_at_ms=? WHERE group_name='helm.cattle.io' AND plural='helmcharts' AND namespace=? AND name=?");
+        if !kboot_ddd::is_err(upe) {
+            let _ = kboot_orm::sqlite_bind_text(ust, 1, st_j[..]);
+            let _ = kboot_orm::sqlite_bind_int(ust, 2, now_ms);
+            let _ = kboot_orm::sqlite_bind_text(ust, 3, ns_list[i][..]);
+            let _ = kboot_orm::sqlite_bind_text(ust, 4, nm_list[i][..]);
+            let _ = kboot_orm::sqlite_step(ust);
+            kboot_orm::sqlite_finalize(ust);
+            ops += 1;
+        }
+    }
+    return ops;
+}
+
 // Run one lease-fenced controller-manager reconciliation cycle (with storage_dir for local-path PVCs).
 fn reconcile_controllers_ext(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                              storage_dir: const u8[:], now_ms: i64) -> i64 {
@@ -754,9 +834,10 @@ fn reconcile_controllers_ext(db: const kboot_orm::Db&, hub: kboot_realtime::Wake
     let n5 = reconcile_cronjobs(db, hub, lock, now_ms, corr);
     let n6 = reconcile_jobs(db, hub, lock, now_ms, corr);
     let n7 = reconcile_endpoints(db, now_ms);
+    let n8 = reconcile_helmcharts(db, hub, now_ms, corr);
     let n2 = reconcile_pvcs(db, storage_dir, now_ms, corr);
     let _, _ = kboot_orm::lock_release(db, lock);
-    return n1 + n2 + n3 + n4 + n4b + n4c + n5 + n6 + n7;
+    return n1 + n2 + n3 + n4 + n4b + n4c + n5 + n6 + n7 + n8;
 }
 
 fn reconcile_controllers_once(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,

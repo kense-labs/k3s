@@ -534,9 +534,34 @@ thread_fn pull_worker(path: u8[]) {
     }
 }
 
+// Parse `.dockerconfigjson` ("auths": {"<reg>": {"username","password","auth"}}) into CRI AuthConfig protobuf.
+fn encode_dockerconfig_auth(docker_json: const u8[:], image_ref: const u8[:], auth_pb: u8[>..]&) -> bool {
+    var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
+    let root, perr = json::parse(docker_json, nodes, buf);
+    let auths = json::member(root, "auths");
+    if perr.len > 0 || !auths || !auths.first { return false; }
+    let slash = find(image_ref, "/");
+    let has_reg = slash > 0 && (find(image_ref[..slash], ".") >= 0 || find(image_ref[..slash], ":") >= 0);
+    let want_reg: const u8[:] = if has_reg { image_ref[..slash] } else { "" };
+    var chosen .= auths.first;
+    var cur .= auths.first;
+    while cur {
+        if want_reg.len > 0 && (cur.key == want_reg || find(cur.key, want_reg) >= 0) { chosen .= cur; break; }
+        cur .= cur.next;
+    }
+    let user = pod_wire::field(chosen, "username");
+    let pass = pod_wire::field(chosen, "password");
+    let auth_tok = pod_wire::field(chosen, "auth");
+    if user.len == 0 && pass.len == 0 && auth_tok.len == 0 { return false; }
+    if user.len > 0 { krun_cri::pb_write_string_field(auth_pb, 1, user); }
+    if pass.len > 0 { krun_cri::pb_write_string_field(auth_pb, 2, pass); }
+    if auth_tok.len > 0 { krun_cri::pb_write_string_field(auth_pb, 3, auth_tok); }
+    return true;
+}
+
 fn start_pod(rt: const RuntimeClient&, pod: const workload_ctx::PodAggregate&, cm: const u8[:],
              secret: const u8[:], bind: const u8[:], node_ip: const u8[:], cid: u8[>..]&, st: runtime_ctx::ContainerState&,
-             sa_dir: const u8[:] = "") -> bool {
+             sa_dir: const u8[:] = "", pull_auth: const u8[:] = "") -> bool {
     if pod.meta.id.len == 0 || pod.node_name.len == 0 { return false; }
     var pull_policy: u8[..15] = "IfNotPresent";
     if pod.extra.len > 2 && find(pod.extra[..], "\"imagePullPolicy\"") >= 0 {
@@ -547,11 +572,13 @@ fn start_pod(rt: const RuntimeClient&, pod: const workload_ctx::PodAggregate&, c
             if pp.len > 0 { pull_policy = kboot_ddd::clip(pp, 15); }
         }
     }
-    var image: u8[>..] = []; var req: u8[>..] = []; var resp: u8[>..] = []; var err: u8[>..] = [];
+    var image: u8[>..] = []; var req: u8[>..] = []; var pull_req: u8[>..] = []; var resp: u8[>..] = []; var err: u8[>..] = [];
     krun_cri::pb_write_string_field(image,1,pod.image[..]);
     krun_cri::pb_write_submsg_always(req,1,image[..]);
+    pull_req.append(req[..]);
+    if pull_auth.len > 0 { krun_cri::pb_write_submsg_always(pull_req, 2, pull_auth); }
     if pull_policy[..] == "Always" {
-        let _ = rpc(rt,"PullImage",req[..],resp,err);
+        let _ = rpc(rt,"PullImage",pull_req[..],resp,err);
     }
     resp.clear(); err.clear();
     if rpc(rt,"ImageStatus",req[..],resp,err) != 0 { return false; }
@@ -562,7 +589,7 @@ fn start_pod(rt: const RuntimeClient&, pod: const workload_ctx::PodAggregate&, c
             if available { qput(PullRequest { image: pod.image }); }
             return false;
         }
-        if rpc(rt,"PullImage",req[..],resp,err) != 0 { return false; }
+        if rpc(rt,"PullImage",pull_req[..],resp,err) != 0 { return false; }
     }
     var sid: u8[>..] = [];
     var cleanup = true;

@@ -39,6 +39,8 @@ struct RbacRoleAggregate {
     resources_csv: u8[..255] = "pods",
     // Full multi-rule JSON array `[{"apiGroups":[...],"resources":[...],"verbs":[...]}]`
     rules_json: u8[..4095] = "",
+    labels_json: u8[..511] = "{}",
+    aggregation_json: u8[..511] = "",
 }
 
 @kboot_ddd::Aggregate("RbacBinding", "enterprise")
@@ -126,6 +128,25 @@ fn rbac_role_allows(role: const RbacRoleAggregate&, method: const u8[:],
     }
     if !csv_contains_or_star(role.resources_csv[..], resource) { return false; }
     return csv_contains_or_star(role.verbs_csv[..], v_get) || csv_contains_or_star(role.verbs_csv[..], v_list);
+}
+
+// Match ClusterRole labels against aggregationRule.clusterRoleSelectors[].matchLabels.
+fn rbac_aggregation_matches(agg_json: const u8[:], role_labels_json: const u8[:]) -> bool {
+    if agg_json.len < 4 || role_labels_json.len < 4 { return false; }
+    var an: json::Node[>..] = []; var ab: u8[>..] = [];
+    let aroot, aerr = json::parse(agg_json, an, ab);
+    let sels = json::member(aroot, "clusterRoleSelectors");
+    if aerr.len > 0 || !sels || !sels.first { return false; }
+    var ln: json::Node[>..] = []; var lb: u8[>..] = [];
+    let lroot, lerr = json::parse(role_labels_json, ln, lb);
+    if lerr.len > 0 || !lroot { return false; }
+    var cur .= sels.first;
+    while cur {
+        let ml = json::member(cur, "matchLabels");
+        if ml && ml.first && netpol_labels_match(ml, lroot) { return true; }
+        cur .= cur.next;
+    }
+    return false;
 }
 
 fn rbac_subject_matches(subjects_json: const u8[:], fallback: const u8[:], binding_ns: const u8[:],

@@ -27,7 +27,7 @@ fn read_security(stmt: u64, col: i32) -> workload_ctx::PodSecurityPosture {
 }
 
 fn migrate_all(db: const kboot_orm::Db&) -> kboot_ddd::DomainError {
-    let _ = kboot_orm::db_exec(db, "PRAGMA busy_timeout=15000;");
+    if db.driver[..] != "postgres" { let _ = kboot_orm::db_exec(db, "PRAGMA busy_timeout=15000;"); }
     let begin = kboot_orm::db_begin(db);
     if kboot_ddd::is_err(begin) { return begin; }
     var committed = false;
@@ -42,7 +42,7 @@ CREATE TABLE IF NOT EXISTS k3s_seq (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     rv INTEGER NOT NULL DEFAULT 1
 );
-INSERT OR IGNORE INTO k3s_seq (id, rv) VALUES (1, 1);
+INSERT INTO k3s_seq (id, rv) VALUES (1, 1) ON CONFLICT(id) DO NOTHING;
 
 CREATE TABLE IF NOT EXISTS k3s_namespaces (
     id TEXT PRIMARY KEY,
@@ -244,6 +244,8 @@ CREATE TABLE IF NOT EXISTS k3s_roles (
     verbs_csv TEXT NOT NULL DEFAULT 'get,list',
     resources_csv TEXT NOT NULL DEFAULT 'pods',
     rules_json TEXT NOT NULL DEFAULT '',
+    labels_json TEXT NOT NULL DEFAULT '{}',
+    aggregation_json TEXT NOT NULL DEFAULT '',
     rv INTEGER NOT NULL DEFAULT 1,
     version INTEGER NOT NULL DEFAULT 1,
     created_at_ms INTEGER NOT NULL,
@@ -678,6 +680,19 @@ CREATE TABLE IF NOT EXISTS k3s_admission_webhooks (
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS k3s_deployment_revisions (
+    id TEXT PRIMARY KEY,
+    namespace TEXT NOT NULL,
+    name TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    image TEXT NOT NULL,
+    args TEXT NOT NULL DEFAULT '',
+    extra_json TEXT NOT NULL DEFAULT '',
+    replicas INTEGER NOT NULL DEFAULT 1,
+    created_at_ms INTEGER NOT NULL,
+    UNIQUE(namespace, name, revision)
+);
 """;
     let e1 = kboot_orm::db_exec(db, ddl);
     if kboot_ddd::is_err(e1) { return e1; }
@@ -771,6 +786,16 @@ CREATE TABLE IF NOT EXISTS k3s_admission_webhooks (
     let svc_ifam = kboot_orm::db_exec(db, "SELECT ip_families_json FROM k3s_services WHERE 0");
     if kboot_ddd::is_err(svc_ifam) {
         let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_services ADD COLUMN ip_families_json TEXT NOT NULL DEFAULT '[\"IPv4\"]'");
+        if kboot_ddd::is_err(added) { return added; }
+    }
+    let role_lbl = kboot_orm::db_exec(db, "SELECT labels_json FROM k3s_roles WHERE 0");
+    if kboot_ddd::is_err(role_lbl) {
+        let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_roles ADD COLUMN labels_json TEXT NOT NULL DEFAULT '{}'");
+        if kboot_ddd::is_err(added) { return added; }
+    }
+    let role_agg = kboot_orm::db_exec(db, "SELECT aggregation_json FROM k3s_roles WHERE 0");
+    if kboot_ddd::is_err(role_agg) {
+        let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_roles ADD COLUMN aggregation_json TEXT NOT NULL DEFAULT ''");
         if kboot_ddd::is_err(added) { return added; }
     }
     let svc_ip6 = kboot_orm::db_exec(db, "SELECT cluster_ip6 FROM k3s_services WHERE 0");
