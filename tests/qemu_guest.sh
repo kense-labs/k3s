@@ -17,7 +17,7 @@ api() {
 check() {
     set -e
     /bin/krun cri load /demo.tar --tag krun-demo:test --state-dir /state/krun
-    /bin/k3s server --data-dir /state --tick-ms 200 --https-listen-port 6443 &
+    /bin/k3s server --data-dir /state --node-ip 127.0.0.1 --tick-ms 200 --https-listen-port 6443 &
     server=$!
     for i in $(seq 1 90); do
         kill -0 "$server"

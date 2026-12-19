@@ -5,7 +5,7 @@ import subprocess
 
 B = 1 << 26
 P = B**5 - 5
-source = (Path(__file__).resolve().parents[1]/"vendor/k-crypto-tls/crypto_tls.k").read_text()
+source = (Path(__file__).resolve().parents[2]/"k-crypto-tls/crypto_tls.k").read_text()
 kernel = source[source.index("fn poly_words"):source.index("fn aead_diagnostic")]
 compact = "".join(kernel.split())
 

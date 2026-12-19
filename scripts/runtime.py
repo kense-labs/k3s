@@ -51,8 +51,13 @@ def stage(gateway, knix, target):
     out.mkdir(exist_ok=True)
     for name, image in files.items():
         path = out/name
-        path.write_bytes(image)
-        path.chmod(0o755 if image else 0o644)
+        # Publish a new inode: overwriting a previously executed Mach-O in
+        # place can leave macOS using stale code-signature pages (SIGKILL).
+        with tempfile.TemporaryDirectory(dir=out) as tmp:
+            staged = Path(tmp)/name
+            staged.write_bytes(image)
+            staged.chmod(0o755 if image else 0o644)
+            staged.replace(path)
     (out/"id").write_text(digest.hexdigest())
     print("runtime",target,digest.hexdigest())
 

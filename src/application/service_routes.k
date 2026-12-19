@@ -1,0 +1,138 @@
+namespace service_routes;
+
+import std;
+import os;
+import json;
+import kboot_auth;
+import kboot_ddd;
+import kboot_orm;
+import src.domain.config_ctx;
+import src.domain.runtime_ctx;
+import src.domain.workload_ctx;
+import src.infrastructure.cri_runtime;
+import src.infrastructure.tls_pki;
+import src.application.apiserver_service;
+import src.application.controller_service;
+
+// Managed krun only. knix resolves remote addresses as <network>/<ip hex>/[tu]<port>.
+// Pin a public listener to the immutable sandbox generation, not its reusable IP.
+struct Route {
+    dir: u8[..63] = "",
+    key: u8[..7] = "",
+    target: u8[..63] = "",
+}
+
+fn sandbox(rt: const cri_runtime::RuntimeClient&, pod: const workload_ctx::PodAggregate&, path: u8[>..]&) -> bool {
+    var st = runtime_ctx::ContainerState { .. };
+    var info: u8[>..] = [];
+    let ok, err = cri_runtime::inspect_with_info(rt,pod.runtime_container_id[..],pod.meta.id[..],pod.node_name[..],st,true,info,pod.node_uid[..]);
+    if !ok || kboot_ddd::is_err(err) || !st.running || st.ip_address[..] != pod.pod_ip[..] { return false; }
+    var r = json::reader(info[..]); var scratch: u8[>..] = [];
+    let dir = json::read_string(r,scratch);
+    if !json::finish(r) || dir.len != 79 || dir[..14] != "/tmp/knix-pod-" || dir[38] != '/' || dir[47..] != st.sandbox_id[..] { return false; }
+    for i in dir.len {
+        if i < 14 || i == 38 { continue; }
+        let c = dir[i];
+        if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') { return false; }
+    }
+    var ip: u8[4] = [0;4]; var hex: u8[>..] = [];
+    if !tls_pki::parse_ipv4(pod.pod_ip[..],ip[..]) { return false; }
+    kboot_auth::hex_encode(ip[..],hex);
+    if hex[..] != dir[39..47] || stat_kind(dir[..38],false) != 2 || stat_kind(dir,false) != 2 { return false; }
+    path.append(dir);
+    return true;
+}
+
+fn add(routes: Route[>..]&, dir: const u8[:], generation: const u8[:], proto: const u8[:], port: i64, target: i64) {
+    if port < 1 || port > 65535 || target < 1 || target > 65535 || (proto != "UDP" && proto != "TCP") { return; }
+    let kind = if proto == "UDP" { "u" } else { "t" };
+    routes.push(Route { dir: dir, key: str(kind,port)[..], target: str("../",generation,"/",kind,target)[..] });
+}
+
+fn collect(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClient&, node: const u8[:], routes: Route[>..]&) -> bool {
+    var services: config_ctx::ServiceAggregate[>..] = [];
+    var pods: workload_ctx::PodAggregate[>..] = [];
+    if kboot_ddd::is_err(apiserver_service::qry_list_services(db,"",services)) { return false; }
+    // Load candidates lazily. A successful empty snapshot retires old routes;
+    // a failed query leaves the last known routes intact.
+    for i in services.len {
+        let svc = services[i];
+        var ip: u8[4] = [0;4]; var hex: u8[>..] = [];
+        if svc.service_type[..] == "ExternalName" || !tls_pki::parse_ipv4(svc.cluster_ip[..],ip[..]) ||
+           config_ctx::service_slot(svc.cluster_ip[..],ip[..]) <= 0 { continue; }
+        if pods.len == 0 {
+            if kboot_ddd::is_err(apiserver_service::qry_endpoint_pods(db,kboot_ddd::now_ms(),pods)) { return false; }
+            if pods.len == 0 { return true; }
+        }
+        kboot_auth::hex_encode(ip[..],hex);
+        // Yield Services that have any remote-node Pod to the cross-node overlay mesh bridge
+        // so round-robin load-balancing reaches Pods across all nodes without dir conflicts.
+        var has_remote = false;
+        for j in pods.len {
+            let p = pods[j];
+            if p.ns[..] == svc.ns[..] && p.node_name[..] != node &&
+               controller_service::label_matches(p.labels_json[..],svc.selector_key[..],svc.selector_val[..]) {
+                has_remote = true;
+                break;
+            }
+        }
+        if has_remote { continue; }
+        for j in pods.len {
+            let p = pods[j];
+            if p.node_name[..] != node || p.ns[..] != svc.ns[..] || !controller_service::label_matches(p.labels_json[..],svc.selector_key[..],svc.selector_val[..]) { continue; }
+            var path: u8[>..] = [];
+            if !sandbox(rt,p,path) { continue; }
+            let dir = str(path[..39],hex[..]);
+            if svc.ports_json.len == 0 {
+                add(routes,dir[..],path[39..],"TCP",svc.port,svc.target_port);
+            } else {
+                var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
+                let ports, err = json::parse(svc.ports_json[..],nodes,buf);
+                if err.len > 0 || !ports { return false; }
+                var cur = ports.first;
+                while cur {
+                    let proto, _ = json::as_string(json::member(cur,"protocol"));
+                    let port, _ = json::as_i64(json::member(cur,"port"));
+                    let target, _ = json::as_i64(json::member(cur,"targetPort"));
+                    add(routes,dir[..],path[39..],proto,port,target);
+                    cur .= cur.next;
+                }
+            }
+            break;
+        }
+    }
+    return true;
+}
+
+fn retire(route: const Route&) {
+    if stat_kind(route.dir[..],false) != 2 { return; }
+    let path = str(route.dir[..],"/",route.key[..]);
+    var target: u8[>..] = [];
+    if readlink(path[..],target) && target[..] == route.target[..] {
+        let _ = delete_file(path[..]);
+        let _ = delete_dir(route.dir[..]);
+    }
+}
+
+fn sync(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClient&, node: const u8[:], active: Route[>..]&) {
+    var wanted: Route[>..] = [];
+    if !collect(db,rt,node,wanted) { return; }
+    for i in active.len {
+        var keep = false;
+        for j in wanted.len {
+            if active[i].dir[..] == wanted[j].dir[..] && active[i].key[..] == wanted[j].key[..] && active[i].target[..] == wanted[j].target[..] { keep = true; break; }
+        }
+        if !keep { retire(active[i]); }
+    }
+    active.clear();
+    for i in wanted.len {
+        let route = wanted[i];
+        let kind = stat_kind(route.dir[..],false);
+        if kind == 0 {
+            if !make_dir(route.dir[..]) || stat_kind(route.dir[..],false) != 2 { continue; }
+        } else if kind != 2 { continue; }
+        let path = str(route.dir[..],"/",route.key[..]);
+        var target: u8[>..] = [];
+        if readlink(path[..],target) && target[..] == route.target[..] || symlink(route.target[..],path[..]) { active.push(route); }
+    }
+}

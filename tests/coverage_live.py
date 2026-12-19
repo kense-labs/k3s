@@ -138,7 +138,7 @@ _Noreturn void __wrap__Exit(int code) { __gcov_dump(); __real__Exit(code); }
         # Relink the identical server.o with only the two OS entropy sources
         # unavailable. No production flags or test hooks in the server.
         subprocess.run(["gcc","--coverage","-pthread","server.o","flush.o",
-                        ROOT/"tests/entropy_fault.c","-Wl,--wrap=_Exit,--wrap=getentropy,--wrap=fopen",
+                        ROOT/"tests/entropy_fault.c","-Wl,--wrap=_Exit,--wrap=getentropy,--wrap=fopen,--wrap=open",
                         "-lm","-ldl","-o","entropy-fault"],cwd=work,check=True)
         subprocess.run([sys.executable,"-B",ROOT/"tests/entropy_failures.py",
                         Path(work)/"server",Path(work)/"entropy-fault"],cwd=work,check=True)

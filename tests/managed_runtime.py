@@ -53,19 +53,54 @@ def reject(args, expected):
 
 
 @contextmanager
-def process(args):
-    proc = subprocess.Popen(args,env=ENV)
+def process(args, *, shutdown_timeout=8, private_group=False):
+    if private_group:
+        # knix can start a separate process group. Don't let a surviving
+        # worker retain the caller's stdout/stderr pipe after probe shutdown.
+        with tempfile.TemporaryFile() as log:
+            try:
+                with managed_child(args, shutdown_timeout, True, log) as proc:
+                    yield proc
+            finally:
+                size = log.tell()
+                print(os.pread(log.fileno(), min(size, 8192), max(0, size-8192)).decode(errors='replace'), end='')
+    else:
+        with managed_child(args, shutdown_timeout, False, None) as proc:
+            yield proc
+
+
+@contextmanager
+def managed_child(args, shutdown_timeout, private_group, log):
+    proc = subprocess.Popen(args, env=ENV, start_new_session=private_group, stdout=log, stderr=log)
     try:
         yield proc
     finally:
-        if proc.poll() is None:
-            proc.terminate()
-            try:
-                assert proc.wait(8) == 0
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait()
-                raise
+        try:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    result = proc.wait(shutdown_timeout)
+                    assert result == 0, result
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+                    raise
+        finally:
+            # A private probe's descendants may outlive the server and keep
+            # the Make caller's output pipe open. Never signal a shared group.
+            if private_group:
+                stop_probe_group(proc.pid)
+
+
+def stop_probe_group(pgid):
+    try:
+        os.killpg(pgid, signal.SIGTERM)
+        for _ in range(40):
+            time.sleep(.05)
+            os.killpg(pgid, 0)
+        os.killpg(pgid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
 
 
 def doctor(root):

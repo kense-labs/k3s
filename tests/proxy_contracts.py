@@ -116,13 +116,13 @@ def security_contracts(api):
         reject(spec(bad),403)
     for runtime in ("containerd","other","",42):
         reject(dict(spec(sc),runtimeClassName=runtime),422)
-    for key in ("initContainers","ephemeralContainers"):
-        reject(dict(spec(sc),**{key:[{"name":"extra","image":"krun-demo:test"}]}),422)
-        reject(dict(spec(sc),**{key:{}}),422)
+    reject(dict(spec(sc),ephemeralContainers=[{"name":"extra","image":"krun-demo:test"}]),422)
+    reject(dict(spec(sc),ephemeralContainers={}),422)
+    reject(dict(spec(sc),initContainers={}),422)
     reject(dict(spec(sc),resources={"limits":{"memory":"32Mi"}}),422)
     for extra in ({"name":""},{"name":"Bad.Name"},{"name":"x"*64},{"name":1},
                   {"restartPolicy":"Always"},{"resources":[]},
-                  {"resources":{"limits":{"cpu":"1"}}},{"resources":{"requests":{"memory":"32Mi"}}}):
+                  {"resources":{"limits":{"gpu":"1"}}},{"resources":{"requests":{"memory":"bad"}}}):
         value = spec(sc)
         value["containers"][0].update(extra)
         reject(value,422)
@@ -300,6 +300,19 @@ def check(api, ingress, plain, token, database):
         return reply.status == 200 and data.strip() == b"LISTENING"
     until(listening,"guest listener ready")
     api.call("/k3s/reconcile","POST")
+    mixed = [{"name":"dns","protocol":"UDP","port":53,"targetPort":8040},
+             {"name":"dns-tcp","protocol":"TCP","port":53,"targetPort":8041},
+             {"name":"metrics","protocol":"TCP","port":9153,"targetPort":8040}]
+    api.create(ns+"/services","mixed",spec={"selector":{"app":"relay"},"ports":mixed})
+    api.call("/k3s/reconcile","POST")
+    for key in ("metrics","9153"):
+        api.conn.request("GET",ns+f"/services/mixed:{key}/proxy/raw")
+        reply = api.conn.getresponse()
+        assert reply.status == 200 and reply.read() == b"raw-proxy"
+    api.call(ns+"/services/mixed:dns/proxy",status=(404,))
+    api.call(ns+"/services/mixed:53/proxy",status=(500,))
+    api.call(ns+"/services/mixed","DELETE")
+    print("  [OK] named and numeric TCP proxy selection, no UDP-to-TCP fallback")
     assert response(closed,[],502) == b"k3s proxy: backend error\n"
     assert response(ingress,[b"GET / HTTP/1.1\r\nHost: closed.local\r\n\r\n"],502) == b"k3s ingress: upstream error\n"
     api.call(ns+"/services/closed/proxy",status=(500,))

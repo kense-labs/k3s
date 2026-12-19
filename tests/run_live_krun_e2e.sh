@@ -37,6 +37,9 @@ K3S_BIN="$K3S_BIN" python3 -B "$ROOT/tests/write_transactions.py"
 K3S_BIN="$K3S_BIN" python3 -B "$ROOT/tests/run_cri_e2e.py" python3 -B tests/proxy_contracts.py
 K3S_BIN="$K3S_BIN" python3 -B "$ROOT/tests/dns_parallel.py"
 K3S_BIN="$K3S_BIN" python3 -B "$ROOT/tests/volume_reclaim.py"
+K3S_BIN="$K3S_BIN" python3 -B "$ROOT/tests/deployment_projection.py"
+K3S_BIN="$K3S_BIN" python3 -B "$ROOT/tests/probe_clusterip.py"
+K3S_BIN="$K3S_BIN" python3 -B "$ROOT/tests/enterprise_multinode_contracts.py"
 
 run_one() (
     local run_id="$1"
@@ -314,6 +317,9 @@ YAML
     ds_nodes="$("${K[@]}" -n demo get pods | grep "^node-mon-.*Running" || true)"
     echo "$ds_nodes" | grep -F >/dev/null "k3s-srv-${run_id}"
     echo "$ds_nodes" | grep -F >/dev/null "k3s-worker-${run_id}"
+    local ds_w_pod
+    ds_w_pod="$(echo "$ds_nodes" | grep "k3s-worker-${run_id}" | awk '{print $1}' | head -n 1)"
+    "${K[@]}" -n demo logs "$ds_w_pod" >/dev/null
     echo "  [OK] Multi-node DaemonSet Running on BOTH k3s-srv-${run_id} & k3s-worker-${run_id}"
 
     # 10. Batch Job (`Complete`) & CronJob (`*/1 * * * *`)

@@ -686,6 +686,11 @@ spec:
       labels:
         app: ${ns}-${d}
     spec:
+      tolerations:
+      - key: "dedicated"
+        operator: "Equal"
+        value: "ga"
+        effect: "NoSchedule"
       containers:
       - name: pause
         image: ghcr.io/k3s-io/mirrored-pause:3.10.2

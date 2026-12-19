@@ -37,6 +37,8 @@ struct RbacRoleAggregate {
     verbs_csv: u8[..127] = "get,list",
     // Comma-separated allowed resources (e.g. "pods,configmaps,services" or "*")
     resources_csv: u8[..255] = "pods",
+    // Full multi-rule JSON array `[{"apiGroups":[...],"resources":[...],"verbs":[...]}]`
+    rules_json: u8[..4095] = "",
 }
 
 @kboot_ddd::Aggregate("RbacBinding", "enterprise")
@@ -46,8 +48,10 @@ struct RbacBindingAggregate {
     ns: u8[..63] = "",
     name: u8[..63] = "",
     role_name: u8[..63] = "",
-    // Subject e.g. "system:serviceaccount:demo:reader" or "alice"
+    // Primary subject e.g. "system:serviceaccount:demo:reader" or "alice"
     subject_name: u8[..127] = "",
+    // Full multi-subject JSON array `[{"kind":"ServiceAccount","name":"...","namespace":"..."}]`
+    subjects_json: u8[..2047] = "",
 }
 
 fn csv_contains_or_star(csv: const u8[:], token: const u8[:]) -> bool {
@@ -71,18 +75,91 @@ fn http_method_to_verb(method: const u8[:], is_list: bool) -> const u8[:] {
     return if is_list { "list" } else { "get" };
 }
 
+fn json_array_matches_or_star(arr: json::Node?, token: const u8[:]) -> bool {
+    if !arr || token.len == 0 { return false; }
+    var item = arr.first;
+    while item {
+        let s, ok = json::as_string(item);
+        if ok && (s == "*" || s == token) { return true; }
+        item .= item.next;
+    }
+    return false;
+}
+
 @kboot_ddd::Policy("rbac_dynamic_evaluation", "enterprise")
 fn rbac_role_allows(role: const RbacRoleAggregate&, method: const u8[:],
-                    resource: const u8[:], req_ns: const u8[:]) -> bool {
+                    resource: const u8[:], req_ns: const u8[:],
+                    req_name: const u8[:] = "", api_group: const u8[:] = "",
+                    req_path: const u8[:] = "") -> bool {
     if !role.cluster_scoped {
         if role.ns.len == 0 || req_ns.len == 0 || role.ns[..] != req_ns {
             return false;
         }
     }
-    if !csv_contains_or_star(role.resources_csv[..], resource) { return false; }
     let v_get = http_method_to_verb(method, false);
     let v_list = http_method_to_verb(method, true);
+    if role.rules_json.len > 0 {
+        var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
+        let rules, err = json::parse(role.rules_json[..], nodes, buf);
+        if err.len == 0 && rules {
+            var cur = rules.first;
+            while cur {
+                let verb_arr = json::member(cur, "verbs");
+                let verb_ok = json_array_matches_or_star(verb_arr, v_get) ||
+                              json_array_matches_or_star(verb_arr, v_list) ||
+                              (method == "GET" && json_array_matches_or_star(verb_arr, "watch"));
+                let nru_arr = json::member(cur, "nonResourceURLs");
+                if verb_ok && req_path.len > 0 && nru_arr && json_array_matches_or_star(nru_arr, req_path) {
+                    return true;
+                }
+                let res_arr = json::member(cur, "resources");
+                let ag_arr = json::member(cur, "apiGroups");
+                let rn_arr = json::member(cur, "resourceNames");
+                let res_ok = json_array_matches_or_star(res_arr, resource);
+                let ag_ok = !ag_arr || !ag_arr.first || api_group.len == 0 || json_array_matches_or_star(ag_arr, api_group);
+                let rn_ok = !rn_arr || !rn_arr.first || (req_name.len > 0 && json_array_matches_or_star(rn_arr, req_name));
+                if res_ok && ag_ok && rn_ok && verb_ok { return true; }
+                cur .= cur.next;
+            }
+            return false;
+        }
+    }
+    if !csv_contains_or_star(role.resources_csv[..], resource) { return false; }
     return csv_contains_or_star(role.verbs_csv[..], v_get) || csv_contains_or_star(role.verbs_csv[..], v_list);
+}
+
+fn rbac_subject_matches(subjects_json: const u8[:], fallback: const u8[:], binding_ns: const u8[:],
+                        subject: const u8[:], group: const u8[:] = "") -> bool {
+    if subject.len == 0 { return false; }
+    if subjects_json.len == 0 { return fallback == subject; }
+    var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
+    let arr, err = json::parse(subjects_json, nodes, buf);
+    if err.len > 0 || !arr { return fallback == subject; }
+    var cur = arr.first;
+    while cur {
+        let kind, _ = json::as_string(json::member(cur, "kind"));
+        let name, _ = json::as_string(json::member(cur, "name"));
+        let sns, _ = json::as_string(json::member(cur, "namespace"));
+        if kind == "ServiceAccount" {
+            let eff_ns: const u8[:] = if sns.len > 0 { sns } else if binding_ns.len > 0 { binding_ns } else { "default" };
+            var full: u8[>..] = [];
+            format(full, "system:serviceaccount:", eff_ns, ":", name);
+            if full[..] == subject { return true; }
+        } else if kind == "Group" {
+            if name == "system:authenticated" || (group.len > 0 && name == group) { return true; }
+            if starts_with(subject, "system:serviceaccount:") {
+                if name == "system:serviceaccounts" { return true; }
+                let rest = subject["system:serviceaccount:".len..];
+                var colon: i64 = 0;
+                while colon < rest.len && rest[colon] != ':' { colon += 1; }
+                if colon > 0 && name == str("system:serviceaccounts:", rest[..colon])[..] { return true; }
+            }
+        } else {
+            if name == subject { return true; }
+        }
+        cur .= cur.next;
+    }
+    return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -275,7 +352,7 @@ struct CronJobAggregate {
     last_schedule_minute: i64 = 0,
 }
 
-fn cron_field_matches(field: const u8[:], value: i64) -> bool {
+fn cron_atom_matches(field: const u8[:], value: i64) -> bool {
     if field == "*" { return true; }
     if starts_with(field, "*/") {
         let step, ok = parse_int(field[2..]);
@@ -289,6 +366,17 @@ fn cron_field_matches(field: const u8[:], value: i64) -> bool {
     }
     let exact, ok = parse_int(field);
     return ok && value == exact;
+}
+
+fn cron_field_matches(field: const u8[:], value: i64) -> bool {
+    var p: i64 = 0;
+    while p < field.len {
+        var e = p;
+        while e < field.len && field[e] != ',' { e += 1; }
+        if cron_atom_matches(field[p..e], value) { return true; }
+        p = e + 1;
+    }
+    return false;
 }
 
 // Compute UTC calendar (year, month 1..12, day 1..31) from days since 1970-01-01 (Howard Hinnant algorithm).
@@ -397,6 +485,7 @@ struct CrdAggregate {
     plural: u8[..63] = "",
     kind: u8[..63] = "",
     scope: u8[..31] = "Namespaced",
+    required_csv: u8[..255] = "",
 }
 
 @kboot_ddd::Aggregate("CustomObject", "enterprise")
@@ -409,6 +498,7 @@ struct CustomObjectAggregate {
     ns: u8[..63] = "default",
     name: u8[..63] = "",
     spec_json: u8[..2047] = "{}",
+    status_json: u8[..1023] = "",
 }
 
 struct K8sEventRecord {
@@ -429,4 +519,237 @@ struct JoinTokenRecord {
     role: u8[..63] = "system:nodes",
     expires_at_ms: i64 = 0,
     revoked: bool = false,
+}
+
+// ---------------------------------------------------------------------------
+// 7. Pure-K Kubernetes NetworkPolicy Ingress & Egress Evaluator (CIDR except + endPort + podSelector)
+// ---------------------------------------------------------------------------
+
+fn parse_ipv4_u32(ip: const u8[:], out: u32&) -> bool {
+    out = 0;
+    var parts: i64 = 0;
+    var p: i64 = 0;
+    while p <= ip.len && parts < 4 {
+        var e = p;
+        while e < ip.len && ip[e] != '.' { e += 1; }
+        if e == p || e - p > 3 { return false; }
+        var v: u32 = 0;
+        for i in p..e {
+            if ip[i] < '0' || ip[i] > '9' { return false; }
+            v = v * 10 + (ip[i] - '0');
+        }
+        if v > 255 { return false; }
+        out = (out << 8) | v;
+        parts += 1;
+        if parts < 4 && (e >= ip.len || ip[e] != '.') { return false; }
+        if parts == 4 && e != ip.len { return false; }
+        p = e + 1;
+    }
+    return parts == 4;
+}
+
+fn ip_in_cidr(ip: const u8[:], cidr: const u8[:]) -> bool {
+    let sl = find(cidr, "/");
+    if sl <= 0 || sl + 1 >= cidr.len { return false; }
+    let pfx, ok = parse_int(cidr[sl + 1..]);
+    if !ok || pfx < 0 || pfx > 32 { return false; }
+    var ip_u: u32 = 0; var net_u: u32 = 0;
+    if !parse_ipv4_u32(ip, ip_u) || !parse_ipv4_u32(cidr[..sl], net_u) { return false; }
+    if pfx == 0 { return true; }
+    let shift = (32 - pfx) as u32;
+    let mask: u32 = (0xffffffff as u32) << shift;
+    return (ip_u & mask) == (net_u & mask);
+}
+
+fn netpol_labels_match(match_labels: json::Node?, pod_labels: json::Node?) -> bool {
+    if !match_labels { return true; }
+    var cur .= match_labels.first;
+    while cur {
+        let want, ok_w = json::as_string(cur);
+        if ok_w {
+            let got, ok_g = json::as_string(json::member(pod_labels, cur.key));
+            if !ok_g || got != want { return false; }
+        }
+        cur .= cur.next;
+    }
+    return true;
+}
+
+fn netpol_peer_allows(peer: json::Node?, peer_ns: const u8[:], peer_ip: const u8[:], peer_labels: json::Node?) -> bool {
+    let ipb = json::member(peer, "ipBlock");
+    if ipb {
+        let cidr, ok = json::as_string(json::member(ipb, "cidr"));
+        if ok && (cidr == "0.0.0.0/0" || (peer_ip.len > 0 && ip_in_cidr(peer_ip, cidr))) {
+            var excluded = false;
+            let exc = json::member(ipb, "except");
+            if exc && peer_ip.len > 0 {
+                var ex .= exc.first;
+                while ex {
+                    let ec, eok = json::as_string(ex);
+                    if eok && ip_in_cidr(peer_ip, ec) { excluded = true; break; }
+                    ex .= ex.next;
+                }
+            }
+            if !excluded { return true; }
+        }
+    }
+    let ns_sel = json::member(peer, "namespaceSelector");
+    let pod_sel = json::member(peer, "podSelector");
+    if !ns_sel && !pod_sel { return false; }
+    if ns_sel {
+        let ml = json::member(ns_sel, "matchLabels");
+        if ml && ml.first {
+            var cur .= ml.first;
+            while cur {
+                let v, ok = json::as_string(cur);
+                if ok && (cur.key == "name" || cur.key == "kubernetes.io/metadata.name") {
+                    if peer_ns.len == 0 || v != peer_ns { return false; }
+                }
+                cur .= cur.next;
+            }
+        }
+    }
+    if pod_sel {
+        if !netpol_labels_match(json::member(pod_sel, "matchLabels"), peer_labels) { return false; }
+    }
+    return true;
+}
+
+fn netpol_eval_spec(spec_json: const u8[:], pod_labels_json: const u8[:],
+                    dst_port: i32, peer_ns: const u8[:], selected_out: bool&,
+                    is_egress: bool = false, peer_ip: const u8[:] = "",
+                    peer_labels_json: const u8[:] = "{}") -> bool {
+    selected_out = false;
+    var sn: json::Node[>..] = []; var sb: u8[>..] = [];
+    let spec, serr = json::parse(spec_json, sn, sb);
+    if serr.len > 0 || !spec { return false; }
+
+    let want_type: const u8[:] = if is_egress { "Egress" } else { "Ingress" };
+    let ptypes = json::member(spec, "policyTypes");
+    if ptypes && ptypes.first {
+        var has_t = false;
+        var pt .= ptypes.first;
+        while pt {
+            let t, ok = json::as_string(pt);
+            if ok && t == want_type { has_t = true; break; }
+            pt .= pt.next;
+        }
+        if !has_t { return false; }
+    } else if is_egress && !json::member(spec, "egress") {
+        return false;
+    }
+
+    var pn: json::Node[>..] = []; var pb: u8[>..] = [];
+    let plbls, _ = json::parse(if pod_labels_json.len > 0 { pod_labels_json } else { "{}" }, pn, pb);
+    let psel = json::member(spec, "podSelector");
+    if psel && !netpol_labels_match(json::member(psel, "matchLabels"), plbls) {
+        return false;
+    }
+    selected_out = true;
+
+    var prn: json::Node[>..] = []; var prb: u8[>..] = [];
+    let peer_lbls, _ = json::parse(if peer_labels_json.len > 0 { peer_labels_json } else { "{}" }, prn, prb);
+
+    let rules = json::member(spec, if is_egress { "egress" } else { "ingress" });
+    if !rules || !rules.first { return false; }
+    var rule .= rules.first;
+    while rule {
+        // 1. Check ports filter (empty/absent = all ports; supports `endPort` ranges)
+        var port_ok = true;
+        let ports = json::member(rule, "ports");
+        if ports && ports.first {
+            port_ok = false;
+            var pr .= ports.first;
+            while pr {
+                let proto, has_p = json::as_string(json::member(pr, "protocol"));
+                if !has_p || proto == "TCP" || proto == "UDP" {
+                    let pnode = json::member(pr, "port");
+                    if !pnode { port_ok = true; break; }
+                    let pnum, is_i = json::as_i64(pnode);
+                    let end_p, has_ep = json::as_i64(json::member(pr, "endPort"));
+                    let hi = if has_ep && end_p >= pnum { end_p } else { pnum };
+                    if is_i && dst_port >= pnum && dst_port <= hi { port_ok = true; break; }
+                }
+                pr .= pr.next;
+            }
+        }
+        if !port_ok { rule .= rule.next; continue; }
+
+        // 2. Check from/to peer filter (empty/absent = allow any peer)
+        let peers = json::member(rule, if is_egress { "to" } else { "from" });
+        if !peers || !peers.first { return true; }
+        var peer .= peers.first;
+        while peer {
+            if netpol_peer_allows(peer, peer_ns, peer_ip, peer_lbls) { return true; }
+            peer .= peer.next;
+        }
+        rule .= rule.next;
+    }
+    return false;
+}
+
+// ---------------------------------------------------------------------------
+// 8. StatefulSet Aggregate (`apps/v1`)
+// ---------------------------------------------------------------------------
+
+@kboot_ddd::Aggregate("StatefulSet", "enterprise")
+struct StatefulSetAggregate {
+    security: workload_ctx::PodSecurityPosture = workload_ctx::PodSecurityPosture { .. },
+    meta: kboot_ddd::AggregateMeta = kboot_ddd::AggregateMeta { .. },
+    ns: u8[..63] = "default",
+    name: u8[..63] = "",
+    service_name: u8[..63] = "",
+    replicas: i64 = 1,
+    ready_replicas: i64 = 0,
+    current_replicas: i64 = 0,
+    image: u8[..255] = "",
+    command: u8[..255] = "",
+    args: u8[..511] = "",
+    env_json: u8[..1023] = "{}",
+    selector_key: u8[..63] = "app",
+    selector_val: u8[..63] = "",
+    container_port: i64 = 0,
+    vct_name: u8[..63] = "",
+    vct_mount_path: u8[..127] = "",
+    vct_storage_mb: i64 = 64,
+    update_partition: i64 = 0,
+}
+
+fn statefulset_create(ns: const cluster_ctx::NamespaceAggregate&, name: const u8[:], service_name: const u8[:],
+                      replicas: i64, image: const u8[:], command: const u8[:], args: const u8[:],
+                      env_json: const u8[:], sel_key: const u8[:], sel_val: const u8[:],
+                      container_port: i64, security: const workload_ctx::PodSecurityPosture&,
+                      vct_name: const u8[:] = "", vct_mount_path: const u8[:] = "",
+                      vct_storage_mb: i64 = 64, update_partition: i64 = 0) -> StatefulSetAggregate, kboot_ddd::DomainError {
+    if !cluster_ctx::spec_namespace_active(ns).satisfied {
+        return StatefulSetAggregate { .. }, kboot_ddd::err_invariant("ns_inactive", "namespace not active");
+    }
+    let lbl, lerr = cluster_ctx::dns_label_parse(name);
+    if kboot_ddd::is_err(lerr) { return StatefulSetAggregate { .. }, lerr; }
+    if replicas < 0 || replicas > 64 {
+        return StatefulSetAggregate { .. }, kboot_ddd::err_validation("replicas", "StatefulSet replicas must be 0..64");
+    }
+    if !workload_ctx::image_ref_valid(image) {
+        return StatefulSetAggregate { .. }, kboot_ddd::err_validation("image", "invalid container image reference");
+    }
+    let sec = workload_ctx::spec_pod_security(ns.psa_enforce[..], security);
+    if !sec.satisfied { return StatefulSetAggregate { .. }, kboot_ddd::err_invariant("psa_violation", sec.reason[..]); }
+    let sk: const u8[:] = if sel_key.len > 0 { sel_key } else { "app" };
+    let sv: const u8[:] = if sel_val.len > 0 { sel_val } else { lbl.raw[..] };
+    return StatefulSetAggregate {
+        security: security,
+        meta: kboot_ddd::aggregate_create("sts"),
+        ns: ns.name, name: lbl.raw,
+        service_name: kboot_ddd::clip(service_name, 63),
+        replicas: replicas, ready_replicas: 0, current_replicas: 0,
+        image: kboot_ddd::clip(image, 255), command: kboot_ddd::clip(command, 255),
+        args: kboot_ddd::clip(args, 511),
+        env_json: kboot_ddd::clip(if env_json.len > 0 { env_json } else { "{}" }, 1023),
+        selector_key: kboot_ddd::clip(sk, 63), selector_val: kboot_ddd::clip(sv, 63),
+        container_port: container_port,
+        vct_name: kboot_ddd::clip(vct_name, 63),
+        vct_mount_path: kboot_ddd::clip(vct_mount_path, 127),
+        vct_storage_mb: if vct_storage_mb > 0 { vct_storage_mb } else { 64 },
+        update_partition: if update_partition > 0 { update_partition } else { 0 },
+    }, kboot_ddd::ok_err();
 }

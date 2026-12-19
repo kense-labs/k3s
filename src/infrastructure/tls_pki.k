@@ -246,6 +246,27 @@ fn parse_ipv4(s: const u8[:], out: u8[:]) -> bool {
     return true;
 }
 
+fn extract_ca_ski(ca_exts: const u8[:], ski_out: u8[>..]&) -> bool {
+    ski_out.clear();
+    if ca_exts.len < 11 { return false; }
+    for i in ca_exts.len - 10 {
+        if ca_exts[i] == 0x06 && ca_exts[i+1] == 0x03 && ca_exts[i+2] == 0x55 &&
+           ca_exts[i+3] == 0x1d && ca_exts[i+4] == 0x0e {
+            var p = i + 5;
+            if p + 3 < ca_exts.len && ca_exts[p] == 0x01 && ca_exts[p+1] == 0x01 { p += 3; }
+            if p + 4 >= ca_exts.len || ca_exts[p] != 0x04 { continue; }
+            let outer_len = ca_exts[p+1] as i64;
+            if outer_len < 3 || outer_len > 70 || p + 2 + outer_len > ca_exts.len { continue; }
+            if ca_exts[p+2] != 0x04 { continue; }
+            let inner_len = ca_exts[p+3] as i64;
+            if inner_len < 1 || inner_len > 64 || inner_len + 2 != outer_len { continue; }
+            ski_out.append(ca_exts[p+4..p+4+inner_len]);
+            return true;
+        }
+    }
+    return false;
+}
+
 // Build & sign a real X.509v3 ECDSA P-256 certificate in DER format.
 // kind: 0 = Root CA, 1 = API Server Leaf, 2 = mTLS Client Leaf.
 fn build_x509_p256(subj_cn: const u8[:], subj_org: const u8[:],
@@ -253,7 +274,9 @@ fn build_x509_p256(subj_cn: const u8[:], subj_org: const u8[:],
                    subj_pub65: const u8[:],
                    signer_sec1: const u8[:],
                    kind: i32, extra_san: const u8[:],
-                   out_der: u8[>..]&) -> bool {
+                   out_der: u8[>..]&,
+                   issuer_der: const u8[:] = "",
+                   issuer_ski: const u8[:] = "") -> bool {
     out_der.clear();
     if subj_pub65.len != 65 || signer_sec1.len != 121 { return false; }
 
@@ -272,8 +295,12 @@ fn build_x509_p256(subj_cn: const u8[:], subj_org: const u8[:],
     let sig_alg: u8[12] = [0x30, 0x0a, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02];
     tbs_body.append(sig_alg[..]);
 
-    // Issuer
-    der_name(issuer_cn, issuer_org, tbs_body);
+    // Issuer (preserve exact CA Subject DN DER bytes when signing with an existing/custom CA)
+    if issuer_der.len > 0 {
+        der_wrap(0x30, issuer_der, tbs_body);
+    } else {
+        der_name(issuer_cn, issuer_org, tbs_body);
+    }
 
     // Validity: UTCTime 250101000000Z .. 361231235959Z
     var val_body: u8[>..] = [];
@@ -310,9 +337,13 @@ fn build_x509_p256(subj_cn: const u8[:], subj_org: const u8[:],
     der_wrap(0x04, subject[..], ski);
     der_ext(oid_ski[..], false, ski[..], exts_body);
     if kind != 0 {
-        let issuer = kboot_auth::sha256(signer_sec1[56..121]);
         var key_id: u8[>..] = []; var aki: u8[>..] = [];
-        der_wrap(0x80, issuer[..], key_id);
+        if issuer_ski.len > 0 {
+            der_wrap(0x80, issuer_ski, key_id);
+        } else {
+            let issuer = kboot_auth::sha256(signer_sec1[56..121]);
+            der_wrap(0x80, issuer[..], key_id);
+        }
         der_wrap(0x30, key_id[..], aki);
         der_ext(oid_aki[..], false, aki[..], exts_body);
     }
@@ -335,13 +366,17 @@ fn build_x509_p256(subj_cn: const u8[:], subj_org: const u8[:],
         let eku_srv: u8[12] = [0x30, 0x0a, 0x06, 0x08, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01];
         der_ext(oid_eku[..], false, eku_srv[..], exts_body);
 
-        // SAN: DNS:localhost, DNS:kubernetes, DNS:kubernetes.default, IP:127.0.0.1 + extra_san
+        // SAN: DNS:localhost, DNS:kubernetes, DNS:kubernetes.default, DNS:kubernetes.default.svc, DNS:kubernetes.default.svc.cluster.local, IP:127.0.0.1, IP:10.43.0.1 + extra_san
         var san_list: u8[>..] = [];
         der_wrap(0x82, "localhost", san_list);
         der_wrap(0x82, "kubernetes", san_list);
         der_wrap(0x82, "kubernetes.default", san_list);
+        der_wrap(0x82, "kubernetes.default.svc", san_list);
+        der_wrap(0x82, "kubernetes.default.svc.cluster.local", san_list);
         let ip127: u8[4] = [127, 0, 0, 1];
         der_wrap(0x87, ip127[..], san_list);
+        let ip_k8s: u8[4] = [10, 43, 0, 1];
+        der_wrap(0x87, ip_k8s[..], san_list);
         if extra_san.len > 0 {
             var pos: i64 = 0;
             while pos < extra_san.len {
@@ -448,11 +483,16 @@ fn issue_pki(dir: const u8[:], san: const u8[:], replace_root: bool, source: con
     } else if !read_root(source,ca,key) {
         return kboot_ddd::err_validation("ca","invalid or incomplete server-ca.crt and server-ca.key");
     }
+    var ca_iss_der: u8[>..] = []; var ca_sub_der: u8[>..] = [];
+    var ca_exts: u8[>..] = []; var ca_nb: u8[>..] = []; var ca_na: u8[>..] = [];
+    let _ = crypto_tls::x509_extract_issuer_subject(ca[..], ca_iss_der, ca_sub_der, ca_exts, ca_nb, ca_na);
+    var ca_ski: u8[>..] = [];
+    let _ = extract_ca_ski(ca_exts[..], ca_ski);
     var server: u8[121] = [0; 121]; var admin: u8[121] = [0; 121];
     var cli: u8[>..] = [];
     if !crypto_tls::ecdsa_generate_sec1(server[..]) || !crypto_tls::ecdsa_generate_sec1(admin[..]) ||
-       !build_x509_p256("k3s-apiserver","","k3s-ca","",server[56..121],key[..],1,san,srv) ||
-       !build_x509_p256("system:admin","system:masters","k3s-ca","",admin[56..121],key[..],2,"",cli) {
+       !build_x509_p256("k3s-apiserver","","k3s-ca","",server[56..121],key[..],1,san,srv,ca_sub_der[..],ca_ski[..]) ||
+       !build_x509_p256("system:admin","system:masters","k3s-ca","",admin[56..121],key[..],2,"",cli,ca_sub_der[..],ca_ski[..]) {
         return kboot_ddd::err_infra("pki_failed","cannot issue server and admin certificates");
     }
     if source.len > 0 && (!valid_leaf(ca[..],srv[..],server[..],false) ||
@@ -561,9 +601,31 @@ fn parse_content_length(hdrs: const u8[:]) -> i64 {
     return -1;
 }
 
+fn parse_https_url(url: const u8[:], host_out: u8[>..]&, port_out: i32&) -> bool {
+    host_out.clear();
+    port_out = 6443;
+    var rest = url;
+    if starts_with(rest, "https://") { rest = rest[8..]; }
+    else if starts_with(rest, "http://") { rest = rest[7..]; port_out = 80; }
+    let slash = find(rest, "/");
+    if slash >= 0 { rest = rest[..slash]; }
+    if rest.len == 0 { return false; }
+    let col = find(rest, ":");
+    if col > 0 {
+        host_out.append(rest[..col]);
+        let p, ok = parse_int(rest[col + 1..]);
+        if !ok || p <= 0 || p > 65535 { return false; }
+        port_out = p as! i32;
+    } else {
+        host_out.append(rest);
+    }
+    return host_out.len > 0;
+}
+
 fn https_request(host: const u8[:], port: i32, ca_cert_path: const u8[:],
                  method: const u8[:], path: const u8[:], bearer: const u8[:],
-                 body: const u8[:], status_out: i32&, resp_out: u8[>..]&) -> kboot_ddd::DomainError {
+                 body: const u8[:], status_out: i32&, resp_out: u8[>..]&,
+                 extra_headers: const u8[:] = "", timeout_ms: i32 = 10000) -> kboot_ddd::DomainError {
     resp_out.clear();
     status_out = 0;
     var ca_der: u8[>..] = [];
@@ -574,12 +636,12 @@ fn https_request(host: const u8[:], port: i32, ca_cert_path: const u8[:],
         }
     }
     let eff_host: const u8[:] = if host.len > 0 { host } else { "127.0.0.1" };
-    let fd = net::connect_tcp(eff_host, port, 10000);
+    let fd = net::connect_tcp(eff_host, port, timeout_ms);
     if fd <= 0 {
         return kboot_ddd::err_infra("https_connect", "failed TCP connect to API server");
     }
     defer net::close(fd);
-    let _ = net::set_timeout(fd, 10000, 10000);
+    let _ = net::set_timeout(fd, timeout_ms, timeout_ms);
 
     var ch = crypto_tls::Channel { .. };
     if !crypto_tls::tls13_client_handshake(fd, eff_host, ca_der[..], ch) {
@@ -591,8 +653,14 @@ fn https_request(host: const u8[:], port: i32, ca_cert_path: const u8[:],
     if bearer.len > 0 {
         format(req, "Authorization: Bearer ", bearer, "\r\n");
     }
+    if extra_headers.len > 0 {
+        req.append(extra_headers);
+    }
     if body.len > 0 {
-        format(req, "Content-Type: application/json\r\nContent-Length: ", body.len, "\r\n");
+        if find(extra_headers, "Content-Type:") < 0 {
+            req.append("Content-Type: application/json\r\n");
+        }
+        format(req, "Content-Length: ", body.len, "\r\n");
     }
     req.append("\r\n");
     if body.len > 0 { req.append(body); }
@@ -609,7 +677,7 @@ fn https_request(host: const u8[:], port: i32, ca_cert_path: const u8[:],
     var raw: u8[>..] = [];
     var hdr_end: i64 = -1;
     var clen: i64 = -1;
-    for _ in 512 {
+    for _ in 4096 {
         if !crypto_tls::receive(fd, ch, raw) { break; }
         if hdr_end < 0 {
             hdr_end = find_header_end(raw[..]);

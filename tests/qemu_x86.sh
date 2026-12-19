@@ -23,7 +23,7 @@ prepare_image(Path(sys.argv[1]))
 PY
 (
     cd "$dir"
-    orb -m krun-x86 bash -e <<'LINUX'
+    orb -m "${K3S_X86_VM:-krun-x86}" bash -e <<'LINUX'
 cp -L /usr/bin/curl bin/
 cp -L /lib64/ld-linux-x86-64.so.2 lib64/
 ldd /usr/bin/curl | awk '/=> \// {print $3}' | xargs -r cp -L -t lib/x86_64-linux-gnu/

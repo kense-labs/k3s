@@ -121,6 +121,10 @@ struct PodAggregate {
     template_hash: u8[..31] = "",
     liveness_cmd: u8[..255] = "",
     backoff_until_ms: i64 = 0,
+    extra: u8[..4095] = "",
+    pod_ip6: u8[..63] = "",
+    owner_name: u8[..63] = "",
+    ready: i64 = 1,
 }
 
 fn pod_create(ns: const cluster_ctx::NamespaceAggregate&, name: const u8[:],
@@ -371,6 +375,7 @@ struct DeploymentAggregate {
     observed_generation: i64 = 0,
     ready_replicas: i64 = 0,
     template_hash: u8[..31] = "v1",
+    extra: u8[..4095] = "",
 }
 
 fn deployment_create(ns: const cluster_ctx::NamespaceAggregate&, name: const u8[:],

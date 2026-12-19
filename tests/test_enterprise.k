@@ -3,6 +3,7 @@
 
 import std;
 import os;
+import json;
 import crypto_tls;
 import kboot_ddd;
 import kboot_http;
@@ -17,13 +18,20 @@ import k3s.src.domain.enterprise_ctx;
 import k3s.src.infrastructure.schema;
 import k3s.src.infrastructure.secret_cipher;
 import k3s.src.infrastructure.tls_pki;
+import k3s.src.infrastructure.snapshot_io;
+import k3s.src.infrastructure.yaml_parser;
 import k3s.src.infrastructure.net_services;
 import k3s.src.infrastructure.cri_runtime;
+import k3s.src.infrastructure.raft_cluster;
+import k3s.src.infrastructure.node_relay;
+import k3s.src.infrastructure.pod_wire;
 import k3s.src.application.apiserver_service;
 import k3s.src.application.enterprise_service;
 import k3s.src.application.controller_service;
+import k3s.src.application.scheduler_service;
 import k3s.src.interfaces.auth_middleware;
 import k3s.src.interfaces.k8s_router;
+import k3s.src.interfaces.api_write;
 
 fn main() {
     var db, eopen = kboot_orm::db_open_sqlite(":memory:");
@@ -325,6 +333,333 @@ fn main() {
     var exp_out: u8[>..] = [];
     runtime_ctx::expand_k8s_var_refs("$(NODE_IP) $(POD_NAMESPACE)/$(POD_NAME)", sample_pod, "192.0.2.18", exp_out);
     assert(exp_out[..] == "192.0.2.18 default/web-0");
+
+    // 11h. Full Multi-Rule / Multi-Subject RBAC + Group matching + CRUD
+    var mrole = enterprise_ctx::RbacRoleAggregate { .. };
+    let mrules = "[{\"apiGroups\":[\"\"],\"resources\":[\"pods\"],\"verbs\":[\"get\",\"watch\"]},{\"apiGroups\":[\"\"],\"resources\":[\"configmaps\"],\"verbs\":[\"create\"]},{\"apiGroups\":[\"\"],\"resources\":[\"services\"],\"verbs\":[\"*\"]}]";
+    assert(!kboot_ddd::is_err(enterprise_service::cmd_create_role(db, true, "", "system:multi-reader", "get", "pods", mrole, mrules)));
+    var mrb = enterprise_ctx::RbacBindingAggregate { .. };
+    let msubjs = "[{\"kind\":\"User\",\"name\":\"alice\"},{\"kind\":\"ServiceAccount\",\"name\":\"reader\",\"namespace\":\"kube-system\"},{\"kind\":\"Group\",\"name\":\"system:serviceaccounts:kube-system\"}]";
+    assert(!kboot_ddd::is_err(enterprise_service::cmd_create_role_binding(db, true, "", "system:multi-bind", "system:multi-reader", "alice", mrb, msubjs)));
+    assert(enterprise_service::authorize_dynamic_rbac(db, "alice", "GET", "pods", "default"));
+    assert(enterprise_service::authorize_dynamic_rbac(db, "alice", "POST", "configmaps", "default"));
+    assert(enterprise_service::authorize_dynamic_rbac(db, "alice", "DELETE", "services", "kube-system"));
+    assert(!enterprise_service::authorize_dynamic_rbac(db, "alice", "DELETE", "pods", "default"));
+    assert(enterprise_service::authorize_dynamic_rbac(db, "system:serviceaccount:kube-system:reader", "POST", "configmaps", "default"));
+    assert(enterprise_service::authorize_dynamic_rbac(db, "system:serviceaccount:kube-system:other", "GET", "pods", "default"));
+    assert(!enterprise_service::authorize_dynamic_rbac(db, "system:serviceaccount:default:other", "GET", "pods", "default"));
+    var got_r = enterprise_ctx::RbacRoleAggregate { .. };
+    let found_r, _ = enterprise_service::qry_get_role(db, true, "", "system:multi-reader", got_r);
+    assert(found_r && got_r.rules_json[..] == mrules);
+    assert(!kboot_ddd::is_err(enterprise_service::cmd_delete_role_binding(db, true, "", "system:multi-bind")));
+    assert(!enterprise_service::authorize_dynamic_rbac(db, "alice", "GET", "pods", "default"));
+    assert(!kboot_ddd::is_err(enterprise_service::cmd_delete_role(db, true, "", "system:multi-reader")));
+
+    // 11i. Pure-K Metrics Server formatting (metrics.k8s.io/v1beta1)
+    var mres: u8[>..] = [];
+    k8s_format::format_metrics_v1beta1_resources(mres);
+    assert(find(mres[..], "\"NodeMetrics\"") >= 0 && find(mres[..], "\"PodMetrics\"") >= 0);
+    var mnode = cluster_ctx::NodeAggregate { name: "node-1", .. };
+    var nm_out: u8[>..] = [];
+    k8s_format::format_node_metrics(mnode, 12500000, 4194304, 1700000000000, nm_out);
+    assert(find(nm_out[..], "\"cpu\":\"12500000n\"") >= 0 && find(nm_out[..], "\"memory\":\"4096Ki\"") >= 0);
+    var pm_out: u8[>..] = [];
+    k8s_format::format_pod_metrics(sample_pod, 5000000, 2097152, 1700000000000, pm_out);
+    assert(find(pm_out[..], "\"PodMetrics\"") >= 0 && find(pm_out[..], "\"memory\":\"2048Ki\"") >= 0);
+
+    // 11j. Cluster-scoped & Namespaced Gateway API CRDs + HTTPRoute L7 matching
+    var gwc_crd = enterprise_ctx::CrdAggregate { .. };
+    assert(!kboot_ddd::is_err(enterprise_service::cmd_create_crd(db, "gateway.networking.k8s.io", "v1", "gatewayclasses", "GatewayClass", "Cluster", gwc_crd)));
+    var hr_crd = enterprise_ctx::CrdAggregate { .. };
+    assert(!kboot_ddd::is_err(enterprise_service::cmd_create_crd(db, "gateway.networking.k8s.io", "v1", "httproutes", "HTTPRoute", "Namespaced", hr_crd)));
+    var gwc = enterprise_ctx::CustomObjectAggregate { .. };
+    assert(!kboot_ddd::is_err(enterprise_service::cmd_create_custom_object(db, gwc_crd, "", "traefik", "{\"controllerName\":\"traefik.io/gateway-controller\"}", gwc)));
+    var gwc_json: u8[>..] = [];
+    k8s_format::format_custom_obj(gwc, gwc_json);
+    assert(find(gwc_json[..], "\"Accepted\"") >= 0 && find(gwc_json[..], "\"Programmed\"") >= 0);
+    var hr = enterprise_ctx::CustomObjectAggregate { .. };
+    let hr_body = "{\"spec\":{\"hostnames\":[\"api.example.com\"],\"rules\":[{\"matches\":[{\"path\":{\"type\":\"PathPrefix\",\"value\":\"/v1\"}}],\"backendRefs\":[{\"name\":\"api-svc\",\"port\":8080}]}]}}";
+    assert(!kboot_ddd::is_err(enterprise_service::cmd_create_custom_object(db, hr_crd, "default", "api-route", hr_body, hr)));
+    var r_ns: u8[>..] = []; var r_svc: u8[>..] = []; var r_port: i64 = 0;
+    assert(net_services::match_httproute(db, "api.example.com", "/v1/items", r_ns, r_svc, r_port));
+    assert(r_ns[..] == "default" && r_svc[..] == "api-svc" && r_port == 8080);
+    assert(!net_services::match_httproute(db, "other.example.com", "/v1/items", r_ns, r_svc, r_port));
+    assert(!kboot_ddd::is_err(enterprise_service::cmd_delete_custom_object(db, "gateway.networking.k8s.io", "v1", "httproutes", "default", "api-route")));
+    assert(!net_services::match_httproute(db, "api.example.com", "/v1/items", r_ns, r_svc, r_port));
+
+    // 11k. /apis CRD group deduplication, Custom CA CN/Org adoption, Service externalTrafficPolicy/externalIPs, Bootstrap Token Secret auth
+    var all_crds: enterprise_ctx::CrdAggregate[>..] = [];
+    assert(!kboot_ddd::is_err(enterprise_service::qry_list_crds(db, all_crds)));
+    var apis_json: u8[>..] = [];
+    k8s_format::format_apis_groups_with_crds(all_crds[..], apis_json);
+    let first_gw = find(apis_json[..], "\"name\":\"gateway.networking.k8s.io\"");
+    assert(first_gw >= 0 && find(apis_json[first_gw + 1..], "\"name\":\"gateway.networking.k8s.io\"") < 0);
+
+    var custom_ca_key: u8[121] = [0; 121];
+    var custom_ca_der: u8[>..] = [];
+    assert(crypto_tls::ecdsa_generate_sec1(custom_ca_key[..]));
+    assert(tls_pki::build_x509_p256("acme-root-ca", "acme-org", "acme-root-ca", "acme-org", custom_ca_key[56..121], custom_ca_key[..], 0, "", custom_ca_der));
+    let custom_pki = "/tmp/k3s_test_custom_ca";
+    assert(tls_pki::mkdir_p(custom_pki));
+    assert(tls_pki::write_pem_pair(str(custom_pki, "/server-ca.crt")[..], str(custom_pki, "/server-ca.key")[..], custom_ca_der[..], custom_ca_key[..]));
+    var cca_out: u8[>..] = []; var csrv_out: u8[>..] = []; var ckey_out: u8[>..] = [];
+    assert(!kboot_ddd::is_err(tls_pki::issue_pki(custom_pki, "", false, custom_pki, cca_out, csrv_out, ckey_out)));
+    assert(tls_pki::load_pki_der(custom_pki, cca_out, csrv_out, ckey_out));
+    assert(crypto_tls::x509_verify_signed_by_ca(csrv_out[..], custom_ca_der[..], false, "127.0.0.1", lpub, lcn, lorg));
+    let _ = delete_file(str(custom_pki, "/server-ca.crt")[..]); let _ = delete_file(str(custom_pki, "/server-ca.key")[..]);
+    let _ = delete_file(str(custom_pki, "/serving.crt")[..]); let _ = delete_file(str(custom_pki, "/serving.key")[..]);
+    let _ = delete_file(str(custom_pki, "/client-admin.crt")[..]); let _ = delete_file(str(custom_pki, "/client-admin.key")[..]);
+
+    var loc_svc = config_ctx::ServiceAggregate { .. };
+    assert(!kboot_ddd::is_err(apiserver_service::cmd_create_service_ext(db, hub, "default", "local-np", "NodePort", 8080, 8080, 30097, "http", "app", "local", corr, loc_svc, "{}", "{}", 0, "", "Local", "203.0.113.10,198.51.100.7")));
+    var got_loc = config_ctx::ServiceAggregate { .. };
+    let found_loc, _ = apiserver_service::qry_get_service(db, "default", "local-np", got_loc);
+    assert(found_loc && got_loc.external_traffic_policy[..] == "Local" && got_loc.external_ips[..] == "203.0.113.10,198.51.100.7");
+    var loc_json: u8[>..] = [];
+    k8s_format::format_service(got_loc, loc_json);
+    assert(find(loc_json[..], "\"externalTrafficPolicy\":\"Local\"") >= 0);
+    assert(find(loc_json[..], "\"externalIPs\":[\"203.0.113.10\",\"198.51.100.7\"]") >= 0);
+
+    var bt_sec = config_ctx::SecretAggregate { .. };
+    let bt_plain = "{\"token-id\":\"07401b\",\"token-secret\":\"f395accd246ae52d\",\"usage-bootstrap-authentication\":\"true\"}";
+    assert(!kboot_ddd::is_err(apiserver_service::cmd_write_secret(db, hub, "kube-system", "bootstrap-token-07401b", "bootstrap.kubernetes.io/token", bt_plain, corr, bt_sec)));
+    var bt_raw_req: u8[>..] = [];
+    bt_raw_req.append("GET /api/v1/nodes HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer 07401b.f395accd246ae52d\r\n\r\n");
+    var bt_req = kboot_http::Request { .. };
+    var bt_close = false;
+    assert(net_services::try_parse_http_request(bt_raw_req, bt_req, "", "", "", bt_close) > 0);
+    let bt_id = auth_middleware::authenticate_full(db, bt_req, "admin-secret", "jwt-secret", "tls-secret", 1700000000);
+    assert(bt_id.authenticated && bt_id.subject[..] == "system:bootstrap:07401b" && bt_id.role[..] == "system:bootstrappers" && bt_id.method[..] == "bootstrap-token");
+    var bt_bad_raw: u8[>..] = [];
+    bt_bad_raw.append("GET /api/v1/nodes HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer 07401b.wrongsecret12345\r\n\r\n");
+    var bt_bad_req = kboot_http::Request { .. };
+    assert(net_services::try_parse_http_request(bt_bad_raw, bt_bad_req, "", "", "", bt_close) > 0);
+    let bt_bad = auth_middleware::authenticate_full(db, bt_bad_req, "admin-secret", "jwt-secret", "tls-secret", 1700000000);
+    assert(!bt_bad.authenticated);
+
+    // 11l. Pure-K RFC 1952 Gzip Compress/Decompress + CRC tamper rejection + AWS SigV4
+    var sample_snap: u8[>..] = [];
+    sample_snap.append("SQLite format 3\0");
+    for _ in 512 { sample_snap.push(0); }
+    sample_snap.append("K3s-Enterprise-GA-Snapshot-Payload-Repeat-");
+    for _ in 64 { sample_snap.push('A'); }
+    var gz_buf: u8[>..] = [];
+    snapshot_io::gzip_compress(sample_snap[..], gz_buf);
+    assert(snapshot_io::is_gzip(gz_buf[..]) && gz_buf.len < sample_snap.len);
+    var ungz_buf: u8[>..] = [];
+    assert(snapshot_io::gzip_decompress(gz_buf[..], ungz_buf) && ungz_buf[..] == sample_snap[..]);
+    gz_buf[gz_buf.len - 5] ^= 0xff; // Flip CRC byte
+    assert(!snapshot_io::gzip_decompress(gz_buf[..], ungz_buf));
+    let s3_cfg = snapshot_io::S3Config {
+        enabled: true, endpoint: "http://127.0.0.1:9000", bucket: "k3s-snaps",
+        region: "us-east-1", access_key: "minioadmin", secret_key: "miniosecret", folder: "prod", insecure: true,
+    };
+    var auth_sig: u8[>..] = [];
+    snapshot_io::s3_sigv4_auth(s3_cfg, "PUT", "/k3s-snaps/prod/s1.gz", "", "127.0.0.1:9000",
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "20261217", "20261217T120000Z", auth_sig);
+    assert(starts_with(auth_sig[..], "AWS4-HMAC-SHA256 Credential=minioadmin/20261217/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature="));
+
+    // 11m. Real NetworkPolicy Ingress Enforcement + StatefulSet Ordinal Reconciliation
+    var np_deny = enterprise_service::NetworkPolicyRecord { .. };
+    let deny_spec = "{\"spec\":{\"podSelector\":{},\"policyTypes\":[\"Ingress\"]}}";
+    assert(!kboot_ddd::is_err(enterprise_service::cmd_write_network_policy(db, "default", "default-deny", deny_spec, false, np_deny)));
+    assert(!enterprise_service::networkpolicy_allows_ingress(db, "default", "{\"app\":\"web\"}", 8080));
+    var np_allow = enterprise_service::NetworkPolicyRecord { .. };
+    let allow_spec = "{\"spec\":{\"podSelector\":{\"matchLabels\":{\"app\":\"web\"}},\"ingress\":[{\"ports\":[{\"port\":8080,\"protocol\":\"TCP\"}]}],\"policyTypes\":[\"Ingress\"]}}";
+    assert(!kboot_ddd::is_err(enterprise_service::cmd_write_network_policy(db, "default", "allow-web-8080", allow_spec, false, np_allow)));
+    assert(enterprise_service::networkpolicy_allows_ingress(db, "default", "{\"app\":\"web\"}", 8080));
+    assert(!enterprise_service::networkpolicy_allows_ingress(db, "default", "{\"app\":\"web\"}", 9090));
+    assert(!enterprise_service::networkpolicy_allows_ingress(db, "default", "{\"app\":\"other\"}", 8080));
+    assert(!kboot_ddd::is_err(enterprise_service::cmd_delete_network_policy(db, "default", "default-deny")));
+    assert(!kboot_ddd::is_err(enterprise_service::cmd_delete_network_policy(db, "default", "allow-web-8080")));
+
+    var sts = enterprise_ctx::StatefulSetAggregate { .. };
+    let sts_sec = workload_ctx::PodSecurityPosture { .. };
+    assert(!kboot_ddd::is_err(enterprise_service::cmd_create_statefulset(db, "default", "db", "db-hl", 2, "alpine:3.10", "", "", "{}", "app", "db", 5432, sts_sec, sts)));
+    assert(controller_service::reconcile_controllers_once(db, hub, now + 50000) >= 2);
+    var sts_p0 = workload_ctx::PodAggregate { .. }; var sts_p1 = workload_ctx::PodAggregate { .. };
+    let f_p0, _ = apiserver_service::qry_get_pod(db, "default", "db-0", sts_p0);
+    let f_p1, _ = apiserver_service::qry_get_pod(db, "default", "db-1", sts_p1);
+    assert(f_p0 && f_p1 && sts_p0.owner_uid[..] == sts.meta.id[..] && sts_p1.owner_uid[..] == sts.meta.id[..]);
+    assert(!kboot_ddd::is_err(enterprise_service::cmd_scale_statefulset(db, "default", "db", 1, sts)));
+    let _ = controller_service::reconcile_controllers_once(db, hub, now + 70000);
+    let f_p1_after, _ = apiserver_service::qry_get_pod(db, "default", "db-1", sts_p1);
+    assert(!f_p1_after || sts_p1.deletion_timestamp_ms > 0);
+    assert(!kboot_ddd::is_err(enterprise_service::cmd_delete_statefulset(db, hub, "default", "db", corr)));
+
+    // 11n. Pure-K YAML-to-JSON Multi-Doc, HelmChart CRD, HPA Reconcile, PDB Eviction, LimitRange & Cluster Members
+    let y_multi = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: auto-cm\n  namespace: default\ndata:\n  mode: prod\n  note: |\n    line1\n    line2\n---\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: ydep\nspec:\n  replicas: 2\n  template:\n    spec:\n      containers:\n      - name: c1\n        image: alpine:3.10\n        ports:\n        - containerPort: 8080\n";
+    var yds: i64[>..] = []; var yde: i64[>..] = [];
+    yaml_parser::split_yaml_docs(y_multi, yds, yde);
+    assert(yds.len == 2);
+    var yj0: u8[>..] = []; var yj1: u8[>..] = [];
+    assert(yaml_parser::yaml_doc_to_json(y_multi[yds[0]..yde[0]], yj0));
+    assert(yaml_parser::yaml_doc_to_json(y_multi[yds[1]..yde[1]], yj1));
+    assert(yj0.len > 40 && yj1.len > 40 && starts_with(yj0[..], "{\"apiVersion\":\"v1\",\"kind\":\"ConfigMap\""));
+    assert(starts_with(yj1[..], "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\""));
+
+    var hc_crd = enterprise_ctx::CrdAggregate { .. };
+    assert(enterprise_service::qry_find_crd(db, "helm.cattle.io", "v1", "helmcharts", hc_crd));
+    assert(hc_crd.kind[..] == "HelmChart");
+
+    var hdep = workload_ctx::DeploymentAggregate { .. };
+    var sec_hpa = workload_ctx::PodSecurityPosture { .. };
+    assert(!kboot_ddd::is_err(apiserver_service::cmd_create_deployment(db, hub, "default", "hpa-web", 1, "alpine:3.10", "", "", "{}", "", "", 8080, "app", "hpa-web", sec_hpa, corr, hdep)));
+    var hpa = enterprise_service::HpaRecord { .. };
+    assert(!kboot_ddd::is_err(enterprise_service::cmd_create_hpa(db, "default", "hpa-web", "Deployment", "hpa-web", 3, 5, 70, 0, hpa)));
+    let _ = controller_service::reconcile_controllers_once(db, hub, now + 90000);
+    let fd_h, _ = apiserver_service::qry_get_deployment(db, "default", "hpa-web", hdep);
+    assert(fd_h && hdep.replicas == 3);
+    assert(!kboot_ddd::is_err(enterprise_service::cmd_delete_hpa(db, "default", "hpa-web")));
+
+    var pdb = enterprise_service::PdbRecord { .. };
+    assert(!kboot_ddd::is_err(enterprise_service::cmd_create_pdb(db, "default", "web-pdb", 2, -1, "app", "hpa-web", pdb)));
+    var p_exp: i64 = 0; var p_hlth: i64 = 0; var p_des: i64 = 0; var p_allow: i64 = 0;
+    enterprise_service::pdb_compute_health(db, pdb, p_exp, p_hlth, p_des, p_allow);
+    assert(p_des == 2 && p_allow == 0);
+    var sample_hpa_pod = workload_ctx::PodAggregate { ns: "default", labels_json: "{\"app\":\"hpa-web\"}" };
+    assert(!enterprise_service::pdb_allows_eviction(db, sample_hpa_pod));
+    assert(!kboot_ddd::is_err(enterprise_service::cmd_delete_pdb(db, "default", "web-pdb")));
+    assert(enterprise_service::pdb_allows_eviction(db, sample_hpa_pod));
+
+    var lr = enterprise_service::LimitRangeRecord { .. };
+    assert(!kboot_ddd::is_err(enterprise_service::cmd_create_limit_range(db, "default", "mem-limits", "{\"limits\":[{\"type\":\"Container\",\"default\":{\"memory\":\"256Mi\"}}]}", lr)));
+    var lrs: enterprise_service::LimitRangeRecord[>..] = [];
+    assert(!kboot_ddd::is_err(enterprise_service::qry_list_limit_ranges(db, "default", lrs)) && lrs.len == 1);
+    assert(!kboot_ddd::is_err(enterprise_service::cmd_delete_limit_range(db, "default", "mem-limits")));
+
+    enterprise_service::cmd_register_cluster_member(db, "srv-1", "https://127.0.0.1:6443", "https://127.0.0.1:2380");
+    enterprise_service::cmd_register_cluster_member(db, "srv-2", "https://127.0.0.1:6444", "https://127.0.0.1:2381");
+    var mems: enterprise_service::ClusterMemberRecord[>..] = [];
+    assert(!kboot_ddd::is_err(enterprise_service::qry_list_cluster_members(db, mems)) && mems.len == 2);
+    enterprise_service::cmd_remove_cluster_member(db, "srv-2");
+    mems.clear();
+    assert(!kboot_ddd::is_err(enterprise_service::qry_list_cluster_members(db, mems)) && mems.len == 1 && mems[0].name[..] == "srv-1");
+
+    // 11o. Pure-K IPv6/CIDR/AAAA DNS, loadBalancerSourceRanges Firewall, Dual-Stack Services, & Conformance CRUD
+    var v6_b: u8[16] = [0; 16];
+    assert(net_services::parse_ipv6_bytes("2001:cafe:43::10", v6_b[..]));
+    assert(v6_b[0] == 0x20 && v6_b[1] == 0x01 && v6_b[14] == 0x00 && v6_b[15] == 0x10);
+    assert(!net_services::parse_ipv6_bytes("2001::cafe::1", v6_b[..]));
+    var v6_d: u8[>..] = [];
+    assert(net_services::derive_ipv6_from_cidr("2001:cafe:43::/112", 16, v6_d) && v6_d[..] == "2001:cafe:43::10");
+    assert(net_services::ipv4_in_cidr("10.20.30.40", "10.20.0.0/16"));
+    assert(!net_services::ipv4_in_cidr("127.0.0.1", "10.0.0.0/8"));
+    assert(net_services::lb_source_allowed("[\"10.0.0.0/8\",\"127.0.0.0/8\"]", "127.0.0.1"));
+    assert(!net_services::lb_source_allowed("[\"10.0.0.0/8\"]", "127.0.0.1"));
+
+    var dsvc = config_ctx::ServiceAggregate { .. };
+    assert(!kboot_ddd::is_err(apiserver_service::cmd_create_service_ext(
+        db, hub, "default", "ds-web", "ClusterIP", 80, 80, 0, "", "app", "ds-web", corr, dsvc,
+        "{}", "{}", 0, "", "Cluster", "", "Local", "[\"10.0.0.0/8\"]", "RequireDualStack", "[\"IPv4\",\"IPv6\"]", "2001:cafe:43::42"
+    )));
+    assert(dsvc.cluster_ip6[..] == "2001:cafe:43::42" && dsvc.internal_traffic_policy[..] == "Local");
+    // Build RFC 3596 AAAA query (QTYPE=28) for ds-web.default.svc.cluster.local
+    var q6: u8[>..] = [];
+    let q6_hdr: u8[12] = [0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0];
+    q6.append(q6_hdr[..]);
+    var q6_name: u8[>..] = [];
+    net_services::dns_encode_fqdn("ds-web", "default", "svc", q6_name);
+    q6.append(q6_name[..]);
+    let q6_tail: u8[4] = [0, 28, 0, 1];
+    q6.append(q6_tail[..]);
+    var r6: u8[>..] = [];
+    assert(net_services::build_dns_response(db, q6[..], r6) && r6.len >= 32);
+    assert(r6[3] == 0x80 && r6[7] == 1); // NOERROR + 1 AAAA answer
+    assert(r6[r6.len - 16] == 0x20 && r6[r6.len - 15] == 0x01 && r6[r6.len - 1] == 0x42);
+
+    var lse = enterprise_service::LeaseRecord { .. };
+    assert(!kboot_ddd::is_err(enterprise_service::cmd_upsert_lease(db, "kube-system", "k3s-leader", "srv-1", 15, "2026-01-01T00:00:00Z", "2026-01-01T00:00:05Z", 1, lse)));
+    assert(lse.holder_identity[..] == "srv-1" && lse.lease_transitions == 1);
+    assert(!kboot_ddd::is_err(enterprise_service::cmd_delete_lease(db, "kube-system", "k3s-leader")));
+
+    var pc = enterprise_service::PriorityClassRecord { .. };
+    let f_pc, _ = enterprise_service::qry_get_priority_class(db, "system-cluster-critical", pc);
+    assert(f_pc && pc.value == 2000000000);
+    var ic = enterprise_service::IngressClassRecord { .. };
+    let f_ic, _ = enterprise_service::qry_get_ingress_class(db, "traefik", ic);
+    assert(f_ic && ic.is_default);
+    var rc_rec = enterprise_service::RuntimeClassRecord { .. };
+    let f_rc, _ = enterprise_service::qry_get_runtime_class(db, "krun", rc_rec);
+    assert(f_rc && rc_rec.handler[..] == "krun");
+    var as_rec = enterprise_service::ApiServiceRecord { .. };
+    let f_as, _ = enterprise_service::qry_get_api_service(db, "v1beta1.metrics.k8s.io", as_rec);
+    assert(f_as && as_rec.group_name[..] == "metrics.k8s.io");
+
+    // 11p. M17-M19 Pure-K Unit Tests: Raft HA, Node Relay, Disjoint Pod CIDRs, Taints/Affinity, RFC 6902 Patch, emptyDir/initContainers/sidecars/probes
+    assert(raft_cluster::quorum_size(1) == 1);
+    assert(raft_cluster::quorum_size(2) == 2);
+    assert(raft_cluster::quorum_size(3) == 2);
+    assert(raft_cluster::quorum_size(5) == 3);
+    var rpeers: raft_cluster::RaftPeer[>..] = [];
+    raft_cluster::parse_peers("s1=https://10.0.0.1:6443,s2=https://10.0.0.2:6443", rpeers);
+    assert(rpeers.len == 2);
+    raft_cluster::upsert_peer(rpeers, "s3", "https://10.0.0.3:6443");
+    assert(rpeers.len == 3);
+
+    // Raft RPC unit verification (vote grant + higher-term step-down + stale-term rejection)
+    let rdir = "/tmp/k3s-unit-raft-test";
+    let _ = make_dir_all(rdir);
+    let init_rm = raft_cluster::RaftMeta {
+        enabled: true, term: 2, voted_for: "", role: "leader",
+        self_name: "s1", self_url: "https://10.0.0.1:6443",
+        leader_name: "s1", leader_url: "https://10.0.0.1:6443",
+        commit_index: 5, last_applied: 5, last_rv: 1, last_hb_ms: 1000,
+        cluster_secret: "unit-raft-sec", peers_csv: "s1=https://10.0.0.1:6443,s2=https://10.0.0.2:6443,s3=https://10.0.0.3:6443",
+    };
+    assert(raft_cluster::save_meta(rdir, init_rm));
+    var rreq = kboot_http::Request { method: "POST", path: "/_k3s/raft/vote", .. };
+    rreq.headers.push(kboot_http::HeaderKV { name: "Authorization", value: "Bearer unit-raft-sec" });
+    rreq.body.append("{\"term\":3,\"candidateName\":\"s2\",\"lastCommitIndex\":5}");
+    var rresp = kboot_http::Response { .. };
+    assert(raft_cluster::handle_raft_rpc(db, rdir, "", rreq, rresp));
+    assert(rresp.status == 200 && find(rresp.body[..], "\"voteGranted\":true") >= 0);
+    var after_rm = raft_cluster::RaftMeta { .. };
+    assert(raft_cluster::load_meta(rdir, after_rm) && after_rm.term == 3 && after_rm.role[..] == "follower" && after_rm.voted_for[..] == "s2");
+    // Stale term append must be rejected
+    var areq = kboot_http::Request { method: "POST", path: "/_k3s/raft/append", .. };
+    areq.headers.push(kboot_http::HeaderKV { name: "Authorization", value: "Bearer unit-raft-sec" });
+    areq.body.append("{\"term\":2,\"leaderName\":\"s1\",\"leaderUrl\":\"https://10.0.0.1:6443\",\"commitIndex\":6}");
+    var aresp = kboot_http::Response { .. };
+    assert(raft_cluster::handle_raft_rpc(db, rdir, "", areq, aresp));
+    assert(aresp.status == 200 && find(aresp.body[..], "\"ok\":false") >= 0);
+    let _ = delete_file("/tmp/k3s-unit-raft-test/raft-meta.json");
+
+    // Node Relay secret derivation & disjoint per-node /24 Pod CIDR allocation
+    let rs1 = node_relay::derive_relay_secret("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+    let rs2 = node_relay::derive_relay_secret("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+    assert(rs1.len == 63 && node_relay::ct_eq(rs1[..], rs2[..]));
+    var mn1 = cluster_ctx::NodeAggregate { .. };
+    var mn2 = cluster_ctx::NodeAggregate { .. };
+    assert(!kboot_ddd::is_err(apiserver_service::cmd_register_or_renew_node(db, hub, "m17-n1", "10.0.0.11", "krun://1.0", "arm64", 60000, now, corr, mn1, true, "", 10251)));
+    assert(!kboot_ddd::is_err(apiserver_service::cmd_register_or_renew_node(db, hub, "m17-n2", "10.0.0.12", "krun://1.0", "arm64", 60000, now, corr, mn2, true, "", 10252)));
+    assert(mn1.pod_cidr.len > 0 && mn2.pod_cidr.len > 0 && mn1.pod_cidr[..] != mn2.pod_cidr[..]);
+    assert(mn1.kubelet_port == 10251 && mn2.kubelet_port == 10252);
+
+    // Taints/Tolerations + nodeSelector + nodeAffinity scheduler predicate
+    var tnode = mn1;
+    tnode.taints_json = "[{\"key\":\"env\",\"value\":\"prod\",\"effect\":\"NoSchedule\"}]";
+    tnode.labels_json = "{\"tier\":\"gpu\",\"zone\":\"us-a\"}";
+    assert(!scheduler_service::node_matches_pod_constraints(tnode, "{}"));
+    assert(scheduler_service::node_matches_pod_constraints(tnode, "{\"tolerations\":[{\"key\":\"env\",\"operator\":\"Equal\",\"value\":\"prod\",\"effect\":\"NoSchedule\"}],\"nodeSelector\":{\"tier\":\"gpu\"}}"));
+    assert(!scheduler_service::node_matches_pod_constraints(tnode, "{\"tolerations\":[{\"key\":\"env\",\"operator\":\"Exists\",\"effect\":\"NoSchedule\"}],\"nodeSelector\":{\"tier\":\"cpu\"}}"));
+    assert(scheduler_service::node_matches_pod_constraints(tnode, "{\"tolerations\":[{\"operator\":\"Exists\"}],\"affinity\":{\"nodeAffinity\":{\"requiredDuringSchedulingIgnoredDuringExecution\":{\"nodeSelectorTerms\":[{\"matchExpressions\":[{\"key\":\"zone\",\"operator\":\"In\",\"values\":[\"us-a\",\"us-b\"]},{\"key\":\"tier\",\"operator\":\"Exists\"}]}]}}}}"));
+    assert(!scheduler_service::node_matches_pod_constraints(tnode, "{\"tolerations\":[{\"operator\":\"Exists\"}],\"affinity\":{\"nodeAffinity\":{\"requiredDuringSchedulingIgnoredDuringExecution\":{\"nodeSelectorTerms\":[{\"matchExpressions\":[{\"key\":\"zone\",\"operator\":\"NotIn\",\"values\":[\"us-a\"]}]}]}}}}"));
+
+    // RFC 6902 JSON Patch engine
+    var jp_out: u8[>..] = [];
+    assert(!api_write::apply_json_patch("{\"metadata\":{\"labels\":{\"a\":\"1\"}}}", "{}", jp_out));
+    assert(api_write::apply_json_patch("{\"metadata\":{\"labels\":{\"a\":\"1\"}}}", "[{\"op\":\"add\",\"path\":\"/metadata/labels/b\",\"value\":\"2\"},{\"op\":\"replace\",\"path\":\"/metadata/labels/a\",\"value\":\"9\"}]", jp_out));
+    assert(find(jp_out[..], "\"b\":\"2\"") >= 0 && find(jp_out[..], "\"a\":\"9\"") >= 0);
+
+    // M19 pod_wire parsing (emptyDir, initContainers, sidecars, readinessProbe, livenessProbe, nodeSelector, tolerations)
+    var pwn: json::Node[>..] = []; var pwb: u8[>..] = [];
+    let pw_spec, pw_err = json::parse("{\"nodeSelector\":{\"tier\":\"gpu\"},\"tolerations\":[{\"key\":\"env\",\"operator\":\"Exists\",\"effect\":\"NoSchedule\"}],\"volumes\":[{\"name\":\"work\",\"emptyDir\":{}}],\"initContainers\":[{\"name\":\"prep\",\"image\":\"busybox\",\"command\":[\"sh\",\"-c\",\"echo hi > /work/msg\"],\"volumeMounts\":[{\"name\":\"work\",\"mountPath\":\"/work\"}]}],\"containers\":[{\"name\":\"app\",\"image\":\"busybox\",\"command\":[\"sleep\",\"60\"],\"ports\":[{\"containerPort\":8080}],\"volumeMounts\":[{\"name\":\"work\",\"mountPath\":\"/work\"}],\"readinessProbe\":{\"httpGet\":{\"path\":\"/healthz\",\"port\":8080}},\"livenessProbe\":{\"tcpSocket\":{\"port\":8080}}},{\"name\":\"side\",\"image\":\"busybox\",\"command\":[\"sleep\",\"60\"]}]}", pwn, pwb);
+    assert(pw_err.len == 0 && pw_spec);
+    var pw_c = pod_wire::Container { .. };
+    assert(pod_wire::container(pw_spec, pw_c));
+    assert(find(pw_c.extra[..], "\"initContainers\"") >= 0 && find(pw_c.extra[..], "\"sidecars\"") >= 0);
+    assert(find(pw_c.extra[..], "\"emptyDir\"") >= 0 && find(pw_c.extra[..], "\"readinessProbe\"") >= 0);
 
     print("test_enterprise OK");
 }

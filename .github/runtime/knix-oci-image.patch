@@ -1,0 +1,1590 @@
+diff --git a/src/domain/execution/address_space.k b/src/domain/execution/address_space.k
+--- a/src/domain/execution/address_space.k
++++ b/src/domain/execution/address_space.k
+@@ -6,3 +6,3 @@
+ let MAX_MAPPED_BYTES: u64 = 256 * 1024 * 1024;
+-let MAX_IMAGE_BYTES: i64 = 64 * 1024 * 1024;
++let MAX_IMAGE_BYTES: i64 = 80 * 1024 * 1024;
+ let STACK_TOP: u64 = 0x700000000000;
+diff --git a/src/domain/resources/virtual_files.k b/src/domain/resources/virtual_files.k
+--- a/src/domain/resources/virtual_files.k
++++ b/src/domain/resources/virtual_files.k
+@@ -6,3 +6,3 @@
+ let MAX_PATH: i64 = 4096;
+-let MAX_FILE_BYTES: i64 = 64 * 1024 * 1024;
++let MAX_FILE_BYTES: i64 = 80 * 1024 * 1024;
+ let MAX_RUNTIME_FILES: i64 = 8;
+diff --git a/src/application/darwin_run.k b/src/application/darwin_run.k
+--- a/src/application/darwin_run.k
++++ b/src/application/darwin_run.k
+@@ -79,3 +79,1323 @@
+ }
+ 
++// DWARF32 v4, address size 8. Only direct, typed pointer variables in
++// initialized writable data are candidates. Never infer types from word values.
++struct StaticDie {
++    pos: i64 = 0, tag: i64 = 0, ref: i64 = 0, addr: u64 = 0,
++}
++
++fn elf_section(b: const u8[:], name: const u8[:], flags: u64 = 0) -> const u8[:] {
++    let sh = read_le64(b,40) as! i64;
++    let count = read_le16(b,60) as i64;
++    let index = read_le16(b,62) as i64;
++    if sh < 64 || count > 4096 || index >= count || read_le16(b,58) != 64 || sh > b.len-count*64 { return ""; }
++    let names = sh+64*index;
++    let start = read_le64(b,names+24) as! i64;
++    let size = read_le64(b,names+32) as! i64;
++    if start < 0 || size <= 0 || start > b.len-size { return ""; }
++    for i in count {
++        let h = sh+64*i;
++        let n = read_le32(b,h) as i64;
++        if n >= size-name.len || b[start+n..start+n+name.len] != name || b[start+n+name.len] != 0 { continue; }
++        let off = read_le64(b,h+24) as! i64;
++        let len = read_le64(b,h+32) as! i64;
++        if read_le32(b,h+4) != 1 || read_le64(b,h+8) != flags || off < 0 || len <= 0 || off > b.len-len { return ""; }
++        return b[off..off+len];
++    }
++    return "";
++}
++
++fn dwarf_uint(b: const u8[:], pos: i64&) -> i64 {
++    var v: i64 = 0;
++    for i in 5 {
++        if pos >= b.len { return -1; }
++        let byte = b[pos]; pos += 1;
++        v |= ((byte & 127) as i64) << (7*i);
++        if byte < 128 { return v; }
++    }
++    return -1;
++}
++
++// Unsupported forms or malformed references leave the unit untouched.
++fn dwarf_entries(info: const u8[:], ab: const u8[:], entries: StaticDie[>..]&) -> bool {
++    if info.len < 12 || info.len > 262144 || read_le32(info,0) != info.len-4 ||
++       read_le16(info,4) != 4 || info[10] != 8 { return false; }
++    var a = read_le32(info,6) as i64;
++    var table: i64[256] = [0;256];
++    while true {
++        let id = dwarf_uint(ab,a);
++        if id == 0 { break; }
++        if id < 0 || id >= 256 || table[id] != 0 { return false; }
++        table[id] = a;
++        if dwarf_uint(ab,a) <= 0 || a >= ab.len { return false; }
++        a += 1;
++        var fields: i64 = 0;
++        while true {
++            let attr = dwarf_uint(ab,a); let form = dwarf_uint(ab,a);
++            if attr == 0 && form == 0 { break; }
++            if attr <= 0 || form <= 0 || fields >= 64 { return false; }
++            fields += 1;
++        }
++    }
++    var p: i64 = 11;
++    while p < info.len {
++        var die = StaticDie { pos: p, .. };
++        let id = dwarf_uint(info,p);
++        if id == 0 { continue; }
++        if id < 0 || id >= 256 || table[id] == 0 || entries.len >= 4096 { return false; }
++        a = table[id]; die.tag = dwarf_uint(ab,a); a += 1;
++        while true {
++            let attr = dwarf_uint(ab,a); let form = dwarf_uint(ab,a);
++            if attr == 0 { break; }
++            var size: i64 = 0;
++            if form == 1 || form == 7 { size = 8; }
++            else if form == 5 { size = 2; }
++            else if form == 6 || form == 14 || form == 19 || form == 23 { size = 4; }
++            else if form == 11 || form == 12 { size = 1; }
++            else if form == 24 { size = dwarf_uint(info,p); }
++            else if form != 25 { return false; }
++            if size < 0 || size > info.len-p { return false; }
++            if attr == 73 && form == 19 { die.ref = read_le32(info,p); }
++            if attr == 2 && form == 24 && size == 9 && info[p] == 3 { die.addr = read_le64(info,p+1); }
++            p += size;
++        }
++        entries.push(die);
++    }
++    return true;
++}
++
++fn dwarf_pointer(entries: const StaticDie[:], type_id: i64) -> bool {
++    var id = type_id;
++    for depth in 16 {
++        var lo: i64 = 0; var hi = entries.len;
++        while lo < hi {
++            let mid = (lo+hi)/2;
++            if entries[mid].pos < id { lo = mid+1; } else { hi = mid; }
++        }
++        if lo >= entries.len || entries[lo].pos != id { return false; }
++        let t = entries[lo];
++        if t.tag == 15 { return true; } // pointer_type
++        if t.tag != 53 && t.tag != 38 && t.tag != 22 && t.tag != 55 { return false; }
++        id = t.ref;
++    }
++    return false;
++}
++
++// Go 1.27 linux/arm64 static executables retain linker metadata after -s -w.
++// Decode runtime.runGCProg's literal and repeated pointer bits, bounded by .data.
++fn go_mask(prog: const u8[:], limit: i64, bits: u8[>..]&) -> bool {
++    var pos: i64 = 0;
++    while pos < prog.len {
++        let op = prog[pos]; pos += 1;
++        if op == 0 { return true; }
++        var n = (op & 127) as i64;
++        if op < 128 {
++            let bytes = (n+7)/8;
++            if bytes > prog.len-pos || n > limit-bits.len { return false; }
++            for i in n { bits.push((prog[pos+i/8] >> (i%8)) & 1); }
++            pos += bytes;
++        } else {
++            if n == 0 { n = dwarf_uint(prog,pos); }
++            let count = dwarf_uint(prog,pos);
++            if n <= 0 || n > bits.len || count <= 0 || count > (limit-bits.len)/n { return false; }
++            for i in n*count {
++                let bit = bits[bits.len-n]; bits.push(bit);
++            }
++        }
++    }
++    return false;
++}
++
++fn go_rebase_word(image: const u8[:], dst: u64, value: u64, bias: u64) {
++    if value == 0 { return; }
++    for j in (read_le16(image,56) as i64) {
++        let ph = (read_le64(image,32) as i64)+56*j;
++        let base = read_le64(image,ph+16);
++        if read_le32(image,ph) != 1 || value < base || value-base > read_le64(image,ph+40) { continue; }
++        var raw: u8[8] = [0;8];
++        knix_darwin_fs::put_le64(raw[..],0,value+bias);
++        let _ = knix_darwin_rt::knix_darwin_write_mem(dst+bias,raw[0],8);
++        break;
++    }
++}
++
++fn go_enqueue(target: u64, base: u64, length: u64, boundary: u64, seen: u8[>..]&, pending: i64[>..]&) {
++    if boundary < 48 || target < base || target-base < length || target-base > boundary-48 || (target & 7) != 0 { return; }
++    let offset = (target-base) as i64;
++    if seen[offset/8] != 0 { return; }
++    seen[offset/8] = 1; pending.push(offset);
++}
++
++// Only relocate funcval PCs that are exact function entries in this module.
++fn go_func_pc(image: const u8[:], pcs: const u8[:], module: const u8[:], slot: u64, target: u64, bias: u64) {
++    if pcs.len < 72 { return; }
++    let text = read_le64(module,22*8); let end = read_le64(module,23*8);
++    let table = read_le64(pcs,64); let count = read_le64(pcs,8);
++    if table > (pcs.len as u64) || count > ((pcs.len as u64)-table)/8 { return; }
++    if target < text || target >= end || (target & 3) != 0 { return; }
++    let delta = target-text;
++    var lo: i64 = 0; var hi = count as i64;
++    while lo < hi {
++        let mid = (lo+hi)/2;
++        if read_le32(pcs,(table as i64)+mid*8) < delta { lo = mid+1; } else { hi = mid; }
++    }
++    if lo < (count as i64) && read_le32(pcs,(table as i64)+lo*8) == delta {
++        go_rebase_word(image,slot,target,bias);
++    }
++}
++
++// Match Go 1.27 internal/abi.Type.DescriptorSize on arm64. Validate the
++// entire descriptor stream before changing any words in the mapped copy.
++fn go_types(image: const u8[:], module: const u8[:], pcs: const u8[:], va: u64, off: u64, size: u64, bias: u64) {
++    let types = elf_section(image,".go.type",2);
++    let base = read_le64(module,37*8);
++    let length = read_le64(module,38*8);
++    if base < va || base-va > size || (types.len as u64) > size-(base-va) ||
++       length < 8 || length > (types.len as u64) || length > 16*1024*1024 || (base & 7) != 0 { return; }
++    let pos = (off+(base-va)) as i64;
++    if image[pos..pos+types.len] != types { return; }
++    let limit = length as i64;
++    // Linker typelinks cover only a prefix. Follow typed edges to the
++    // remaining descriptors, never scanning intervening strings as types.
++    let boundary = read_le64(module,40*8);
++    if boundary < length || boundary > (types.len as u64) || boundary > 32*1024*1024 { return; }
++    var pending: i64[>..] = []; var seen: u8[>..] = [];
++    for i in (boundary as i64)/8 { seen.push(0); }
++    // Anonymous interfaces used only by type assertions can have no static
++    // ITab. Follow abi.TypeAssert{Cache, Inter, CanFail} in initialized data.
++    // Require a cache in noptrbss and a complete inline Imethod array.
++    let globals = elf_section(image,".data",3);
++    let cache_start = read_le64(module,30*8); let cache_end = read_le64(module,31*8);
++    if globals.len <= 8*1024*1024 && cache_end >= cache_start && cache_end-cache_start >= 24 && boundary >= 88 {
++        var pos_data: i64 = 0;
++        while pos_data <= globals.len-24 {
++            let record = pos_data; pos_data += 8;
++            let cache = read_le64(globals,record);
++            if cache < cache_start || cache > cache_end-24 || (cache & 7) != 0 || read_le64(globals,record+16) > 1 { continue; }
++            let inter = read_le64(globals,record+8);
++            if inter < base || inter-base > boundary-88 || (inter & 7) != 0 { continue; }
++            let t = (inter-base) as i64;
++            if types[t+23] != 20 || types[t+20] != 2 || read_le64(types,t) != 16 ||
++               read_le64(types,t+8) != 16 || read_le64(types,t+56) != inter+80 { continue; }
++            let n = read_le64(types,t+64);
++            if n == 0 || n != read_le64(types,t+72) || n > (boundary-(inter-base)-80)/8 { continue; }
++            go_enqueue(inter,base,length,boundary,seen,pending);
++        }
++    }
++    // Direct ADRP/ADD references also root unlinked closure descriptors.
++    // A constant empty-interface string pair stores the type and a pointer
++    // to a separate Go string header, not a pointer to the bytes themselves.
++    let code = elf_section(image,".text",6); let text = read_le64(module,22*8);
++    let data = elf_section(image,".rodata",2); let ro = read_le64(module,42*8);
++    if text > 0xffffffffffff || ro < va || ro-va > size || (data.len as u64) > size-(ro-va) || data.len < 16 { return; }
++    let src = (off+(ro-va)) as i64;
++    if image[src..src+data.len] != data { return; }
++    var ip: i64 = 0;
++    while ip <= code.len-20 {
++        let pc = text+(ip as u64); let a = read_le32(code,ip); ip += 4;
++        if (a & 0x9f000000) != 0x90000000 { continue; }
++        let reg = a & 31; let b = read_le32(code,ip);
++        if (b & 0xffc003ff) != 0x91000000+33*reg { continue; }
++        let pages = (((a >> 5) & 0x7ffff) << 2) | ((a >> 29) & 3);
++        let ptr = (pc & ~4095)+(pages as u64)*4096+((b >> 10) & 4095);
++        if ptr < base || boundary < 80 || ptr-base > boundary-80 || (ptr & 7) != 0 { continue; }
++        let t = (ptr-base) as i64;
++        if types[t+23] == 25 && types[t+21] == 8 && types[t+22] == 8 && types[t+20] < 32 &&
++           read_le64(types,t+8) <= read_le64(types,t) && read_le64(types,t+56) == ptr+80 &&
++           read_le64(types,t+64) == read_le64(types,t+72) && read_le64(types,t+64) <= (boundary-(ptr-base)-80)/24 {
++            go_enqueue(ptr,base,length,boundary,seen,pending);
++        }
++        if types[t+23] != 24 || read_le64(types,t) != 16 || read_le64(types,t+8) != 8 { continue; }
++        // Variadic arguments can reuse one string type register. Follow only
++        // contiguous ADRP/ADD/STP triples storing successive 16-byte pairs.
++        if reg == 31 { continue; }
++        var arg = ip+4; var expected: i64 = -1;
++        while arg <= code.len-12 {
++            let c = read_le32(code,arg); let d = read_le32(code,arg+4); let other = c & 31;
++            let store = read_le32(code,arg+8); let offset = (store >> 15) & 127;
++            if (c & 0x9f000000) != 0x90000000 || other == reg || other == 31 ||
++               (d & 0xffc003ff) != 0x91000000+33*other || (store & 0xffc07fff) != 0xa90003e0+reg+1024*other ||
++               (expected >= 0 && offset != expected) { break; }
++            let delta = (((c >> 5) & 0x7ffff) << 2) | ((c >> 29) & 3);
++            let slot = ((text+(arg as u64)) & ~4095)+(delta as u64)*4096+((d >> 10) & 4095);
++            if slot < ro || (slot & 7) != 0 || slot-ro > ((data.len-16) as u64) { break; }
++            let target = read_le64(data,(slot-ro) as i64); let n = read_le64(data,(slot-ro) as i64+8);
++            if target >= ro && target-ro < (data.len as u64) && n > 0 && n <= (data.len as u64)-(target-ro) {
++                go_rebase_word(image,slot,target,bias);
++            }
++            if offset >= 62 { break; }
++            expected = offset+2; arg += 12;
++        }
++    }
++    for pass in 2 {
++        var cursor: i64 = 0; var work = boundary as i64;
++        // runtime.addModuleItabs: Inter, Type, hash/padding, method PCs.
++        let tabsize = read_le64(module,41*8);
++        if tabsize > (types.len as u64)-boundary { return; }
++        var tab = boundary as i64;
++        let end = tab+(tabsize as i64);
++        while tab < end {
++            if end-tab < 32 { return; }
++            let inter = read_le64(types,tab); let concrete = read_le64(types,tab+8);
++            if boundary < 80 || inter < base || inter-base > boundary-80 || (inter & 7) != 0 { return; }
++            let idx = (inter-base) as i64;
++            if types[idx+23] != 20 { return; }
++            let n: u64 = if read_le64(types,tab+24) == 0 { 1 } else { read_le64(types,idx+64) };
++            if n == 0 || n > (((end-tab-24)/8) as u64) { return; }
++            if pass == 0 {
++                go_enqueue(inter,base,length,boundary,seen,pending);
++                go_enqueue(concrete,base,length,boundary,seen,pending);
++            } else {
++                go_rebase_word(image,base+(tab as u64),inter,bias);
++                go_rebase_word(image,base+(tab as u64)+8,concrete,bias);
++                for j in (n as i64) {
++                    let slot = tab+24+j*8;
++                    go_rebase_word(image,base+(slot as u64),read_le64(types,slot),bias);
++                }
++            }
++            tab += 24+(n as i64)*8;
++        }
++        var at: i64 = 8; // runtime.moduleTypelinks skips the anchor word
++        while at < limit || cursor < pending.len {
++            let linked = at >= limit;
++            if linked { at = pending[cursor]; cursor += 1; }
++            let stop = if linked { boundary as i64 } else { limit };
++            if stop-at < 48 { return; }
++            let kind = types[at+23];
++            if kind == 0 || kind > 26 { return; }
++            var fixed: i64 = 48; var links: i64 = 0;
++            if kind == 17 { fixed = 72; links = 2; } // array
++            else if kind == 18 { fixed = 64; links = 1; } // chan
++            else if kind == 19 { fixed = 56; } // func
++            else if kind == 20 || kind == 25 { fixed = 80; links = 2; } // interface, struct
++            else if kind == 21 { fixed = 136; links = 4; } // map
++            else if kind == 22 || kind == 23 { fixed = 56; links = 1; } // pointer, slice
++            var extra = at+fixed;
++            if extra > stop { return; }
++            var methods: i64 = 0;
++            if (types[at+20] & 1) != 0 {
++                if stop-extra < 16 { return; }
++                methods = read_le16(types,extra+4);
++                extra += 16;
++            }
++            var count: i64 = 0; var stride: i64 = 8;
++            if kind == 19 {
++                count = (read_le16(types,at+48) as i64)+(read_le16(types,at+50) & 32767);
++            } else if kind == 20 || kind == 25 {
++                if kind == 25 { stride = 24; }
++                let n = read_le64(types,at+64);
++                if n > (((stop-extra)/stride) as u64) { return; }
++                count = n as i64;
++            }
++            let next = extra+count*stride+methods*16;
++            if next > stop || next-at > work { return; }
++            work -= next-at;
++            if pass == 0 {
++                // Closure types may have no incoming type link. Go interleaves
++                // name strings with descriptor runs, so check the next header
++                // before following adjacency. Explicit links remain mandatory.
++                if linked && stop-next >= 48 {
++                    let align = types[next+21]; let tag = types[next+23];
++                    let size_bytes = read_le64(types,next); let ptr_bytes = read_le64(types,next+8);
++                    let name = read_le32(types,next+40);
++                    if tag >= 1 && tag <= 26 && types[next+20] < 64 && types[next+22] == align &&
++                       (align == 1 || align == 2 || align == 4 || align == 8) &&
++                       ptr_bytes <= size_bytes && (ptr_bytes & 7) == 0 && name > 0 && name < types.len {
++                        go_enqueue(base+(next as u64),base,length,boundary,seen,pending);
++                    }
++                    // The next explicit reference can start a separate run.
++                }
++                if kind == 17 || kind == 18 || kind == 21 || kind == 22 || kind == 23 {
++                    let n: i64 = if kind == 21 { 3 } else if kind == 17 { 2 } else { 1 };
++                    for j in n { go_enqueue(read_le64(types,at+48+j*8),base,length,boundary,seen,pending); }
++                }
++                if kind == 19 || kind == 25 {
++                    for j in count {
++                        let slot = extra+j*stride+(if kind == 25 { 8 } else { 0 });
++                        go_enqueue(read_le64(types,slot),base,length,boundary,seen,pending);
++                    }
++                }
++            }
++            if pass == 1 {
++                // A generated map hasher may have its funcval in .go.type
++                // rather than .go.func. Follow only the map descriptor field.
++                if kind == 21 {
++                    let hash = read_le64(types,at+72);
++                    if hash >= base && hash-base <= boundary-8 && (hash & 7) == 0 {
++                        go_func_pc(image,pcs,module,hash,read_le64(types,(hash-base) as i64),bias);
++                    }
++                }
++                let equal = read_le64(types,at+24);
++                if equal >= base && equal-base <= boundary-8 && (equal & 7) == 0 {
++                    go_func_pc(image,pcs,module,equal,read_le64(types,(equal-base) as i64),bias);
++                }
++                // Equal and GCData; Str and PtrToThis are relative offsets.
++                for j in 2 {
++                    let slot = at+24+j*8;
++                    go_rebase_word(image,base+(slot as u64),read_le64(types,slot),bias);
++                }
++                for j in links {
++                    let slot = at+48+j*8;
++                    go_rebase_word(image,base+(slot as u64),read_le64(types,slot),bias);
++                }
++                // Function parameters and struct field names/types are pointers;
++                // interface method records and uncommon methods contain offsets.
++                if kind == 19 || kind == 25 {
++                    for j in count {
++                        let slot = extra+j*stride;
++                        go_rebase_word(image,base+(slot as u64),read_le64(types,slot),bias);
++                        if kind == 25 { go_rebase_word(image,base+(slot as u64)+8,read_le64(types,slot+8),bias); }
++                    }
++                }
++            }
++            at = next;
++        }
++    }
++}
++
++// Go 1.27 internal/sync.HashTrieMap dictionary ABI (arm64). The root is
++// self-referential; its first 54 entries reference nine dictionaries, then
++// come type descriptors and nil itab slots. Validate the whole graph first.
++fn go_hashtrie(image: const u8[:], module: const u8[:], data: const u8[:], ro: u64, bias: u64) {
++    let types = elf_section(image,".go.type",2);
++    let base = read_le64(module,37*8); let end = read_le64(module,40*8);
++    if end < 48 || end > (types.len as u64) || data.len < 1152 { return; }
++    let refs: i64[9] = [0,1,2,5,6,7,13,14,32];
++    let sub: i64[9] = [54,0,0,0,0,8,0,0,1];
++    let words: i64[9] = [136,11,2,11,6,50,3,11,2];
++    var at: i64 = 0; var candidates: i64 = 0;
++    while at <= data.len-1152 {
++        let root = ro+(at as u64); let start = at; at += 8;
++        if read_le64(data,start) != root || read_le64(data,start+360) != root { continue; }
++        candidates += 1; if candidates > 64 { return; }
++        var valid = true;
++        for pass in 2 {
++            for i in 9 {
++                let addr = read_le64(data,start+8*refs[i]);
++                if addr < ro || (addr & 7) != 0 || addr-ro > ((data.len-8*words[i]) as u64) { valid = false; break; }
++                for j in words[i] {
++                    let slot = addr+(8*j as u64);
++                    let target = read_le64(data,(slot-ro) as i64);
++                    if pass == 1 { go_rebase_word(image,slot,target,bias); continue; }
++                    if j < sub[i] {
++                        var known = false;
++                        for k in 9 { if target == read_le64(data,start+8*refs[k]) { known = true; break; } }
++                        if !known { valid = false; break; }
++                    } else {
++                        if target < base || target-base > end-48 || (target & 7) != 0 { valid = false; break; }
++                        let kind = types[(target-base) as i64 + 23];
++                        if kind == 0 || kind > 26 { valid = false; break; }
++                    }
++                }
++                if !valid { break; }
++            }
++            if !valid { break; }
++        }
++    }
++}
++
++// Go 1.27 slices.Insert[[]*T,*T]. The compiler passes a dictionary with
++// overlaps and rotateRight subdictionaries followed by slice/element types.
++// Check the whole graph, including the pointer-to-element relation, before
++// changing any mapped slot. The original ELF remains the source of all reads.
++fn go_insert(image: const u8[:], module: const u8[:], data: const u8[:], ro: u64, bias: u64) {
++    let types = elf_section(image,".go.type",2);
++    let base = read_le64(module,37*8); let end = read_le64(module,40*8);
++    if end < 56 || end > (types.len as u64) || data.len < 88 { return; }
++    var start: i64 = 0;
++    while start <= data.len-88 {
++        let at = start; start += 8;
++        // The dictionary carries both S and []E; S may be a defined type.
++        let defined = read_le64(data,at+16);
++        let slice = read_le64(data,at+24);
++        if slice < base || slice-base > end-56 || (slice & 7) != 0 { continue; }
++        let t = (slice-base) as i64;
++        if types[t+23] != 23 || read_le64(types,t) != 24 { continue; }
++        let elem = read_le64(data,at+32);
++        if elem < base || elem-base > end-56 || (elem & 7) != 0 || types[(elem-base) as i64+23] != 22 ||
++           read_le64(types,t+48) != elem || read_le64(data,at+40) != slice ||
++           read_le64(data,at+48) != slice || read_le64(data,at+56) != slice { continue; }
++        if defined < base || defined-base > end-56 || (defined & 7) != 0 { continue; }
++        let s = (defined-base) as i64;
++        if types[s+23] != 23 || read_le64(types,s) != 24 || read_le64(types,s+48) != elem { continue; }
++        let overlaps = read_le64(data,at); let right = read_le64(data,at+8);
++        if overlaps < ro || overlaps-ro > ((data.len-72) as u64) || (overlaps & 7) != 0 ||
++           right < ro || right-ro > ((data.len-16) as u64) || (right & 7) != 0 { continue; }
++        let o = (overlaps-ro) as i64; let r = (right-ro) as i64;
++        let ptr = read_le64(data,o+8);
++        if ptr < base || ptr-base > end-56 || (ptr & 7) != 0 || types[(ptr-base) as i64+23] != 22 ||
++           read_le64(types,(ptr-base) as i64+48) != elem || read_le64(data,o) != slice ||
++           read_le64(data,o+16) != ptr || read_le64(data,o+24) != ptr || read_le64(data,o+32) != ptr { continue; }
++        let left = read_le64(data,r);
++        if left < ro || left-ro > ((data.len-16) as u64) || (left & 7) != 0 || read_le64(data,r+8) != slice { continue; }
++        let l = (left-ro) as i64; let reverse = read_le64(data,l);
++        if reverse < ro || reverse-ro > ((data.len-8) as u64) || (reverse & 7) != 0 ||
++           read_le64(data,l+8) != slice || read_le64(data,(reverse-ro) as i64) != slice { continue; }
++        let offsets: i64[5] = [at,o,r,l,(reverse-ro) as i64];
++        let words: i64[5] = [8,5,2,2,1];
++        for i in 5 {
++            for j in words[i] {
++                let pos = offsets[i]+8*j;
++                go_rebase_word(image,ro+(pos as u64),read_le64(data,pos),bias);
++            }
++        }
++    }
++}
++
++// Go 1.27 slices.Compare[[]int,int] -> cmp.Compare[int] -> cmp.isNaN[int].
++// Validate the whole chain against immutable section bytes before writing.
++fn go_compare_valid(data: const u8[:], ro: u64, types: const u8[:], base: u64, root: u64) -> bool {
++    if data.len < 24 || types.len < 56 || root < ro || (root & 7) != 0 || root-ro > ((data.len-24) as u64) { return false; }
++    let at = (root-ro) as i64;
++    let cmp = read_le64(data,at); let slice = read_le64(data,at+8); let elem = read_le64(data,at+16);
++    if cmp < ro || (cmp & 7) != 0 || cmp-ro > ((data.len-16) as u64) ||
++       slice < base || (slice & 7) != 0 || slice-base > ((types.len-56) as u64) ||
++       elem < base || (elem & 7) != 0 || elem-base > ((types.len-48) as u64) { return false; }
++    let s = (slice-base) as i64; let e = (elem-base) as i64;
++    if types[s+23] != 23 || read_le64(types,s) != 24 || read_le64(types,s+8) != 8 || read_le64(types,s+48) != elem ||
++       types[e+23] != 2 || read_le64(types,e) != 8 || read_le64(types,e+8) != 0 { return false; }
++    let c = (cmp-ro) as i64; let nan = read_le64(data,c);
++    if nan < ro || (nan & 7) != 0 || nan-ro > ((data.len-8) as u64) { return false; }
++    return read_le64(data,c+8) == elem && read_le64(data,(nan-ro) as i64) == elem;
++}
++
++// Check a complete aligned record before converting its relative offset.
++fn go_record(addr: u64, base: u64, length: i64, width: i64) -> bool {
++    return width > 0 && length >= width && addr >= base && (addr & 7) == 0 && addr-base <= ((length-width) as u64);
++}
++
++// NewMapOf -> constructor / defaultHasher -> table allocation. Require
++// func(K, uintptr) uintptr, matching *K links and shared map/table types.
++fn go_hasher_valid(data: const u8[:], ro: u64, types: const u8[:], base: u64, root: u64) -> bool {
++    if !go_record(root,ro,data.len,24) { return false; }
++    let r = (root-ro) as i64;
++    let ctor = read_le64(data,r); let hash = read_le64(data,r+8); let map_ptr = read_le64(data,r+16);
++    if !go_record(ctor,ro,data.len,40) || !go_record(hash,ro,data.len,32) { return false; }
++    let c = (ctor-ro) as i64; let h = (hash-ro) as i64;
++    let alloc = read_le64(data,c); let table_ptr = read_le64(data,c+32);
++    if !go_record(alloc,ro,data.len,16) || read_le64(data,c+16) != map_ptr || read_le64(data,c+24) != map_ptr ||
++       read_le64(data,(alloc-ro) as i64) != table_ptr || read_le64(data,(alloc-ro) as i64+8) != table_ptr { return false; }
++    let func = read_le64(data,h); let key = read_le64(data,h+8); let ptr = read_le64(data,h+16);
++    if read_le64(data,c+8) != func || read_le64(data,h+24) != ptr || !go_record(func,base,types.len,80) { return false; }
++    let f = (func-base) as i64; let word = read_le64(types,f+64);
++    if types[f+23] != 19 || (types[f+20] & 1) != 0 || read_le16(types,f+48) != 2 || read_le16(types,f+50) != 1 ||
++       read_le64(types,f+56) != key || read_le64(types,f+72) != word || !go_record(word,base,types.len,48) ||
++       types[(word-base) as i64+23] != 11 || read_le64(types,(word-base) as i64) != 8 { return false; }
++    for p in [ptr,map_ptr,table_ptr] {
++        if !go_record(p,base,types.len,56) { return false; }
++        let t = (p-base) as i64; let elem = read_le64(types,t+48);
++        if types[t+23] != 22 || read_le64(types,t) != 8 || read_le64(types,t+8) != 8 ||
++           !go_record(elem,base,types.len,80) || types[(elem-base) as i64+23] != 25 || (p == ptr && elem != key) { return false; }
++    }
++    return true;
++}
++
++// Go 1.27 MapOf method dictionary: A is the recursive receiver, B-D
++// are subdictionaries, E-O are type descriptors shared across methods.
++let METHOD_LAYOUT: const u8[:] = "AAAAAAAAABABACDABBEFGHIEFGEFGEFGEFJGEFKGEFLGEFGEFGEFLGHIIMIIEHEEEHHHENOHIEHEHEH";
++
++fn go_methods_valid(data: const u8[:], ro: u64, types: const u8[:], base: u64, root: u64, owner: u64) -> bool {
++    if !go_record(root,ro,data.len,8*METHOD_LAYOUT.len) || !go_hasher_valid(data,ro,types,base,owner) { return false; }
++    let r = (root-ro) as i64; let o = (owner-ro) as i64;
++    let c = (read_le64(data,o)-ro) as i64; let h = (read_le64(data,o+8)-ro) as i64;
++    var refs: u64[15] = [0;15];
++    refs[0] = root; refs[2] = read_le64(data,c); refs[4] = read_le64(data,o+16);
++    refs[5] = read_le64(data,h+8); refs[7] = read_le64(data,c+32);
++    for i in METHOD_LAYOUT.len {
++        let tag = (METHOD_LAYOUT[i]-'A') as i64; let value = read_le64(data,r+8*i);
++        if value == 0 || (refs[tag] != 0 && refs[tag] != value) { return false; }
++        refs[tag] = value;
++    }
++    if !go_record(refs[1],ro,data.len,24) || !go_record(refs[3],ro,data.len,24) { return false; }
++    let b = (refs[1]-ro) as i64; let d = (refs[3]-ro) as i64;
++    for i in 3 { if read_le64(data,b+8*i) != refs[7] { return false; } }
++    if read_le64(data,d) != refs[7] || read_le64(data,d+8) != read_le64(data,h) || read_le64(data,d+16) != refs[8] { return false; }
++    let kinds: u8[11] = [22,25,22,22,22,19,19,19,25,19,25];
++    for i in 11 {
++        let addr = refs[i+4]; let width: i64 = if kinds[i] == 25 { 80 } else { 56 };
++        if !go_record(addr,base,types.len,width) || types[(addr-base) as i64+23] != kinds[i] { return false; }
++    }
++    return read_le64(types,(refs[7]-base) as i64+48) == refs[14] && read_le64(types,(refs[8]-base) as i64+48) == refs[12];
++}
++
++fn go_methods(image: const u8[:], data: const u8[:], ro: u64, types: const u8[:], base: u64, owners: const u64[:], bias: u64) {
++    if owners.len == 0 { return; }
++    var at: i64 = 0; var candidates: i64 = 0;
++    while at <= data.len-8*METHOD_LAYOUT.len {
++        let r = at; at += 8; let root = ro+(r as u64);
++        if read_le64(data,r) != root || read_le64(data,r+64) != root || read_le64(data,r+120) != root { continue; }
++        candidates += 1; if candidates > 256 { return; }
++        for owner in owners {
++            if read_le64(data,r+144) != read_le64(data,(owner-ro) as i64+16) || !go_methods_valid(data,ro,types,base,root,owner) { continue; }
++            // C is already handled by the constructor pass.
++            let offsets: i64[3] = [r,(read_le64(data,r+72)-ro) as i64,(read_le64(data,r+112)-ro) as i64];
++            let widths: i64[3] = [METHOD_LAYOUT.len,3,3];
++            for i in 3 {
++                for j in widths[i] {
++                    let pos = offsets[i]+8*j;
++                    go_rebase_word(image,ro+(pos as u64),read_le64(data,pos),bias);
++                }
++            }
++            break;
++        }
++    }
++}
++
++// Go 1.27 pdqsortOrdered has a recursive root and shared comparison
++// dictionaries. Validate every edge and type before relocating the graph.
++fn go_ordered(image: const u8[:], types: const u8[:], base: u64, data: const u8[:], ro: u64, bias: u64) {
++    if types.len < 56 || data.len < 88 { return; }
++    // root, insertion, heap, breakPatterns, pivot, reverse, partial, Less,
++    // partitionEqual, partition, siftDown, adjacent, median, order2, isNaN.
++    let words: i64[15] = [11,2,2,1,3,1,2,2,2,2,2,2,2,2,1];
++    let parent: i64[15] = [0,0,0,0,0,0,0,0,0,0,2,4,4,12,7];
++    let edge: i64[15] = [0,0,1,2,3,4,5,6,7,8,0,0,1,0,0];
++    var at: i64 = 0;
++    while at <= data.len-88 {
++        let root = at; at += 8;
++        if read_le64(data,root+72) != ro+(root as u64) { continue; }
++        let slice = read_le64(data,root+80);
++        if slice < base || (slice & 7) != 0 || slice-base > ((types.len-56) as u64) { continue; }
++        let t = (slice-base) as i64;
++        if types[t+23] != 23 || read_le64(types,t) != 24 { continue; }
++        let elem = read_le64(types,t+48);
++        if elem < base || (elem & 7) != 0 || elem-base > ((types.len-48) as u64) { continue; }
++        let kind = types[(elem-base) as i64+23];
++        if kind != 24 && (kind < 2 || kind > 14) { continue; }
++        var offsets: i64[15] = [0;15]; offsets[0] = root;
++        var ok = true;
++        for j in 14 {
++            let i = j+1; let addr = read_le64(data,offsets[parent[i]]+8*edge[i]);
++            if addr < ro || (addr & 7) != 0 || addr-ro > ((data.len-8*words[i]) as u64) { ok = false; break; }
++            offsets[i] = (addr-ro) as i64;
++            let expected = if i == 7 || i == 14 { elem } else { slice };
++            if read_le64(data,offsets[i]+8*(words[i]-1)) != expected { ok = false; break; }
++        }
++        if !ok || read_le64(data,offsets[11]) != ro+(offsets[12] as u64) { continue; }
++        let less = ro+(offsets[7] as u64);
++        for i in [1,6,8,9,10,13] { if read_le64(data,offsets[i]) != less { ok = false; break; } }
++        if !ok { continue; }
++        for i in 15 {
++            for j in words[i] {
++                let pos = offsets[i]+8*j;
++                go_rebase_word(image,ro+(pos as u64),read_le64(data,pos),bias);
++            }
++        }
++    }
++}
++
++// Go ARM64 switch: CMP; B.HI default; [spills]; ADRP/ADD; LDR X27,[base,index,LSL #3]; BR X27.
++// Only relocate a complete read-only table of aligned labels in this function.
++fn go_switch(image: const u8[:], code: const u8[:], text: u64, lo: i64, hi: i64,
++             data: const u8[:], ro: u64, bias: u64, budget: i64&) {
++    if hi > code.len || hi-lo < 24 || (lo & 3) != 0 { return; }
++    var pos = lo+8;
++    while pos <= hi-16 {
++        let at = pos; pos += 4;
++        let last = read_le32(code,at+12);
++        // A dense switch returning a string can instead load a header into
++        // X0/X1. Require a bounded unsigned index and a 16-byte stride.
++        if (last & 0xfffffc1f) == 0xa9400400 && budget > 0 {
++            let address = (last >> 5) & 31; let add = read_le32(code,at+8);
++            let index = (add >> 16) & 31; let reg = (add >> 5) & 31;
++            let cmp = read_le32(code,at-8); let branch = read_le32(code,at-4);
++            let a = read_le32(code,at); let b = read_le32(code,at+4);
++            let skip = (((branch >> 5) & 0x7ffff) as i64)*4;
++            if address == 31 || reg == 31 || index == 31 || reg == index ||
++               (cmp & 0xffc003ff) != 0xf100001f+32*index || (branch & 0xff80001f) != 0x54000008 ||
++               skip < 20 || at-4+skip >= hi || (a & 0x9f00001f) != 0x90000000+reg ||
++               (b & 0xffc003ff) != 0x91000000+33*reg || (add & 0xffe0fc1f) != 0x8b001000+address { continue; }
++            let pages = (((a >> 5) & 0x7ffff) << 2) | ((a >> 29) & 3);
++            let slot = ((text+(at as u64)) & ~4095)+(pages as u64)*4096+((b >> 10) & 4095);
++            let n = (((cmp >> 10) & 4095) as i64)+1;
++            go_string_headers(image,data,ro,bias,slot,n,budget);
++            continue;
++        }
++        if last != 0xd61f0360 { continue; }
++        let load = read_le32(code,at+8);
++        if (load & 0xffe0fc1f) != 0xf860781b { continue; }
++        let reg = (load >> 5) & 31; let idx = (load >> 16) & 31;
++        let a = read_le32(code,at); let b = read_le32(code,at+4);
++        if reg == idx || reg == 31 || idx == 31 || (a & 0x9f00001f) != 0x90000000+reg ||
++           (b & 0xffc003ff) != 0x91000000+33*reg { continue; }
++        var branch_at = at-4;
++        // Integer STRB/STRH/STR W/STR X with SP base, no writeback.
++        while branch_at >= lo+8 && (read_le32(code,branch_at) & 0x3fc003e0) == 0x390003e0 {
++            // Go can spill an adjacent LDR Wtmp,[Xbase,#imm] result to
++            // STR Xtmp,[SP,#imm]. The load must preserve the checked index.
++            let spill = read_le32(code,branch_at);
++            let prev = read_le32(code,branch_at-4); let tmp = prev & 31;
++            if branch_at >= lo+12 && (prev & 0xffc00000) == 0xb9400000 &&
++               tmp != idx && tmp != 31 && (spill & 0xffc003ff) == 0xf90003e0+tmp {
++                branch_at -= 4;
++            }
++            branch_at -= 4;
++        }
++        let cmp = read_le32(code,branch_at-4);
++        let control = read_le32(code,branch_at);
++        var n: i64 = 0;
++        if (control & 0xffc0001f) == 0xd3400000+idx {
++            // Go type switch: LDR Wsrc,[type,#16] then UBFX Xidx,Xsrc,lsb,width.
++            // The extracted hash bits bound the index without a CMP/B.HI.
++            let src = (control >> 5) & 31;
++            let lsb = (control >> 16) & 63; let msb = (control >> 10) & 63;
++            if (cmp & 0xfffffc1f) != 0xb9401000+src || src == 31 ||
++               msb < lsb || msb >= 32 || msb-lsb >= 8 { continue; }
++            n = 1 << (msb-lsb+1);
++        } else {
++            if (cmp & 0xffc003ff) != 0xf100001f+32*idx || (control & 0xff00001f) != 0x54000008 { continue; }
++            n = (((cmp >> 10) & 4095) as i64)+1;
++        }
++        let pages = (((a >> 5) & 0x7ffff) << 2) | ((a >> 29) & 3);
++        let slot = ((text+(at as u64)) & ~4095)+(pages as u64)*4096+((b >> 10) & 4095);
++        if n > 256 || n*8 > data.len || slot < ro || (slot & 7) != 0 || slot-ro > ((data.len-n*8) as u64) { continue; }
++        var ok = true;
++        for j in n {
++            let target = read_le64(data,(slot-ro) as i64+8*j);
++            if target < text+(lo as u64) || target >= text+(hi as u64) || (target & 3) != 0 { ok = false; break; }
++        }
++        if ok {
++            for j in n { go_rebase_word(image,slot+(8*j as u64),read_le64(data,(slot-ro) as i64+8*j),bias); }
++        }
++    }
++}
++
++// A generic mapassign takes the address of its key in X2. Only treat
++// a 32-byte key as two strings when its map and field descriptors agree.
++fn go_string_pair(code: const u8[:], text: u64, call: i64, types: const u8[:], base: u64) -> bool {
++    if types.len < 136 { return false; }
++    let a = read_le32(code,call-8); let b = read_le32(code,call-4);
++    if (a & 0x9f00001f) != 0x90000000 || (b & 0xffc003ff) != 0x91000000 { return false; }
++    let pages = (((a >> 5) & 0x7ffff) << 2) | ((a >> 29) & 3);
++    let addr = ((text+((call-8) as u64)) & ~4095)+(pages as u64)*4096+((b >> 10) & 4095);
++    if addr < base || addr-base > ((types.len-136) as u64) || (addr & 7) != 0 { return false; }
++    let m = (addr-base) as i64;
++    if types[m+23] != 21 { return false; }
++    let key = read_le64(types,m+48);
++    if key < base || key-base > ((types.len-80) as u64) || (key & 7) != 0 { return false; }
++    let t = (key-base) as i64;
++    if types[t+23] != 25 || read_le64(types,t) != 32 || read_le64(types,t+64) != 2 || read_le64(types,t+72) != 2 { return false; }
++    let fields = read_le64(types,t+56);
++    if fields < base || fields-base > ((types.len-48) as u64) || (fields & 7) != 0 { return false; }
++    for i in 2 {
++        let field = (fields-base) as i64+24*i;
++        let ty = read_le64(types,field+8);
++        if ty < base || ty-base > ((types.len-48) as u64) || (ty & 7) != 0 ||
++           types[(ty-base) as i64+23] != 24 || read_le64(types,(ty-base) as i64) != 16 ||
++           read_le64(types,field+16) != (16*i as u64) { return false; }
++    }
++    return true;
++}
++
++fn go_string_headers(image: const u8[:], data: const u8[:], ro: u64, bias: u64, slot: u64, n: i64, budget: i64&) {
++    if n > budget || n*16 > data.len || slot < ro || (slot & 7) != 0 || slot-ro > ((data.len-n*16) as u64) { return; }
++    let start = (slot-ro) as i64; var valid = true; budget -= n;
++    for j in n {
++        let ptr = read_le64(data,start+16*j); let len = read_le64(data,start+16*j+8);
++        if ptr == 0 && len == 0 { continue; }
++        if ptr < ro || ptr-ro >= (data.len as u64) || len > (data.len as u64)-(ptr-ro) { valid = false; break; }
++    }
++    if valid {
++        for j in n {
++            let ptr = read_le64(data,start+16*j);
++            if ptr != 0 { go_rebase_word(image,slot+(16*j as u64),ptr,bias); }
++        }
++    }
++}
++
++// Decode a forward ADRP/ADD pair producing an address in the requested X register.
++fn go_arg_addr(code: const u8[:], text: u64, pos: i64, reg: i64) -> u64 {
++    let a = read_le32(code,pos); let b = read_le32(code,pos+4);
++    if (a & 0x9f00001f) != 0x90000000+reg || (b & 0xffc003ff) != 0x91000000+33*reg { return 0; }
++    let pages = (((a >> 5) & 0x7ffff) << 2) | ((a >> 29) & 3);
++    return ((text+(pos as u64)) & ~4095)+(pages as u64)*4096+((b >> 10) & 4095);
++}
++
++// Generic mapassign also initializes map[uint16]string. The key array
++// uses a two-byte stride; only the parallel value array contains headers.
++fn go_u16_strings(code: const u8[:], text: u64, call: i64, idx: i64, types: const u8[:], base: u64) -> u64 {
++    if types.len < 136 || idx != 1 { return 0; }
++    let addr = go_arg_addr(code,text,call-8,0);
++    if addr < base || (addr & 7) != 0 || addr-base > ((types.len-136) as u64) { return 0; }
++    let m = (addr-base) as i64;
++    if types[m+23] != 21 { return 0; }
++    let key = read_le64(types,m+48); let value = read_le64(types,m+56);
++    if key < base || value < base || ((key | value) & 7) != 0 ||
++       key-base > ((types.len-48) as u64) || value-base > ((types.len-48) as u64) { return 0; }
++    let k = (key-base) as i64; let v = (value-base) as i64;
++    if types[k+23] != 9 || read_le64(types,k) != 2 || read_le64(types,k+8) != 0 ||
++       types[v+23] != 24 || read_le64(types,v) != 16 || read_le64(types,v+8) != 8 { return 0; }
++    // X2 = &keys[X1]; X3:X4 = values[X1]; spill both before X1 becomes the map.
++    if go_arg_addr(code,text,call-48,3) == 0 || read_le32(code,call-40) != 0x8b010462 ||
++       read_le32(code,call-28) != 0x8b011063 || read_le32(code,call-24) != 0xa9401063 ||
++       (read_le32(code,call-20) & 0xffc003ff) != 0xf90003e4 ||
++       (read_le32(code,call-16) & 0xffc003ff) != 0xf90003e3 || read_le32(code,call-12) != 0xaa0003e1 { return 0; }
++    return go_arg_addr(code,text,call-36,3);
++}
++
++// wbMove receives the array descriptor in X0 and the constant source in X2.
++// Require [N]string, its matching []string, and the exact GC pointer extent.
++fn go_string_array(types: const u8[:], base: u64, addr: u64) -> i64 {
++    if types.len < 72 || addr < base || (addr & 7) != 0 || addr-base > ((types.len-72) as u64) { return 0; }
++    let a = (addr-base) as i64;
++    if types[a+23] != 17 { return 0; }
++    let n = read_le64(types,a+64);
++    if n == 0 || n > 65536 || read_le64(types,a) != 16*n || read_le64(types,a+8) != 16*n-8 { return 0; }
++    let elem = read_le64(types,a+48); let slice = read_le64(types,a+56);
++    if elem < base || slice < base || ((elem | slice) & 7) != 0 ||
++       elem-base > ((types.len-48) as u64) || slice-base > ((types.len-56) as u64) { return 0; }
++    let e = (elem-base) as i64; let s = (slice-base) as i64;
++    if types[e+23] != 24 || read_le64(types,e) != 16 || read_le64(types,e+8) != 8 ||
++       types[s+23] != 23 || read_le64(types,s) != 24 || read_le64(types,s+8) != 8 || read_le64(types,s+48) != elem { return 0; }
++    return n as i64;
++}
++
++// Fresh objects can bypass wbMove. Go copies four string headers per
++// iteration with two post-indexed vector pairs, then up to three headers.
++fn go_inline_copy(code: const u8[:], pos: i64, hi: i64, n: i64) -> bool {
++    if pos < 0 || hi > code.len || hi-pos < 32 || n < 4 || n > 65536 { return false; }
++    let count = read_le32(code,pos+4);
++    // X2 holds the new allocation. X24 is MOVZ or ORR XZR,#(1<<k).
++    let loops = n/4;
++    let shift = (64-((count >> 16) & 63)) & 63;
++    if read_le32(code,pos) != 0xaa0003e2 ||
++       (count != 0xd2800018+32*loops && ((count & 0xffc0ffff) != 0xb24003f8 || shift > 14 || (1 << shift) != loops)) { return false; }
++    for i in 2 {
++        if read_le32(code,pos+8+8*i) != 0xacc14430 || read_le32(code,pos+12+8*i) != 0xac814410 { return false; }
++    }
++    if read_le32(code,pos+24) != 0xd1000718 || read_le32(code,pos+28) != 0xb5ffff78 { return false; }
++    var tail = pos+32;
++    if n%4 >= 2 {
++        if hi-tail < 8 || read_le32(code,tail) != 0xad404430 || read_le32(code,tail+4) != 0xad004410 { return false; }
++        tail += 8;
++    }
++    if n%2 == 0 {
++        return hi-tail < 4 || (read_le32(code,tail) != 0xad404430 &&
++            read_le32(code,tail) != 0x3dc00030 && read_le32(code,tail) != 0x3dc00830);
++    }
++    let offset = (n%4-1)*1024;
++    return hi-tail >= 8 && read_le32(code,tail) == 0x3dc00030+offset && read_le32(code,tail+4) == 0x3d800010+offset;
++}
++
++// Stack-backed range over a string literal array. The caller verifies the
++// forward B.GE and mapassign_faststr target. X5 -> X4 copies 64 bytes per
++// iteration, then the range cursor reloads the same stack base for X2:X3.
++fn go_stack_keys(code: const u8[:], text: u64, n: i64) -> u64 {
++    if code.len != 116 || n < 8 || n > 4095 || n%4 != 0 { return 0; }
++    let stack = read_le32(code,0);
++    if (stack & 0xffc003ff) != 0x910003e4 || stack != read_le32(code,40) ||
++       read_le32(code,12) != 0xd2800018+8*n { return 0; }
++    for i in 2 {
++        if read_le32(code,16+i*8) != 0xacc144b0 || read_le32(code,20+i*8) != 0xac814490 { return 0; }
++    }
++    if read_le32(code,32) != 0xd1000718 || read_le32(code,36) != 0xb5ffff78 ||
++       read_le32(code,44) != 0xaa1f03e0 || read_le32(code,48) != 0x14000006 ||
++       read_le32(code,52) != 0xf9000005 || read_le32(code,60) != 0x910040a4 ||
++       read_le32(code,68) != 0x910004a0 || read_le32(code,72) != 0xf100001f+1024*n { return 0; }
++    let index = read_le32(code,80); let cursor = read_le32(code,84);
++    if (index & 0xffc003ff) != 0xf90003e0 || (cursor & 0xffc003ff) != 0xf90003e4 ||
++       index+4 == cursor || read_le32(code,64) != index+0x400005 || read_le32(code,56) != cursor+0x400001 ||
++       read_le32(code,88) != 0xa9400c82 || (read_le32(code,92) & 0xffc003ff) != 0xf90003e2 ||
++       (read_le32(code,96) & 0xffc003ff) != 0xf90003e3 || (read_le32(code,100) & 0x9f00001f) != 0x9000001b ||
++       (read_le32(code,104) & 0xffc003ff) != 0xf9400361 || go_arg_addr(code,text,108,0) == 0 { return 0; }
++    return go_arg_addr(code,text,4,5);
++}
++
++// Go 1.27 large string map literals use parallel arrays of string headers.
++// Match the counted loop, indexed pair loads and call to mapassign_faststr.
++fn go_map_strings(image: const u8[:], code: const u8[:], text: u64, lo: i64, hi: i64,
++                  data: const u8[:], ro: u64, bias: u64, assign: i64, generic: i64, access: i64,
++                  types: const u8[:], base: u64, budget: i64&, load: i64, store: i64, swap: i64, compare: i64, move: i64, newobj: i64, constructors: const i64[:], owners: u64[>..]&) {
++    var at = lo;
++    while at <= hi-8 && budget > 0 {
++        let cmp = read_le32(code,at); at += 4;
++        // X0 dictionary, X1 stack options, X2:X3 length and capacity one.
++        if constructors.len > 0 && at-lo >= 24 && (cmp & 0xfc000000) == 0x94000000 &&
++           read_le32(code,at-8) == 0xaa0203e3 && read_le32(code,at-12) == 0xb24003e2 &&
++           (read_le32(code,at-16) & 0xffc003ff) == 0x910003e1 {
++            let dest = (at-4+((cmp & 0x3ffffff) as i64)*4) & 268435455;
++            for entry in constructors {
++                if dest != entry { continue; }
++                let root = go_arg_addr(code,text,at-24,0);
++                if root == 0 || !go_hasher_valid(data,ro,types,base,root) { break; }
++                if owners.len < 64 { owners.push(root); }
++                let r = (root-ro) as i64; let ctor = read_le64(data,r);
++                let nodes: u64[4] = [root,ctor,read_le64(data,r+8),read_le64(data,(ctor-ro) as i64)];
++                let words: i64[4] = [3,5,4,2];
++                for i in 4 {
++                    for j in words[i] {
++                        let slot = nodes[i]+(8*j as u64);
++                        go_rebase_word(image,slot,read_le64(data,(slot-ro) as i64),bias);
++                    }
++                }
++                budget -= 1; break;
++            }
++        }
++        if newobj >= 0 && at-lo >= 12 && hi-at >= 40 && (cmp & 0xfc000000) == 0x94000000 &&
++           ((at-4+((cmp & 0x3ffffff) as i64)*4) & 268435455) == newobj {
++            let slot = go_arg_addr(code,text,at,1);
++            if slot != 0 {
++                let n = go_string_array(types,base,go_arg_addr(code,text,at-12,0));
++                if go_inline_copy(code,at+8,hi,n) { go_string_headers(image,data,ro,bias,slot,n,budget); }
++            }
++        }
++        // Go emits a barrier call before the inline bulk copy. Both paths
++        // must address the same read-only source, even when the barrier is off.
++        if move >= 0 && at-lo >= 20 && hi-at >= 12 && (cmp & 0xfc000000) == 0x94000000 &&
++           ((at-4+((cmp & 0x3ffffff) as i64)*4) & 268435455) == move {
++            let slot = go_arg_addr(code,text,at-20,2);
++            if slot != 0 && slot == go_arg_addr(code,text,at+4,3) {
++                let n = go_string_array(types,base,go_arg_addr(code,text,at-12,0));
++                if n > 0 { go_string_headers(image,data,ro,bias,slot,n,budget); }
++            }
++        }
++        // Direct call with a constant dictionary in X0 immediately before BL.
++        if compare >= 0 && at-lo >= 12 && (cmp & 0xfc000000) == 0x94000000 &&
++           ((at-4+((cmp & 0x3ffffff) as i64)*4) & 268435455) == compare {
++            let root = go_arg_addr(code,text,at-12,0);
++            if root != 0 && go_compare_valid(data,ro,types,base,root) {
++                var addr = root;
++                for depth in 3 {
++                    let start = (addr-ro) as i64;
++                    for j in (3-depth) {
++                        go_rebase_word(image,addr+(8*j as u64),read_le64(data,start+8*j),bias);
++                    }
++                    addr = read_le64(data,start);
++                }
++                budget -= 1;
++            }
++        }
++        // Inlined sync.Map calls pass an interface key in X2:X3. Require
++        // the exact HashTrieMap method, a string type and a constant header.
++        if (cmp & 0xfc000000) == 0x94000000 && types.len >= 48 {
++            let dest = (at-4+((cmp & 0x3ffffff) as i64)*4) & 268435455;
++            var key = at-36;
++            if dest == load { key = at-20; }
++            if key >= lo && (dest == load || dest == store || dest == swap) {
++                let ptr = go_arg_addr(code,text,key,2);
++                if ptr >= base && (ptr & 7) == 0 && ptr-base <= ((types.len-48) as u64) {
++                    let t = (ptr-base) as i64;
++                    if types[t+23] == 24 && read_le64(types,t) == 16 && read_le64(types,t+8) == 8 &&
++                       (dest == load || (go_arg_addr(code,text,key+16,4) != 0 && go_arg_addr(code,text,key+24,5) != 0)) {
++                        let slot = go_arg_addr(code,text,key+8,3);
++                        if slot != 0 { go_string_headers(image,data,ro,bias,slot,1,budget); }
++                    }
++                }
++            }
++        }
++        // Constant lookup: X0 is the map descriptor, X2 a read-only key.
++        if (cmp & 0xfc000000) == 0x94000000 && at-lo >= 20 &&
++           ((at-4+((cmp & 0x3ffffff) as i64)*4) & 268435455) == access {
++            let a = read_le32(code,at-12); let b = read_le32(code,at-8);
++            if (a & 0x9f00001f) == 0x90000002 && (b & 0xffc003ff) == 0x91000042 &&
++               go_string_pair(code,text,at-12,types,base) {
++                let pages = (((a >> 5) & 0x7ffff) << 2) | ((a >> 29) & 3);
++                let slot = ((text+((at-12) as u64)) & ~4095)+(pages as u64)*4096+((b >> 10) & 4095);
++                go_string_headers(image,data,ro,bias,slot,2,budget);
++            }
++        }
++        if (cmp & 0xffc0001f) != 0xf100001f { continue; }
++        let branch = read_le32(code,at);
++        var n = ((cmp >> 10) & 4095) as i64; let idx = (cmp >> 5) & 31;
++        if n < 8 || n*16 > data.len || idx == 31 { continue; }
++        let offset = (((branch >> 5) & 0x7ffff) as i64)*4;
++        var begin = at+4; var stop = at+offset;
++        if (branch & 0xff80001f) == 0x5480000b {
++            // Bottom-tested loop: B.LT has a signed imm19 displacement.
++            begin = at+offset-2097152; stop = at-4;
++            if begin < lo || stop-begin > 512 || begin >= stop { continue; }
++        } else if (branch & 0xff80001f) != 0x5400000a || stop > hi || stop-at > 512 {
++            continue;
++        }
++        var call = begin;
++        while call < stop {
++            let op = read_le32(code,call);
++            if (op & 0xfc000000) == 0x94000000 { break; }
++            call += 4;
++        }
++        if call >= stop { continue; }
++        let dest = (call+((read_le32(code,call) & 0x3ffffff) as i64)*4) & 268435455;
++        let pair = dest == generic;
++        if pair {
++            if call-begin >= 48 {
++                let values = go_u16_strings(code,text,call,idx,types,base);
++                if values != 0 {
++                    go_string_headers(image,data,ro,bias,values,n,budget);
++                    continue;
++                }
++            }
++            if call-begin < 24 || !go_string_pair(code,text,call,types,base) { continue; }
++            n *= 2;
++            if n*16 > data.len { continue; }
++        } else if dest != assign { continue; }
++        else if idx == 0 && call-lo >= 116 && call-at == 40 && begin == at+4 {
++            let keys = go_stack_keys(code[call-116..call],text+((call-116) as u64),n);
++            if keys != 0 { go_string_headers(image,data,ro,bias,keys,n,budget); continue; }
++        }
++        var pos = begin;
++        while pos <= call-16 && n <= budget {
++            let pc = text+(pos as u64); let a = read_le32(code,pos); pos += 4;
++            if (a & 0x9f000000) != 0x90000000 { continue; }
++            let reg = a & 31; let b = read_le32(code,pos);
++            if reg == 31 || reg == idx || (b & 0xffc003ff) != 0x91000000+33*reg { continue; }
++            if pair {
++                if pos != call-20 || read_le32(code,pos+4) != 0x8b001402+65536*idx+32*reg ||
++                   read_le32(code,pos+8) != 0xaa0003e1 { continue; }
++            } else if read_le32(code,pos+4) != 0x8b001000+65536*idx+33*reg ||
++               (read_le32(code,pos+8) & 0xffff83e0) != 0xa9400000+32*reg { continue; }
++            let pages = (((a >> 5) & 0x7ffff) << 2) | ((a >> 29) & 3);
++            let slot = (pc & ~4095)+(pages as u64)*4096+((b >> 10) & 4095);
++            if slot < ro || (slot & 7) != 0 || slot-ro > ((data.len-n*16) as u64) { continue; }
++            go_string_headers(image,data,ro,bias,slot,n,budget);
++        }
++    }
++}
++
++// runtime.mainPC is an assembly-defined funcval in .rodata, not .go.func.
++// Require the startup ADRP/ADD reference and the named runtime.main entry.
++// Go 1.27 unique.Make for struct keys. Rows describe live dictionary
++// prefixes in discovery order. Capitals identify subdictionaries, lowercase
++// letters identify types; repeated letters require identical addresses.
++// A-E Make, TypeFor, newCanonMap, canonMap, clone; F-N atomic pointers,
++// nodes, entry and AddCleanup; O-U escape, weak and cleanup helpers.
++fn go_unique(image: const u8[:], types: const u8[:], base: u64, boundary: u64, data: const u8[:], ro: u64, bias: u64) {
++    if data.len < 400 || boundary < 80 || boundary > (types.len as u64) { return; }
++    let rows = "BCDEabcddc c FGeefg FHIJFHIJKDLMGHFHIJNeacchiceacchjickkclekhihelhjikh Oac mhhmhmhhhmh hh jiijijiiiji ikkihh PMMPMkaclcklkkn Qakclc RSTBcopqqqqrrr nkknknkkknk Hh Uacc lcc Rcl c o orq a";
++    let kinds: u8[18] = [25,25,22,22,22,25,21,22,22,22,22,25,22,22,19,25,22,22];
++    var at: i64 = 0; var candidates: i64 = 0;
++    while at <= data.len-80 {
++        let root = at; at += 8;
++        let ptr = read_le64(data,root+48);
++        if ptr < base || ptr-base > boundary-56 || (ptr & 7) != 0 || read_le64(data,root+72) != ptr ||
++           read_le64(data,root+56) != read_le64(data,root+64) { continue; }
++        let t = (ptr-base) as i64;
++        if types[t+23] != 22 || read_le64(types,t+48) != read_le64(data,root+32) { continue; }
++        candidates += 1; if candidates > 64 { return; }
++        var dict: u64[21] = [0;21]; var desc: u64[18] = [0;18];
++        dict[0] = ro+(root as u64);
++        var valid = true;
++        // Validate against the immutable ELF before writing any slot.
++        for pass in 2 {
++            var i: i64 = 0; var pos: i64 = 0;
++            while pos < rows.len {
++                let addr = dict[i]; let first = pos;
++                while pos < rows.len && rows[pos] != ' ' { pos += 1; }
++                let words = pos-first;
++                if addr < ro || (addr & 7) != 0 || addr-ro > ((data.len-8*words) as u64) { valid = false; break; }
++                for j in words {
++                    let slot = addr+(8*j as u64); let target = read_le64(data,(slot-ro) as i64);
++                    if pass == 1 { go_rebase_word(image,slot,target,bias); continue; }
++                    let tag = rows[first+j];
++                    if tag >= 'A' && tag <= 'U' {
++                        let id = (tag-'A') as i64;
++                        if target == 0 || (dict[id] != 0 && dict[id] != target) { valid = false; break; }
++                        dict[id] = target;
++                    } else {
++                        let id = (tag-'a') as i64;
++                        if target < base || target-base > boundary-48 || (target & 7) != 0 ||
++                           types[(target-base) as i64+23] != kinds[id] ||
++                           (desc[id] != 0 && desc[id] != target) { valid = false; break; }
++                        desc[id] = target;
++                    }
++                }
++                if !valid { break; }
++                pos += 1; i += 1;
++            }
++            if !valid { break; }
++        }
++    }
++}
++
++fn go_mainpc(image: const u8[:], module: const u8[:], pcs: const u8[:], va: u64, off: u64, size: u64, bias: u64) {
++    let names = read_le64(pcs,32);
++    let table = read_le64(pcs,64) as i64;
++    let count = read_le64(pcs,8) as i64;
++    let code = elf_section(image,".text",6);
++    let text = read_le64(module,22*8);
++    let ro = read_le64(module,42*8);
++    let data = elf_section(image,".rodata",2);
++    if names >= (pcs.len as u64) || count > 1000000 || code.len < 24 || text > 0xffffffffffff ||
++       ro < va || ro-va > size || data.len < 8 || (data.len as u64) > size-(ro-va) { return; }
++    let src = (off+(ro-va)) as i64;
++    if image[src..src+data.len] != data { return; }
++    go_hashtrie(image,module,data,ro,bias);
++    go_insert(image,module,data,ro,bias);
++    let types = elf_section(image,".go.type",2); let base = read_le64(module,37*8);
++    go_ordered(image,types,base,data,ro,bias);
++    go_unique(image,types,base,read_le64(module,40*8),data,ro,bias);
++    var assign: i64 = -1; var generic: i64 = -1; var access: i64 = -1; var budget = data.len/16;
++    var load: i64 = -1; var store: i64 = -1; var swap: i64 = -1; var compare: i64 = -1;
++    var move: i64 = -1; var newobj: i64 = -1; var constructors: i64[>..] = []; var owners: u64[>..] = [];
++    for i in count {
++        let row = table+8*i; let f = table+read_le32(pcs,row+4);
++        if f > pcs.len-8 || read_le32(pcs,f) != read_le32(pcs,row) { continue; }
++        let name = (names as i64)+read_le32(pcs,f+4);
++        if name <= pcs.len-26 && pcs[name..name+26] == "runtime.mapassign_faststr\0" {
++            assign = read_le32(pcs,row);
++        } else if name <= pcs.len-18 && pcs[name..name+18] == "runtime.mapassign\0" {
++            generic = read_le32(pcs,row);
++        } else if name <= pcs.len-19 && pcs[name..name+19] == "runtime.mapaccess1\0" {
++            access = read_le32(pcs,row);
++        } else if name <= pcs.len-15 && pcs[name..name+15] == "runtime.wbMove\0" {
++            move = read_le32(pcs,row);
++        } else if name <= pcs.len-18 && pcs[name..name+18] == "runtime.newobject\0" {
++            newobj = read_le32(pcs,row);
++        } else if name <= pcs.len-48 && constructors.len < 64 &&
++                  pcs[name..name+48] == "github.com/puzpuzpuz/xsync/v3.NewMapOf[go.shape." {
++            let entry = read_le32(pcs,row) as i64;
++            if entry < code.len && (entry & 3) == 0 { constructors.push(entry); }
++        } else if name <= pcs.len-44 && pcs[name..name+44] == "slices.Compare[go.shape.[]int,go.shape.int]\0" {
++            compare = read_le32(pcs,row);
++        } else if name <= pcs.len-79 && pcs[name..name+74] == "internal/sync.(*HashTrieMap[go.shape.interface {},go.shape.interface {}])." {
++            if pcs[name+74..name+79] == "Load\0" { load = read_le32(pcs,row); }
++            if pcs[name+74..name+79] == "Swap\0" { swap = read_le32(pcs,row); }
++            if name <= pcs.len-86 && pcs[name+74..name+86] == "LoadOrStore\0" { store = read_le32(pcs,row); }
++        }
++    }
++    var scanned: i64 = 0;
++    var main_pc: u64 = 0; var boot: i64 = -1; var limit: i64 = 0;
++    for i in count {
++        let row = table+8*i;
++        let entry = read_le32(pcs,row) as i64;
++        let fnpos = table+read_le32(pcs,row+4);
++        if fnpos > pcs.len-8 || entry >= code.len || read_le32(pcs,fnpos) != entry { continue; }
++        if i+1 < count && entry >= scanned {
++            let next = read_le32(pcs,row+8) as i64;
++            if next > entry && next <= code.len {
++                go_switch(image,code,text,entry,next,data,ro,bias,budget); scanned = next;
++                if (assign >= 0 || generic >= 0 || load >= 0 || store >= 0 || swap >= 0 || compare >= 0 || move >= 0 || newobj >= 0 || constructors.len > 0) &&
++                   move < code.len && newobj < code.len && compare < code.len &&
++                   assign < code.len && generic < code.len && load < code.len && store < code.len && swap < code.len && (entry & 3) == 0 {
++                    go_map_strings(image,code,text,entry,next,data,ro,bias,assign,generic,access,types,base,budget,load,store,swap,compare,move,newobj,constructors[..],owners);
++                }
++            }
++        }
++        let name = (names as i64)+read_le32(pcs,fnpos+4);
++        if name <= pcs.len-13 && pcs[name..name+13] == "runtime.main\0" { main_pc = text+(entry as u64); }
++        if name <= pcs.len-15 && pcs[name..name+15] == "runtime.rt0_go\0" && i+1 < count {
++            boot = entry; limit = read_le32(pcs,row+8);
++        }
++    }
++    go_methods(image,data,ro,types,base,owners[..],bias);
++    if boot < 0 || limit > code.len || limit-boot > 4096 || main_pc == 0 { return; }
++    while boot <= limit-24 {
++        let a = read_le32(code,boot); let b = read_le32(code,boot+4);
++        let pc = text+(boot as u64); boot += 4;
++        if (a & 0x9f00001f) != 0x90000000 || (b & 0xffc003ff) != 0x91000000 ||
++           read_le32(code,boot+4) != 0xd10043ff || read_le32(code,boot+8) != 0xf90007e0 ||
++           read_le32(code,boot+12) != 0xf90003ff || (read_le32(code,boot+16) & 0xfc000000) != 0x94000000 { continue; }
++        let pages = (((a >> 5) & 0x7ffff) << 2) | ((a >> 29) & 3);
++        if pages >= 0x100000 { continue; } // .rodata follows .text
++        let slot = (pc & ~4095) + (pages as u64)*4096 + ((b >> 10) & 4095);
++        if slot < ro || slot-ro > ((data.len-8) as u64) || (slot & 7) != 0 { continue; }
++        if read_le64(data,(slot-ro) as i64) == main_pc {
++            go_rebase_word(image,slot,main_pc,bias);
++            return;
++        }
++    }
++}
++
++// Go 1.27 static funcvals live in .go.func, not in GC-scanned .data.
++// Resolve each code address against the module's PC table before sealing RO.
++fn go_funcvals(image: const u8[:], va: u64, off: u64, size: u64, bias: u64) {
++    let module = elf_section(image,".go.module",3);
++    let build = elf_section(image,".go.buildinfo",3);
++    let funcs = elf_section(image,".go.func",2);
++    let pcs = elf_section(image,".gopclntab",2);
++    if module.len != 568 || build.len < 40 || build[..14] != "\xff Go buildinf:" ||
++       build[14] != 8 || build[33..40] != "go1.27." || pcs.len < 72 || funcs.len == 0 ||
++       funcs.len > 1024*1024 || funcs.len%8 != 0 { return; }
++    go_types(image,module,pcs,va,off,size,bias);
++    let start = read_le64(module,39*8); // etypes == start of .go.func
++    if start < va || start-va > size || (funcs.len as u64) > size-(start-va) { return; }
++    let pos = (off+(start-va)) as i64;
++    if image[pos..pos+funcs.len] != funcs { return; }
++    let table = read_le64(pcs,64);
++    let count = read_le64(pcs,8);
++    if table > (pcs.len as u64) || count > ((pcs.len as u64)-table)/8 ||
++       read_le64(module,16*8) < read_le64(module,0) ||
++       read_le64(module,16*8)-read_le64(module,0) != table { return; }
++    go_mainpc(image,module,pcs,va,off,size,bias);
++    for i in funcs.len/8 {
++        let target = read_le64(funcs,8*i);
++        go_func_pc(image,pcs,module,start+(8*i as u64),target,bias);
++    }
++}
++
++// Go's linker emits a slice of *initTask, each followed by nfns code PCs.
++// Validate the complete list in .noptrdata before adjusting any pointer.
++fn go_tasks(image: const u8[:], module: const u8[:], va: u64, off: u64, size: u64,
++            bias: u64, header: u64, list: u64, count: u64) {
++    let low = read_le64(module,24*8); let high = read_le64(module,25*8);
++    let text = read_le64(module,22*8); let end = read_le64(module,23*8);
++    if low < va || high < low || high-va > size || count == 0 || count > 65536 ||
++       list < low || list > high || (list & 7) != 0 || count > (high-list)/8 { return; }
++    for pass in 2 {
++        var budget: u64 = 1048576;
++        for i in (count as i64) {
++            let slot = list+(8*i as u64);
++            let task = read_le64(image,(off+(slot-va)) as i64);
++            if task < low || task > high-8 || (task & 7) != 0 { return; }
++            let pos = (off+(task-va)) as i64;
++            let n = read_le32(image,pos+4) as u64;
++            if read_le32(image,pos) != 0 || n == 0 || n > budget || n > (high-task-8)/8 { return; }
++            budget -= n;
++            for j in (n as i64) {
++                let fnpc = read_le64(image,pos+8+j*8);
++                if fnpc < text || fnpc >= end || (fnpc & 3) != 0 { return; }
++                if pass == 1 { go_rebase_word(image,task+8+(8*j as u64),fnpc,bias); }
++            }
++            if pass == 1 { go_rebase_word(image,slot,task,bias); }
++        }
++    }
++    if header != 0 { go_rebase_word(image,header,list,bias); }
++}
++
++// runtime.runtime_inittasks is separate from moduledata.inittasks. Locate
++// the linker slice via its PC-relative load in runtime.main.
++fn go_startup(image: const u8[:], module: const u8[:], va: u64, off: u64, size: u64, bias: u64, first: u64) {
++    let pcs = elf_section(image,".gopclntab",2);
++    let code = elf_section(image,".text",6);
++    if pcs.len < 72 || code.len < 12 { return; }
++    let names = read_le64(pcs,32); let table = read_le64(pcs,64); let count = read_le64(pcs,8);
++    let text = read_le64(module,22*8);
++    if names >= (pcs.len as u64) || table > (pcs.len as u64) || count > 1000000 ||
++       count > ((pcs.len as u64)-table)/8 || text > 0xffffffffffff { return; }
++    go_tasks(image,module,va,off,size,bias,0,read_le64(module,56*8),read_le64(module,57*8));
++    for i in (count as i64) {
++        let row = (table as i64)+8*i;
++        let f = (table as i64)+read_le32(pcs,row+4);
++        if f > pcs.len-8 || i+1 >= (count as i64) { continue; }
++        let name = (names as i64)+read_le32(pcs,f+4);
++        if name > pcs.len-13 || pcs[name..name+13] != "runtime.main\0" { continue; }
++        var at = read_le32(pcs,row) as i64; let end = read_le32(pcs,row+8) as i64;
++        if end > code.len || end-at > 8192 { return; }
++        while at <= end-12 {
++            let a = read_le32(code,at); let b = read_le32(code,at+4); let c = read_le32(code,at+8);
++            let pc = text+(at as u64); at += 4;
++            // runtime.main loads lastmoduledatap before walking the module list.
++            // In a static executable it must point back to firstmoduledata.
++            if (a & 0x9f00001f) == 0x9000001b && (b & 0xffc003e0) == 0xf9400360 {
++                let page = (((a >> 5) & 0x7ffff) << 2) | ((a >> 29) & 3);
++                let slot = (pc & ~4095)+(page as u64)*4096+(((b >> 10) & 4095) as u64)*8;
++                if slot >= read_le64(module,24*8) && slot >= va && slot-va <= size-8 && slot+8 <= read_le64(module,25*8) &&
++                   read_le64(image,(off+(slot-va)) as i64) == first { go_rebase_word(image,slot,first,bias); }
++                continue;
++            }
++            if (a & 0x9f00001f) != 0x9000001b || (b & 0xffc003ff) != 0x9100037b ||
++               (c & 0xffff83e0) != 0xa9400360 { continue; }
++            let pages = (((a >> 5) & 0x7ffff) << 2) | ((a >> 29) & 3);
++            if pages >= 0x100000 { continue; }
++            let header = (pc & ~4095)+(pages as u64)*4096+((b >> 10) & 4095);
++            if header < read_le64(module,24*8) || header < va || header-va > size-24 || (header & 7) != 0 { continue; }
++            let pos = (off+(header-va)) as i64;
++            let n = read_le64(image,pos+8);
++            if n > 0 && n == read_le64(image,pos+16) && header+24 <= read_le64(module,25*8) {
++                go_tasks(image,module,va,off,size,bias,header,read_le64(image,pos),n);
++            }
++        }
++        return;
++    }
++}
++
++fn go_globals(image: const u8[:], va: u64, off: u64, size: u64, bias: u64) {
++    let module = elf_section(image,".go.module",3);
++    let build = elf_section(image,".go.buildinfo",3);
++    if module.len != 568 || build.len < 40 || build[..14] != "\xff Go buildinf:" ||
++       build[14] != 8 || build[33..40] != "go1.27." || size < 568 { return; }
++    let data = read_le64(module,26*8); let end = read_le64(module,27*8);
++    let ro = read_le64(module,42*8); let gc = read_le64(module,35*8);
++    let bytes = elf_section(image,".rodata",2);
++    if data < va || end < data || end-va > size || end-data > 8*1024*1024 ||
++       gc < ro || gc-ro >= (bytes.len as u64) || (data & 7) != 0 { return; }
++    let noptr = read_le64(module,24*8);
++    if noptr < va+576 || noptr-va > size { return; }
++    // Locate the actual module by the section header, not by assuming padding.
++    let sh = read_le64(image,40) as i64;
++    var addr: u64 = 0;
++    for i in (read_le16(image,60) as i64) {
++        let h = sh+64*i;
++        if read_le64(image,h+32) != 568 || read_le64(image,h+8) != 3 { continue; }
++        let v = read_le64(image,h+16);
++        if v < va || v-va > size-568 || v+568 > noptr { continue; }
++        let start = (off+(v-va)) as i64;
++        if image[start..start+568] == module { addr = v; break; }
++    }
++    if addr == 0 { return; }
++    var bits: u8[>..] = [];
++    if !go_mask(bytes[((gc-ro) as i64)..],((end-data)/8) as i64,bits) { return; }
++    go_startup(image,module,va,off,size,bias,addr);
++    // runtime.moduledata: slice bases and address fields only, not lengths,
++    // capacities, typedesclen or relative itab offsets.
++    for i in 65 {
++        if i == 0 || (i <= 16 && i%3 == 1) || (i >= 19 && i <= 37) || i == 39 ||
++           (i >= 42 && i <= 45) || i == 48 || i == 51 || i == 53 || i == 56 || i == 59 || i == 61 {
++            go_rebase_word(image,addr+(8*i as u64),read_le64(module,8*i),bias);
++        }
++    }
++    // An interface's data word is GC-marked, but its preceding static
++    // type word is not. Require a descriptor in this module.
++    let types = elf_section(image,".go.type",2);
++    let base = read_le64(module,37*8); let boundary = read_le64(module,40*8);
++    // Nonempty interface headers use an ITab pointer instead of a Type.
++    // Mark only exact starts, advancing by the declared method count.
++    var tabs: u8[>..] = [];
++    let tabsize = read_le64(module,41*8);
++    if boundary <= (types.len as u64) && tabsize <= (types.len as u64)-boundary && (tabsize & 7) == 0 {
++        for j in (tabsize as i64)/8 { tabs.push(0); }
++        var j: i64 = 0;
++        while j <= tabs.len-4 {
++            let t = (boundary as i64)+8*j; let inter = read_le64(types,t);
++            if boundary < 80 || inter < base || inter-base > boundary-80 || (inter & 7) != 0 { break; }
++            let idx = (inter-base) as i64;
++            if types[idx+23] != 20 { break; }
++            let n: u64 = if read_le64(types,t+24) == 0 { 1 } else { read_le64(types,idx+64) };
++            if n == 0 || n > ((tabs.len-j-3) as u64) { break; }
++            tabs[j] = 1; j += 3+(n as i64);
++        }
++    }
++    for i in bits.len {
++        if bits[i] == 0 { continue; }
++        let slot = data+(8*i as u64);
++        if i > 0 && bits[i-1] == 0 && boundary >= 48 && boundary <= (types.len as u64) {
++            let value = read_le64(image,(off+(slot-va)-8) as i64);
++            if value >= base && value-base >= boundary && (value & 7) == 0 &&
++               (value-base-boundary)/8 < (tabs.len as u64) && tabs[((value-base-boundary)/8) as i64] != 0 {
++                go_rebase_word(image,slot-8,value,bias);
++            } else if value >= base && (value & 7) == 0 && value-base <= boundary-48 {
++                let t = (value-base) as i64; let kind = types[t+23]; let align = types[t+21];
++                if kind > 0 && kind <= 26 && types[t+22] == align &&
++                   (align == 1 || align == 2 || align == 4 || align == 8) &&
++                   read_le64(types,t+8) <= read_le64(types,t) && read_le32(types,t+40) < types.len {
++                    go_rebase_word(image,slot-8,value,bias);
++                }
++            }
++        }
++        go_rebase_word(image,slot,read_le64(image,(off+(slot-va)) as i64),bias);
++    }
++}
++
++fn rebase_globals(image: const u8[:], va: u64, off: u64, size: u64, bias: u64) {
++    if size < 8 || bias == 0 { return; }
++    go_globals(image,va,off,size,bias);
++    var entries: StaticDie[>..] = [];
++    if !dwarf_entries(elf_section(image,".debug_info"),elf_section(image,".debug_abbrev"),entries) { return; }
++    for i in entries.len {
++        let d = entries[i];
++        if d.tag != 52 || d.addr == 0 || d.addr < va || d.addr-va > size-8 || (d.addr & 7) != 0 ||
++           !dwarf_pointer(entries[..],d.ref) { continue; }
++        let target = read_le64(image,(off+(d.addr-va)) as i64);
++        if target == 0 { continue; }
++        for j in (read_le16(image,56) as i64) {
++            let ph = (read_le64(image,32) as i64)+56*j;
++            let base = read_le64(image,ph+16);
++            if read_le32(image,ph) != 1 || target < base || target-base >= read_le64(image,ph+40) { continue; }
++            var raw: u8[8] = [0;8];
++            knix_darwin_fs::put_le64(raw[..],0,target+bias);
++            let _ = knix_darwin_rt::knix_darwin_write_mem(d.addr+bias,raw[0],8);
++            break;
++        }
++    }
++}
++
+ root struct LoadedImage {
+@@ -175,3 +175,4 @@
+     var seg_lens: u64[>..] = [];
+     var seg_prots: i32[>..] = [];
++    var deferred: i64[>..] = [];
+ 
+@@ -217,3 +218,25 @@
+-        if filesz > 0 {
++        // Defer large, disjoint data copies until text validation releases
++        // its scratch buffer. Preserve write order on shared host pages.
++        var delay = image.len > 64*1024*1024 && filesz > 0 && (pflags & 1) == 0;
++        if delay {
++            for j in e_phnum {
++                if j == i { continue; }
++                let other = (e_phoff as i64) + j * 56;
++                if read_le32(image,other) != 1 { continue; }
++                let addr = read_le64(image,other+16);
++                if align_down(vaddr,PAGE_SIZE) < addr+read_le64(image,other+40) &&
++                   align_down(addr,PAGE_SIZE) < vaddr+memsz {
++                    delay = false;
++                    break;
++                }
++            }
++        }
++        deferred.push(if delay { ph } else { -1 });
++        if filesz > 0 && !delay {
+             let _ = knix_darwin_rt::knix_darwin_write_mem(target_va, image[off as i64], filesz);
++            if etype == 2 && (pflags & 3) == 2 && out.interp_path.len == 0 {
++                rebase_globals(image,vaddr,off,filesz,load_bias);
++            } else if etype == 2 && pflags == 4 && out.interp_path.len == 0 {
++                go_funcvals(image,vaddr,off,filesz,load_bias);
++            }
+         }
+@@ -250,2 +268,17 @@
+-        } else if knix_darwin_rt::sys_mprotect(va,len,prot) != 0 { return false; }
++        } else if deferred[k] < 0 && knix_darwin_rt::sys_mprotect(va,len,prot) != 0 { return false; }
++    }
++    if image.len > 64*1024*1024 { let _ = trim_memory(); }
++    for k in deferred.len {
++        let ph = deferred[k];
++        if ph < 0 { continue; }
++        let target = load_bias + read_le64(image,ph+16);
++        let off = read_le64(image,ph+8) as i64;
++        let size = read_le64(image,ph+32);
++        let _ = knix_darwin_rt::knix_darwin_write_mem(target,image[off],size);
++        if etype == 2 && (read_le32(image,ph+4) & 3) == 2 && out.interp_path.len == 0 {
++            rebase_globals(image,target-load_bias,off as u64,size,load_bias);
++        } else if etype == 2 && read_le32(image,ph+4) == 4 && out.interp_path.len == 0 {
++            go_funcvals(image,target-load_bias,off as u64,size,load_bias);
++        }
++        if knix_darwin_rt::sys_mprotect(seg_starts[k],seg_lens[k],seg_prots[k]) != 0 { return false; }
+     }
+@@ -1794,6 +1794,7 @@
+     defer knix_darwin_fs::close_all_mounts(fs);
+ 
+-    var fbuf: u8[>..] = [];
++    var executable_grant: i64 = -1;
+     for i in inputs.len / 2 {
++        var fbuf: u8[>..] = [];
+         let g = inputs[i * 2];
+         let h = inputs[i * 2 + 1];
+@@ -1804,4 +1805,5 @@
+             return 126;
+         }
++        if elf_path.len > 0 && h == elf_path { executable_grant = i; }
+     }
+ 
+@@ -1864,4 +1866,14 @@
+ 
+     var local_img = LoadedImage {};
+-    if !has_preloaded {
++    if !has_preloaded && executable_grant >= 0 {
++        // Reuse the exact host file already snapshotted for this guest.
++        let fid = knix_resources::FileId { executable_grant };
++        let size = knix_resources::file_size(files,fid);
++        if size > 64*1024*1024 { let _ = trim_memory(); }
++        if size > knix_execution::MAX_IMAGE_BYTES ||
++           !load_elf_into_process(knix_resources::file_bytes(files,fid,0,size),local_img) {
++            report("invalid or forbidden AArch64 ELF image");
++            return 126;
++        }
++    } else if !has_preloaded {
+         var image: u8[>..] = [];
+diff --git a/Makefile b/Makefile
+--- a/Makefile
++++ b/Makefile
+@@ -21,3 +21,4 @@
+ 	Darwin/arm64|Darwin/x86_64) \
++		$(K) run tests/abi/darwin_relocation.k $(KFLAGS) && \
+ 		$(K) run tests/abi/layout.k $(KFLAGS) -- darwin > build/darwin-file-abi-check.c && \
+ 		$(CC) -Wall -Wextra -Werror -c build/darwin-file-abi-check.c -o build/darwin-file-abi-check.o && \
+diff --git a/tests/abi/darwin_relocation.k b/tests/abi/darwin_relocation.k
+new file mode 100644
+--- /dev/null
++++ b/tests/abi/darwin_relocation.k
+@@ -0,0 +1,140 @@
++// Exercise production descriptor checks before compiling the Darwin runtime.
++import knix_core from "../../src";
++import knix_core.application.darwin_run;
++import knix_core.application.darwin_fs;
++import std;
++
++fn main() {
++    var data: u8[48] = [0;48]; var types: u8[104] = [0;104];
++    let ro: u64 = 4096; let base: u64 = 8192;
++    let refs: u64[6] = [ro+24,base,base+56,ro+40,base+56,base+56];
++    for i in 6 { knix_darwin_fs::put_le64(data[..],8*i,refs[i]); }
++    types[0] = 24; types[8] = 8; types[23] = 23;
++    knix_darwin_fs::put_le64(types[..],48,base+56);
++    types[56] = 8; types[79] = 2;
++    assert(knix_darwin_run::go_compare_valid(data[..],ro,types[..],base,ro));
++    for i in 48 {
++        assert(!knix_darwin_run::go_compare_valid(data[..i],ro,types[..],base,ro));
++    }
++    for i in 104 {
++        assert(!knix_darwin_run::go_compare_valid(data[..],ro,types[..i],base,ro));
++    }
++    for i in 6 {
++        data[8*i] += 1;
++        assert(!knix_darwin_run::go_compare_valid(data[..],ro,types[..],base,ro));
++        data[8*i] -= 1;
++    }
++    types[79] = 3;
++    assert(!knix_darwin_run::go_compare_valid(data[..],ro,types[..],base,ro));
++    print("PASS Compare dictionary bounds and type links");
++    // Three descriptors packed up to the exact section boundary.
++    var array: u8[184] = [0;184];
++    array[23] = 17; array[95] = 24; array[151] = 23;
++    array[72] = 16; array[80] = 8; array[128] = 24; array[136] = 8;
++    knix_darwin_fs::put_le64(array[..],48,base+72);
++    knix_darwin_fs::put_le64(array[..],56,base+128);
++    knix_darwin_fs::put_le64(array[..],128+48,base+72);
++    for count in [821,65536,65537,1] {
++        let n = count as u64;
++        knix_darwin_fs::put_le64(array[..],0,n*16);
++        knix_darwin_fs::put_le64(array[..],8,n*16-8);
++        knix_darwin_fs::put_le64(array[..],64,n);
++        let expected = if count <= 65536 { count } else { 0 };
++        assert(knix_darwin_run::go_string_array(array[..],base,base) == expected);
++    }
++    assert(knix_darwin_run::go_string_array(array[..],base,base) == 1);
++    for i in 184 {
++        assert(knix_darwin_run::go_string_array(array[..i],base,base) == 0);
++    }
++    for i in [0,8,23,48,56,64,72,80,95,128,136,151,176] {
++        array[i] += 1;
++        assert(knix_darwin_run::go_string_array(array[..],base,base) == 0);
++        array[i] -= 1;
++    }
++    print("PASS bulk string array bounds and type links");
++    var graph: u8[112] = [0;112]; var desc: u8[536] = [0;536];
++    let links: u64[14] = [ro+24,ro+64,base+184,ro+96,base,base+184,base+184,base+240,
++                         base,base+296,base+128,base+128,base+240,base+240];
++    for i in 14 { knix_darwin_fs::put_le64(graph[..],i*8,links[i]); }
++    desc[23] = 19; desc[48] = 2; desc[50] = 1;
++    knix_darwin_fs::put_le64(desc[..],56,base+296);
++    for i in [64,72] { knix_darwin_fs::put_le64(desc[..],i,base+80); }
++    desc[80] = 8; desc[103] = 11;
++    for i in 3 {
++        let p = 128+i*56; let e = 296+i*80;
++        desc[p] = 8; desc[p+8] = 8; desc[p+23] = 22; desc[e+23] = 25;
++        knix_darwin_fs::put_le64(desc[..],p+48,base+(e as u64));
++    }
++    assert(knix_darwin_run::go_hasher_valid(graph[..],ro,desc[..],base,ro));
++    for i in 112 { assert(!knix_darwin_run::go_hasher_valid(graph[..i],ro,desc[..],base,ro)); }
++    for i in 536 { assert(!knix_darwin_run::go_hasher_valid(graph[..],ro,desc[..i],base,ro)); }
++    for i in 14 {
++        graph[i*8] += 1;
++        assert(!knix_darwin_run::go_hasher_valid(graph[..],ro,desc[..],base,ro));
++        graph[i*8] -= 1;
++    }
++    knix_darwin_fs::put_le64(desc[..],56,base+376);
++    assert(!knix_darwin_run::go_hasher_valid(graph[..],ro,desc[..],base,ro));
++    print("PASS hasher dictionary bounds and signature");
++    knix_darwin_fs::put_le64(desc[..],56,base+296);
++    var methods: u8[792] = [0;792]; var all_types: u8[672] = [0;672];
++    for i in graph.len { methods[i] = graph[i]; }
++    for i in desc.len { all_types[i] = desc[i]; }
++    all_types[559] = 22; all_types[615] = 25;
++    knix_darwin_fs::put_le64(all_types[..],584,base+592);
++    let receiver = ro+112;
++    let slots: u64[15] = [receiver,ro+744,ro+96,ro+768,base+184,base+296,base+128,base+240,
++                         base+536,base,base,base,base+592,base,base+456];
++    let layout = knix_darwin_run::METHOD_LAYOUT;
++    assert(layout.len == 79);
++    for i in layout.len { knix_darwin_fs::put_le64(methods[..],112+i*8,slots[(layout[i]-'A') as i64]); }
++    for i in [744,752,760,768] { knix_darwin_fs::put_le64(methods[..],i,base+240); }
++    knix_darwin_fs::put_le64(methods[..],776,base);
++    knix_darwin_fs::put_le64(methods[..],784,base+536);
++    assert(knix_darwin_run::go_methods_valid(methods[..],ro,all_types[..],base,receiver,ro));
++    for i in 792 { assert(!knix_darwin_run::go_methods_valid(methods[..i],ro,all_types[..],base,receiver,ro)); }
++    for i in 672 { assert(!knix_darwin_run::go_methods_valid(methods[..],ro,all_types[..i],base,receiver,ro)); }
++    for i in 85 {
++        methods[112+i*8] += 1;
++        assert(!knix_darwin_run::go_methods_valid(methods[..],ro,all_types[..],base,receiver,ro));
++        methods[112+i*8] -= 1;
++    }
++    print("PASS MapOf method dictionary ownership and bounds");
++    let ops: u64[12] = [0xaa0003e2,0xb27e03f8,0xacc14430,0xac814410,0xacc14430,0xac814410,
++                       0xd1000718,0xb5ffff78,0xad404430,0xad004410,0x3dc00830,0x3d800810];
++    var code: u8[48] = [0;48];
++    for i in 12 { knix_darwin_fs::put_le32(code[..],4*i,ops[i]); }
++    assert(knix_darwin_run::go_inline_copy(code[..],0,48,19));
++    for i in 48 { assert(!knix_darwin_run::go_inline_copy(code[..],0,i,19)); }
++    for i in 12 {
++        code[4*i] ^= 1;
++        assert(!knix_darwin_run::go_inline_copy(code[..],0,48,19));
++        code[4*i] ^= 1;
++    }
++    assert(!knix_darwin_run::go_inline_copy(code[..],0,48,23));
++    assert(!knix_darwin_run::go_inline_copy(code[..],0,48,16));
++    assert(!knix_darwin_run::go_inline_copy(code[..],0,48,18));
++    knix_darwin_fs::put_le32(code[..],4,0xd2800058);
++    assert(knix_darwin_run::go_inline_copy(code[..],0,32,8));
++    assert(knix_darwin_run::go_inline_copy(code[..],0,40,10));
++    assert(!knix_darwin_run::go_inline_copy(code[..],0,40,9));
++    print("PASS fresh string array vector copy and tail bounds");
++    let loop_ops: u64[29] = [0x910103e4,0x90000005,0x910100a5,0xd2800158,0xacc144b0,0xac814490,
++        0xacc144b0,0xac814490,0xd1000718,0xb5ffff78,0x910103e4,0xaa1f03e0,0x14000006,
++        0xf9000005,0xf94163e5,0x910040a4,0xf9401be5,0x910004a0,0xf100a01f,0x540002ea,
++        0xf9001be0,0xf90163e4,0xa9400c82,0xf9001fe2,0xf90017e3,0x9000001b,0xf9428b61,0x90000000,0x910e6000];
++    var loop_code: u8[116] = [0;116];
++    for i in 29 { knix_darwin_fs::put_le32(loop_code[..],4*i,loop_ops[i]); }
++    assert(knix_darwin_run::go_stack_keys(loop_code[..],0x1ffc,40) == 0x2040);
++    for i in 116 { assert(knix_darwin_run::go_stack_keys(loop_code[..i],0x1ffc,40) == 0); }
++    for i in 29 {
++        if i == 19 { continue; } // B.GE is validated by the enclosing loop scanner.
++        loop_code[i*4] ^= 1;
++        assert(knix_darwin_run::go_stack_keys(loop_code[..],0x1ffc,40) == 0);
++        loop_code[i*4] ^= 1;
++    }
++    assert(knix_darwin_run::go_stack_keys(loop_code[..],0x1ffc,39) == 0);
++    knix_darwin_fs::put_le32(loop_code[..],12,0xd2800138);
++    assert(knix_darwin_run::go_stack_keys(loop_code[..],0x1ffc,40) == 0);
++    print("PASS stack string map keys, vector count and cursor links");
++}
+diff --git a/src/application/darwin_text.k b/src/application/darwin_text.k
+--- a/src/application/darwin_text.k
++++ b/src/application/darwin_text.k
+@@ -489,3 +489,8 @@
+            op == 0xd5380000 || // MIDR_EL1
++           // Keep optional ID_AA64PFR0 / ISAR0 / ISAR1 reads guest-only faults.
++           op == 0xd5380400 || op == 0xd5380600 || op == 0xd5380620 ||
++           // Go links optional DIT routines even when HWCAP_DIT is absent.
++           // Trap if executed, just like the other unsupported extensions.
++           op == 0xd53b42a0 || op == 0xd51b42a0 || w == 0xd503405f || w == 0xd503415f ||
+            op == 0xd53b2520 || op == 0xd50b7740 || op == 0xd52b7760 || w == 0xd52b773f || // GCS
+            op == 0xd53ba280 || op == 0xd51ba280 || // POR_EL0

@@ -2,7 +2,9 @@
 from contextlib import closing, contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import socket
 import sqlite3
+import struct
 import subprocess
 import tempfile
 
@@ -10,6 +12,7 @@ from managed_runtime import (Api, BIN, ENV, RUN, command, count, issue, prepare_
                              serving, until, worker_call)
 from api_contracts import wait_for
 from cri_inventory import stage_created
+from run_cri_e2e import dns_port
 from write_transactions import snapshot
 
 
@@ -67,6 +70,8 @@ def check(root):
                    check=True,env=ENV,timeout=10)
     args = command(root)
     args[-1] = "120000"
+    dport = dns_port()
+    args.extend(["--dns-port", str(dport)])
     port = int(args[args.index("--https-listen-port")+1])
     with process(args) as proc:
         until(lambda: (root/"kubeconfig.yaml").exists() and serving(root,port),"API",proc)
@@ -81,9 +86,9 @@ def check(root):
             api.call(services,"POST",body,(201,))
             api.call("/k3s/reconcile","POST")
             assert api.call(ns+"endpoints")["items"]
-            with fault("text|FROM k3s_endpoints WHERE namespace"):
+            with fault("text|FROM k3s_endpoints e JOIN k3s_services s USING(namespace,name) WHERE namespace"):
                 api.call(ns+"endpoints",status=(500,))
-            with fault("step|FROM k3s_endpoints ORDER BY",second=True):
+            with fault("step|FROM k3s_endpoints e JOIN k3s_services s USING(namespace,name) ORDER BY",second=True):
                 api.call("/api/v1/endpoints",status=(500,))
             with inject("int|AND n.lease_expires_at_ms>=?"):
                 api.call("/k3s/reconcile","POST")
@@ -128,17 +133,41 @@ def check(root):
                  """UPDATE k3s_configmaps SET version=version+1,data_json='{"key":"winner"}'
                     WHERE namespace='default' AND name='race'""")
             assert api.call(cm+"/race")["data"] == {"key":"winner"}
-            creates = [(cm, {"data": {"key": "test"}}),
-                       (services, {"spec": {"ports": [{"port": 80}]}}),
-                       (ns+"pods", template)]
-            creates.extend((url, {"spec": {"template": template}}) for url in (deps, daemonsets, jobs))
-            for index, (url, fields) in enumerate(creates):
+            creates = [(cm, {"data": {"key": "test"}}, (422,)),
+                       (services, {"spec": {"ports": [{"port": 80}]}}, (422,)),
+                       (ns+"pods", template, (422,)),
+                       ("/apis/apps/v1/namespaces/default/statefulsets", {"spec": {"serviceName": "s", "replicas": 1, "template": template}}, (422,)),
+                       ("/apis/autoscaling/v2/namespaces/default/horizontalpodautoscalers", {"spec": {"scaleTargetRef": {"name": "d"}, "minReplicas": 1, "maxReplicas": 2}}, (404,)),
+                       ("/apis/policy/v1/namespaces/default/poddisruptionbudgets", {"spec": {"minAvailable": 1}}, (404,)),
+                       (ns+"limitranges", {"spec": {"limits": []}}, (404,)),
+                       ("/apis/coordination.k8s.io/v1/namespaces/default/leases", {"spec": {"holderIdentity": "h"}}, (404,))]
+            creates.extend((url, {"spec": {"template": template}}, (422,)) for url in (deps, daemonsets, jobs))
+            for index, (url, fields, expected_st) in enumerate(creates):
                 space = f"ending-{index}"
                 api.create("/api/v1/namespaces",space)
-                request = (url.replace("/default/","/"+space+"/"),"POST",dict(metadata={"name":"late"},**fields),(422,))
+                request = (url.replace("/default/","/"+space+"/"),"POST",dict(metadata={"name":"late"},**fields),expected_st)
                 race(api,"FROM k3s_namespaces WHERE name = ?",request,
                      f"UPDATE k3s_namespaces SET phase='Terminating',version=version+1 WHERE name='{space}'")
-            print("  [OK] concurrent ConfigMap update and six namespace terminations win over stale writes")
+            print("  [OK] concurrent ConfigMap update and eleven namespace terminations win over stale writes")
+            # Lease & StorageClass write faults + DNS PTR service lookup fault
+            with inject("step|INSERT INTO k3s_leases"):
+                api.call("/apis/coordination.k8s.io/v1/namespaces/default/leases", "POST",
+                         {"metadata": {"name": "l-fail"}, "spec": {"holderIdentity": "h"}}, (500,))
+            assert api.call("/apis/coordination.k8s.io/v1/namespaces/default/leases")["items"] == []
+            with inject("step|INSERT INTO k3s_storage_classes"):
+                api.call("/apis/storage.k8s.io/v1/storageclasses", "POST",
+                         {"metadata": {"name": "sc-fail"}, "provisioner": "rancher.io/local-path"}, (500,))
+            assert all(x["metadata"]["name"] != "sc-fail" for x in api.call("/apis/storage.k8s.io/v1/storageclasses")["items"])
+            with fault("step|SELECT name, namespace FROM k3s_services WHERE cluster_slot=?"):
+                q = struct.pack("!HHHHHH", 0x1234, 0x0100, 1, 0, 0, 0)
+                for lbl in ("10", "0", "43", "10", "in-addr", "arpa"):
+                    q += bytes([len(lbl)]) + lbl.encode()
+                q += b"\x00" + struct.pack("!HH", 12, 1)
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as us:
+                    us.settimeout(3)
+                    us.sendto(q, ("127.0.0.1", dport))
+                    ans, _ = us.recvfrom(512)
+                    assert (ans[3] & 0x0f) == 2, ans.hex()
             for url in (deps,daemonsets,jobs):
                 api.create(url,"owner",spec={"replicas":1,"template":template})
                 if url==deps:
@@ -247,6 +276,42 @@ def check(root):
                 wait_for(api,pods+"/queued",None)
                 assert count(endpoint) == 2
             print("  [OK] scheduler respects the last occupied slot and retries after capacity increases")
+            # Exercise tampered readinessProbe fallback (kubelet_service:164) & corrupted configmap_projection extra (configmap_projection:50)
+            with closing(sqlite3.connect(root/"state.db", isolation_level=None)) as db:
+                db.execute("UPDATE k3s_pods SET template_extra=? WHERE name='protected'", ('{"readinessProbe":{}}',))
+                api.call("/k3s/reconcile", "POST")
+                db.execute("UPDATE k3s_pods SET template_extra='' WHERE name='protected'")
+            api.create(pods, "bad-cm-extra", spec={"containers": [{"name": "main", "image": tag, "command": ["/bin/hello"]}]})
+            with closing(sqlite3.connect(root/"state.db", isolation_level=None)) as db:
+                db.execute("UPDATE k3s_pods SET template_extra=? WHERE name='bad-cm-extra'",
+                           ('{"volumes":[{"name":"v","configMap":{"name":"c","extraBad":1}}],"volumeMounts":[{"name":"v","mountPath":"/m"}]}',))
+                api.call("/k3s/reconcile", "POST")
+                db.execute("UPDATE k3s_pods SET template_extra='' WHERE name='bad-cm-extra'")
+            api.call(pods+"/bad-cm-extra", "DELETE")
+            wait_for(api, pods+"/bad-cm-extra", None)
+            # Exercise refresh_deployment_ready SQLite fault (apiserver_service:875)
+            api.create(deps, "dep-rdy-fault", spec={"replicas": 1, "template": template})
+            api.call("/k3s/reconcile", "POST")
+            dpods = [p for p in api.call(pods)["items"] if p["metadata"]["name"].startswith("dep-rdy-fault-")]
+            assert len(dpods) == 1
+            dpod = dpods[0]
+            wait_for(api, pods+"/"+dpod["metadata"]["name"], "Running")
+            dpod = api.call(pods+"/"+dpod["metadata"]["name"])
+            node_d = api.call("/api/v1/nodes")["items"][0]
+            raw_cid = dpod["status"]["containerStatuses"][0]["containerID"].removeprefix("krun://")
+            with fault("step|UPDATE k3s_deployments SET ready_replicas="):
+                api.call(pods+"/"+dpod["metadata"]["name"]+"/status", "PUT", {
+                    "uid": dpod["metadata"]["uid"],
+                    "expectedVersion": int(dpod["metadata"]["resourceVersion"]),
+                    "nodeName": node_d["metadata"]["name"],
+                    "nodeUID": node_d["metadata"]["uid"],
+                    "phase": "Succeeded",
+                    "containerID": raw_cid,
+                    "podIP": "",
+                    "exitCode": 0,
+                }, (500,))
+            api.call(deps+"/dep-rdy-fault", "DELETE")
+            wait_for(api, pods+"/"+dpod["metadata"]["name"], None)
             api.call(pods+"/protected","DELETE")
             wait_for(api,pods+"/protected",None)
             assert count(endpoint)==0

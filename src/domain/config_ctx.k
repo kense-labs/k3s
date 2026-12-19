@@ -161,8 +161,49 @@ struct ServiceAggregate {
     target_port: i64 = 80,
     node_port: i64 = 0,
     port_name: u8[..31] = "",
+    ports_json: u8[..2047] = "",
     selector_key: u8[..63] = "app",
     selector_val: u8[..63] = "",
+    external_traffic_policy: u8[..15] = "Cluster",
+    external_ips: u8[..255] = "",
+    internal_traffic_policy: u8[..15] = "Cluster",
+    lb_source_ranges_json: u8[..511] = "[]",
+    ip_family_policy: u8[..31] = "SingleStack",
+    ip_families_json: u8[..63] = "[\"IPv4\"]",
+    cluster_ip6: u8[..63] = "",
+}
+
+// Extended ClusterIP ports use numeric targets. Keep the original scalar
+// representation for legacy single TCP Services and host listeners.
+fn normalize_ports(arr: json::Node?, out: u8[>..]&) -> bool {
+    if !arr || !arr.first { return false; }
+    match arr.val { Arr => {}, _ => { return false; }, }
+    var cur = arr.first;
+    out.push('[');
+    while cur {
+        let name, named = json::as_string(json::member(cur,"name"));
+        if !named || name.len > 31 || !cluster_ctx::dns_label_valid(name) || json::member(cur,"nodePort") { return false; }
+        let port, ok = json::as_i64(json::member(cur,"port"));
+        let target = json::member(cur,"targetPort");
+        let tp, valid = json::as_i64(target);
+        if !ok || port < 1 || port > 65535 || (target && (!valid || tp < 1 || tp > 65535)) { return false; }
+        let proto, _ = json::as_string(json::member(cur,"protocol"));
+        if json::member(cur,"protocol") && proto != "TCP" && proto != "UDP" { return false; }
+        var prev = arr.first;
+        while prev && prev != cur {
+            let other, _ = json::as_string(json::member(prev,"name"));
+            let number, _ = json::as_i64(json::member(prev,"port"));
+            let protocol, _ = json::as_string(json::member(prev,"protocol"));
+            if other == name || (number == port && (protocol == "UDP") == (proto == "UDP")) { return false; }
+            prev .= prev.next;
+        }
+        format(out,"{\"name\":\"",name,"\",\"protocol\":\"",if proto == "UDP" { "UDP" } else { "TCP" },"\",\"port\":",port,",\"targetPort\":",if target { tp } else { port },"}");
+        if out.len >= 2047 { return false; }
+        cur .= cur.next;
+        if cur { out.push(','); }
+    }
+    out.push(']');
+    return true;
 }
 
 // Allocate deterministic ClusterIP inside K3s default service CIDR 10.43.0.0/16.
@@ -176,6 +217,15 @@ fn cluster_address(slot: i64, out: u8[:]) -> bool {
     out[2] = (idx / 254) as u8;
     out[3] = ((idx % 254)+1) as u8;
     return true;
+}
+
+// Invert cluster_address only for user-allocatable, canonical IPv4 addresses.
+fn service_slot(ip: const u8[:], octets: const u8[:]) -> i64 {
+    if octets.len != 4 { return -1; }
+    let slot = (octets[2] as i64)*254 + octets[3] - 9;
+    var canonical: u8[>..] = [];
+    if slot <= 0 || !cluster_ip_for_slot(slot,canonical) || canonical[..] != ip { return -1; }
+    return slot;
 }
 
 fn cluster_ip_for_slot(slot: i64, out: u8[>..]&) -> bool {

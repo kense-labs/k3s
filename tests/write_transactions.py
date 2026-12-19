@@ -360,6 +360,30 @@ def check(api,db):
     api.call(ns,status=(404,))
 
 
+def static_service_ips(api,db):
+    path = "/api/v1/namespaces/default/services"
+    spec = {"ports":[{"port":53}],"clusterIP":"10.43.0.10","clusterIPs":["10.43.0.10"]}
+    api.create(path,"static",spec=spec)
+    saved = api.call(path+"/static")["spec"]
+    assert saved["clusterIP"] == spec["clusterIP"] and saved["clusterIPs"] == spec["clusterIPs"]
+    revision = db.execute("SELECT * FROM k3s_seq").fetchall()
+    api.call(path,"POST",{"metadata":{"name":"duplicate"},"spec":spec},(422,))
+    for ip in ("None",None,"10.43.0.1","10.43.0.9","10.43.1.0","10.43.1.255","10.44.0.10","10.43.00.10"):
+        invalid = {"ports":spec["ports"],"clusterIP":ip}
+        api.call(path,"POST",{"metadata":{"name":"bad"},"spec":invalid},(422,))
+    for ips in ([],"10.43.0.10",["10.43.0.11"],["10.43.0.10","::1"]):
+        api.call(path,"POST",{"metadata":{"name":"bad"},"spec":dict(spec,clusterIPs=ips)},(422,))
+    assert revision == db.execute("SELECT * FROM k3s_seq").fetchall()
+    auto = api.create(path,"auto",spec={"ports":spec["ports"]})
+    assert auto["spec"]["clusterIP"] == "10.43.0.11"
+    for name in ("static","auto"):
+        api.call(path+"/"+name,"DELETE")
+    for ip in ("10.43.0.10","10.43.0.254","10.43.1.1","10.43.255.254"):
+        obj = api.create(path,"reuse",spec={"ports":spec["ports"],"clusterIP":ip})
+        assert obj["spec"]["clusterIP"] == ip
+        api.call(path+"/reuse","DELETE")
+
+
 def address_capacity(api,db):
     path = "/api/v1/namespaces/default/services"
     api.call(path+"/kubernetes","DELETE",status=(403,))
@@ -389,15 +413,48 @@ def address_capacity(api,db):
         db.execute("DELETE FROM k3s_services WHERE namespace='pressure'")
 
 
+def mixed_ports(args,root,port):
+    base = '/api/v1/namespaces/default/'
+    path = base+'services'
+    ports = [{'name':'dns','port':53,'protocol':'UDP','targetPort':1053},
+             {'name':'dns-tcp','port':53,'protocol':'TCP','targetPort':2053},
+             {'name':'metrics','port':9153,'protocol':'TCP','targetPort':9153}]
+    for restart in (False, True):
+        with process(args) as server:
+            until(lambda: (root/'kubeconfig.yaml').exists() and serving(root,port),'mixed API',server)
+            api = Api(port,root/'tls')
+            with closing(api.conn):
+                if not restart:
+                    for bad in (dict(ports[1],name='dns'),dict(ports[1],protocol='UDP'),
+                                dict(ports[1],targetPort=65536),dict(ports[1],protocol='SCTP')):
+                        api.call(path,'POST',{'metadata':{'name':'bad'},'spec':{'ports':[ports[0],bad]}},(422,))
+                    obj = api.create(path,'mixed',spec={'clusterIP':'10.43.0.10','ports':ports})
+                    uid = obj['metadata']['uid']
+                    api.call('/k3s/reconcile','POST')
+                svc = api.call(path+'/mixed')
+                assert svc['metadata']['uid'] == uid and svc['spec']['clusterIP'] == '10.43.0.10'
+                assert svc['spec']['ports'] == ports
+                row = next(r for r in api.call(path,table=True)['rows'] if r['cells'][0]=='mixed')
+                assert row['cells'][-1]=='53/UDP,53/TCP,9153/TCP'
+                ep = api.call(base+'endpoints/mixed')['subsets'][0]
+                assert ep['ports']==[dict(name=p['name'],protocol=p['protocol'],port=p['targetPort']) for p in ports]
+                if restart:
+                    api.call(path+'/mixed','DELETE')
+                    api.call(base+'endpoints/mixed',status=(404,))
+    print('PASS static IP and mixed TCP/UDP Service, Endpoints and restart persistence')
+
+
 def main(root):
     args = command(root)
     port = int(args[args.index("--https-listen-port")+1])
     # Manual reconciliation keeps automatic lease writes out of revision assertions.
     args[args.index("--tick-ms")+1] = "120000"
+    mixed_ports(args,root,port)
     with process(args) as server:
         until(lambda: (root/"kubeconfig.yaml").exists() and serving(root,port),"transaction API",server)
         api = Api(port,root/"tls")
         with closing(api.conn), closing(sqlite3.connect(root/"state.db",timeout=5)) as db:
+            static_service_ips(api,db)
             address_capacity(api,db)
             check(api,db)
     print("PASS atomic revision, outbox, rollout, scale, cascade, finalizers and UID reuse")

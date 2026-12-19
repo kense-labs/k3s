@@ -27,6 +27,7 @@ fn read_security(stmt: u64, col: i32) -> workload_ctx::PodSecurityPosture {
 }
 
 fn migrate_all(db: const kboot_orm::Db&) -> kboot_ddd::DomainError {
+    let _ = kboot_orm::db_exec(db, "PRAGMA busy_timeout=15000;");
     let begin = kboot_orm::db_begin(db);
     if kboot_ddd::is_err(begin) { return begin; }
     var committed = false;
@@ -204,8 +205,11 @@ CREATE TABLE IF NOT EXISTS k3s_services (
         (service_type='ClusterIP' AND node_port=0) OR
         (service_type IN ('NodePort','LoadBalancer') AND node_port BETWEEN 30000 AND 32767)),
     port_name TEXT NOT NULL DEFAULT '',
+    ports_json TEXT NOT NULL DEFAULT '',
     selector_key TEXT NOT NULL DEFAULT 'app',
     selector_val TEXT NOT NULL DEFAULT '',
+    external_traffic_policy TEXT NOT NULL DEFAULT 'Cluster',
+    external_ips TEXT NOT NULL DEFAULT '',
     rv INTEGER NOT NULL DEFAULT 1,
     version INTEGER NOT NULL DEFAULT 1,
     created_at_ms INTEGER NOT NULL,
@@ -239,6 +243,7 @@ CREATE TABLE IF NOT EXISTS k3s_roles (
     name TEXT NOT NULL,
     verbs_csv TEXT NOT NULL DEFAULT 'get,list',
     resources_csv TEXT NOT NULL DEFAULT 'pods',
+    rules_json TEXT NOT NULL DEFAULT '',
     rv INTEGER NOT NULL DEFAULT 1,
     version INTEGER NOT NULL DEFAULT 1,
     created_at_ms INTEGER NOT NULL,
@@ -253,6 +258,7 @@ CREATE TABLE IF NOT EXISTS k3s_role_bindings (
     name TEXT NOT NULL,
     role_name TEXT NOT NULL,
     subject_name TEXT NOT NULL,
+    subjects_json TEXT NOT NULL DEFAULT '',
     rv INTEGER NOT NULL DEFAULT 1,
     version INTEGER NOT NULL DEFAULT 1,
     created_at_ms INTEGER NOT NULL,
@@ -307,6 +313,37 @@ CREATE TABLE IF NOT EXISTS k3s_daemonsets (
     container_port INTEGER NOT NULL DEFAULT 0,
     desired_scheduled INTEGER NOT NULL DEFAULT 0,
     ready_count INTEGER NOT NULL DEFAULT 0,
+    rv INTEGER NOT NULL DEFAULT 1,
+    version INTEGER NOT NULL DEFAULT 1,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    UNIQUE(namespace, name)
+);
+
+CREATE TABLE IF NOT EXISTS k3s_statefulsets (
+    id TEXT PRIMARY KEY,
+    namespace TEXT NOT NULL,
+    name TEXT NOT NULL,
+    service_name TEXT NOT NULL DEFAULT '',
+    replicas INTEGER NOT NULL DEFAULT 1,
+    ready_replicas INTEGER NOT NULL DEFAULT 0,
+    current_replicas INTEGER NOT NULL DEFAULT 0,
+    image TEXT NOT NULL,
+    command TEXT NOT NULL DEFAULT '',
+    args TEXT NOT NULL DEFAULT '',
+    run_uid INTEGER NOT NULL,
+    run_gid INTEGER NOT NULL,
+    non_root INTEGER NOT NULL,
+    deny_escalation INTEGER NOT NULL,
+    read_only_root INTEGER NOT NULL,
+    env_json TEXT NOT NULL DEFAULT '{}',
+    selector_key TEXT NOT NULL DEFAULT 'app',
+    selector_val TEXT NOT NULL DEFAULT '',
+    container_port INTEGER NOT NULL DEFAULT 0,
+    vct_name TEXT NOT NULL DEFAULT '',
+    vct_mount_path TEXT NOT NULL DEFAULT '',
+    vct_storage_mb INTEGER NOT NULL DEFAULT 64,
+    update_partition INTEGER NOT NULL DEFAULT 0,
     rv INTEGER NOT NULL DEFAULT 1,
     version INTEGER NOT NULL DEFAULT 1,
     created_at_ms INTEGER NOT NULL,
@@ -422,6 +459,7 @@ CREATE TABLE IF NOT EXISTS k3s_crds (
     plural TEXT NOT NULL,
     kind TEXT NOT NULL,
     scope TEXT NOT NULL DEFAULT 'Namespaced',
+    required_csv TEXT NOT NULL DEFAULT '',
     rv INTEGER NOT NULL DEFAULT 1,
     version INTEGER NOT NULL DEFAULT 1,
     created_at_ms INTEGER NOT NULL,
@@ -438,6 +476,7 @@ CREATE TABLE IF NOT EXISTS k3s_custom_objects (
     namespace TEXT NOT NULL DEFAULT 'default',
     name TEXT NOT NULL,
     spec_json TEXT NOT NULL DEFAULT '{}',
+    status_json TEXT NOT NULL DEFAULT '',
     rv INTEGER NOT NULL DEFAULT 1,
     version INTEGER NOT NULL DEFAULT 1,
     created_at_ms INTEGER NOT NULL,
@@ -507,6 +546,138 @@ CREATE TABLE IF NOT EXISTS k3s_enc_state (
     prev_key TEXT NOT NULL DEFAULT '',
     updated_at_ms INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS k3s_hpas (
+    id TEXT PRIMARY KEY,
+    namespace TEXT NOT NULL,
+    name TEXT NOT NULL,
+    target_kind TEXT NOT NULL DEFAULT 'Deployment',
+    target_name TEXT NOT NULL,
+    min_replicas INTEGER NOT NULL DEFAULT 1,
+    max_replicas INTEGER NOT NULL DEFAULT 10,
+    target_cpu_pct INTEGER NOT NULL DEFAULT 80,
+    target_mem_mib INTEGER NOT NULL DEFAULT 0,
+    current_replicas INTEGER NOT NULL DEFAULT 0,
+    desired_replicas INTEGER NOT NULL DEFAULT 0,
+    rv INTEGER NOT NULL DEFAULT 1,
+    version INTEGER NOT NULL DEFAULT 1,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    UNIQUE(namespace, name)
+);
+
+CREATE TABLE IF NOT EXISTS k3s_pdbs (
+    id TEXT PRIMARY KEY,
+    namespace TEXT NOT NULL,
+    name TEXT NOT NULL,
+    min_available INTEGER NOT NULL DEFAULT -1,
+    max_unavailable INTEGER NOT NULL DEFAULT -1,
+    selector_key TEXT NOT NULL DEFAULT 'app',
+    selector_val TEXT NOT NULL DEFAULT '',
+    rv INTEGER NOT NULL DEFAULT 1,
+    version INTEGER NOT NULL DEFAULT 1,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    UNIQUE(namespace, name)
+);
+
+CREATE TABLE IF NOT EXISTS k3s_limit_ranges (
+    id TEXT PRIMARY KEY,
+    namespace TEXT NOT NULL,
+    name TEXT NOT NULL,
+    spec_json TEXT NOT NULL DEFAULT '{}',
+    rv INTEGER NOT NULL DEFAULT 1,
+    version INTEGER NOT NULL DEFAULT 1,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    UNIQUE(namespace, name)
+);
+
+CREATE TABLE IF NOT EXISTS k3s_cluster_members (
+    name TEXT PRIMARY KEY,
+    client_url TEXT NOT NULL DEFAULT '',
+    peer_url TEXT NOT NULL DEFAULT '',
+    is_learner INTEGER NOT NULL DEFAULT 0,
+    updated_at_ms INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS k3s_leases (
+    id TEXT PRIMARY KEY,
+    namespace TEXT NOT NULL,
+    name TEXT NOT NULL,
+    holder_identity TEXT NOT NULL DEFAULT '',
+    lease_duration_seconds INTEGER NOT NULL DEFAULT 15,
+    acquire_time TEXT NOT NULL DEFAULT '',
+    renew_time TEXT NOT NULL DEFAULT '',
+    lease_transitions INTEGER NOT NULL DEFAULT 0,
+    rv INTEGER NOT NULL DEFAULT 1,
+    version INTEGER NOT NULL DEFAULT 1,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    UNIQUE(namespace, name)
+);
+
+CREATE TABLE IF NOT EXISTS k3s_priority_classes (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    value INTEGER NOT NULL DEFAULT 0,
+    global_default INTEGER NOT NULL DEFAULT 0,
+    description TEXT NOT NULL DEFAULT '',
+    rv INTEGER NOT NULL DEFAULT 1,
+    version INTEGER NOT NULL DEFAULT 1,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS k3s_ingress_classes (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    controller TEXT NOT NULL DEFAULT 'traefik.io/ingress-controller',
+    is_default INTEGER NOT NULL DEFAULT 0,
+    rv INTEGER NOT NULL DEFAULT 1,
+    version INTEGER NOT NULL DEFAULT 1,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS k3s_api_services (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    group_name TEXT NOT NULL DEFAULT '',
+    api_version TEXT NOT NULL DEFAULT 'v1',
+    service_ns TEXT NOT NULL DEFAULT '',
+    service_name TEXT NOT NULL DEFAULT '',
+    service_port INTEGER NOT NULL DEFAULT 443,
+    group_priority INTEGER NOT NULL DEFAULT 100,
+    version_priority INTEGER NOT NULL DEFAULT 100,
+    rv INTEGER NOT NULL DEFAULT 1,
+    version INTEGER NOT NULL DEFAULT 1,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS k3s_runtime_classes (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    handler TEXT NOT NULL DEFAULT 'krun',
+    rv INTEGER NOT NULL DEFAULT 1,
+    version INTEGER NOT NULL DEFAULT 1,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS k3s_admission_webhooks (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL DEFAULT 'ValidatingWebhookConfiguration',
+    url TEXT NOT NULL,
+    resource TEXT NOT NULL DEFAULT 'pods',
+    failure_policy TEXT NOT NULL DEFAULT 'Fail',
+    rv INTEGER NOT NULL DEFAULT 1,
+    version INTEGER NOT NULL DEFAULT 1,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
 """;
     let e1 = kboot_orm::db_exec(db, ddl);
     if kboot_ddd::is_err(e1) { return e1; }
@@ -520,6 +691,91 @@ CREATE TABLE IF NOT EXISTS k3s_enc_state (
     let names = kboot_orm::db_exec(db, "SELECT container_name FROM k3s_pods WHERE 0");
     if kboot_ddd::is_err(names) {
         let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_pods ADD COLUMN container_name TEXT NOT NULL DEFAULT 'main'");
+        if kboot_ddd::is_err(added) { return added; }
+    }
+
+    // Existing and rollback-created rows use the original scalar template.
+    for table in ["k3s_pods","k3s_deployments"] {
+        let shape_extra = kboot_orm::db_exec(db,str("SELECT template_extra FROM ",table," WHERE 0"));
+        if kboot_ddd::is_err(shape_extra) {
+            let added = kboot_orm::db_exec(db,str("ALTER TABLE ",table," ADD COLUMN template_extra TEXT NOT NULL DEFAULT '' CHECK(length(template_extra)<=4095)"));
+            if kboot_ddd::is_err(added) { return added; }
+        }
+    }
+
+    let ports = kboot_orm::db_exec(db, "SELECT ports_json FROM k3s_services WHERE 0");
+    if kboot_ddd::is_err(ports) {
+        let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_services ADD COLUMN ports_json TEXT NOT NULL DEFAULT ''");
+        if kboot_ddd::is_err(added) { return added; }
+    }
+    let svc_etp = kboot_orm::db_exec(db, "SELECT external_traffic_policy FROM k3s_services WHERE 0");
+    if kboot_ddd::is_err(svc_etp) {
+        let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_services ADD COLUMN external_traffic_policy TEXT NOT NULL DEFAULT 'Cluster'");
+        if kboot_ddd::is_err(added) { return added; }
+    }
+    let svc_eip = kboot_orm::db_exec(db, "SELECT external_ips FROM k3s_services WHERE 0");
+    if kboot_ddd::is_err(svc_eip) {
+        let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_services ADD COLUMN external_ips TEXT NOT NULL DEFAULT ''");
+        if kboot_ddd::is_err(added) { return added; }
+    }
+    let role_rules = kboot_orm::db_exec(db, "SELECT rules_json FROM k3s_roles WHERE 0");
+    if kboot_ddd::is_err(role_rules) {
+        let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_roles ADD COLUMN rules_json TEXT NOT NULL DEFAULT ''");
+        if kboot_ddd::is_err(added) { return added; }
+    }
+    let rb_subjs = kboot_orm::db_exec(db, "SELECT subjects_json FROM k3s_role_bindings WHERE 0");
+    if kboot_ddd::is_err(rb_subjs) {
+        let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_role_bindings ADD COLUMN subjects_json TEXT NOT NULL DEFAULT ''");
+        if kboot_ddd::is_err(added) { return added; }
+    }
+    let nd_ip6 = kboot_orm::db_exec(db, "SELECT internal_ip6 FROM k3s_nodes WHERE 0");
+    if kboot_ddd::is_err(nd_ip6) {
+        let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_nodes ADD COLUMN internal_ip6 TEXT NOT NULL DEFAULT ''");
+        if kboot_ddd::is_err(added) { return added; }
+    }
+    let nd_cidr = kboot_orm::db_exec(db, "SELECT pod_cidr FROM k3s_nodes WHERE 0");
+    if kboot_ddd::is_err(nd_cidr) {
+        let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_nodes ADD COLUMN pod_cidr TEXT NOT NULL DEFAULT ''");
+        if kboot_ddd::is_err(added) { return added; }
+    }
+    let nd_kp = kboot_orm::db_exec(db, "SELECT kubelet_port FROM k3s_nodes WHERE 0");
+    if kboot_ddd::is_err(nd_kp) {
+        let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_nodes ADD COLUMN kubelet_port INTEGER NOT NULL DEFAULT 0");
+        if kboot_ddd::is_err(added) { return added; }
+    }
+    let pod_ip6 = kboot_orm::db_exec(db, "SELECT pod_ip6 FROM k3s_pods WHERE 0");
+    if kboot_ddd::is_err(pod_ip6) {
+        let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_pods ADD COLUMN pod_ip6 TEXT NOT NULL DEFAULT ''");
+        if kboot_ddd::is_err(added) { return added; }
+    }
+    let pod_rdy = kboot_orm::db_exec(db, "SELECT ready FROM k3s_pods WHERE 0");
+    if kboot_ddd::is_err(pod_rdy) {
+        let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_pods ADD COLUMN ready INTEGER NOT NULL DEFAULT 1");
+        if kboot_ddd::is_err(added) { return added; }
+    }
+    let svc_itp = kboot_orm::db_exec(db, "SELECT internal_traffic_policy FROM k3s_services WHERE 0");
+    if kboot_ddd::is_err(svc_itp) {
+        let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_services ADD COLUMN internal_traffic_policy TEXT NOT NULL DEFAULT 'Cluster'");
+        if kboot_ddd::is_err(added) { return added; }
+    }
+    let svc_lbsr = kboot_orm::db_exec(db, "SELECT lb_source_ranges_json FROM k3s_services WHERE 0");
+    if kboot_ddd::is_err(svc_lbsr) {
+        let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_services ADD COLUMN lb_source_ranges_json TEXT NOT NULL DEFAULT '[]'");
+        if kboot_ddd::is_err(added) { return added; }
+    }
+    let svc_ifp = kboot_orm::db_exec(db, "SELECT ip_family_policy FROM k3s_services WHERE 0");
+    if kboot_ddd::is_err(svc_ifp) {
+        let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_services ADD COLUMN ip_family_policy TEXT NOT NULL DEFAULT 'SingleStack'");
+        if kboot_ddd::is_err(added) { return added; }
+    }
+    let svc_ifam = kboot_orm::db_exec(db, "SELECT ip_families_json FROM k3s_services WHERE 0");
+    if kboot_ddd::is_err(svc_ifam) {
+        let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_services ADD COLUMN ip_families_json TEXT NOT NULL DEFAULT '[\"IPv4\"]'");
+        if kboot_ddd::is_err(added) { return added; }
+    }
+    let svc_ip6 = kboot_orm::db_exec(db, "SELECT cluster_ip6 FROM k3s_services WHERE 0");
+    if kboot_ddd::is_err(svc_ip6) {
+        let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_services ADD COLUMN cluster_ip6 TEXT NOT NULL DEFAULT ''");
         if kboot_ddd::is_err(added) { return added; }
     }
 
@@ -541,6 +797,34 @@ ON CONFLICT(id) DO NOTHING;
 
 INSERT INTO k3s_storage_classes (id,name,provisioner,reclaim_policy,volume_binding_mode,is_default,rv,version,created_at_ms,updated_at_ms)
 VALUES ('sc_local_path','local-path','rancher.io/local-path','Delete','WaitForFirstConsumer',1,1,1,strftime('%s','now')*1000,strftime('%s','now')*1000)
+ON CONFLICT(name) DO NOTHING;
+
+INSERT INTO k3s_crds (id,name,group_name,api_version,plural,kind,scope,rv,version,created_at_ms,updated_at_ms)
+VALUES ('crd_helmcharts','helmcharts.helm.cattle.io','helm.cattle.io','v1','helmcharts','HelmChart','Namespaced',1,1,strftime('%s','now')*1000,strftime('%s','now')*1000)
+ON CONFLICT(name) DO NOTHING;
+
+INSERT INTO k3s_crds (id,name,group_name,api_version,plural,kind,scope,rv,version,created_at_ms,updated_at_ms)
+VALUES ('crd_helmchartconfigs','helmchartconfigs.helm.cattle.io','helm.cattle.io','v1','helmchartconfigs','HelmChartConfig','Namespaced',1,1,strftime('%s','now')*1000,strftime('%s','now')*1000)
+ON CONFLICT(name) DO NOTHING;
+
+INSERT INTO k3s_priority_classes (id,name,value,global_default,description,rv,version,created_at_ms,updated_at_ms)
+VALUES ('pc_cluster_crit','system-cluster-critical',2000000000,0,'Used for system critical pods that must run in the cluster',1,1,strftime('%s','now')*1000,strftime('%s','now')*1000)
+ON CONFLICT(name) DO NOTHING;
+
+INSERT INTO k3s_priority_classes (id,name,value,global_default,description,rv,version,created_at_ms,updated_at_ms)
+VALUES ('pc_node_crit','system-node-critical',2000001000,0,'Used for system critical pods that must not be moved from their current node',1,1,strftime('%s','now')*1000,strftime('%s','now')*1000)
+ON CONFLICT(name) DO NOTHING;
+
+INSERT INTO k3s_ingress_classes (id,name,controller,is_default,rv,version,created_at_ms,updated_at_ms)
+VALUES ('ic_traefik','traefik','traefik.io/ingress-controller',1,1,1,strftime('%s','now')*1000,strftime('%s','now')*1000)
+ON CONFLICT(name) DO NOTHING;
+
+INSERT INTO k3s_runtime_classes (id,name,handler,rv,version,created_at_ms,updated_at_ms)
+VALUES ('rc_krun','krun','krun',1,1,strftime('%s','now')*1000,strftime('%s','now')*1000)
+ON CONFLICT(name) DO NOTHING;
+
+INSERT INTO k3s_api_services (id,name,group_name,api_version,service_ns,service_name,service_port,group_priority,version_priority,rv,version,created_at_ms,updated_at_ms)
+VALUES ('as_metrics','v1beta1.metrics.k8s.io','metrics.k8s.io','v1beta1','kube-system','metrics-server',443,100,100,1,1,strftime('%s','now')*1000,strftime('%s','now')*1000)
 ON CONFLICT(name) DO NOTHING;
 """);
     if kboot_ddd::is_err(seed) { return seed; }

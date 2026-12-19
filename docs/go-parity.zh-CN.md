@@ -116,6 +116,8 @@ bash tests/probe_go_addons.sh build/k3s "$ref/manifests" build/addon-probe
 
 需要离线运行时，可设置 K3S_ADDON_IMAGE_STORE 指向预载了同架构镜像的 krun images 目录。诊断创建独立的本地 K 集群，按上游默认单栈模板展开 CoreDNS、metrics-server、Traefik 和本地存储清单，并采样 6 次 Deployment 与 Pod 状态。资源不支持、缺失或 Pod 身份变化都不能判为稳定。上游系统角色使用冒号，K 的 RBAC 对象名与角色引用允许 1 至 63 个 ASCII 字母、数字及 `-_.:`，拒绝单独的 `.` 和 `..`。节点名称仍执行 DNS 标签规则。角色和绑定创建成功仅证明名字能被接收和保存。当前 RBAC 仅处理首条规则和首个主体，尚未实现完整 API 组和多规则语义。
 
+Service 支持在已有 IPv4 地址池内指定 `clusterIP`，可同时传入与之相同的单项 `clusterIPs`。自动分配与指定地址共用槽位，未改变地址池范围。`tests/write_transactions.py` 覆盖冲突、回滚、回收和边界。多端口 ClusterIP 支持具名 TCP/UDP 和数字目标端口，测试覆盖重启后的 Service 和 Endpoints。`make probe-coredns` 使用 `build/go-assert-ref/manifests/coredns.yaml` 及独立集群，不启用内置 DNS。macOS ARM64 已验证该 Service 保存 UDP/53、TCP/53 和 TCP/9153；原始 Deployment 已能创建。`tests/deployment_projection.py` 使用独立测试镜像验证 Deployment 的容器端口、资源字段，以及客体内只读的 Corefile 和 NodeHosts。ConfigMap 在 Pod 启动时投射快照，不支持热更新。此测试不代替真实 CoreDNS 持续就绪及 Pod 到 ClusterIP 的 DNS 和指标访问验收。
+
 ## 检查其他套件的部署前提
 
 上游 19 个 Docker 套件调用 tests.CheckDefaultDeployments，涉及 228 项注册用例。可从上述固定版本的干净工作树运行以下只读诊断。KUBECONFIG 指向待测集群。退出码 2 表示参数或节点列表异常，1 表示默认部署检查未通过。检查结果不计入套件通过数。

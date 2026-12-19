@@ -90,7 +90,7 @@ fn main() {
     let stale_create = apiserver_service::cmd_create_pod_ext(
         db, hub, dep.ns[..], "late", dep.image[..], dep.command[..], dep.args[..],
         dep.env_json[..], "{}", "", "", dep.container_port, 0, "Always", dep.meta.id[..],
-        "", "", dep.template_hash[..], "", "", posture_late, corr, late, "{}", "", dep.meta.version,
+        "", "", dep.template_hash[..], "", "", posture_late, corr, late, dep.extra[..], "{}", "", dep.meta.version,
     );
     assert(kboot_ddd::is_err(stale_create) && kboot_ddd::error_http_status(stale_create) == 409);
     assert(schema::current_rv(db) == before_stale);
@@ -133,6 +133,17 @@ fn main() {
     var svc = config_ctx::ServiceAggregate { .. };
     assert(!kboot_ddd::is_err(apiserver_service::cmd_create_service(db, hub, "work", "web-svc", "ClusterIP", 80, 80, "app", "web", corr, svc)));
     assert(starts_with(svc.cluster_ip[..], "10.43."));
+    // Two passes see the same Service and IP but different backend generations.
+    let before_replace = schema::current_rv(db);
+    let old_addr = "[{\"ip\":\"10.88.0.2\",\"uid\":\"old\"}]";
+    let new_addr = "[{\"ip\":\"10.88.0.2\",\"uid\":\"new\"}]";
+    assert(controller_service::publish_endpoints(db,svc,old_addr,now,before_replace));
+    let after_replace, revision_err = schema::next_rv(db);
+    assert(!kboot_ddd::is_err(revision_err) && after_replace > before_replace);
+    assert(controller_service::publish_endpoints(db,svc,new_addr,now+1,after_replace));
+    assert(!controller_service::publish_endpoints(db,svc,old_addr,now+2,before_replace));
+    assert(!controller_service::publish_endpoints(db,svc,new_addr,now+3,after_replace));
+    assert(controller_service::publish_endpoints(db,svc,"[]",now+4,after_replace));
     let meta_rv = schema::current_rv(db);
     let meta_events = kboot_orm::outbox_count_status(db,"pending");
     var stale = svc.meta;

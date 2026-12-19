@@ -10,7 +10,9 @@ import kboot_auth;
 import kboot_http;
 import kboot_orm;
 import src.domain.cluster_ctx;
+import src.domain.config_ctx;
 import src.infrastructure.tls_pki;
+import src.application.apiserver_service;
 import src.application.enterprise_service;
 
 struct AuthIdentity {
@@ -28,6 +30,35 @@ fn ct_str_eq(a: const u8[:], b: const u8[:]) -> bool {
     var diff: u8 = 0;
     for i in a.len { diff |= a[i] ^ b[i]; }
     return diff == 0;
+}
+
+fn is_bootstrap_token_part(s: const u8[:]) -> bool {
+    if s.len == 0 { return false; }
+    for i in s.len {
+        let c = s[i];
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z')) { return false; }
+    }
+    return true;
+}
+
+fn verify_bootstrap_secret(db: const kboot_orm::Db&, tok: const u8[:], id_out: u8[>..]&) -> bool {
+    if tok.len != 23 || tok[6] != '.' { return false; }
+    let tid = tok[0..6];
+    let tsec = tok[7..23];
+    if !is_bootstrap_token_part(tid) || !is_bootstrap_token_part(tsec) { return false; }
+    var sec = config_ctx::SecretAggregate { .. };
+    var plain: u8[>..] = [];
+    let found, err = apiserver_service::qry_get_secret_decrypted(db, "kube-system", str("bootstrap-token-", tid)[..], sec, plain);
+    if !found || kboot_ddd::is_err(err) || sec.secret_type[..] != "bootstrap.kubernetes.io/token" { return false; }
+    var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
+    let root, perr = json::parse(plain[..], nodes, buf);
+    if perr.len > 0 || !root { return false; }
+    let sid, ok1 = json::as_string(json::member(root, "token-id"));
+    let ssec, ok2 = json::as_string(json::member(root, "token-secret"));
+    let auth, ok3 = json::as_string(json::member(root, "usage-bootstrap-authentication"));
+    if !ok1 || !ok2 || !ok3 || sid != tid || auth != "true" || !ct_str_eq(ssec, tsec) { return false; }
+    id_out.clear(); id_out.append(tid);
+    return true;
 }
 
 fn authenticate_full(db: const kboot_orm::Db&, req: const kboot_http::Request&,
@@ -72,6 +103,16 @@ fn authenticate_full(db: const kboot_orm::Db&, req: const kboot_http::Request&,
             method: "join-token",
         };
     }
+    // 3b. Kubernetes Bootstrap Token Secret (`kube-system/bootstrap-token-<id>`, type `bootstrap.kubernetes.io/token`)
+    var btid: u8[>..] = [];
+    if verify_bootstrap_secret(db, tok, btid) {
+        return AuthIdentity {
+            authenticated: true,
+            subject: kboot_ddd::clip(str("system:bootstrap:", btid[..])[..], 127),
+            role: "system:bootstrappers",
+            method: "bootstrap-token",
+        };
+    }
     // 4. HS256 JWT (including Kubernetes ServiceAccount TokenRequest JWTs!)
     if jwt_secret.len > 0 {
         var claims: u8[>..] = [];
@@ -96,7 +137,9 @@ fn authenticate_full(db: const kboot_orm::Db&, req: const kboot_http::Request&,
 
 // Authorize using static cluster roles + `system:nodes` + dynamic SQLite RBAC Role/RoleBinding!
 fn authorize_full(db: const kboot_orm::Db&, id: const AuthIdentity&,
-                  method: const u8[:], resource: const u8[:], req_ns: const u8[:]) -> bool {
+                  method: const u8[:], resource: const u8[:], req_ns: const u8[:],
+                  req_name: const u8[:] = "", api_group: const u8[:] = "",
+                  req_path: const u8[:] = "") -> bool {
     if !id.authenticated { return false; }
     // Built-in `system:nodes` role for multi-node `k3s agent` workers (least-privilege)
     if id.role[..] == "system:nodes" {
@@ -118,7 +161,7 @@ fn authorize_full(db: const kboot_orm::Db&, id: const AuthIdentity&,
         return true;
     }
     // Dynamic SQLite RBAC (`Role`/`ClusterRole` + `RoleBinding`/`ClusterRoleBinding`)
-    return enterprise_service::authorize_dynamic_rbac(db, id.subject[..], method, resource, req_ns);
+    return enterprise_service::authorize_dynamic_rbac(db, id.subject[..], method, resource, req_ns, id.role[..], req_name, api_group, req_path);
 }
 
 fn write_audit_event(audit_path: const u8[:], id: const AuthIdentity&,

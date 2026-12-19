@@ -7,6 +7,7 @@ namespace agent_service;
 
 import std;
 import os;
+import net;
 import json;
 import src.infrastructure.pod_wire;
 import kboot_ddd;
@@ -15,15 +16,21 @@ import src.domain.runtime_ctx;
 import src.infrastructure.cri_runtime;
 import src.infrastructure.runtime_host;
 import src.infrastructure.tls_pki;
+import src.infrastructure.node_relay;
 
 struct AgentConfig {
     server_host: u8[..127] = "127.0.0.1",
     node_ip: u8[..63] = "127.0.0.1",
+    node_ip6: u8[..63] = "",
     server_port: i32 = 6443,
     ca_cert_path: u8[..255] = "",
     token: u8[..127] = "",
     node_name: u8[..63] = "k3s-agent-1",
     tick_ms: i32 = 500,
+    kubelet_port: i32 = 0,
+    pod_cidr: u8[..31] = "",
+    routes_file: u8[..255] = "",
+    relay_secret: u8[..63] = "",
 }
 
 fn parse_https_url(url: const u8[:], host_out: u8[>..]&, port_out: i32&) -> bool {
@@ -54,7 +61,8 @@ fn jstr(node: json::Node?, key: const u8[:]) -> const u8[:] {
     return if ok { v } else { "" };
 }
 
-fn heartbeat_node(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClient&, node_uid: u8[>..]&) -> i32 {
+fn heartbeat_node_ext(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClient&,
+                      node_uid: u8[>..]&, relay_secret_out: u8[>..]&, pod_cidr_out: u8[>..]&) -> i32 {
     var rt_ver: u8[>..] = [];
     if rt.socket_path.len == 0 || kboot_ddd::is_err(cri_runtime::version(rt, rt_ver)) {
         rt_ver.clear(); rt_ver.append("krun://agent-offline");
@@ -64,12 +72,23 @@ fn heartbeat_node(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClient&
     json::format_string(body, cfg.node_name[..]);
     body.append("},\"ip\":");
     json::format_string(body, cfg.node_ip[..]);
+    if cfg.node_ip6.len > 0 {
+        body.append(",\"ip6\":");
+        json::format_string(body, cfg.node_ip6[..]);
+    }
+    if cfg.pod_cidr.len > 0 {
+        body.append(",\"podCIDR\":");
+        json::format_string(body, cfg.pod_cidr[..]);
+    }
+    if cfg.kubelet_port > 0 {
+        format(body, ",\"kubeletPort\":", cfg.kubelet_port);
+    }
     body.append(",\"runtimeVersion\":");
     json::format_string(body, rt_ver[..]);
     body.append(",\"arch\":");
     json::format_string(body, runtime_host::architecture()[..]);
     body.append(",\"ready\":");
-    json::format_bool(body,cri_runtime::ready(rt));
+    json::format_bool(body, rt.socket_path.len > 0 && cri_runtime::ready(rt));
     body.append(",\"leaseMs\":15000}");
 
     var status: i32 = 0;
@@ -77,6 +96,7 @@ fn heartbeat_node(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClient&
     let err = tls_pki::https_request(
         cfg.server_host[..], cfg.server_port, cfg.ca_cert_path[..],
         "POST", "/api/v1/nodes", cfg.token[..], body[..], status, resp,
+        "X-Agent-Relay: 1\r\n",
     );
     if kboot_ddd::is_err(err) { return 0; }
     if status == 200 || status == 201 {
@@ -88,8 +108,20 @@ fn heartbeat_node(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClient&
         if uid.len == 0 || uid.len > 63 || jstr(meta,"name") != cfg.node_name[..] { return 0; }
         if node_uid.len == 0 { node_uid.append(uid); }
         else if node_uid[..] != uid { return 403; }
+        let rs = jstr(root, "relaySecret");
+        let pc = jstr(json::member(root, "spec"), "podCIDR");
+        let rs_c: u8[..63] = kboot_ddd::clip(rs, 63);
+        let pc_c: u8[..31] = kboot_ddd::clip(pc, 31);
+        if rs_c.len > 0 { relay_secret_out.clear(); relay_secret_out.append(rs_c[..]); }
+        if pc_c.len > 0 { pod_cidr_out.clear(); pod_cidr_out.append(pc_c[..]); }
     }
     return status;
+}
+
+fn heartbeat_node(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClient&, node_uid: u8[>..]&) -> i32 {
+    var rs: u8[>..] = [];
+    var pc: u8[>..] = [];
+    return heartbeat_node_ext(cfg, rt, node_uid, rs, pc);
 }
 
 fn fetch_environment(cfg: const AgentConfig&, ns: const u8[:], name: const u8[:],
@@ -150,6 +182,8 @@ fn sync_agent_once(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClient
             json::format_string(assignment,p_uid);
             assignment.append(",\"nodeName\":");
             json::format_string(assignment,node_name);
+            assignment.append(",\"nodeUID\":");
+            json::format_string(assignment,node_uid);
             format(assignment,",\"expectedVersion\":",ver_n);
             let p_del = jstr(meta, "deletionTimestamp");
             let p_phase = jstr(st, "phase");
@@ -196,6 +230,7 @@ fn sync_agent_once(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClient
                         container_port: c.port, host_port: c.host,
                         node_name: cfg.node_name,
                         node_uid: kboot_ddd::clip(node_uid,63),
+                        extra: c.extra,
                     };
                     var cid: u8[>..] = [];
                     var kst = runtime_ctx::ContainerState { .. };
@@ -268,28 +303,198 @@ fn sync_agent_once(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClient
     return ops;
 }
 
+struct AgentOverlayTarget {
+    vip: u8[..31] = "",
+    vport: i32 = 0,
+    target_port: i32 = 0,
+    cid: u8[..127] = "",
+    pod_uid: u8[..63] = "",
+    pod_ip: u8[..31] = "",
+    node_name: u8[..63] = "",
+    node_uid: u8[..63] = "",
+    node_ip: u8[..63] = "",
+    kubelet_port: i32 = 0,
+    listen_port: i32 = 0,
+    fd: i64 = 0,
+}
+
+thread_fn agent_overlay_conn_thread(cfd: i64, rt: cri_runtime::RuntimeClient, local_node: u8[],
+                                    secret: u8[], tgt: AgentOverlayTarget) {
+    defer net::close(cfd);
+    var ufd: i64 = -1;
+    if tgt.node_name[..] == local_node[..] {
+        ufd = cri_runtime::dial_pod_tcp(rt, tgt.cid[..], tgt.pod_uid[..], tgt.node_name[..], tgt.pod_ip[..], tgt.target_port, tgt.node_uid[..]);
+    } else if tgt.kubelet_port > 0 && secret.len > 0 {
+        ufd = node_relay::remote_dial_pod(tgt.node_ip[..], tgt.kubelet_port, secret[..], tgt.cid[..], tgt.pod_uid[..], tgt.node_name[..], tgt.pod_ip[..], tgt.target_port, tgt.node_uid[..]);
+    }
+    if ufd <= 0 { return; }
+    defer net::close(ufd);
+    node_relay::pump_pair(cfd, ufd);
+}
+
+fn push_agent_overlay(list: AgentOverlayTarget[>..]&, item: AgentOverlayTarget) {
+    if list.len >= 60 || item.vip.len == 0 || item.vport <= 0 || item.target_port <= 0 { return; }
+    for i in list.len {
+        if list[i].vip[..] == item.vip[..] && list[i].vport == item.vport { return; }
+    }
+    list.push(item);
+}
+
+fn sync_agent_overlay(cfg: const AgentConfig&, active: AgentOverlayTarget[>..]&, last_manifest: u8[>..]&) {
+    if cfg.routes_file.len == 0 { return; }
+    var st: i32 = 0; var resp: u8[>..] = [];
+    let err = tls_pki::https_request(cfg.server_host[..], cfg.server_port, cfg.ca_cert_path[..], "GET", "/_k3s/overlay/topology", cfg.token[..], "", st, resp, "", 4000);
+    if kboot_ddd::is_err(err) || st != 200 { return; }
+    var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
+    let root, perr = json::parse(resp[..], nodes, buf);
+    if perr.len > 0 || !root { return; }
+    var wanted: AgentOverlayTarget[>..] = [];
+    var all_pods: AgentOverlayTarget[>..] = [];
+    let pods_n = json::member(root, "pods");
+    if pods_n {
+        var cur = pods_n.first;
+        while cur {
+            let p_uid = jstr(cur, "uid");
+            let p_ip = jstr(cur, "ip");
+            let p_cid = jstr(cur, "cid");
+            let p_nd = jstr(cur, "node");
+            let p_nuid = jstr(cur, "nodeUid");
+            let p_nip = jstr(cur, "nodeIp");
+            let p_port, _ = json::as_i64(json::member(cur, "port"));
+            let p_kp, _ = json::as_i64(json::member(cur, "kubeletPort"));
+            let t = AgentOverlayTarget {
+                vip: kboot_ddd::clip(p_ip, 31),
+                vport: if p_port > 0 { p_port as! i32 } else { 80 },
+                target_port: if p_port > 0 { p_port as! i32 } else { 80 },
+                cid: kboot_ddd::clip(p_cid, 127),
+                pod_uid: kboot_ddd::clip(p_uid, 63),
+                pod_ip: kboot_ddd::clip(p_ip, 31),
+                node_name: kboot_ddd::clip(p_nd, 63),
+                node_uid: kboot_ddd::clip(p_nuid, 63),
+                node_ip: kboot_ddd::clip(p_nip, 63),
+                kubelet_port: p_kp as! i32,
+                ..
+            };
+            all_pods.push(t);
+            if p_nd != cfg.node_name[..] { push_agent_overlay(wanted, t); }
+            cur .= cur.next;
+        }
+    }
+    let svcs_n = json::member(root, "services");
+    if svcs_n {
+        var sc = svcs_n.first;
+        while sc {
+            let cip = jstr(sc, "clusterIP");
+            let sp, _ = json::as_i64(json::member(sc, "port"));
+            let tp, _ = json::as_i64(json::member(sc, "targetPort"));
+            let eps = json::member(sc, "endpoints");
+            if cip.len > 0 && sp > 0 && tp > 0 && eps {
+                var ep = eps.first;
+                while ep {
+                    let euid = jstr(ep, "uid");
+                    var matched = false;
+                    for i in all_pods.len {
+                        if all_pods[i].pod_uid[..] == euid {
+                            var s_t = all_pods[i];
+                            s_t.vip = kboot_ddd::clip(cip, 31);
+                            s_t.vport = sp as! i32;
+                            s_t.target_port = tp as! i32;
+                            push_agent_overlay(wanted, s_t);
+                            if all_pods[i].node_name[..] != cfg.node_name[..] {
+                                var p_t = all_pods[i];
+                                p_t.vport = tp as! i32;
+                                p_t.target_port = tp as! i32;
+                                push_agent_overlay(wanted, p_t);
+                            }
+                            matched = true;
+                            break;
+                        }
+                    }
+                    if matched { break; }
+                    ep .= ep.next;
+                }
+            }
+            sc .= sc.next;
+        }
+    }
+    var next: AgentOverlayTarget[>..] = [];
+    for i in active.len {
+        var keep = false;
+        for w in wanted.len {
+            if wanted[w].vip[..] == active[i].vip[..] && wanted[w].vport == active[i].vport &&
+               wanted[w].pod_uid[..] == active[i].pod_uid[..] && wanted[w].target_port == active[i].target_port {
+                wanted[w].fd = active[i].fd;
+                wanted[w].listen_port = active[i].listen_port;
+                keep = true;
+                break;
+            }
+        }
+        if !keep && active[i].fd > 0 { net::close(active[i].fd); }
+    }
+    for w in wanted.len {
+        if wanted[w].fd <= 0 {
+            let lfd = net::listen_tcp("127.0.0.1", 0);
+            if lfd > 0 {
+                wanted[w].fd = lfd;
+                wanted[w].listen_port = net::local_port(lfd);
+            }
+        }
+        if wanted[w].fd > 0 && wanted[w].listen_port > 0 { next.push(wanted[w]); }
+    }
+    active.clear();
+    for i in next.len { active.push(next[i]); }
+    var manifest: u8[>..] = [];
+    for i in active.len {
+        format(manifest, active[i].vip[..], " ", active[i].vport, " 127.0.0.1 ", active[i].listen_port, "\n");
+    }
+    if manifest[..] != last_manifest[..] {
+        if manifest.len > 0 || file_exists(cfg.routes_file[..]) {
+            let _ = write_file_atomic(cfg.routes_file[..], manifest[..]);
+        }
+        last_manifest.clear();
+        last_manifest.append(manifest[..]);
+    }
+}
+
 fn run_agent_forever(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClient&, child: i64) -> i32 {
     var joined = false;
     var node_uid: u8[>..] = [];
+    var overlay: AgentOverlayTarget[>..] = [];
+    var last_manifest: u8[>..] = [];
+    defer { for i in overlay.len { if overlay[i].fd > 0 { net::close(overlay[i].fd); } } }
     let interval = if cfg.tick_ms >= 100 { cfg.tick_ms } else { 500 };
+    var next_hb: i64 = 0;
     while !tls_pki::shutdown_requested() {
         if runtime_host::stopped(child) {
             write_stderr("k3s agent: managed krun exited unexpectedly\n");
             return 1;
         }
-        let status = heartbeat_node(cfg,rt,node_uid);
-        if status == 401 || status == 403 {
-            write_stderr("k3s agent: node credential rejected\n");
-            return 1;
-        }
-        if status == 200 || status == 201 {
-            if !joined {
-                write_stderr(str("k3s agent joined https://", cfg.server_host[..], ":", cfg.server_port, " node=", cfg.node_name[..], " krun=", rt.socket_path[..], "\n"));
-                joined = true;
+        let now = kboot_ddd::now_ms();
+        if now >= next_hb {
+            let status = heartbeat_node(cfg,rt,node_uid);
+            if status == 401 || status == 403 {
+                write_stderr("k3s agent: node credential rejected\n");
+                return 1;
             }
-            let _ = sync_agent_once(cfg,rt,node_uid[..]);
+            if status == 200 || status == 201 {
+                if !joined {
+                    write_stderr(str("k3s agent joined https://", cfg.server_host[..], ":", cfg.server_port, " node=", cfg.node_name[..], " krun=", rt.socket_path[..], "\n"));
+                    joined = true;
+                }
+                let _ = sync_agent_once(cfg,rt,node_uid[..]);
+                sync_agent_overlay(cfg, overlay, last_manifest);
+            }
+            next_hb = now + interval;
         }
-        sleep_ms(interval);
+        for i in overlay.len {
+            let cfd = net::accept(overlay[i].fd, 0);
+            if cfd > 0 {
+                var ln: u8[>..] = []; ln.append(cfg.node_name[..]);
+                var rs: u8[>..] = []; rs.append(cfg.relay_secret[..]);
+                let _ = thread_spawn(agent_overlay_conn_thread, cfd, rt, ln[..], rs[..], overlay[i]);
+            }
+        }
+        sleep_ms(if overlay.len > 0 { 10 } else { 50 });
     }
     write_stderr("k3s agent shutting down gracefully\n");
     return 0;

@@ -59,8 +59,9 @@ def filter_step():
                     "if !matches_pod_fields(items[i],fields[..]) || "
                     "!matches_label_selector(items[i].labels_json[..],lsel[..]) { continue; }")
     require(source, "if kept != i { items[kept] = items[i]; } kept += 1;")
+    require(source, "if !paginate_bounds(req.query[..], kept, p_start, p_end, next_cont)")
     for formatter in ("format_pod_list","format_pods_table"):
-        require(source, formatter+"(items[..kept],")
+        require(source, formatter+"(items[p_start..p_end],")
     model = """
 (set-logic QF_AUFLIA)
 (declare-const a (Array Int Int))
@@ -87,8 +88,9 @@ def node_capacity():
     src = ROOT.parent
     api = (src/"application/apiserver_service.k").read_text()
     create = api.split("fn cmd_create_pod_ext(",1)[1].split("\n}",1)[0]
-    require((src.parent/"vendor/kboot-orm/kboot_orm.k").read_text(),
-            'fn db_begin(db: const Db&) -> kboot_ddd::DomainError { return db_exec(db, "BEGIN IMMEDIATE;"); }')
+    orm_src = (src.parent.parent/"kboot/packages/kboot-orm/kboot_orm.k").read_text()
+    require(orm_src, 'let beg = "BEGIN IMMEDIATE;\\0";')
+    require(orm_src, 'fn db_begin(db: const Db&) -> kboot_ddd::DomainError { if sqlite_tx_begin_raw(db.handle) != SQLITE_OK {')
     require(create, "let load, count_err = qry_count_node_pods(db,target_node);"
                     "if kboot_ddd::is_err(count_err) { return count_err; }"
                     "let binding = workload_ctx::pod_schedule(pod,current,load,kboot_ddd::now_ms(),events,corr);"
@@ -319,7 +321,7 @@ def pod_name():
     app = (ROOT.parent/"application/apiserver_service.k").read_text()
     router = (ROOT/"k8s_router.k").read_text()
     require(router, 'if !cluster_ctx::dns_label_valid(cname)')
-    require(router, 'annotations[..], "", 0, cname)')
+    require(router, 'annotations[..], req_node_uid[..], 0, cname)')
     require((ROOT.parent/"domain/cluster_ctx.k").read_text(), "if s.len == 0 || s.len > 63")
     require((ROOT.parent/"infrastructure/schema.k").read_text(),
             "ADD COLUMN container_name TEXT NOT NULL DEFAULT 'main'")
@@ -414,7 +416,158 @@ def node_address():
         check(mutant, "sat")
 
 
+def raft_quorum_safety():
+    raft = (ROOT.parent/"infrastructure/raft_cluster.k").read_text()
+    require(raft, "if n_voters <= 1 { return 1; }")
+    require(raft, "return (n_voters / 2) + 1;")
+    require(raft, "return acks >= needed;")
+    # For any cluster size N >= 1, any two quorums of size >= (N div 2) + 1 strictly overlap (q1 + q2 > N).
+    model = """
+(set-logic QF_LIA)
+(declare-const n Int)
+(declare-const q1 Int)
+(declare-const q2 Int)
+(assert (>= n 1))
+(define-fun qsize () Int (ite (<= n 1) 1 (+ (div n 2) 1)))
+(assert (and (>= q1 qsize) (<= q1 n) (>= q2 qsize) (<= q2 n)))
+(assert (<= (+ q1 q2) n))
+"""
+    check(model)
+    check(model.replace("(+ (div n 2) 1)", "(div n 2)"), "sat")
+    check(model.replace("(<= n 1)", "(<= n 2)"), "sat")
+
+
+def pod_cidr_disjointness():
+    svc = (ROOT.parent/"application/apiserver_service.k").read_text()
+    require(svc, "fn allocate_node_pod_cidr(")
+    require(svc, 'format(out, "10.88.", chosen, ".0/24");')
+    # Distinct /24 slots s1 != s2 in [1..254] yield strictly disjoint IPv4 32-bit intervals.
+    model = """
+(set-logic QF_LIA)
+(declare-const s1 Int)
+(declare-const s2 Int)
+(declare-const h1 Int)
+(declare-const h2 Int)
+(assert (and (<= 1 s1) (<= s1 254) (<= 1 s2) (<= s2 254) (distinct s1 s2)))
+(assert (and (<= 0 h1) (<= h1 255) (<= 0 h2) (<= h2 255)))
+(define-fun ip1 () Int (+ (* 16777216 10) (* 65536 88) (* 256 s1) h1))
+(define-fun ip2 () Int (+ (* 16777216 10) (* 65536 88) (* 256 s2) h2))
+(assert (= ip1 ip2))
+"""
+    check(model)
+    check(model.replace("(<= h1 255)", "(<= h1 256)"), "sat")
+    check(model.replace("(distinct s1 s2)", "true"), "sat")
+
+
+def taint_toleration_safety():
+    sched = (ROOT.parent/"application/scheduler_service.k").read_text()
+    require(sched, 'if eff == "NoSchedule" || eff == "NoExecute" {')
+    require(sched, "if !tolerates_taint(tols, tk, tv, eff, unused_ts) { return false; }")
+    model = """
+(set-logic QF_LIA)
+(declare-const hasBlockingTaint Bool)
+(declare-const hasToleration Bool)
+(define-fun allowed () Bool (or (not hasBlockingTaint) hasToleration))
+(assert (and allowed hasBlockingTaint (not hasToleration)))
+"""
+    check(model)
+    check(model.replace("(or (not hasBlockingTaint) hasToleration)", "true"), "sat")
+    check(model.replace("(not hasBlockingTaint)", "hasBlockingTaint"), "sat")
+
+
+def raft_page_delta_bounds():
+    raft = (ROOT.parent/"infrastructure/raft_cluster.k").read_text()
+    require(raft, "if new_len < 4096 || new_len > 268435456 || (new_len % 4096) != 0 || 16 + count * 4100 != plain.len")
+    require(raft, "if off < 0 || off + 4096 > new_len { return false; }")
+    model = """
+(set-logic QF_LIA)
+(declare-const newLen Int)
+(declare-const count Int)
+(declare-const plainLen Int)
+(declare-const pageIdx Int)
+(assert (and (>= newLen 4096) (<= newLen 268435456) (= (mod newLen 4096) 0)))
+(assert (and (>= count 0) (= (+ 16 (* count 4100)) plainLen)))
+(define-fun off () Int (* pageIdx 4096))
+(define-fun accepted () Bool (and (>= off 0) (<= (+ off 4096) newLen)))
+(assert (and accepted (or (< off 0) (> (+ off 4096) newLen) (< plainLen 16))))
+"""
+    check(model)
+    check(model.replace("(<= (+ off 4096) newLen)", "(<= off newLen)"), "sat")
+    check(model.replace("(>= count 0)", "(>= count (- 1))"), "sat")
+
+
+def cidr_except_disjointness():
+    ctx = (ROOT.parent/"domain/enterprise_ctx.k").read_text()
+    require(ctx, "fn ip_in_cidr(ip: const u8[:], cidr: const u8[:]) -> bool")
+    require(ctx, "if eok && ip_in_cidr(peer_ip, ec) { excluded = true; break; }")
+    require(ctx, "if !excluded { return true; }")
+    model = """
+(set-logic QF_LIA)
+(declare-const inParent Bool)
+(declare-const inExcept Bool)
+(define-fun allowed () Bool (and inParent (not inExcept)))
+(assert (and allowed inExcept))
+"""
+    check(model)
+    check(model.replace("(and inParent (not inExcept))", "inParent"), "sat")
+    check(model.replace("(not inExcept)", "inExcept"), "sat")
+
+
+def scheduler_resource_binpacking():
+    sched = (ROOT.parent/"application/scheduler_service.k").read_text()
+    require(sched, "fn pod_fits_resources(used_cpu: i64, req_cpu: i64, cap_cpu: i64,")
+    require(sched, "return used_cpu + req_cpu <= cap_cpu && used_mem + req_mem <= cap_mem;")
+    model = """
+(set-logic QF_LIA)
+(declare-const usedCpu Int)
+(declare-const reqCpu Int)
+(declare-const capCpu Int)
+(declare-const usedMem Int)
+(declare-const reqMem Int)
+(declare-const capMem Int)
+(assert (and (>= usedCpu 0) (>= reqCpu 0) (>= capCpu 0)))
+(assert (and (>= usedMem 0) (>= reqMem 0) (>= capMem 0)))
+(define-fun fits () Bool (and (<= (+ usedCpu reqCpu) capCpu) (<= (+ usedMem reqMem) capMem)))
+(assert (and fits (or (> (+ usedCpu reqCpu) capCpu) (> (+ usedMem reqMem) capMem))))
+"""
+    check(model)
+    check(model.replace("(<= (+ usedCpu reqCpu) capCpu)", "true"), "sat")
+    check(model.replace("(<= (+ usedMem reqMem) capMem)", "true"), "sat")
+
+
+def pdb_eviction_safety():
+    svc = (ROOT.parent/"application/enterprise_service.k").read_text()
+    require(svc, "allowed_out = if healthy_out > desired_out { healthy_out - desired_out } else { 0 };")
+    require(svc, "if allow <= 0 { return false; }")
+    model = """
+(set-logic QF_LIA)
+(declare-const healthy Int)
+(declare-const desired Int)
+(assert (and (>= healthy 0) (>= desired 0)))
+(define-fun allowedOut () Int (ite (> healthy desired) (- healthy desired) 0))
+(define-fun canEvict () Bool (> allowedOut 0))
+(assert (and canEvict (< (- healthy 1) desired)))
+"""
+    check(model)
+    check(model.replace("(ite (> healthy desired) (- healthy desired) 0)", "(ite (>= healthy desired) 1 0)"), "sat")
+    check(model.replace("(> allowedOut 0)", "(>= allowedOut 0)"), "sat")
+
+
 if __name__ == "__main__":
+    raft_quorum_safety()
+    print("PASS Raft quorum intersection safety for all N>=1, 2 counterexamples")
+    raft_page_delta_bounds()
+    print("PASS Raft 4 KiB page delta bounds and exact framing, 2 counterexamples")
+    cidr_except_disjointness()
+    print("PASS NetworkPolicy ipBlock CIDR except exclusion soundness, 2 counterexamples")
+    scheduler_resource_binpacking()
+    print("PASS Scheduler CPU/Memory bin-packing non-oversubscription, 2 counterexamples")
+    pdb_eviction_safety()
+    print("PASS PodDisruptionBudget eviction minAvailable safety, 2 counterexamples")
+    pod_cidr_disjointness()
+    print("PASS per-node /24 Pod CIDR disjointness for slots 1..254, 2 counterexamples")
+    taint_toleration_safety()
+    print("PASS NoSchedule/NoExecute taint-toleration scheduler safety, 2 counterexamples")
     rbac_names()
     print("PASS bounded RBAC names, path separators and colon support, 3 counterexamples")
     node_address()

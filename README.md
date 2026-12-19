@@ -25,7 +25,7 @@ On supported RPM distributions with `/usr/share/selinux`, the installer configur
 ### Prerequisites
 
 - Sibling source trees for krun, knix and kcli, Python 3, Make, a C compiler and Zig.
-- K v0.6.0 with UDP support in both the standard library and embedded runtime. Use native tests via `k test --build`.
+- K v0.8.3 with UDP support in both the standard library and embedded runtime. Use native tests via `k test --build`.
 - Live API tests need Python with TLS 1.3 support. Check with `python3 -c 'import ssl; print(ssl.HAS_TLSv1_3)'`. The release workflow uses Python 3.12 and `kubectl` v1.32.0.
 
 ### 1. Build the executable

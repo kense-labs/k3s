@@ -3,13 +3,321 @@
 namespace scheduler_service;
 
 import std;
+import json;
 import kboot_ddd;
 import kboot_orm;
 import kboot_realtime;
 import src.domain.cluster_ctx;
 import src.domain.workload_ctx;
 import src.infrastructure.schema;
+import src.infrastructure.pod_wire;
 import src.application.apiserver_service;
+import src.application.enterprise_service;
+
+fn jstr(node: json::Node?, key: const u8[:]) -> const u8[:] {
+    let m = json::member(node, key);
+    if !m { return ""; }
+    let s, ok = json::as_string(m);
+    return if ok { s } else { "" };
+}
+
+fn node_label_value(node: const cluster_ctx::NodeAggregate&, key: const u8[:], out: u8[>..]&) -> bool {
+    out.clear();
+    if key == "kubernetes.io/hostname" { out.append(node.name[..]); return true; }
+    if key == "kubernetes.io/os" { out.append("linux"); return true; }
+    if key == "kubernetes.io/arch" { out.append(if node.arch.len > 0 { node.arch[..] } else { "arm64" }); return true; }
+    if node.labels_json.len < 2 { return false; }
+    var lnodes: json::Node[>..] = []; var lbuf: u8[>..] = [];
+    let root, err = json::parse(node.labels_json[..], lnodes, lbuf);
+    if err.len > 0 || !root { return false; }
+    let m = json::member(root, key);
+    if !m { return false; }
+    let s, ok = json::as_string(m);
+    if !ok { return false; }
+    out.append(s);
+    return true;
+}
+
+fn tolerates_taint(tols: json::Node?, tkey: const u8[:], tval: const u8[:], teff: const u8[:],
+                   tol_secs_out: i64&) -> bool {
+    tol_secs_out = -1;
+    if !tols { return false; }
+    var t .= tols.first;
+    while t {
+        let tk = jstr(t, "key");
+        let top_raw = jstr(t, "operator");
+        let top: const u8[:] = if top_raw.len > 0 { top_raw } else { "Equal" };
+        let tv = jstr(t, "value");
+        let te = jstr(t, "effect");
+        let eff_ok = te.len == 0 || te == teff;
+        if eff_ok && ((top == "Exists" && (tk.len == 0 || tk == tkey)) || (top == "Equal" && tk == tkey && tv == tval)) {
+            let ts, ok = json::as_i64(json::member(t, "tolerationSeconds"));
+            if ok && ts >= 0 { tol_secs_out = ts; }
+            return true;
+        }
+        t .= t.next;
+    }
+    return false;
+}
+
+fn pod_resource_requests(pod_extra: const u8[:], cpu_m_out: i64&, mem_b_out: i64&) {
+    cpu_m_out = 0; mem_b_out = 0;
+    if pod_extra.len <= 2 || find(pod_extra, "\"resources\"") < 0 { return; }
+    var en: json::Node[>..] = []; var eb: u8[>..] = [];
+    let ex, err = json::parse(pod_extra, en, eb);
+    if err.len > 0 || !ex { return; }
+    let reqs = json::member(json::member(ex, "resources"), "requests");
+    if !reqs { return; }
+    let cs = jstr(reqs, "cpu");
+    if cs.len > 0 { let v = pod_wire::quantity(cs, true); if v > 0 { cpu_m_out = v; } }
+    let ms = jstr(reqs, "memory");
+    if ms.len > 0 { let v = pod_wire::quantity(ms, false); if v > 0 { mem_b_out = v; } }
+}
+
+fn pod_fits_resources(used_cpu: i64, req_cpu: i64, cap_cpu: i64,
+                      used_mem: i64, req_mem: i64, cap_mem: i64) -> bool {
+    return used_cpu + req_cpu <= cap_cpu && used_mem + req_mem <= cap_mem;
+}
+
+fn pod_matches_labels_obj(pod_labels_json: const u8[:], match_labels: json::Node?) -> bool {
+    if !match_labels || !match_labels.first { return false; }
+    if pod_labels_json.len < 2 || pod_labels_json[0] != '{' { return false; }
+    var pn: json::Node[>..] = []; var pb: u8[>..] = [];
+    let proot, perr = json::parse(pod_labels_json, pn, pb);
+    if perr.len > 0 || !proot { return false; }
+    var f .= match_labels.first;
+    while f {
+        let want, ok = json::as_string(f);
+        if !ok || jstr(proot, f.key) != want { return false; }
+        f .= f.next;
+    }
+    return true;
+}
+
+fn count_matching_pods_in_domain(nodes: const cluster_ctx::NodeAggregate[:], pods: const workload_ctx::PodAggregate[:],
+                                 topo_key: const u8[:], topo_val: const u8[:], match_labels: json::Node?) -> i64 {
+    var cnt: i64 = 0;
+    var lv: u8[>..] = [];
+    for pi in pods.len {
+        let p = pods[pi];
+        if p.deletion_timestamp_ms > 0 || p.node_name.len == 0 ||
+           p.phase[..] == "Succeeded" || p.phase[..] == "Failed" { continue; }
+        if !pod_matches_labels_obj(p.labels_json[..], match_labels) { continue; }
+        for ni in nodes.len {
+            if nodes[ni].name[..] == p.node_name[..] {
+                if node_label_value(nodes[ni], topo_key, lv) && lv[..] == topo_val { cnt += 1; }
+                break;
+            }
+        }
+    }
+    return cnt;
+}
+
+fn node_matches_pod_affinity_and_spread(nodes: const cluster_ctx::NodeAggregate[:], ni: i64,
+                                        pods: const workload_ctx::PodAggregate[:],
+                                        pod_extra: const u8[:]) -> bool {
+    if pod_extra.len <= 2 { return true; }
+    if find(pod_extra, "\"podAffinity\"") < 0 && find(pod_extra, "\"podAntiAffinity\"") < 0 &&
+       find(pod_extra, "\"topologySpreadConstraints\"") < 0 { return true; }
+    var en: json::Node[>..] = []; var eb: u8[>..] = [];
+    let extra, err = json::parse(pod_extra, en, eb);
+    if err.len > 0 || !extra { return true; }
+    let aff = json::member(extra, "affinity");
+    if aff {
+        let paa = json::member(json::member(aff, "podAntiAffinity"), "requiredDuringSchedulingIgnoredDuringExecution");
+        if paa {
+            var term .= paa.first;
+            while term {
+                let tk = jstr(term, "topologyKey");
+                let ml = json::member(json::member(term, "labelSelector"), "matchLabels");
+                var lv: u8[>..] = [];
+                if tk.len > 0 && ml && node_label_value(nodes[ni], tk, lv) {
+                    if count_matching_pods_in_domain(nodes, pods, tk, lv[..], ml) > 0 { return false; }
+                }
+                term .= term.next;
+            }
+        }
+        let pa = json::member(json::member(aff, "podAffinity"), "requiredDuringSchedulingIgnoredDuringExecution");
+        if pa {
+            var term .= pa.first;
+            while term {
+                let tk = jstr(term, "topologyKey");
+                let ml = json::member(json::member(term, "labelSelector"), "matchLabels");
+                var lv: u8[>..] = [];
+                if tk.len > 0 && ml {
+                    if !node_label_value(nodes[ni], tk, lv) || count_matching_pods_in_domain(nodes, pods, tk, lv[..], ml) == 0 {
+                        return false;
+                    }
+                }
+                term .= term.next;
+            }
+        }
+    }
+    let tsc = json::member(extra, "topologySpreadConstraints");
+    if tsc {
+        var c .= tsc.first;
+        while c {
+            let tk = jstr(c, "topologyKey");
+            let skew, sok = json::as_i64(json::member(c, "maxSkew"));
+            let ml = json::member(json::member(c, "labelSelector"), "matchLabels");
+            var lv: u8[>..] = [];
+            if tk.len > 0 && sok && skew >= 1 && ml {
+                if !node_label_value(nodes[ni], tk, lv) { return false; }
+                let cur_cnt = count_matching_pods_in_domain(nodes, pods, tk, lv[..], ml);
+                var min_cnt = cur_cnt;
+                var olv: u8[>..] = [];
+                for oj in nodes.len {
+                    if !nodes[oj].ready || !nodes[oj].schedulable { continue; }
+                    if node_label_value(nodes[oj], tk, olv) {
+                        let oc = count_matching_pods_in_domain(nodes, pods, tk, olv[..], ml);
+                        if oc < min_cnt { min_cnt = oc; }
+                    }
+                }
+                if (cur_cnt + 1) - min_cnt > skew { return false; }
+            }
+            c .= c.next;
+        }
+    }
+    return true;
+}
+
+fn evict_noexecute_pods(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
+                        nodes: const cluster_ctx::NodeAggregate[:], pods: workload_ctx::PodAggregate[>..]&,
+                        now_ms: i64, corr: const kboot_ddd::CorrelationContext&) {
+    for pi in pods.len {
+        let p = pods[pi];
+        if p.deletion_timestamp_ms > 0 || p.node_name.len == 0 ||
+           (p.phase[..] != "Running" && p.phase[..] != "Scheduled") { continue; }
+        var nidx: i64 = -1;
+        for ni in nodes.len { if nodes[ni].name[..] == p.node_name[..] { nidx = ni; break; } }
+        if nidx < 0 || nodes[nidx].taints_json.len <= 2 { continue; }
+        if find(nodes[nidx].taints_json[..], "\"NoExecute\"") < 0 { continue; }
+        var tn_nodes: json::Node[>..] = []; var tn_buf: u8[>..] = [];
+        let troot, terr = json::parse(nodes[nidx].taints_json[..], tn_nodes, tn_buf);
+        if terr.len > 0 || !troot { continue; }
+        var en: json::Node[>..] = []; var eb: u8[>..] = [];
+        var tols: json::Node? = null;
+        if p.extra.len > 2 {
+            let ex, eerr = json::parse(p.extra[..], en, eb);
+            if eerr.len == 0 && ex { tols .= json::member(ex, "tolerations"); }
+        }
+        var should_evict = false;
+        var tn .= troot.first;
+        while tn {
+            if jstr(tn, "effect") == "NoExecute" {
+                var tol_s: i64 = -1;
+                let ok = tolerates_taint(tols, jstr(tn, "key"), jstr(tn, "value"), "NoExecute", tol_s);
+                if !ok || (tol_s >= 0 && (now_ms - p.meta.updated_at_ms) >= tol_s * 1000) {
+                    should_evict = true; break;
+                }
+            }
+            tn .= tn.next;
+        }
+        if should_evict {
+            var dummy = workload_ctx::PodAggregate { .. };
+            if !kboot_ddd::is_err(apiserver_service::cmd_delete_pod(db, hub, p.ns[..], p.name[..], now_ms, corr, dummy, "", "")) {
+                pods[pi].deletion_timestamp_ms = now_ms;
+                enterprise_service::emit_k8s_event(db, p.ns[..], "Pod", p.name[..], "TaintManagerEviction", "Evicted pod due to NoExecute node taint", "Warning");
+            }
+        }
+    }
+}
+
+fn pod_priority_value(pod_extra: const u8[:], pcs: const enterprise_service::PriorityClassRecord[:]) -> i64 {
+    if pod_extra.len <= 2 || find(pod_extra, "\"priorityClassName\"") < 0 { return 0; }
+    var en: json::Node[>..] = []; var eb: u8[>..] = [];
+    let ex, err = json::parse(pod_extra, en, eb);
+    if err.len > 0 || !ex { return 0; }
+    let pc = jstr(ex, "priorityClassName");
+    for i in pcs.len { if pcs[i].name[..] == pc { return pcs[i].value; } }
+    return 0;
+}
+
+fn node_matches_pod_constraints(node: const cluster_ctx::NodeAggregate&, pod_extra: const u8[:]) -> bool {
+    var enodes: json::Node[>..] = []; var ebuf: u8[>..] = [];
+    var extra: json::Node? = null;
+    if pod_extra.len > 2 {
+        let parsed, perr = json::parse(pod_extra, enodes, ebuf);
+        if perr.len == 0 && parsed { extra .= parsed; }
+    }
+    // 1. Taints vs Tolerations (`NoSchedule` & `NoExecute`)
+    if node.taints_json.len > 2 && node.taints_json[0] == '[' {
+        var tnodes: json::Node[>..] = []; var tbuf: u8[>..] = [];
+        let troot, terr = json::parse(node.taints_json[..], tnodes, tbuf);
+        if terr.len == 0 && troot {
+            let tols = if extra { json::member(extra, "tolerations") } else { null };
+            var tn .= troot.first;
+            while tn {
+                let eff = jstr(tn, "effect");
+                if eff == "NoSchedule" || eff == "NoExecute" {
+                    let tk = jstr(tn, "key");
+                    let tv = jstr(tn, "value");
+                    var unused_ts: i64 = -1;
+                    if !tolerates_taint(tols, tk, tv, eff, unused_ts) { return false; }
+                }
+                tn .= tn.next;
+            }
+        }
+    }
+    if !extra { return true; }
+
+    // 2. `nodeSelector`
+    let ns_obj = json::member(extra, "nodeSelector");
+    if ns_obj {
+        var lv: u8[>..] = [];
+        var f .= ns_obj.first;
+        while f {
+            let want, ok = json::as_string(f);
+            if !ok || !node_label_value(node, f.key, lv) || lv[..] != want { return false; }
+            f .= f.next;
+        }
+    }
+
+    // 3. `affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution`
+    let aff = json::member(extra, "affinity");
+    let na = if aff { json::member(aff, "nodeAffinity") } else { null };
+    let req = if na { json::member(na, "requiredDuringSchedulingIgnoredDuringExecution") } else { null };
+    let terms = if req { json::member(req, "nodeSelectorTerms") } else { null };
+    if terms && terms.first {
+        var any_term = false;
+        var term .= terms.first;
+        var lv: u8[>..] = [];
+        while term {
+            let exprs = json::member(term, "matchExpressions");
+            var term_ok = true;
+            if exprs {
+                var ex .= exprs.first;
+                while ex {
+                    let ek = jstr(ex, "key");
+                    let op = jstr(ex, "operator");
+                    let has_l = node_label_value(node, ek, lv);
+                    if op == "Exists" {
+                        if !has_l { term_ok = false; break; }
+                    } else if op == "DoesNotExist" {
+                        if has_l { term_ok = false; break; }
+                    } else if op == "In" || op == "NotIn" {
+                        let vals = json::member(ex, "values");
+                        var in_set = false;
+                        if has_l && vals {
+                            var vn .= vals.first;
+                            while vn {
+                                let vs, vok = json::as_string(vn);
+                                if vok && vs == lv[..] { in_set = true; break; }
+                                vn .= vn.next;
+                            }
+                        }
+                        if (op == "In" && !in_set) || (op == "NotIn" && in_set) { term_ok = false; break; }
+                    }
+                    ex .= ex.next;
+                }
+            }
+            if term_ok { any_term = true; break; }
+            term .= term.next;
+        }
+        if !any_term { return false; }
+    }
+    return true;
+}
 
 fn prepare_binding(db: const kboot_orm::Db&) -> u64 {
     return kboot_orm::db_prepare_fast(db, """
@@ -40,38 +348,71 @@ fn schedule_pending_pods_local(db: const kboot_orm::Db&, hub: kboot_realtime::Wa
         return 0;
     }
     let corr = kboot_ddd::correlation_new("controller", "k3s-scheduler", "cluster");
+    evict_noexecute_pods(db, hub, nodes[..], pods, now_ms, corr);
     var scheduled_count: i64 = 0;
-    // Snapshot loads once per cycle. Only advance a load on durable binding.
-    // The SQL guard below independently checks current capacity under the
-    // writer transaction in case another scheduler changed this snapshot.
     var loads: i64[>..] = [];
+    var used_cpu: i64[>..] = [];
+    var used_mem: i64[>..] = [];
     var stmt: u64 = 0;
     defer { if stmt != 0 { kboot_orm::sqlite_finalize(stmt); } }
 
+    var pending_idx: i64[>..] = [];
+    var pending_pri: i64[>..] = [];
+    var pcs: enterprise_service::PriorityClassRecord[>..] = [];
     for pi in pods.len {
-        var pod = pods[pi];
-        if pod.phase[..] != "Pending" {
-            continue;
+        if pods[pi].phase[..] == "Pending" {
+            if pending_idx.len == 0 { let _ = enterprise_service::qry_list_priority_classes(db, pcs); }
+            pending_idx.push(pi);
+            pending_pri.push(pod_priority_value(pods[pi].extra[..], pcs[..]));
         }
+    }
+    // Sort Pending Pods by descending PriorityClass value (insertion sort; preserves FIFO on ties).
+    for i in pending_idx.len {
+        var j = i;
+        while j > 0 && pending_pri[j] > pending_pri[j - 1] {
+            let tp = pending_pri[j]; pending_pri[j] = pending_pri[j - 1]; pending_pri[j - 1] = tp;
+            let ti = pending_idx[j]; pending_idx[j] = pending_idx[j - 1]; pending_idx[j - 1] = ti;
+            j -= 1;
+        }
+    }
+
+    for oi in pending_idx.len {
+        let pi = pending_idx[oi];
+        var pod = pods[pi];
         if loads.len == 0 {
-            // Prepare lazily once per non-empty cycle. The statement is
-            // longer than the ORM statement cache's SQL length limit.
             stmt = prepare_binding(db);
             if stmt == 0 { return 0; }
             for ni in nodes.len {
-                let count, count_err = apiserver_service::qry_count_node_pods(db,nodes[ni].name[..]);
+                let count, count_err = apiserver_service::qry_count_node_pods(db, nodes[ni].name[..]);
                 if kboot_ddd::is_err(count_err) { return 0; }
                 loads.push(count);
+                used_cpu.push(0);
+                used_mem.push(0);
+            }
+            for ai in pods.len {
+                let ap = pods[ai];
+                if ap.deletion_timestamp_ms > 0 || ap.node_name.len == 0 ||
+                   ap.phase[..] == "Succeeded" || ap.phase[..] == "Failed" { continue; }
+                var ac: i64 = 0; var am: i64 = 0;
+                pod_resource_requests(ap.extra[..], ac, am);
+                for ni in nodes.len {
+                    if nodes[ni].name[..] == ap.node_name[..] { used_cpu[ni] += ac; used_mem[ni] += am; break; }
+                }
             }
         }
-        // Pick least-loaded Ready & schedulable Node (pinning local-path PVC pods to local_node)
+        var req_cpu: i64 = 0; var req_mem: i64 = 0;
+        pod_resource_requests(pod.extra[..], req_cpu, req_mem);
         var best_idx: i64 = -1;
         var best_load: i64 = 999999;
         for ni in nodes.len {
             if pod.pvc_name.len > 0 && local_node.len > 0 && nodes[ni].name[..] != local_node { continue; }
             let load = loads[ni];
             let spec = cluster_ctx::spec_node_schedulable(nodes[ni], load, now_ms);
-            if spec.satisfied && load < best_load {
+            let cap_cpu: i64 = 4000;
+            let cap_mem: i64 = 4096 * 1048576;
+            if spec.satisfied && pod_fits_resources(used_cpu[ni], req_cpu, cap_cpu, used_mem[ni], req_mem, cap_mem) &&
+               node_matches_pod_constraints(nodes[ni], pod.extra[..]) &&
+               node_matches_pod_affinity_and_spread(nodes[..], ni, pods[..], pod.extra[..]) && load < best_load {
                 best_load = load;
                 best_idx = ni;
             }
@@ -104,6 +445,10 @@ fn schedule_pending_pods_local(db: const kboot_orm::Db&, hub: kboot_realtime::Wa
         }
         if !kboot_ddd::is_err(apiserver_service::commit_uow(db, events, hub, "pods")) {
             loads[best_idx] += 1;
+            used_cpu[best_idx] += req_cpu;
+            used_mem[best_idx] += req_mem;
+            pods[pi].phase = "Scheduled";
+            pods[pi].node_name = nodes[best_idx].name;
             scheduled_count += 1;
         }
     }

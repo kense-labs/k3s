@@ -1,1 +1,0 @@
-dylibs_linux = ["sqlite3=libsqlite3.so.0"];

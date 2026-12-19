@@ -13,9 +13,11 @@ import src.domain.workload_ctx;
 import src.domain.config_ctx;
 import src.domain.enterprise_ctx;
 import src.infrastructure.schema;
+import src.infrastructure.pod_wire;
 import src.infrastructure.tls_pki;
 import src.application.apiserver_service;
 import src.application.enterprise_service;
+import src.application.scheduler_service;
 
 fn label_matches(labels_json: const u8[:], key: const u8[:], val: const u8[:]) -> bool {
     if key.len == 0 || labels_json.len < 2 || labels_json[0] != '{' { return false; }
@@ -76,10 +78,14 @@ fn reconcile_deployments(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&
         }
         var active_indices: i64[>..] = [];
         var stale_indices: i64[>..] = [];
+        var term_stale: i64 = 0;
         var ready_cnt: i64 = 0;
         for pi in owned.len {
             let p = owned[pi];
             if p.deletion_timestamp_ms > 0 || p.phase[..] == "Terminating" {
+                if dep.template_hash.len > 0 && p.template_hash.len > 0 && p.template_hash[..] != dep.template_hash[..] {
+                    term_stale += 1;
+                }
                 continue;
             }
             if p.phase[..] == "Failed" {
@@ -93,7 +99,8 @@ fn reconcile_deployments(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&
                 if p.phase[..] == "Running" { ready_cnt += 1; }
             }
         }
-        // Rolling update: terminate stale-template pods once new replicas are available (or immediately if 0 active)
+        let is_recreate = find(dep.extra[..], "\"type\":\"Recreate\"") >= 0;
+        // Rolling update / Recreate: terminate stale-template pods
         for si in stale_indices.len {
             if !kboot_orm::lock_fence_check(db, lock, now_ms) { break; }
             let victim = owned[stale_indices[si]];
@@ -101,8 +108,11 @@ fn reconcile_deployments(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&
             if !kboot_ddd::is_err(apiserver_service::cmd_delete_pod(db, hub, victim.ns[..], victim.name[..], now_ms, corr, dummy, victim.meta.id[..], str(victim.meta.version)[..])) {
                 enterprise_service::emit_k8s_event(db, dep.ns[..], "Deployment", dep.name[..], "RollingUpdate", str("Replaced stale pod ", victim.name[..])[..], "Normal");
                 actions += 1;
+                term_stale += 1;
             }
         }
+        // Recreate strategy: wait until all stale/terminating pods are gone before creating new replicas
+        if is_recreate && (stale_indices.len > 0 || term_stale > 0) { continue; }
 
         let delta = workload_ctx::deployment_reconcile_delta(dep.replicas, active_indices.len);
         if delta > 0 {
@@ -133,7 +143,8 @@ fn reconcile_deployments(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&
                     dep.command[..], dep.args[..], dep.env_json[..], lbl[..],
                     dep.configmap_ref[..], dep.secret_ref[..],
                     dep.container_port, 0, "Always", dep.meta.id[..],
-                    "", "", dep.template_hash[..], "", "", dep.security, corr, created, "{}", "", dep.meta.version,
+                    "", "", dep.template_hash[..], "", "", dep.security, corr, created, dep.extra[..], "{}", "", dep.meta.version,
+                    pod_wire::container_name(dep.extra[..])[..],
                 );
                 if !kboot_ddd::is_err(cerr) { actions += 1; }
             }
@@ -147,6 +158,7 @@ fn reconcile_deployments(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&
                 var dummy = workload_ctx::PodAggregate { .. };
                 if !kboot_ddd::is_err(apiserver_service::cmd_delete_pod(db, hub, victim.ns[..], victim.name[..], now_ms, corr, dummy, victim.meta.id[..], str(victim.meta.version)[..])) {
                     actions += 1;
+                    if victim.phase[..] == "Running" { ready_cnt -= 1; }
                 }
                 rem -= 1;
                 idx -= 1;
@@ -170,6 +182,9 @@ fn reconcile_deployments(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&
 }
 
 fn reconcile_endpoints(db: const kboot_orm::Db&, now_ms: i64) -> i64 {
+    // Capture before either inventory read. A concurrent Pod replacement
+    // can reuse the address without changing the Service version.
+    let inventory_rv = schema::current_rv(db);
     var svcs: config_ctx::ServiceAggregate[>..] = [];
     if kboot_ddd::is_err(apiserver_service::qry_list_services(db, "", svcs)) { return 0; }
     var pods: workload_ctx::PodAggregate[>..] = [];
@@ -199,7 +214,13 @@ fn reconcile_endpoints(db: const kboot_orm::Db&, now_ms: i64) -> i64 {
                     json::format_string(ent, p.name[..]);
                     ent.append(",\"uid\":");
                     json::format_string(ent, p.meta.id[..]);
-                    ent.push('}');
+                    ent.append(",\"targetRef\":{\"kind\":\"Pod\",\"namespace\":");
+                    json::format_string(ent, p.ns[..]);
+                    ent.append(",\"name\":");
+                    json::format_string(ent, p.name[..]);
+                    ent.append(",\"uid\":");
+                    json::format_string(ent, p.meta.id[..]);
+                    ent.append("}}");
                     addrs.append(ent[..]);
                     ac += 1;
                 }
@@ -207,22 +228,33 @@ fn reconcile_endpoints(db: const kboot_orm::Db&, now_ms: i64) -> i64 {
         }
         addrs.push(']');
 
-        let ep_id = str("ep_", svc.ns[..], "_", svc.name[..]);
-        let stmt, perr = kboot_orm::db_prepare(db, "INSERT INTO k3s_endpoints (id, namespace, name, addresses_json, port, rv, version, updated_at_ms) SELECT ?, ?, ?, ?, ?, 1, 1, ? WHERE EXISTS (SELECT 1 FROM k3s_services WHERE id=? AND version=?) ON CONFLICT(namespace, name) DO UPDATE SET addresses_json = excluded.addresses_json, port = excluded.port, version = version + 1, updated_at_ms = excluded.updated_at_ms WHERE addresses_json != excluded.addresses_json OR port != excluded.port");
-        if !kboot_ddd::is_err(perr) {
-            let _ = kboot_orm::sqlite_bind_text(stmt, 1, ep_id[..]);
-            let _ = kboot_orm::sqlite_bind_text(stmt, 2, svc.ns[..]);
-            let _ = kboot_orm::sqlite_bind_text(stmt, 3, svc.name[..]);
-            let _ = kboot_orm::sqlite_bind_text(stmt, 4, addrs[..]);
-            let _ = kboot_orm::sqlite_bind_int(stmt, 5, svc.target_port);
-            let _ = kboot_orm::sqlite_bind_int(stmt, 6, now_ms);
-            let _ = kboot_orm::sqlite_bind_text(stmt,7,svc.meta.id[..]);
-            let _ = kboot_orm::sqlite_bind_int(stmt,8,svc.meta.version);
-            if kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_DONE && kboot_orm::sqlite_changes(db.handle) > 0 { updated += 1; }
-            kboot_orm::sqlite_finalize(stmt);
-        }
+        if publish_endpoints(db,svc,addrs[..],now_ms,inventory_rv) { updated += 1; }
     }
     return updated;
+}
+
+// Check both fences inside the write, never across a separate SELECT/UPDATE.
+// Stale inventories are rebuilt on the next pass, not replayed.
+fn publish_endpoints(db: const kboot_orm::Db&, svc: const config_ctx::ServiceAggregate&,
+                     addresses: const u8[:], now_ms: i64, inventory_rv: i64) -> bool {
+    let stmt, err = kboot_orm::db_prepare(db, """
+        INSERT INTO k3s_endpoints (id, namespace, name, addresses_json, port, rv, version, updated_at_ms)
+        SELECT ?, namespace, name, ?, target_port, 1, 1, ? FROM k3s_services
+        WHERE id=? AND version=? AND (SELECT rv FROM k3s_seq WHERE id=1)=?
+        ON CONFLICT(namespace, name) DO UPDATE SET addresses_json=excluded.addresses_json,
+            port=excluded.port, version=version+1, updated_at_ms=excluded.updated_at_ms
+        WHERE addresses_json!=excluded.addresses_json OR port!=excluded.port
+    """);
+    if kboot_ddd::is_err(err) { return false; }
+    defer kboot_orm::sqlite_finalize(stmt);
+    let id = str("ep_",svc.ns[..],"_",svc.name[..]);
+    return kboot_orm::sqlite_bind_text(stmt,1,id[..]) == 0 &&
+           kboot_orm::sqlite_bind_text(stmt,2,addresses) == 0 &&
+           kboot_orm::sqlite_bind_int(stmt,3,now_ms) == 0 &&
+           kboot_orm::sqlite_bind_text(stmt,4,svc.meta.id[..]) == 0 &&
+           kboot_orm::sqlite_bind_int(stmt,5,svc.meta.version) == 0 &&
+           kboot_orm::sqlite_bind_int(stmt,6,inventory_rv) == 0 &&
+           kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_DONE && kboot_orm::sqlite_changes(db.handle) == 1;
 }
 
 // Reconcile DaemonSets: ensure exactly 1 Pod pinned per Ready schedulable Node!
@@ -245,6 +277,7 @@ fn reconcile_daemonsets(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         for ni in nodes.len {
             let nd = nodes[ni];
             if !cluster_ctx::spec_node_schedulable(nd, 0, now_ms).satisfied { continue; }
+            if !scheduler_service::node_matches_pod_constraints(nd, "") { continue; }
             desired += 1;
             var has_pod = false;
             for pi in owned.len {
@@ -270,7 +303,7 @@ fn reconcile_daemonsets(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                 if !kboot_ddd::is_err(apiserver_service::cmd_create_pod_ext(
                     db, hub, ds.ns[..], pname[..], ds.image[..], ds.command[..], ds.args[..],
                     ds.env_json[..], lbl[..], "", "", ds.container_port, 0, "Always",
-                    ds.meta.id[..], "", "", "", "", nd.name[..], ds.security, corr, created, "{}", nd.meta.id[..],
+                    ds.meta.id[..], "", "", "", "", nd.name[..], ds.security, corr, created, "", "{}", nd.meta.id[..],
                 )) {
                     enterprise_service::emit_k8s_event(db, ds.ns[..], "DaemonSet", ds.name[..], "SuccessfulCreate", str("Created pod ", pname[..], " on node ", nd.name[..])[..], "Normal");
                     actions += 1;
@@ -365,6 +398,19 @@ fn reconcile_cronjobs(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         var cpfx = cj.name[..];
         if cpfx.len > 56 { cpfx = cpfx[..56]; }
         while cpfx.len > 0 && cpfx[cpfx.len - 1] == '-' { cpfx = cpfx[..cpfx.len - 1]; }
+        if cj.concurrency_policy[..] == "Forbid" || cj.concurrency_policy[..] == "Replace" {
+            var existing_jobs: enterprise_ctx::JobAggregate[>..] = [];
+            let _ = enterprise_service::qry_list_jobs(db, cj.ns[..], existing_jobs);
+            let pfx_dash = str(cpfx, "-");
+            var has_active = false;
+            for ji in existing_jobs.len {
+                if starts_with(existing_jobs[ji].name[..], pfx_dash[..]) && existing_jobs[ji].status[..] == "Active" {
+                    if cj.concurrency_policy[..] == "Forbid" { has_active = true; break; }
+                    let _ = enterprise_service::cmd_delete_job(db, hub, cj.ns[..], existing_jobs[ji].name[..], now_ms, corr);
+                }
+            }
+            if has_active { continue; }
+        }
         var jname: u8[>..] = [];
         format(jname, cpfx, "-", cur_min % 100000);
         var j_out = enterprise_ctx::JobAggregate { .. };
@@ -486,6 +532,147 @@ fn reconcile_pvcs(db: const kboot_orm::Db&, storage_dir: const u8[:], now_ms: i6
     return bound;
 }
 
+fn reconcile_statefulsets(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
+                          lock: const kboot_orm::DistributedLock&, now_ms: i64,
+                          corr: const kboot_ddd::CorrelationContext&) -> i64 {
+    var sets: enterprise_ctx::StatefulSetAggregate[>..] = [];
+    if kboot_ddd::is_err(enterprise_service::qry_list_statefulsets(db, "", sets)) { return 0; }
+    var ops: i64 = 0;
+    for s in sets.len {
+        let sts = sets[s];
+        var pods: workload_ctx::PodAggregate[>..] = [];
+        if kboot_ddd::is_err(apiserver_service::qry_list_pods(db, sts.ns[..], pods)) { continue; }
+        var ready_cnt: i64 = 0;
+        var cur_cnt: i64 = 0;
+        // Scale up / maintain ordered ordinals 0..replicas-1
+        for ord in sts.replicas {
+            let pname = str(sts.name[..], "-", ord);
+            var exists = false;
+            for j in pods.len {
+                if pods[j].name[..] == pname[..] && pods[j].deletion_timestamp_ms == 0 {
+                    // RollingUpdate partition: recreate ordinals >= partition when image changed
+                    if ord >= sts.update_partition && pods[j].image[..] != sts.image[..] {
+                        var del_out = workload_ctx::PodAggregate { .. };
+                        if !kboot_ddd::is_err(apiserver_service::cmd_delete_pod(db, hub, sts.ns[..], pods[j].name[..], now_ms, corr, del_out, "", "")) {
+                            ops += 1;
+                        }
+                        exists = true;
+                        break;
+                    }
+                    exists = true;
+                    cur_cnt += 1;
+                    if pods[j].phase[..] == "Running" { ready_cnt += 1; }
+                    break;
+                }
+            }
+            if !exists {
+                var pvc_nm: u8[..63] = "";
+                var mnt_p: u8[..127] = "";
+                if sts.vct_name.len > 0 {
+                    let auto_pvc = str(sts.vct_name[..], "-", pname[..]);
+                    var pvco = enterprise_ctx::PvcAggregate { .. };
+                    let _ = enterprise_service::cmd_create_pvc(db, sts.ns[..], auto_pvc[..], "local-path", sts.vct_storage_mb, pvco);
+                    pvc_nm = kboot_ddd::clip(auto_pvc[..], 63);
+                    mnt_p = if sts.vct_mount_path.len > 0 { sts.vct_mount_path } else { "/data" };
+                }
+                var lbls: u8[>..] = [];
+                lbls.push('{');
+                json::format_string(lbls, sts.selector_key[..]); lbls.push(':');
+                json::format_string(lbls, sts.selector_val[..]);
+                lbls.append(",\"statefulset.kubernetes.io/pod-name\":");
+                json::format_string(lbls, pname[..]);
+                lbls.push('}');
+                var created = workload_ctx::PodAggregate { .. };
+                let err = apiserver_service::cmd_create_pod_ext(
+                    db, hub, sts.ns[..], pname[..], sts.image[..], sts.command[..], sts.args[..],
+                    sts.env_json[..], lbls[..], "", "", sts.container_port, 0, "Always",
+                    sts.meta.id[..], pvc_nm[..], mnt_p[..], "", "", "", sts.security, corr, created,
+                );
+                if !kboot_ddd::is_err(err) { cur_cnt += 1; ops += 1; }
+            }
+        }
+        // Scale down excess ordinals (>= replicas) in reverse order
+        for j in pods.len {
+            let p = pods[j];
+            if p.owner_uid[..] != sts.meta.id[..] || p.deletion_timestamp_ms > 0 { continue; }
+            let pfx = str(sts.name[..], "-");
+            if starts_with(p.name[..], pfx[..]) {
+                let ord_v, ok_o = parse_int(p.name[pfx.len..]);
+                if ok_o && ord_v >= sts.replicas {
+                    var del_out = workload_ctx::PodAggregate { .. };
+                    if !kboot_ddd::is_err(apiserver_service::cmd_delete_pod(db, hub, sts.ns[..], p.name[..], now_ms, corr, del_out, "", "")) {
+                        ops += 1;
+                    }
+                }
+            }
+        }
+        if ready_cnt != sts.ready_replicas || cur_cnt != sts.current_replicas {
+            let st, perr = kboot_orm::db_prepare(db, "UPDATE k3s_statefulsets SET ready_replicas=?,current_replicas=?,updated_at_ms=? WHERE id=?");
+            if !kboot_ddd::is_err(perr) {
+                let _ = kboot_orm::sqlite_bind_int(st, 1, ready_cnt);
+                let _ = kboot_orm::sqlite_bind_int(st, 2, cur_cnt);
+                let _ = kboot_orm::sqlite_bind_int(st, 3, now_ms);
+                let _ = kboot_orm::sqlite_bind_text(st, 4, sts.meta.id[..]);
+                let _ = kboot_orm::sqlite_step(st);
+                kboot_orm::sqlite_finalize(st);
+            }
+        }
+    }
+    return ops;
+}
+
+fn reconcile_hpas(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
+                  lock: const kboot_orm::DistributedLock&, now_ms: i64,
+                  corr: const kboot_ddd::CorrelationContext&) -> i64 {
+    var hpas: enterprise_service::HpaRecord[>..] = [];
+    if kboot_ddd::is_err(enterprise_service::qry_list_hpas(db, "", hpas)) { return 0; }
+    var ops: i64 = 0;
+    for i in hpas.len {
+        let h = hpas[i];
+        var cur: i64 = 0;
+        var found = false;
+        if h.target_kind[..] == "StatefulSet" {
+            var sts = enterprise_ctx::StatefulSetAggregate { .. };
+            let ok, _ = enterprise_service::qry_get_statefulset(db, h.ns[..], h.target_name[..], sts);
+            if ok { found = true; cur = sts.replicas; }
+        } else {
+            var dep = workload_ctx::DeploymentAggregate { .. };
+            let ok, _ = apiserver_service::qry_get_deployment(db, h.ns[..], h.target_name[..], dep);
+            if ok { found = true; cur = dep.replicas; }
+        }
+        if !found { continue; }
+        var desired = cur;
+        if desired < h.min_replicas { desired = h.min_replicas; }
+        if desired > h.max_replicas { desired = h.max_replicas; }
+        if desired != cur {
+            if h.target_kind[..] == "StatefulSet" {
+                var sts_out = enterprise_ctx::StatefulSetAggregate { .. };
+                if !kboot_ddd::is_err(enterprise_service::cmd_scale_statefulset(db, h.ns[..], h.target_name[..], desired, sts_out)) {
+                    ops += 1;
+                }
+            } else {
+                var dep_mut = workload_ctx::DeploymentAggregate { .. };
+                let fd2, _ = apiserver_service::qry_get_deployment(db, h.ns[..], h.target_name[..], dep_mut);
+                if fd2 && !kboot_ddd::is_err(apiserver_service::cmd_change_deployment(db, hub, dep_mut, desired, dep_mut.image[..], dep_mut.args[..], corr)) {
+                    ops += 1;
+                }
+            }
+        }
+        if cur != h.current_replicas || desired != h.desired_replicas {
+            let st, perr = kboot_orm::db_prepare(db, "UPDATE k3s_hpas SET current_replicas=?,desired_replicas=?,updated_at_ms=? WHERE id=?");
+            if !kboot_ddd::is_err(perr) {
+                let _ = kboot_orm::sqlite_bind_int(st, 1, desired);
+                let _ = kboot_orm::sqlite_bind_int(st, 2, desired);
+                let _ = kboot_orm::sqlite_bind_int(st, 3, now_ms);
+                let _ = kboot_orm::sqlite_bind_text(st, 4, h.id[..]);
+                let _ = kboot_orm::sqlite_step(st);
+                kboot_orm::sqlite_finalize(st);
+            }
+        }
+    }
+    return ops;
+}
+
 // Run one lease-fenced controller-manager reconciliation cycle (with storage_dir for local-path PVCs).
 fn reconcile_controllers_ext(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                              storage_dir: const u8[:], now_ms: i64) -> i64 {
@@ -499,11 +686,13 @@ fn reconcile_controllers_ext(db: const kboot_orm::Db&, hub: kboot_realtime::Wake
     let n2 = reconcile_pvcs(db, storage_dir, now_ms, corr);
     let n3 = reconcile_deployments(db, hub, lock, now_ms, corr);
     let n4 = reconcile_daemonsets(db, hub, lock, now_ms, corr);
+    let n4b = reconcile_statefulsets(db, hub, lock, now_ms, corr);
+    let n4c = reconcile_hpas(db, hub, lock, now_ms, corr);
     let n5 = reconcile_cronjobs(db, hub, lock, now_ms, corr);
     let n6 = reconcile_jobs(db, hub, lock, now_ms, corr);
     let n7 = reconcile_endpoints(db, now_ms);
     let _, _ = kboot_orm::lock_release(db, lock);
-    return n1 + n2 + n3 + n4 + n5 + n6 + n7;
+    return n1 + n2 + n3 + n4 + n4b + n4c + n5 + n6 + n7;
 }
 
 fn reconcile_controllers_once(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,

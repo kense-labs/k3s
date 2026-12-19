@@ -152,6 +152,9 @@ struct NodeAggregate {
     labels_json: u8[..511] = "{}",
     taints_json: u8[..511] = "[]",
     external_ip: u8[..63] = "",
+    internal_ip6: u8[..63] = "",
+    pod_cidr: u8[..31] = "",
+    kubelet_port: i64 = 0,
 }
 
 fn node_register(name: const u8[:], ip: const u8[:], runtime_ver: const u8[:],

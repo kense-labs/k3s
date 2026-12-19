@@ -5,17 +5,17 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 case "$PLATFORM" in
-  macos-arm64) target=macos-arm64-core; digest=ef4d0c1cba6f95857286183b04d98972bb2ef173cb3e57b2ba68b228729db768 ;;
-  linux-x64) target=linux-x64; digest=5de1f86d6651cb21adc6d8e763dff3ddc15cc3b45d3da00f55f9de14504eee39 ;;
-  linux-arm64) target=linux-arm64-cloud; digest=462c4f3be8d0df73a2550c37f95ac71668064b183f2c48ff953be04e1804ef9b ;;
+  macos-arm64) target=macos-arm64-core; digest=006050e44d5a1a729a3da52ae12bd4560f5e88c4573c25bb13040137d58b088e ;;
+  linux-x64) target=linux-x64; digest=e14d868ac432f4f6ad74ab97cee197c2bb3ca20fbca2fe8409323cc31e270bec ;;
+  linux-arm64) target=linux-arm64-cloud; digest=38e0f7b5dd0f8082669fb24554feb8126c6d2d0b2c710ee6ce81057417db9c0c ;;
   *) echo "Unsupported PLATFORM=$PLATFORM" >&2; exit 1 ;;
 esac
 
-compiler=klang-v0.6.0-$target
+compiler=klang-v0.8.3-$target
 if [[ -n "${K3S_COMPILER_ARCHIVE:-}" ]]; then
   cp "$K3S_COMPILER_ARCHIVE" "$work/k.tar.gz"
 else
-  curl -fsSL --retry 3 "https://github.com/kense-labs/klang/releases/download/v0.6.0/$compiler.tar.gz" -o "$work/k.tar.gz"
+  curl -fsSL --retry 3 "https://github.com/kense-labs/klang/releases/download/v0.8.3/$compiler.tar.gz" -o "$work/k.tar.gz"
 fi
 echo "$digest  $work/k.tar.gz" | shasum -a 256 -c -
 tar xzf "$work/k.tar.gz" -C "$work"

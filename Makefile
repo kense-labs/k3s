@@ -1,4 +1,5 @@
 K ?= k
+TLS_PYTHON ?= $(shell command -v python3.12 || command -v python3)
 JAVA_BIN ?= /opt/homebrew/opt/openjdk/bin
 TLA_SKILL ?= $(HOME)/.gemini/config/plugins/dmoka-skills/skills/model-check-design
 
@@ -10,11 +11,28 @@ lock:
 audit:
 	"$(K)" audit --locked
 
+# Set RUNTIME_PREBUILT to a directory containing krun, knix and (Linux only)
+# knix-bootstrap. Never fall back to compiling when a supplied input is invalid.
 runtime:
+ifeq ($(origin RUNTIME_PREBUILT),undefined)
 	python3 -B scripts/runtime.py --compiler "$(K)"
+else
+	@test -n "$(strip $(RUNTIME_PREBUILT))" || { echo 'RUNTIME_PREBUILT requires a directory' >&2; exit 1; }
+	python3 -B scripts/runtime.py --prebuilt "$(RUNTIME_PREBUILT)/krun" "$(RUNTIME_PREBUILT)/knix"
+endif
 
-test: runtime
+test: build
+	"$(TLS_PYTHON)" -B tests/test_coredns_stability.py -v
 	KRUN_BIN="$(CURDIR)/build/runtime/krun" KRUN_KNIX_BIN="$(CURDIR)/build/runtime/knix" python3 -B tests/run_cri_e2e.py "$(K)" test --build --locked --offline
+	KRUN_BIN="$(CURDIR)/build/runtime/krun" KRUN_KNIX_BIN="$(CURDIR)/build/runtime/knix" "$(TLS_PYTHON)" -B tests/write_transactions.py
+	KRUN_BIN="$(CURDIR)/build/runtime/krun" KRUN_KNIX_BIN="$(CURDIR)/build/runtime/knix" "$(TLS_PYTHON)" -B tests/deployment_projection.py
+
+.PHONY: probe-clusterip probe-coredns
+probe-clusterip: build
+	KRUN_BIN="$(CURDIR)/build/runtime/krun" KRUN_KNIX_BIN="$(CURDIR)/build/runtime/knix" "$(TLS_PYTHON)" -B tests/probe_clusterip.py
+
+probe-coredns: build
+	"$(TLS_PYTHON)" -B tests/probe_coredns.py build/go-assert-ref/manifests/coredns.yaml
 
 build: runtime
 	"$(K)" build --locked --offline main.k -O2 -o build/k3s
