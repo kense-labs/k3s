@@ -42,7 +42,7 @@ fn connect(configured: const u8[:], timeout_ms: i32) -> RuntimeClient, kboot_ddd
 fn rpc(rt: const RuntimeClient&, method: const u8[:], req: const u8[:], resp: u8[>..]&, err: u8[>..]&) -> i32 {
     let service = if method == "PullImage" || method == "ImageStatus" || method == "ListImages" || method == "RemoveImage" { "ImageService" } else { "RuntimeService" };
     return krun_client::call(rt.socket_path[..], str("/runtime.v1.", service, "/", method), req, resp, err,
-                             if method == "PullImage" { 120000 } else { rt.timeout_ms }, true);
+                             if method == "PullImage" { 25000 } else { rt.timeout_ms }, true);
 }
 
 fn value(msg: const u8[:], wanted: u32, out: u8[>..]&, unique: bool = false) -> bool {
@@ -132,7 +132,59 @@ fn labels(msg: u8[>..]&, tag: u32, pod: const workload_ctx::PodAggregate&) {
     krun_cri::pb_write_kv_entry(msg,tag,"k3s.io/pod",pod.name[..]);
 }
 
-fn argv(msg: u8[>..]&, field: u32, raw: const u8[:], pod: const workload_ctx::PodAggregate&, node_ip: const u8[:]) -> bool {
+fn expand_env_str(s: const u8[:], pod: const workload_ctx::PodAggregate&, node_ip: const u8[:],
+                  env: json::Node?, config: json::Node?, secrets: json::Node?, out: u8[>..]&,
+                  resolved_k: const u8[..127][:] = [], resolved_v: const u8[..255][:] = []) {
+    var i: i64 = 0;
+    while i < s.len {
+        if i + 2 < s.len && s[i] == '$' && s[i + 1] == '$' && s[i + 2] == '(' {
+            out.append("$(");
+            i += 3;
+            continue;
+        }
+        if i + 2 < s.len && s[i] == '$' && s[i + 1] == '(' {
+            var e = i + 2;
+            while e < s.len && s[e] != ')' { e += 1; }
+            if e < s.len {
+                let vn = s[i + 2..e];
+                var found_res = false;
+                for ri in resolved_k.len {
+                    if resolved_k[ri][..] == vn {
+                        out.append(resolved_v[ri][..]);
+                        found_res = true;
+                        break;
+                    }
+                }
+                if found_res { i = e + 1; continue; }
+                if vn == "NODE_IP" || vn == "HOST_IP" { out.append(node_ip); i = e + 1; continue; }
+                if vn == "POD_NAMESPACE" { out.append(pod.ns[..]); i = e + 1; continue; }
+                if vn == "POD_NAME" { out.append(pod.name[..]); i = e + 1; continue; }
+                if vn == "POD_IP" { out.append(pod.pod_ip[..]); i = e + 1; continue; }
+                if vn == "NODE_NAME" { out.append(pod.node_name[..]); i = e + 1; continue; }
+                let ev_n = if env { json::member(env, vn) } else { null };
+                if ev_n {
+                    let ev_s, eok = json::as_string(ev_n);
+                    if eok { out.append(ev_s); i = e + 1; continue; }
+                }
+                let cv_n = if config { json::member(config, vn) } else { null };
+                if cv_n {
+                    let cv_s, cok = json::as_string(cv_n);
+                    if cok { out.append(cv_s); i = e + 1; continue; }
+                }
+                let sv_n = if secrets { json::member(secrets, vn) } else { null };
+                if sv_n {
+                    let sv_s, sok = json::as_string(sv_n);
+                    if sok { out.append(sv_s); i = e + 1; continue; }
+                }
+            }
+        }
+        out.push(s[i]);
+        i += 1;
+    }
+}
+
+fn argv(msg: u8[>..]&, field: u32, raw: const u8[:], pod: const workload_ctx::PodAggregate&, node_ip: const u8[:],
+        env: json::Node? = null, config: json::Node? = null, secrets: json::Node? = null) -> bool {
     if raw.len == 0 { return true; }
     if raw[0] != '[' { return false; }
     var reader = json::reader(raw); var tmp: u8[>..] = [];
@@ -141,33 +193,121 @@ fn argv(msg: u8[>..]&, field: u32, raw: const u8[:], pod: const workload_ctx::Po
         let s = json::read_string(reader,tmp);
         if contains(s,0) { return false; }
         var exp: u8[>..] = [];
-        runtime_ctx::expand_k8s_var_refs(s,pod,node_ip,exp);
+        expand_env_str(s, pod, node_ip, env, config, secrets, exp);
         krun_cri::pb_write_submsg_always(msg,field,exp[..]);
     }
     return json::finish(reader);
+}
+
+fn lookup_json_str(raw: const u8[:], key: const u8[:], out: u8[>..]&) -> bool {
+    out.clear();
+    if raw.len < 2 || key.len == 0 { return false; }
+    var ns: json::Node[>..] = []; var bs: u8[>..] = [];
+    let root, err = json::parse(raw, ns, bs);
+    if err.len > 0 || !root { return false; }
+    let v, ok = json::as_string(json::member(root, key));
+    if !ok { return false; }
+    out.append(v);
+    return true;
+}
+
+fn parse_qty_millis(raw: const u8[:], is_cpu: bool) -> i64 {
+    return pod_wire::quantity(raw, is_cpu);
+}
+
+fn resolve_resource_field(pod: const workload_ctx::PodAggregate&, res_name: const u8[:], div_str: const u8[:], out: u8[>..]&) {
+    out.clear();
+    let is_cpu = res_name == "limits.cpu" || res_name == "requests.cpu";
+    let is_lim = starts_with(res_name, "limits.");
+    let key: const u8[:] = if is_cpu { "cpu" } else if ends_with(res_name, "memory") { "memory" } else { "ephemeral-storage" };
+    var raw_val: u8[>..] = [];
+    if pod.extra.len >= 2 {
+        var ns: json::Node[>..] = []; var bs: u8[>..] = [];
+        let ex, err = json::parse(pod.extra[..], ns, bs);
+        if err.len == 0 && ex {
+            let res = json::member(ex, "resources");
+            let sec = json::member(res, if is_lim { "limits" } else { "requests" });
+            let rv = pod_wire::field(sec, key);
+            if rv.len > 0 { raw_val.append(rv); }
+            else if !is_lim {
+                let lrv = pod_wire::field(json::member(res, "limits"), key);
+                if lrv.len > 0 { raw_val.append(lrv); }
+            }
+        }
+    }
+    if is_cpu {
+        let millis = if raw_val.len > 0 { parse_qty_millis(raw_val[..], true) } else { 1000 };
+        let div_m = if div_str.len > 0 { parse_qty_millis(div_str, true) } else { 1000 };
+        let d = if div_m > 0 { div_m } else { 1000 };
+        let q = (millis + d - 1) / d;
+        format(out, q);
+        return;
+    }
+    let bytes = if raw_val.len > 0 { parse_qty_millis(raw_val[..], false) } else { 1073741824 };
+    let div_b = if div_str.len > 0 { parse_qty_millis(div_str, false) } else { 1 };
+    let d = if div_b > 0 { div_b } else { 1 };
+    let q = (bytes + d - 1) / d;
+    format(out, q);
 }
 
 fn environment(msg: u8[>..]&, root: json::Node?, pod: const workload_ctx::PodAggregate&,
                downward: bool, node_ip: const u8[:], overrides: json::Node?, explicit: json::Node?) -> bool {
     if !root { return false; }
     match root.val { Obj => {}, _ => { return false; }, }
+    var rk: u8[..127][>..] = [];
+    var rv: u8[..255][>..] = [];
     var item .= root.first;
     while item {
         let key = item.key;
-        if json::member(overrides,key) || json::member(explicit,key) { item .= item.next; continue; }
+        if !downward && (json::member(overrides,key) || json::member(explicit,key)) { item .= item.next; continue; }
         let value, literal = json::as_string(item);
         if key.len == 0 || contains(key,0) || contains(key,'=') || contains(value,0) { return false; }
-        if literal { krun_cri::pb_write_kv_entry(msg,6,key,value); }
-        else {
+        if literal {
+            var exp_v: u8[>..] = [];
+            expand_env_str(value, pod, node_ip, root, if downward { overrides } else { null }, if downward { explicit } else { null }, exp_v, rk[..], rv[..]);
+            krun_cri::pb_write_kv_entry(msg,6,key,exp_v[..]);
+            if rk.len < 64 { rk.push(kboot_ddd::clip(key, 127)); rv.push(kboot_ddd::clip(exp_v[..], 255)); }
+        } else {
             if !downward { return false; }
             let path = pod_wire::field(item,"fieldPath");
-            let resolved: const u8[:] = if path == "metadata.name" { pod.name[..] }
-                else if path == "metadata.namespace" { pod.ns[..] }
-                else if path == "status.hostIP" { node_ip }
-                else if path == "status.podIP" { pod.pod_ip[..] }
-                else if path == "spec.nodeName" { pod.node_name[..] }
-                else { return false; };
-            krun_cri::pb_write_kv_entry(msg,6,key,resolved);
+            let rref = json::member(item,"resourceFieldRef");
+            let cmref = json::member(item,"configMapKeyRef");
+            let secref = json::member(item,"secretKeyRef");
+            if path.len > 0 {
+                var dyn: u8[>..] = [];
+                if path == "metadata.name" { dyn.append(pod.name[..]); }
+                else if path == "metadata.namespace" { dyn.append(pod.ns[..]); }
+                else if path == "metadata.uid" { dyn.append(pod.meta.id[..]); }
+                else if path == "status.hostIP" || path == "status.hostIPs" { dyn.append(node_ip); }
+                else if path == "status.podIP" || path == "status.podIPs" { dyn.append(pod.pod_ip[..]); }
+                else if path == "spec.nodeName" { dyn.append(pod.node_name[..]); }
+                else if path == "spec.serviceAccountName" {
+                    if !lookup_json_str(pod.extra[..], "serviceAccountName", dyn) || dyn.len == 0 {
+                        dyn.clear(); dyn.append("default");
+                    }
+                } else if starts_with(path, "metadata.labels['") && ends_with(path, "']") && path.len > 19 {
+                    let _ = lookup_json_str(pod.labels_json[..], path[17..path.len - 2], dyn);
+                } else if starts_with(path, "metadata.annotations['") && ends_with(path, "']") && path.len > 24 {
+                    let _ = lookup_json_str(pod.annotations_json[..], path[22..path.len - 2], dyn);
+                }
+                krun_cri::pb_write_kv_entry(msg,6,key,dyn[..]);
+                if rk.len < 64 { rk.push(kboot_ddd::clip(key, 127)); rv.push(kboot_ddd::clip(dyn[..], 255)); }
+            } else if rref {
+                var rval: u8[>..] = [];
+                resolve_resource_field(pod, pod_wire::field(rref, "resource"), pod_wire::field(rref, "divisor"), rval);
+                krun_cri::pb_write_kv_entry(msg,6,key,rval[..]);
+                if rk.len < 64 { rk.push(kboot_ddd::clip(key, 127)); rv.push(kboot_ddd::clip(rval[..], 255)); }
+            } else if cmref || secref {
+                // When downward==true, `overrides` carries resolved configMap map and `explicit` carries resolved secret map.
+                let src_map = if cmref { overrides } else { explicit };
+                let cv, cok = json::as_string(json::member(src_map, key));
+                if cok {
+                    krun_cri::pb_write_kv_entry(msg,6,key,cv);
+                    if rk.len < 64 { rk.push(kboot_ddd::clip(key, 127)); rv.push(kboot_ddd::clip(cv, 255)); }
+                }
+            } else {
+                return false;
+            }
         }
         item .= item.next;
     }
@@ -191,10 +331,10 @@ fn container_config(pod: const workload_ctx::PodAggregate&, cm: const u8[:], sec
     let secrets, se = json::parse(if secret.len > 0 { secret } else { "{}" },sn,sb);
     let env, ee = json::parse(if pod.env_json.len > 0 { pod.env_json[..] } else { "{}" },en,eb);
     if ce.len > 0 || se.len > 0 || ee.len > 0 ||
-       !argv(msg,3,pod.command[..],pod,node_ip) || !argv(msg,4,pod.args[..],pod,node_ip) ||
+       !argv(msg,3,pod.command[..],pod,node_ip,env,config,secrets) || !argv(msg,4,pod.args[..],pod,node_ip,env,config,secrets) ||
        !environment(msg,config,pod,false,node_ip,secrets,env) ||
        !environment(msg,secrets,pod,false,node_ip,null,env) ||
-       !environment(msg,env,pod,true,node_ip,null,null) { return false; }
+       !environment(msg,env,pod,true,node_ip,config,secrets) { return false; }
     if !json::member(config,"KUBERNETES_SERVICE_HOST") && !json::member(secrets,"KUBERNETES_SERVICE_HOST") && !json::member(env,"KUBERNETES_SERVICE_HOST") {
         krun_cri::pb_write_kv_entry(msg,6,"KUBERNETES_SERVICE_HOST","10.43.0.1");
     }
@@ -207,7 +347,35 @@ fn container_config(pod: const workload_ctx::PodAggregate&, cm: const u8[:], sec
     if !json::member(config,"KUBERNETES_PORT") && !json::member(secrets,"KUBERNETES_PORT") && !json::member(env,"KUBERNETES_PORT") {
         krun_cri::pb_write_kv_entry(msg,6,"KUBERNETES_PORT","tcp://10.43.0.1:443");
     }
-    if bind.len > 0 && pod.mount_path.len > 0 {
+    if starts_with(bind, "multi:") {
+        var mp: i64 = 6;
+        while mp < bind.len {
+            var me = mp;
+            while me < bind.len && bind[me] != '\n' { me += 1; }
+            let line = bind[mp..me];
+            mp = me + 1;
+            var t1: i64 = -1; var t2: i64 = -1; var t3: i64 = -1;
+            for ti in line.len {
+                if line[ti] == '\t' {
+                    if t1 < 0 { t1 = ti; }
+                    else if t2 < 0 { t2 = ti; }
+                    else if t3 < 0 { t3 = ti; break; }
+                }
+            }
+            if t1 > 0 && t2 > t1 + 1 && t3 > t2 + 1 && t3 + 1 < line.len {
+                let target_c = line[..t1];
+                if target_c == "*" || target_c == pod.container_name[..] {
+                    var mount: u8[>..] = [];
+                    krun_cri::pb_write_string_field(mount, 1, line[t1 + 1..t2]);
+                    krun_cri::pb_write_string_field(mount, 2, line[t2 + 1..t3]);
+                    if readonly || line[t3 + 1] == '1' {
+                        krun_cri::pb_write_bool_field(mount, 3, true);
+                    }
+                    krun_cri::pb_write_submsg_always(msg, 7, mount[..]);
+                }
+            }
+        }
+    } else if bind.len > 0 && pod.mount_path.len > 0 {
         var mount: u8[>..] = [];
         krun_cri::pb_write_string_field(mount,1,pod.mount_path[..]);
         krun_cri::pb_write_string_field(mount,2,bind);
@@ -224,14 +392,38 @@ fn container_config(pod: const workload_ctx::PodAggregate&, cm: const u8[:], sec
         krun_cri::pb_write_submsg_always(msg,7,sa_mount[..]);
     }
     let security = pod.security;
-    if !workload_ctx::spec_pod_security("baseline",security).satisfied { return false; }
+    if !workload_ctx::spec_pod_security("privileged",security).satisfied { return false; }
     var sc: u8[>..] = []; var linux_config: u8[>..] = [];
     let memory = pod_wire::memory_limit(pod.extra[..]);
     if memory < 0 { return false; }
-    if memory > 0 {
+    var cpu_lim_m: i64 = 0;
+    var cpu_req_m: i64 = 0;
+    if pod.extra.len > 2 && find(pod.extra[..], "\"resources\"") >= 0 {
+        var rn_c: json::Node[>..] = []; var rb_c: u8[>..] = [];
+        let rr_c, re_c = json::parse(pod.extra[..], rn_c, rb_c);
+        if re_c.len == 0 && rr_c {
+            let res_c = json::member(rr_c, "resources");
+            let lcpu = pod_wire::field(json::member(res_c, "limits"), "cpu");
+            let rcpu = pod_wire::field(json::member(res_c, "requests"), "cpu");
+            if lcpu.len > 0 { cpu_lim_m = parse_qty_millis(lcpu, true); }
+            if rcpu.len > 0 { cpu_req_m = parse_qty_millis(rcpu, true); }
+        }
+    }
+    if memory > 0 || cpu_lim_m > 0 || cpu_req_m > 0 {
         var resources: u8[>..] = [];
-        krun_cri::pb_write_int64_field(resources,4,memory);
-        krun_cri::pb_write_submsg_always(linux_config,1,resources[..]);
+        if cpu_lim_m > 0 {
+            krun_cri::pb_write_int64_field(resources, 1, 100000);
+            krun_cri::pb_write_int64_field(resources, 2, cpu_lim_m * 100);
+        }
+        let eff_req_m: i64 = if cpu_req_m > 0 { cpu_req_m } else if cpu_lim_m > 0 { cpu_lim_m } else { 0 };
+        if eff_req_m > 0 {
+            let shares: i64 = (eff_req_m * 1024) / 1000;
+            krun_cri::pb_write_int64_field(resources, 3, if shares < 2 { 2 } else { shares });
+        }
+        if memory > 0 {
+            krun_cri::pb_write_int64_field(resources, 4, memory);
+        }
+        krun_cri::pb_write_submsg_always(linux_config, 1, resources[..]);
     }
     if security.uid >= 0 {
         var uid: u8[>..] = [];
@@ -249,16 +441,190 @@ fn container_config(pod: const workload_ctx::PodAggregate&, cm: const u8[:], sec
     krun_cri::pb_write_submsg_always(msg,15,linux_config[..]);
     labels(msg,9,pod);
     krun_cri::pb_write_kv_entry(msg,9,"k3s.io/container",if pod.container_name.len > 0 { pod.container_name[..] } else { "main" });
+    var eh: u8[>..] = [];
+    if pod.extra.len > 2 {
+        var hn: json::Node[>..] = []; var hb: u8[>..] = [];
+        let hr, he = json::parse(pod.extra[..], hn, hb);
+        if he.len == 0 && hr {
+            let ha = json::member(hr, "hostAliases");
+            if ha && ha.first {
+                var it .= ha.first;
+                while it {
+                    let ip = pod_wire::field(it, "ip");
+                    let hns = json::member(it, "hostnames");
+                    if ip.len > 0 && hns && hns.first {
+                        var hs: u8[>..] = [];
+                        var hn_i .= hns.first;
+                        while hn_i {
+                            let hs_s, hok = json::as_string(hn_i);
+                            if hok && hs_s.len > 0 {
+                                if hs.len > 0 { hs.push(' '); }
+                                hs.append(hs_s);
+                            }
+                            hn_i .= hn_i.next;
+                        }
+                        if hs.len > 0 {
+                            if eh.len > 0 { eh.push(';'); }
+                            eh.append(hs[..]); eh.push(':'); eh.append(ip);
+                        }
+                    }
+                    it .= it.next;
+                }
+            }
+            let h_s = pod_wire::field(hr, "hostname");
+            let sub_s = pod_wire::field(hr, "subdomain");
+            if (sub_s.len > 0 || h_s.len > 0) && pod.pod_ip.len > 0 {
+                let eff_h: const u8[:] = if h_s.len > 0 { h_s } else { pod.name[..] };
+                if eh.len > 0 { eh.push(';'); }
+                if sub_s.len > 0 {
+                    format(eh, eff_h, ".", sub_s, ".", pod.ns[..], ".svc.cluster.local ", eff_h, ":", pod.pod_ip[..]);
+                } else {
+                    format(eh, eff_h, ":", pod.pod_ip[..]);
+                }
+            }
+        }
+    }
+    if eh.len > 0 {
+        krun_cri::pb_write_kv_entry(msg, 10, "krun.io/extra-hosts", eh[..]);
+    }
+    if pod.extra.len > 2 && find(pod.extra[..], "\"hostNetwork\":true") >= 0 {
+        krun_cri::pb_write_kv_entry(msg, 10, "krun.io/host-network", "true");
+    }
+    if pod.extra.len > 2 && find(pod.extra[..], "\"terminationMessagePath\"") >= 0 {
+        var tn: json::Node[>..] = []; var tb: u8[>..] = [];
+        let tr, te = json::parse(pod.extra[..], tn, tb);
+        if te.len == 0 && tr {
+            let tmp = pod_wire::field(tr, "terminationMessagePath");
+            if tmp.len > 1 && tmp[0] == '/' && find(tmp, "..") < 0 {
+                krun_cri::pb_write_kv_entry(msg, 10, "krun.io/termination-message-path", tmp);
+            }
+        }
+    }
     return true;
 }
 
-// Default delegates resolver selection to the runtime. Injecting ClusterFirst
-// here would make a DNS server forward upstream queries back to itself.
+fn read_termination_msg_file(log_path: const u8[:], tmpath_in: const u8[:], out: u8[>..]&) {
+    out.clear();
+    if log_path.len < 5 { return; }
+    let tmpath: const u8[:] = if tmpath_in.len > 1 && tmpath_in[0] == '/' && find(tmpath_in, "..") < 0 { tmpath_in } else { "/dev/termination-log" };
+    var cdir: u8[>..] = [];
+    let li = find(log_path, "/logs/");
+    if li > 0 && ends_with(log_path, ".log") {
+        cdir.append(log_path[..li]);
+        cdir.append("/containers/");
+        cdir.append(log_path[li + 6..log_path.len - 4]);
+    } else if ends_with(log_path, "/log") {
+        cdir.append(log_path[..log_path.len - 4]);
+    }
+    if cdir.len == 0 { return; }
+    var tmb: u8[>..] = [];
+    if !read_file(str(cdir[..], "/upper", tmpath)[..], tmb) || tmb.len == 0 {
+        tmb.clear();
+        let _ = read_file(str(cdir[..], "/rootfs", tmpath)[..], tmb);
+    }
+    if tmb.len > 0 {
+        let tmax = if tmb.len > 250 { 250 } else { tmb.len };
+        out.append(tmb[..tmax]);
+    }
+}
+
+fn host_ipv4_ok(s: const u8[:]) -> bool {
+    if s.len < 7 || s.len > 15 { return false; }
+    var dots: i64 = 0; var val: i64 = 0; var digs: i64 = 0;
+    for i in s.len {
+        let c = s[i];
+        if c == '.' {
+            if digs == 0 || val > 255 { return false; }
+            dots += 1; val = 0; digs = 0;
+        } else if c >= '0' && c <= '9' {
+            val = val * 10 + (c - '0'); digs += 1;
+            if digs > 3 || val > 255 { return false; }
+        } else { return false; }
+    }
+    return dots == 3 && digs > 0 && val <= 255;
+}
+
+// Default delegates upstream resolver selection to host /etc/resolv.conf.
+// Injecting ClusterFirst here would make a DNS server forward queries back to itself.
 fn sandbox_dns(pod: const workload_ctx::PodAggregate&, msg: u8[>..]&, cluster_dns: const u8[:] = "10.43.0.10") {
     if pod.extra.len > 0 {
         var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
         let spec, err = json::parse(pod.extra[..],nodes,buf);
-        if err.len == 0 && pod_wire::field(spec,"dnsPolicy") == "Default" { return; }
+        if err.len == 0 && spec {
+            let pol = pod_wire::field(spec, "dnsPolicy");
+            let dcfg = json::member(spec, "dnsConfig");
+            if pol == "None" || dcfg {
+                var dns: u8[>..] = [];
+                if pol != "None" {
+                    krun_cri::pb_write_string_field(dns,1,if cluster_dns.len > 0 { cluster_dns } else { "10.43.0.10" });
+                    krun_cri::pb_write_string_field(dns,2,str(pod.ns[..],".svc.cluster.local"));
+                    krun_cri::pb_write_string_field(dns,2,"svc.cluster.local");
+                    krun_cri::pb_write_string_field(dns,2,"cluster.local");
+                }
+                if dcfg {
+                    let nss = json::member(dcfg, "nameservers");
+                    if nss {
+                        var ns_it .= nss.first;
+                        while ns_it {
+                            let s, ok = json::as_string(ns_it);
+                            if ok && s.len > 0 { krun_cri::pb_write_string_field(dns, 1, s); }
+                            ns_it .= ns_it.next;
+                        }
+                    }
+                    let srs = json::member(dcfg, "searches");
+                    if srs {
+                        var sr_it .= srs.first;
+                        while sr_it {
+                            let s, ok = json::as_string(sr_it);
+                            if ok && s.len > 0 { krun_cri::pb_write_string_field(dns, 2, s); }
+                            sr_it .= sr_it.next;
+                        }
+                    }
+                    let opts = json::member(dcfg, "options");
+                    if opts {
+                        var op_it .= opts.first;
+                        while op_it {
+                            let onm = pod_wire::field(op_it, "name");
+                            let oval = pod_wire::field(op_it, "value");
+                            if onm.len > 0 {
+                                if oval.len > 0 { krun_cri::pb_write_string_field(dns, 3, str(onm, ":", oval)[..]); }
+                                else { krun_cri::pb_write_string_field(dns, 3, onm); }
+                            }
+                            op_it .= op_it.next;
+                        }
+                    }
+                }
+                krun_cri::pb_write_submsg_always(msg,4,dns[..]);
+                return;
+            }
+        }
+        if err.len == 0 && pod_wire::field(spec,"dnsPolicy") == "Default" {
+            var dns: u8[>..] = [];
+            var added: i64 = 0;
+            var raw: u8[>..] = [];
+            if os::read_file("/etc/resolv.conf", raw) {
+                var pos: i64 = 0;
+                while pos < raw.len && added < 3 {
+                    var end = pos;
+                    while end < raw.len && raw[end] != '\n' { end += 1; }
+                    let line = trim(raw[pos..end]);
+                    if starts_with(line, "nameserver ") || starts_with(line, "nameserver\t") {
+                        let ns = trim(line[10..]);
+                        var sp: i64 = 0;
+                        while sp < ns.len && ns[sp] != ' ' && ns[sp] != '\t' && ns[sp] != '#' { sp += 1; }
+                        let ip = ns[..sp];
+                        if host_ipv4_ok(ip) && !starts_with(ip, "127.") {
+                            krun_cri::pb_write_string_field(dns, 1, ip);
+                            added += 1;
+                        }
+                    }
+                    pos = end + 1;
+                }
+            }
+            if added == 0 { krun_cri::pb_write_string_field(dns, 1, "1.1.1.1"); }
+            krun_cri::pb_write_submsg_always(msg, 4, dns[..]);
+            return;
+        }
     }
     var dns: u8[>..] = [];
     krun_cri::pb_write_string_field(dns,1,if cluster_dns.len > 0 { cluster_dns } else { "10.43.0.10" });
@@ -275,9 +641,44 @@ fn sandbox_config(pod: const workload_ctx::PodAggregate&, msg: u8[>..]&, cluster
     krun_cri::pb_write_string_field(meta,2,pod.meta.id[..]);
     krun_cri::pb_write_string_field(meta,3,pod.ns[..]);
     krun_cri::pb_write_submsg_always(msg,1,meta[..]);
-    krun_cri::pb_write_string_field(msg,2,pod.name[..]);
+    var custom_hn: u8[>..] = [];
+    if pod.extra.len > 2 && find(pod.extra[..], "\"hostname\"") >= 0 {
+        let _ = lookup_json_str(pod.extra[..], "hostname", custom_hn);
+    }
+    let hn_src: const u8[:] = if custom_hn.len > 0 { custom_hn[..] } else { pod.name[..] };
+    var hlen: i64 = if hn_src.len > 63 { 63 } else { hn_src.len };
+    while hlen > 1 && (hn_src[hlen - 1] == '-' || hn_src[hlen - 1] == '.') { hlen -= 1; }
+    krun_cri::pb_write_string_field(msg,2,hn_src[..hlen]);
     sandbox_dns(pod,msg,cluster_dns);
-    if pod.host_port > 0 && pod.container_port > 0 {
+    var emitted_port = false;
+    if pod.extra.len > 2 && find(pod.extra[..], "\"ports\"") >= 0 {
+        var pn: json::Node[>..] = []; var pb: u8[>..] = [];
+        let pr, pe = json::parse(pod.extra[..], pn, pb);
+        if pe.len == 0 && pr {
+            let ports_n = json::member(pr, "ports");
+            if ports_n && ports_n.first {
+                var pi .= ports_n.first;
+                while pi {
+                    let cp_v, cpok = json::as_i64(json::member(pi, "containerPort"));
+                    let hp_v, hpok = json::as_i64(json::member(pi, "hostPort"));
+                    if cpok && cp_v > 0 && hpok && hp_v > 0 {
+                        let proto_s = pod_wire::field(pi, "protocol");
+                        let hip_s = pod_wire::field(pi, "hostIP");
+                        let proto_i: i64 = if proto_s == "UDP" { 1 } else if proto_s == "SCTP" { 2 } else { 0 };
+                        var port: u8[>..] = [];
+                        if proto_i > 0 { krun_cri::pb_write_int64_field(port, 1, proto_i); }
+                        krun_cri::pb_write_int64_field(port, 2, cp_v);
+                        krun_cri::pb_write_int64_field(port, 3, hp_v);
+                        if hip_s.len > 0 { krun_cri::pb_write_string_field(port, 4, hip_s); }
+                        krun_cri::pb_write_submsg_always(msg, 5, port[..]);
+                        emitted_port = true;
+                    }
+                    pi .= pi.next;
+                }
+            }
+        }
+    }
+    if !emitted_port && pod.host_port > 0 && pod.container_port > 0 {
         var port: u8[>..] = [];
         krun_cri::pb_write_int64_field(port,2,pod.container_port);
         krun_cri::pb_write_int64_field(port,3,pod.host_port);
@@ -359,11 +760,15 @@ fn lock_receipts(rt: const RuntimeClient&, start_lock: kboot_orm::Db&) -> bool {
         !kboot_ddd::is_err(kboot_orm::db_exec(start_lock,"PRAGMA busy_timeout=0; BEGIN IMMEDIATE"));
 }
 
-fn ensure_image_local(rt: const RuntimeClient&, img_ref: const u8[:]) -> bool {
+fn ensure_image_local(rt: const RuntimeClient&, img_ref: const u8[:], force_pull: bool = false) -> bool {
     if img_ref.len == 0 { return false; }
     var image: u8[>..] = []; var req: u8[>..] = []; var resp: u8[>..] = []; var err: u8[>..] = [];
     krun_cri::pb_write_string_field(image, 1, img_ref);
     krun_cri::pb_write_submsg_always(req, 1, image[..]);
+    if force_pull {
+        let _ = rpc(rt, "PullImage", req[..], resp, err);
+        resp.clear(); err.clear();
+    }
     if rpc(rt, "ImageStatus", req[..], resp, err) != 0 { return false; }
     if value(resp[..], 1, image) { return true; }
     return rpc(rt, "PullImage", req[..], resp, err) == 0;
@@ -372,7 +777,8 @@ fn ensure_image_local(rt: const RuntimeClient&, img_ref: const u8[:]) -> bool {
 fn run_sub_container(rt: const RuntimeClient&, sid: const u8[:], sandbox: const u8[:],
                      base_pod: const workload_ctx::PodAggregate&, sc: json::Node?,
                      cm: const u8[:], secret: const u8[:], bind: const u8[:], node_ip: const u8[:],
-                     readonly: bool, sa_dir: const u8[:], wait_exit: bool) -> bool {
+                     readonly: bool, sa_dir: const u8[:], wait_exit: bool, exit_code_out: i64&) -> bool {
+    exit_code_out = -1;
     guard sc else { return false; }
     let img = pod_wire::field(sc, "image");
     let nm = pod_wire::field(sc, "name");
@@ -384,13 +790,15 @@ fn run_sub_container(rt: const RuntimeClient&, sid: const u8[:], sandbox: const 
     var sub = base_pod;
     sub.container_name = kboot_ddd::clip(if nm.len > 0 { nm } else { "sidecar" }, 63);
     sub.image = kboot_ddd::clip(img, 255);
-    sub.command = kboot_ddd::clip(cmd[..], 255);
-    sub.args = kboot_ddd::clip(args[..], 511);
+    sub.command = kboot_ddd::clip(cmd[..], 4095);
+    sub.args = kboot_ddd::clip(args[..], 4095);
     sub.env_json = kboot_ddd::clip(env[..], 1023);
     let vms = json::member(sc, "volumeMounts");
     if vms && vms.first {
         let mp = pod_wire::field(vms.first, "mountPath");
-        if mp.len > 0 { sub.mount_path = kboot_ddd::clip(mp, 127); }
+        let already_covered = sub.mount_path.len > 0 && starts_with(mp, sub.mount_path[..]) &&
+                              (mp.len == sub.mount_path.len || mp[sub.mount_path.len] == '/');
+        if mp.len > 0 && !already_covered { sub.mount_path = kboot_ddd::clip(mp, 127); }
     }
     var cfg: u8[>..] = [];
     if !container_config(sub, cm, secret, bind, node_ip, cfg, readonly, sa_dir) { return false; }
@@ -411,6 +819,7 @@ fn run_sub_container(rt: const RuntimeClient&, sid: const u8[:], sandbox: const 
         var st = runtime_ctx::ContainerState { .. };
         let ex, ierr = inspect_container(rt, sc_cid[..], base_pod.meta.id[..], base_pod.node_name[..], st, base_pod.node_uid[..]);
         if !kboot_ddd::is_err(ierr) && ex && !st.running && st.status[..] == "exited" {
+            exit_code_out = st.exit_code;
             init_ok = st.exit_code == 0;
             break;
         }
@@ -448,19 +857,23 @@ fn create_pod_container(rt: const RuntimeClient&, pod: const workload_ctx::PodAg
         if !write_file_atomic(receipt[..],saved[..]) { return -1; }
     }
     let result = rpc(rt,"RunPodSandbox",req[..],resp,err);
-    if result > 0 { return -1; }
+    if result > 0 { print("k3s cri: RunPodSandbox err=", result, " msg=", err[..], "\n"); return -1; }
     if result < 0 || !value(resp[..],1,sid,true) || !is_safe_container_id(sid[..]) {
         sid.clear();
         var ids: u8[..127][>..] = []; var uids: u8[..127][>..] = [];
         if !list_owned(rt,pod.node_name[..],pod.node_uid[..],ids,uids,attempt[..]) ||
-           ids.len != 1 || uids[0][..] != pod.meta.id[..] { return -1; }
+           ids.len != 1 || uids[0][..] != pod.meta.id[..] {
+            print("k3s cri: RunPodSandbox recovery failed rc=", result, " msg=", err[..], "\n");
+            return -1;
+        }
         sid.append(ids[0][..]);
     }
     // The runtime allocates the address during RunPodSandbox. Never reuse the
     // previous sandbox's address when expanding a restarted Pod's environment.
     var assigned = pod;
     if find(pod.env_json[..],"status.podIP") >= 0 ||
-       find(pod.command[..],"$(POD_IP)") >= 0 || find(pod.args[..],"$(POD_IP)") >= 0 {
+       find(pod.command[..],"$(POD_IP)") >= 0 || find(pod.args[..],"$(POD_IP)") >= 0 ||
+       find(pod.extra[..],"\"subdomain\"") >= 0 || find(pod.extra[..],"\"hostname\"") >= 0 {
         var network = runtime_ctx::ContainerState { .. };
         var unused: u8[>..] = [];
         let ok, failure = inspect_sandbox(rt,sid[..],pod.meta.id[..],pod.node_name[..],network,false,unused,pod.node_uid[..]);
@@ -475,22 +888,34 @@ fn create_pod_container(rt: const RuntimeClient&, pod: const workload_ctx::PodAg
             let inits = json::member(exroot, "initContainers");
             if inits {
                 var ic .= inits.first;
+                var ic_idx: i64 = 0;
                 while ic {
-                    if !run_sub_container(rt, sid[..], sandbox[..], assigned, ic, cm, secret, bind, node_ip, readonly, sa_dir, true) {
+                    var init_ec: i64 = -1;
+                    let is_sidecar_init = pod_wire::field(ic, "restartPolicy") == "Always";
+                    if !run_sub_container(rt, sid[..], sandbox[..], assigned, ic, cm, secret, bind, node_ip, readonly, sa_dir, !is_sidecar_init, init_ec) {
+                        if init_ec > 0 {
+                            if receipt.len > 0 { let _ = delete_file(receipt[..]); }
+                            let clamped_ec = if init_ec > 999 { 999 } else { init_ec };
+                            return -1000 - (ic_idx * 1000) - clamped_ec;
+                        }
                         return -1;
                     }
+                    ic_idx += 1;
                     ic .= ic.next;
                 }
             }
         }
     }
-    if !container_config(assigned,cm,secret,bind,node_ip,config,readonly,sa_dir) { return -1; }
+    if !container_config(assigned,cm,secret,bind,node_ip,config,readonly,sa_dir) {
+        print("k3s cri: container_config failed for ", pod.ns[..], "/", pod.name[..], "\n");
+        return -1;
+    }
     krun_cri::pb_write_kv_entry(config,9,"k3s.io/sandbox",sid[..]);
     req.clear(); krun_cri::pb_write_string_field(req,1,sid[..]);
     krun_cri::pb_write_submsg_always(req,2,config[..]);
     krun_cri::pb_write_submsg_always(req,3,sandbox[..]);
     let created = rpc(rt,"CreateContainer",req[..],resp,err);
-    if created != 0 { return created; }
+    if created != 0 { print("k3s cri: CreateContainer err=", created, " msg=", err[..], "\n"); return created; }
     if !value(resp[..],1,cid) || cid.len == 0 { return -1; }
     // A Created container is now recoverable by its own UID-bound inventory.
     if receipt.len > 0 { let _ = delete_file(receipt[..]); }
@@ -577,7 +1002,7 @@ fn start_pod(rt: const RuntimeClient&, pod: const workload_ctx::PodAggregate&, c
     krun_cri::pb_write_submsg_always(req,1,image[..]);
     pull_req.append(req[..]);
     if pull_auth.len > 0 { krun_cri::pb_write_submsg_always(pull_req, 2, pull_auth); }
-    if pull_policy[..] == "Always" {
+    if pull_policy[..] == "Always" && !rt.background_pull {
         let _ = rpc(rt,"PullImage",pull_req[..],resp,err);
     }
     resp.clear(); err.clear();
@@ -594,8 +1019,26 @@ fn start_pod(rt: const RuntimeClient&, pod: const workload_ctx::PodAggregate&, c
     var sid: u8[>..] = [];
     var cleanup = true;
     defer { if cleanup && sid.len > 0 { let _ = remove_sandbox(rt,sid[..]); } }
-    if create_pod_container(rt,pod,cm,secret,bind,node_ip,false,sid,cid,sa_dir) != 0 { return false; }
-    if launch_container(rt,pod,sid[..],cid[..],st,cleanup) != 0 { return false; }
+    let crc = create_pod_container(rt,pod,cm,secret,bind,node_ip,false,sid,cid,sa_dir);
+    if crc <= -1000 {
+        let raw_if = -(crc + 1000);
+        let f_idx = raw_if / 1000;
+        let f_ec = raw_if % 1000;
+        st.id = kboot_ddd::clip(str("init-failed-", f_idx)[..], 127);
+        st.sandbox_id = kboot_ddd::clip(sid[..], 127);
+        st.status = "exited";
+        st.running = false;
+        st.exit_code = f_ec;
+        return true;
+    }
+    if crc != 0 {
+        print("k3s cri: create_pod_container failed for ", pod.ns[..], "/", pod.name[..], "\n");
+        return false;
+    }
+    if launch_container(rt,pod,sid[..],cid[..],st,cleanup) != 0 {
+        print("k3s cri: launch_container failed for ", pod.ns[..], "/", pod.name[..], "\n");
+        return false;
+    }
     // Launch any multi-container sidecars inside the same Pod sandbox (shared netns + emptyDir).
     if pod.extra.len > 2 && find(pod.extra[..], "\"sidecars\"") >= 0 {
         var snodes: json::Node[>..] = []; var sbuf: u8[>..] = [];
@@ -605,9 +1048,13 @@ fn start_pod(rt: const RuntimeClient&, pod: const workload_ctx::PodAggregate&, c
             if sidecars && sidecars.first {
                 var sbox: u8[>..] = [];
                 sandbox_config(pod, sbox, rt.cluster_dns[..]);
+                var sc_pod = pod;
+                if sc_pod.pod_ip.len == 0 && st.ip_address.len > 0 { sc_pod.pod_ip = st.ip_address; }
                 var sc .= sidecars.first;
                 while sc {
-                    if !run_sub_container(rt, sid[..], sbox[..], pod, sc, cm, secret, bind, node_ip, false, sa_dir, false) {
+                    var sc_ec: i64 = 0;
+                    if !run_sub_container(rt, sid[..], sbox[..], sc_pod, sc, cm, secret, bind, node_ip, false, sa_dir, false, sc_ec) {
+                        print("k3s cri: sidecar failed for ", pod.ns[..], "/", pod.name[..], "\n");
                         cleanup = true;
                         return false;
                     }
@@ -617,6 +1064,18 @@ fn start_pod(rt: const RuntimeClient&, pod: const workload_ctx::PodAggregate&, c
         }
     }
     return true;
+}
+
+fn start_ephemeral_container(rt: const RuntimeClient&, pod: const workload_ctx::PodAggregate&,
+                             primary_cid: const u8[:], ec: json::Node?, node_ip: const u8[:]) -> bool {
+    guard ec else { return false; }
+    var st = runtime_ctx::ContainerState { .. };
+    let found, err = inspect_container(rt, primary_cid, pod.meta.id[..], pod.node_name[..], st, pod.node_uid[..]);
+    if kboot_ddd::is_err(err) || !found || st.sandbox_id.len == 0 { return false; }
+    var sbox: u8[>..] = [];
+    sandbox_config(pod, sbox, rt.cluster_dns[..]);
+    var ec_code: i64 = 0;
+    return run_sub_container(rt, st.sandbox_id[..], sbox[..], pod, ec, "", "", "", node_ip, false, "", false, ec_code);
 }
 
 // Library entrypoint for pinned digest-only read-only mounts (e.g. KStack managed).
@@ -647,17 +1106,115 @@ fn is_safe_container_id(id: const u8[:]) -> bool {
     return true;
 }
 
+fn update_container_resources(rt: const RuntimeClient&, cid: const u8[:],
+                              mem_bytes: i64, cpu_quota: i64, cpu_period: i64, cpu_shares: i64) -> bool {
+    if !is_safe_container_id(cid) { return false; }
+    var req: u8[>..] = [];
+    krun_cri::pb_write_string_field(req, 1, cid);
+    var res: u8[>..] = [];
+    if cpu_period > 0 { krun_cri::pb_write_int64_field(res, 1, cpu_period); }
+    if cpu_quota > 0 { krun_cri::pb_write_int64_field(res, 2, cpu_quota); }
+    if cpu_shares > 0 { krun_cri::pb_write_int64_field(res, 3, cpu_shares); }
+    if mem_bytes > 0 { krun_cri::pb_write_int64_field(res, 4, mem_bytes); }
+    krun_cri::pb_write_submsg_always(req, 2, res[..]);
+    var resp: u8[>..] = []; var err: u8[>..] = [];
+    return rpc(rt, "UpdateContainerResources", req[..], resp, err) == 0;
+}
+
 fn inspect_container(rt: const RuntimeClient&, cid: const u8[:], expected_uid: const u8[:], node: const u8[:], st: runtime_ctx::ContainerState&, node_uid: const u8[:] = "") -> bool, kboot_ddd::DomainError {
     var info: u8[>..] = [];
     return inspect_with_info(rt,cid,expected_uid,node,st,false,info,node_uid);
 }
 
+fn dial_pod_via_src_sock(sock_path: const u8[:], info: const u8[:], sid: const u8[:], port: i32, src_ip: const u8[:]) -> i64 {
+    if sid.len != 32 || port < 1 || port > 65535 || src_ip.len == 0 { return -1; }
+    var r = json::reader(info);
+    var scratch: u8[>..] = [];
+    let dir = json::read_string(r, scratch);
+    if !json::finish(r) || dir.len != 79 || dir[..14] != "/tmp/knix-pod-" ||
+       dir[38] != 47 || dir[47..] != sid { return -1; }
+    var sl: i64 = sock_path.len - 1;
+    while sl > 0 && sock_path[sl] != '/' { sl -= 1; }
+    if sl <= 0 { return -1; }
+    let dial_sock = str(sock_path[..sl], "/pod-dial.sock");
+    let fd = net::connect_unix(dial_sock[..]);
+    if fd <= 0 { return -1; }
+    let _ = net::set_timeout(fd, 5000, 5000);
+    var cmd: u8[>..] = [];
+    format(cmd, "DIAL ", dir, " ", port, " ", src_ip, "\n");
+    if !net::write_all(fd, cmd[..]) { net::close(fd); return -1; }
+    var ack: u8[>..] = [];
+    var ch: u8[>..] = [];
+    while ack.len < 32 {
+        ch.clear();
+        let n = net::read(fd, ch, 1);
+        if n <= 0 { net::close(fd); return -1; }
+        if ch[0] == '\n' { break; }
+        ack.push(ch[0]);
+    }
+    if ack[..] != "OK" { net::close(fd); return -1; }
+    return fd;
+}
+
+fn udp_pod_roundtrip(rt: const RuntimeClient&, cid: const u8[:], uid: const u8[:], node: const u8[:],
+                     ip: const u8[:], port: i32, payload: const u8[:], reply_out: u8[>..]&,
+                     node_uid: const u8[:], src_ip: const u8[:] = "127.0.0.1") -> bool {
+    reply_out.clear();
+    if port < 1 || port > 65535 || payload.len > 4096 || rt.socket_path.len == 0 { return false; }
+    var st = runtime_ctx::ContainerState { .. };
+    var info: u8[>..] = [];
+    let found, err = inspect_with_info(rt, cid, uid, node, st, true, info, node_uid);
+    if !found || kboot_ddd::is_err(err) || !st.running || ip.len == 0 || st.ip_address[..] != ip || st.sandbox_id.len != 32 {
+        return false;
+    }
+    var r = json::reader(info[..]);
+    var scratch: u8[>..] = [];
+    let dir = json::read_string(r, scratch);
+    if !json::finish(r) || dir.len != 79 || dir[..14] != "/tmp/knix-pod-" || dir[38] != 47 || dir[47..] != st.sandbox_id[..] {
+        return false;
+    }
+    let sock_path = rt.socket_path[..];
+    var sl: i64 = sock_path.len - 1;
+    while sl > 0 && sock_path[sl] != '/' { sl -= 1; }
+    if sl <= 0 { return false; }
+    let dial_sock = str(sock_path[..sl], "/pod-dial.sock");
+    let fd = net::connect_unix(dial_sock[..]);
+    if fd <= 0 { return false; }
+    defer net::close(fd);
+    let _ = net::set_timeout(fd, 3000, 3000);
+    let eff_src: const u8[:] = if src_ip.len > 0 && src_ip != "127.0.0.1" { src_ip } else { "10.254.254.254" };
+    var cmd: u8[>..] = [];
+    format(cmd, "UDP_DIAL ", dir, " ", port, " ", eff_src, " ", payload.len, "\n");
+    if !net::write_all(fd, cmd[..]) { return false; }
+    if payload.len > 0 && !net::write_all(fd, payload) { return false; }
+    var hdr: u8[>..] = [];
+    var ch: u8[>..] = [];
+    while hdr.len < 64 {
+        ch.clear();
+        if net::read(fd, ch, 1) <= 0 { return false; }
+        if ch[0] == '\n' { break; }
+        hdr.push(ch[0]);
+    }
+    if !starts_with(hdr[..], "OK ") { return false; }
+    let rlen, rok = parse_int(hdr[3..]);
+    if !rok || rlen < 0 || rlen > 4096 { return false; }
+    while reply_out.len < rlen {
+        let n = net::read(fd, reply_out, rlen - reply_out.len);
+        if n <= 0 { return false; }
+    }
+    return true;
+}
+
 fn dial_pod_tcp(rt: const RuntimeClient&, cid: const u8[:], uid: const u8[:], node: const u8[:],
-                ip: const u8[:], port: i32, node_uid: const u8[:]) -> i64 {
+                ip: const u8[:], port: i32, node_uid: const u8[:], src_ip: const u8[:] = "") -> i64 {
     var st = runtime_ctx::ContainerState { .. };
     var info: u8[>..] = [];
     let found,err = inspect_with_info(rt,cid,uid,node,st,true,info,node_uid);
     if !found || kboot_ddd::is_err(err) || !st.running || ip.len == 0 || st.ip_address[..] != ip { return -1; }
+    if src_ip.len > 0 && src_ip != "127.0.0.1" && rt.socket_path.len > 0 {
+        let sfd = dial_pod_via_src_sock(rt.socket_path[..], info[..], st.sandbox_id[..], port, src_ip);
+        if sfd > 0 { return sfd; }
+    }
     return krun_client::dial_pod_tcp(info[..],st.sandbox_id[..],port);
 }
 

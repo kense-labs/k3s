@@ -262,9 +262,9 @@ esac
 def startup_failures(root):
     args = ("server","--data-dir",root,"--bind-address","127.0.0.1",
             "--container-runtime-endpoint",root/"absent.sock")
-    for flag in ("--node-name","--secrets-encryption","--force"):
+    for flag in ("--bogus-server-flag","--unknown-option","--force"):
         run(root,*args,flag,error="unknown option")
-    run(root,"etcd-snapshot","save","--etcd-snapshot-compress",error="unknown option")
+    run(root,"etcd-snapshot","save","--bogus-snapshot-flag",error="unknown option")
     run(root,*args,"--cluster-reset",error="--cluster-reset-restore-path is required")
     run(root,*args,"--cluster-reset","--cluster-reset-restore-path","missing",error="cluster-reset failed")
     run(root,"check-config","--data-dir",root/"missing",error="cannot resolve runtime endpoint")

@@ -49,13 +49,16 @@ fn policy_check(policy: const u8[:], deployment: bool, accepted: bool) {
     var msg: u8[>..] = []; var dns: u8[>..] = []; var token: u8[>..] = [];
     cri_runtime::sandbox_config(pod,msg);
     let cluster = pod_wire::field(spec,"dnsPolicy") != "Default";
-    assert(cri_runtime::value(msg[..],4,dns) == cluster);
+    assert(cri_runtime::value(msg[..],4,dns));
     if cluster {
         assert(cri_runtime::value(dns[..],1,token) && token[..] == "10.43.0.10");
         assert(cri_runtime::value(dns[..],2,token) && token[..] == "work.svc.cluster.local");
         var legacy_msg: u8[>..] = []; var legacy_dns: u8[>..] = []; var legacy_ns: u8[>..] = [];
         cri_runtime::sandbox_config(pod,legacy_msg,"10.43.0.2");
         assert(cri_runtime::value(legacy_msg[..],4,legacy_dns) && cri_runtime::value(legacy_dns[..],1,legacy_ns) && legacy_ns[..] == "10.43.0.2");
+    } else {
+        assert(cri_runtime::value(dns[..],1,token) && token[..] != "10.43.0.10");
+        assert(!cri_runtime::value(dns[..],2,token));
     }
     var out: u8[>..] = [];
     out.append("{\"containers\":[{\"image\":\"demo\"");

@@ -198,11 +198,11 @@ CREATE TABLE IF NOT EXISTS k3s_services (
     annotations_json TEXT NOT NULL DEFAULT '{}',
     name TEXT NOT NULL,
     service_type TEXT NOT NULL DEFAULT 'ClusterIP',
-    cluster_slot INTEGER NOT NULL UNIQUE CHECK(cluster_slot BETWEEN 0 AND 65015 AND ((cluster_slot=0)=(namespace='default' AND name='kubernetes') AND (cluster_slot=0)=(id='svc_sys_kubernetes'))),
+    cluster_slot INTEGER NOT NULL CHECK(cluster_slot = -1 OR (cluster_slot BETWEEN 0 AND 65015 AND ((cluster_slot=0)=(namespace='default' AND name='kubernetes') AND (cluster_slot=0)=(id='svc_sys_kubernetes')))),
     port INTEGER NOT NULL,
     target_port INTEGER NOT NULL,
     node_port INTEGER NOT NULL DEFAULT 0 CHECK(
-        (service_type='ClusterIP' AND node_port=0) OR
+        (service_type IN ('ClusterIP','ExternalName') AND node_port=0) OR
         (service_type IN ('NodePort','LoadBalancer') AND node_port BETWEEN 30000 AND 32767)),
     port_name TEXT NOT NULL DEFAULT '',
     ports_json TEXT NOT NULL DEFAULT '',
@@ -217,6 +217,7 @@ CREATE TABLE IF NOT EXISTS k3s_services (
     UNIQUE(namespace, name)
 );
 
+CREATE UNIQUE INDEX IF NOT EXISTS k3s_service_slot_pos ON k3s_services(cluster_slot) WHERE cluster_slot>=0;
 CREATE UNIQUE INDEX IF NOT EXISTS k3s_node_port ON k3s_services(node_port) WHERE node_port>0;
 CREATE UNIQUE INDEX IF NOT EXISTS k3s_lb_port ON k3s_services(port) WHERE service_type='LoadBalancer';
 CREATE VIEW IF NOT EXISTS k3s_listeners AS
@@ -486,6 +487,35 @@ CREATE TABLE IF NOT EXISTS k3s_custom_objects (
     UNIQUE(group_name, api_version, plural, namespace, name)
 );
 
+CREATE TABLE IF NOT EXISTS k3s_generic_docs (
+    id TEXT PRIMARY KEY,
+    gvk_key TEXT NOT NULL,
+    namespace TEXT NOT NULL DEFAULT '',
+    name TEXT NOT NULL,
+    body_json TEXT NOT NULL,
+    rv INTEGER NOT NULL DEFAULT 1,
+    version INTEGER NOT NULL DEFAULT 1,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    UNIQUE(gvk_key, namespace, name)
+);
+CREATE INDEX IF NOT EXISTS idx_k3s_gdocs_ns ON k3s_generic_docs(gvk_key, namespace);
+CREATE TABLE IF NOT EXISTS k3s_watch_events (
+    rv INTEGER PRIMARY KEY,
+    gvk_key TEXT NOT NULL,
+    namespace TEXT NOT NULL DEFAULT '',
+    name TEXT NOT NULL,
+    ev_type TEXT NOT NULL,
+    obj_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_k3s_wev_gvk ON k3s_watch_events(gvk_key, rv);
+INSERT INTO k3s_generic_docs (id,gvk_key,namespace,name,body_json,rv,version,created_at_ms,updated_at_ms) VALUES
+    ('gdoc_sys_servicecidr_kubernetes','networking.k8s.io/v1/servicecidrs','','kubernetes','{"apiVersion":"networking.k8s.io/v1","kind":"ServiceCIDR","metadata":{"name":"kubernetes","uid":"scidr_sys_kubernetes","resourceVersion":"1","creationTimestamp":"2026-01-01T00:00:00Z"},"spec":{"cidrs":["10.43.0.0/16"]},"status":{"conditions":[{"type":"Ready","status":"True","reason":"ServiceCIDRReady","message":"default ServiceCIDR is ready"}]}}',1,1,1700000000000,1700000000000),
+    ('gdoc_sys_ingclass_traefik','networking.k8s.io/v1/ingressclasses','','traefik','{"apiVersion":"networking.k8s.io/v1","kind":"IngressClass","metadata":{"name":"traefik","uid":"ingc_sys_traefik","resourceVersion":"1","creationTimestamp":"2026-01-01T00:00:00Z","annotations":{"ingressclass.kubernetes.io/is-default-class":"true"}},"spec":{"controller":"traefik.io/ingress-controller"}}',1,1,1700000000000,1700000000000),
+    ('gdoc_sys_runtimeclass_krun','node.k8s.io/v1/runtimeclasses','','krun','{"apiVersion":"node.k8s.io/v1","kind":"RuntimeClass","metadata":{"name":"krun","uid":"rc_krun","resourceVersion":"1","creationTimestamp":"2026-01-01T00:00:00Z"},"handler":"krun"}',1,1,1700000000000,1700000000000),
+    ('gdoc_sys_storageclass_localpath','storage.k8s.io/v1/storageclasses','','local-path','{"apiVersion":"storage.k8s.io/v1","kind":"StorageClass","metadata":{"name":"local-path","uid":"sc_local_path","resourceVersion":"1","creationTimestamp":"2026-01-01T00:00:00Z","annotations":{"storageclass.kubernetes.io/is-default-class":"true"}},"provisioner":"rancher.io/local-path","reclaimPolicy":"Delete","volumeBindingMode":"WaitForFirstConsumer"}',1,1,1700000000000,1700000000000)
+ON CONFLICT(gvk_key,namespace,name) DO NOTHING;
+
 CREATE TABLE IF NOT EXISTS k3s_events (
     id TEXT PRIMARY KEY,
     namespace TEXT NOT NULL DEFAULT 'default',
@@ -504,8 +534,8 @@ CREATE TABLE IF NOT EXISTS k3s_join_tokens (
     token_id TEXT NOT NULL DEFAULT '',
     token_hash TEXT NOT NULL UNIQUE,
     role TEXT NOT NULL,
-    node_name TEXT NOT NULL CHECK ((role = 'system:nodes') = (length(node_name) > 0)),
-    node_uid TEXT NOT NULL CHECK (node_uid = '' OR role = 'system:nodes'),
+    node_name TEXT NOT NULL CHECK (node_name = '' OR role = 'system:nodes'),
+    node_uid TEXT NOT NULL CHECK (node_uid = '' OR (role = 'system:nodes' AND length(node_name) > 0)),
     description TEXT NOT NULL DEFAULT '',
     expires_at_ms INTEGER NOT NULL,
     revoked INTEGER NOT NULL DEFAULT 0,
@@ -546,6 +576,12 @@ CREATE TABLE IF NOT EXISTS k3s_enc_state (
     primary_key TEXT NOT NULL DEFAULT '',
     prev_key_id TEXT NOT NULL DEFAULT '',
     prev_key TEXT NOT NULL DEFAULT '',
+    updated_at_ms INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS k3s_enc_nodes (
+    node_name TEXT PRIMARY KEY,
+    hash TEXT NOT NULL DEFAULT '',
     updated_at_ms INTEGER NOT NULL DEFAULT 0
 );
 
@@ -713,7 +749,7 @@ CREATE TABLE IF NOT EXISTS k3s_deployment_revisions (
     for table in ["k3s_pods","k3s_deployments"] {
         let shape_extra = kboot_orm::db_exec(db,str("SELECT template_extra FROM ",table," WHERE 0"));
         if kboot_ddd::is_err(shape_extra) {
-            let added = kboot_orm::db_exec(db,str("ALTER TABLE ",table," ADD COLUMN template_extra TEXT NOT NULL DEFAULT '' CHECK(length(template_extra)<=4095)"));
+            let added = kboot_orm::db_exec(db,str("ALTER TABLE ",table," ADD COLUMN template_extra TEXT NOT NULL DEFAULT '' CHECK(length(template_extra)<=65535)"));
             if kboot_ddd::is_err(added) { return added; }
         }
     }
@@ -766,6 +802,11 @@ CREATE TABLE IF NOT EXISTS k3s_deployment_revisions (
     let pod_rdy = kboot_orm::db_exec(db, "SELECT ready FROM k3s_pods WHERE 0");
     if kboot_ddd::is_err(pod_rdy) {
         let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_pods ADD COLUMN ready INTEGER NOT NULL DEFAULT 1");
+        if kboot_ddd::is_err(added) { return added; }
+    }
+    let sec_imm = kboot_orm::db_exec(db, "SELECT immutable FROM k3s_secrets WHERE 0");
+    if kboot_ddd::is_err(sec_imm) {
+        let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_secrets ADD COLUMN immutable INTEGER NOT NULL DEFAULT 0");
         if kboot_ddd::is_err(added) { return added; }
     }
     let svc_itp = kboot_orm::db_exec(db, "SELECT internal_traffic_policy FROM k3s_services WHERE 0");
@@ -830,6 +871,18 @@ ON CONFLICT(name) DO NOTHING;
 
 INSERT INTO k3s_crds (id,name,group_name,api_version,plural,kind,scope,rv,version,created_at_ms,updated_at_ms)
 VALUES ('crd_helmchartconfigs','helmchartconfigs.helm.cattle.io','helm.cattle.io','v1','helmchartconfigs','HelmChartConfig','Namespaced',1,1,strftime('%s','now')*1000,strftime('%s','now')*1000)
+ON CONFLICT(name) DO NOTHING;
+
+INSERT INTO k3s_crds (id,name,group_name,api_version,plural,kind,scope,rv,version,created_at_ms,updated_at_ms)
+VALUES ('crd_gateways','gateways.gateway.networking.k8s.io','gateway.networking.k8s.io','v1','gateways','Gateway','Namespaced',1,1,strftime('%s','now')*1000,strftime('%s','now')*1000)
+ON CONFLICT(name) DO NOTHING;
+
+INSERT INTO k3s_crds (id,name,group_name,api_version,plural,kind,scope,rv,version,created_at_ms,updated_at_ms)
+VALUES ('crd_httproutes','httproutes.gateway.networking.k8s.io','gateway.networking.k8s.io','v1','httproutes','HTTPRoute','Namespaced',1,1,strftime('%s','now')*1000,strftime('%s','now')*1000)
+ON CONFLICT(name) DO NOTHING;
+
+INSERT INTO k3s_crds (id,name,group_name,api_version,plural,kind,scope,rv,version,created_at_ms,updated_at_ms)
+VALUES ('crd_gatewayclasses','gatewayclasses.gateway.networking.k8s.io','gateway.networking.k8s.io','v1','gatewayclasses','GatewayClass','Cluster',1,1,strftime('%s','now')*1000,strftime('%s','now')*1000)
 ON CONFLICT(name) DO NOTHING;
 
 INSERT INTO k3s_priority_classes (id,name,value,global_default,description,rv,version,created_at_ms,updated_at_ms)

@@ -148,9 +148,9 @@ fn pem_encode(label: const u8[:], der: const u8[:], out: u8[>..]&) {
     out.append("-----\n");
 }
 
-fn pem_decode(pem: const u8[:], out: u8[>..]&) -> bool {
+fn pem_decode_tagged(pem: const u8[:], begin_tag: const u8[:], out: u8[>..]&) -> bool {
     out.clear();
-    let start = find(pem, "-----BEGIN ");
+    let start = find(pem, begin_tag);
     if start < 0 { return false; }
     let hdr_end = find(pem[start..], "\n");
     if hdr_end < 0 { return false; }
@@ -166,6 +166,12 @@ fn pem_decode(pem: const u8[:], out: u8[>..]&) -> bool {
     }
     let ok = base64::decode(out, clean[..]);
     return ok && out.len > 0;
+}
+
+fn pem_decode(pem: const u8[:], out: u8[>..]&) -> bool {
+    if pem_decode_tagged(pem, "-----BEGIN CERTIFICATE-----", out) { return true; }
+    if pem_decode_tagged(pem, "-----BEGIN EC PRIVATE KEY-----", out) { return true; }
+    return pem_decode_tagged(pem, "-----BEGIN ", out);
 }
 
 fn der_len(out: u8[>..]&, n: i64) {
@@ -430,6 +436,163 @@ fn build_x509_p256(subj_cn: const u8[:], subj_org: const u8[:],
     return true;
 }
 
+fn b64url_encode(data: const u8[:], out: u8[>..]&) {
+    out.clear();
+    var raw: u8[>..] = [];
+    base64::encode(raw, data);
+    for i in raw.len {
+        let c = raw[i];
+        if c == '=' { break; }
+        else if c == '+' { out.push('-'); }
+        else if c == '/' { out.push('_'); }
+        else { out.push(c); }
+    }
+}
+
+// Build an RFC 2986 PKCS#10 P-256 Certificate Signing Request + matching EC PRIVATE KEY PEM.
+fn build_pkcs10_p256_csr(csr_der_out: u8[>..]&, key_pem_out: u8[>..]&) -> bool {
+    csr_der_out.clear();
+    key_pem_out.clear();
+    var sec1: u8[121] = [0; 121];
+    if !crypto_tls::ecdsa_generate_sec1(sec1[..]) { return false; }
+    var cri_body: u8[>..] = [];
+    let v0: u8[3] = [0x02, 0x01, 0x00];
+    cri_body.append(v0[..]);
+    let empty_seq: u8[2] = [0x30, 0x00];
+    cri_body.append(empty_seq[..]);
+    let spki_hdr: u8[26] = [
+        0x30, 0x59, 0x30, 0x13,
+        0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01,
+        0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07,
+        0x03, 0x42, 0x00,
+    ];
+    cri_body.append(spki_hdr[..]);
+    cri_body.append(sec1[56..121]);
+    let empty_attr: u8[2] = [0xa0, 0x00];
+    cri_body.append(empty_attr[..]);
+    var cri_der: u8[>..] = [];
+    der_wrap(0x30, cri_body[..], cri_der);
+    var sig_der: u8[>..] = [];
+    if !crypto_tls::ecdsa_sign_p256(sec1[7..39], sec1[56..121], cri_der[..], sig_der) { return false; }
+    let sig_alg: u8[12] = [0x30, 0x0a, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02];
+    var csr_body: u8[>..] = [];
+    csr_body.append(cri_der[..]);
+    csr_body.append(sig_alg[..]);
+    var sig_bits: u8[>..] = [];
+    sig_bits.push(0);
+    sig_bits.append(sig_der[..]);
+    der_wrap(0x03, sig_bits[..], csr_body);
+    der_wrap(0x30, csr_body[..], csr_der_out);
+    pem_encode("EC PRIVATE KEY", sec1[..], key_pem_out);
+    return true;
+}
+
+// Generate a P-256 keypair + PKIX SubjectPublicKeyInfo DER + RFC 2986 PKCS#10 DER proofOfPossession CSR + EC PRIVATE KEY PEM.
+fn build_p256_pod_cert_req(pod_uid: const u8[:], spki_der_out: u8[>..]&, pop_sig_out: u8[>..]&, key_pem_out: u8[>..]&) -> bool {
+    let _ = pod_uid;
+    spki_der_out.clear();
+    pop_sig_out.clear();
+    key_pem_out.clear();
+    var sec1: u8[121] = [0; 121];
+    if !crypto_tls::ecdsa_generate_sec1(sec1[..]) { return false; }
+    let spki_hdr: u8[26] = [
+        0x30, 0x59, 0x30, 0x13,
+        0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01,
+        0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07,
+        0x03, 0x42, 0x00,
+    ];
+    spki_der_out.append(spki_hdr[..]);
+    spki_der_out.append(sec1[56..121]);
+    // Build PKCS#10 CertificationRequestInfo: SEQUENCE(98) { INTEGER 0, SEQUENCE {}, SPKI(91), [0] {} }
+    var cri: u8[>..] = [];
+    let cri_pre: u8[7] = [0x30, 0x62, 0x02, 0x01, 0x00, 0x30, 0x00];
+    cri.append(cri_pre[..]);
+    cri.append(spki_der_out[..]);
+    cri.push(0xa0); cri.push(0x00);
+    var sig_der: u8[>..] = [];
+    if !crypto_tls::ecdsa_sign_p256(sec1[7..39], sec1[56..121], cri[..], sig_der) { return false; }
+    // SignatureAlgorithm: SEQUENCE { OID 1.2.840.10045.4.3.2 (ecdsa-with-SHA256) }
+    let sig_alg: u8[12] = [0x30, 0x0a, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02];
+    let bs_len = 1 + sig_der.len;
+    let total = cri.len + sig_alg.len + 2 + bs_len;
+    pop_sig_out.push(0x30);
+    if total < 128 {
+        pop_sig_out.push(total as! u8);
+    } else {
+        pop_sig_out.push(0x81);
+        pop_sig_out.push(total as! u8);
+    }
+    pop_sig_out.append(cri[..]);
+    pop_sig_out.append(sig_alg[..]);
+    pop_sig_out.push(0x03);
+    pop_sig_out.push(bs_len as! u8);
+    pop_sig_out.push(0x00);
+    pop_sig_out.append(sig_der[..]);
+    // Wrap 121-byte SEC1 P-256 key in RFC 5958 PKCS#8 PrivateKeyInfo (`-----BEGIN PRIVATE KEY-----`)
+    // as required by Kubernetes PodCertificate projected volumes (KEP-4317).
+    var pkcs8: u8[>..] = [];
+    let p8_hdr: u8[29] = [
+        0x30, 0x81, 0x93,
+        0x02, 0x01, 0x00,
+        0x30, 0x13,
+        0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01,
+        0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07,
+        0x04, 0x79,
+    ];
+    pkcs8.append(p8_hdr[..]);
+    pkcs8.append(sec1[..]);
+    pem_encode("PRIVATE KEY", pkcs8[..], key_pem_out);
+    return true;
+}
+
+// Sign a compact JWS ES256 token using a 121-byte P-256 SEC1 private key.
+fn jwt_sign_es256(sec1_key: const u8[:], kid: const u8[:], payload_json: const u8[:], token_out: u8[>..]&) -> bool {
+    token_out.clear();
+    if sec1_key.len != 121 { return false; }
+    var hdr_json: u8[>..] = [];
+    format(hdr_json, "{\"alg\":\"ES256\",\"kid\":\"", kid, "\",\"typ\":\"JWT\"}");
+    var h64: u8[>..] = []; var p64: u8[>..] = [];
+    b64url_encode(hdr_json[..], h64);
+    b64url_encode(payload_json, p64);
+    var signing_in: u8[>..] = [];
+    signing_in.append(h64[..]); signing_in.push('.'); signing_in.append(p64[..]);
+    var sig_der: u8[>..] = [];
+    if !crypto_tls::ecdsa_sign_p256(sec1_key[7..39], sec1_key[56..121], signing_in[..], sig_der) { return false; }
+    // Parse ASN.1 DER SEQUENCE { INTEGER r, INTEGER s } into fixed 64-byte IEEE P1363 r||s
+    if sig_der.len < 8 || sig_der[0] != 0x30 { return false; }
+    var pos: i64 = 2;
+    if (sig_der[1] & 0x80) != 0 { pos = 2 + ((sig_der[1] & 0x7f) as i64); }
+    var rs: u8[64] = [0; 64];
+    for comp in 2 {
+        if pos + 2 > sig_der.len || sig_der[pos] != 0x02 { return false; }
+        let ilen = sig_der[pos + 1] as i64;
+        pos += 2;
+        if pos + ilen > sig_der.len { return false; }
+        var src_p = pos;
+        var src_l = ilen;
+        while src_l > 32 && sig_der[src_p] == 0 { src_p += 1; src_l -= 1; }
+        if src_l > 32 { return false; }
+        let dst_off = comp * 32 + (32 - src_l);
+        for k in src_l { rs[dst_off + k] = sig_der[src_p + k]; }
+        pos += ilen;
+    }
+    var s64: u8[>..] = [];
+    b64url_encode(rs[..], s64);
+    token_out.append(signing_in[..]); token_out.push('.'); token_out.append(s64[..]);
+    return true;
+}
+
+// Emit an RFC 7517 JWKS JSON document for a 65-byte uncompressed P-256 public key.
+fn p256_jwk_json(pub65: const u8[:], kid: const u8[:], out: u8[>..]&) {
+    out.clear();
+    if pub65.len != 65 || pub65[0] != 0x04 { out.append("{\"keys\":[]}"); return; }
+    var x64: u8[>..] = []; var y64: u8[>..] = [];
+    b64url_encode(pub65[1..33], x64);
+    b64url_encode(pub65[33..65], y64);
+    format(out, "{\"keys\":[{\"use\":\"sig\",\"kty\":\"EC\",\"kid\":\"", kid,
+           "\",\"crv\":\"P-256\",\"alg\":\"ES256\",\"x\":\"", x64[..], "\",\"y\":\"", y64[..], "\"}]}");
+}
+
 fn write_pem_pair(crt_path: const u8[:], key_path: const u8[:],
                   cert_der: const u8[:], key_sec1: const u8[:]) -> bool {
     var crt_pem: u8[>..] = [];
@@ -446,14 +609,46 @@ fn read_pair(dir: const u8[:], name: const u8[:], cert: u8[>..]&, key: u8[>..]&)
            pem_decode(cp[..],cert) && pem_decode(kp[..],key);
 }
 
+fn has_basic_constraints_ca(exts: const u8[:]) -> bool {
+    let bc_oid: u8[5] = [0x06, 0x03, 0x55, 0x1d, 0x13];
+    let ca_true: u8[3] = [0x01, 0x01, 0xff];
+    let p = find(exts, bc_oid[..]);
+    if p < 0 { return false; }
+    let tail_end = if p + 24 < exts.len { p + 24 } else { exts.len };
+    return find(exts[p..tail_end], ca_true[..]) >= 0;
+}
+
+fn count_pem_certs(pem: const u8[:]) -> i64 {
+    var count: i64 = 0;
+    var pos: i64 = 0;
+    let tag = "-----BEGIN CERTIFICATE-----";
+    while pos < pem.len {
+        let hit = find(pem[pos..], tag);
+        if hit < 0 { break; }
+        count += 1;
+        pos += hit + tag.len;
+    }
+    return count;
+}
+
 fn read_root(dir: const u8[:], cert: u8[>..]&, key: u8[>..]&) -> bool {
-    if !read_pair(dir,"server-ca",cert,key) { return false; }
+    var cp: u8[>..] = []; var kp: u8[>..] = [];
+    if !read_file(str(dir,"/server-ca.crt")[..],cp) || !read_file(str(dir,"/server-ca.key")[..],kp) ||
+       !pem_decode_tagged(cp[..], "-----BEGIN CERTIFICATE-----", cert) ||
+       !pem_decode_tagged(kp[..], "-----BEGIN EC PRIVATE KEY-----", key) { return false; }
     var t0: i64 = 0; var t1: i64 = 0;
     var sig: u8[>..] = []; var pub: u8[>..] = []; var ser: u8[>..] = [];
     var cn: u8[>..] = []; var org: u8[>..] = [];
-    return crypto_tls::x509_parse_p256(cert[..],t0,t1,sig,pub,ser,cn,org) &&
-           crypto_tls::ecdsa_matches_sec1(key[..],pub[..]) &&
-           crypto_tls::ecdsa_verify_p256(pub[..],cert[t0..t1],sig[..]);
+    if !crypto_tls::x509_parse_p256(cert[..],t0,t1,sig,pub,ser,cn,org) ||
+       !crypto_tls::ecdsa_matches_sec1(key[..],pub[..]) { return false; }
+    var iss_der: u8[>..] = []; var sub_der: u8[>..] = [];
+    var exts: u8[>..] = []; var nb: u8[>..] = []; var na: u8[>..] = [];
+    let has_dn = crypto_tls::x509_extract_issuer_subject(cert[..], iss_der, sub_der, exts, nb, na);
+    if has_dn && iss_der[..] != sub_der[..] {
+        // Chained custom leaf CA (e.g. k3s generate-custom-ca-certs.sh): must be CA:true with parent chain.
+        return has_basic_constraints_ca(exts[..]) && count_pem_certs(cp[..]) >= 2;
+    }
+    return crypto_tls::ecdsa_verify_p256(pub[..],cert[t0..t1],sig[..]);
 }
 
 fn valid_leaf(ca: const u8[:], cert: const u8[:], key: const u8[:], client: bool) -> bool {
@@ -499,8 +694,22 @@ fn issue_pki(dir: const u8[:], san: const u8[:], replace_root: bool, source: con
                           !valid_leaf(ca[..],cli[..],admin[..],true)) {
         return kboot_ddd::err_validation("ca","CA cannot issue k3s server and admin certificates");
     }
-    if (replace_root && !write_pem_pair(str(dir,"/server-ca.crt")[..],str(dir,"/server-ca.key")[..],ca[..],key[..])) ||
-       !write_pem_pair(str(dir,"/serving.crt")[..],str(dir,"/serving.key")[..],srv[..],server[..]) ||
+    if replace_root {
+        var src_chain: u8[>..] = [];
+        let keep_chain = source.len > 0 && read_file(str(source, "/server-ca.crt")[..], src_chain) && count_pem_certs(src_chain[..]) >= 2;
+        if keep_chain {
+            var key_pem: u8[>..] = [];
+            pem_encode("EC PRIVATE KEY", key[..], key_pem);
+            if !write_file_atomic(str(dir, "/server-ca.key")[..], key_pem[..]) ||
+               !chmod(str(dir, "/server-ca.key")[..], 384) ||
+               !write_file_atomic(str(dir, "/server-ca.crt")[..], src_chain[..]) {
+                return kboot_ddd::err_infra("pki_failed","cannot persist chained CA certificate and key files");
+            }
+        } else if !write_pem_pair(str(dir,"/server-ca.crt")[..],str(dir,"/server-ca.key")[..],ca[..],key[..]) {
+            return kboot_ddd::err_infra("pki_failed","cannot persist certificate and key files");
+        }
+    }
+    if !write_pem_pair(str(dir,"/serving.crt")[..],str(dir,"/serving.key")[..],srv[..],server[..]) ||
        !write_pem_pair(str(dir,"/client-admin.crt")[..],str(dir,"/client-admin.key")[..],cli[..],admin[..]) {
         return kboot_ddd::err_infra("pki_failed","cannot persist certificate and key files");
     }
@@ -629,10 +838,20 @@ fn https_request(host: const u8[:], port: i32, ca_cert_path: const u8[:],
     resp_out.clear();
     status_out = 0;
     var ca_der: u8[>..] = [];
+    var alt_ca_der: u8[>..] = [];
     if ca_cert_path.len > 0 {
         var ca_pem: u8[>..] = [];
         if !read_file(ca_cert_path, ca_pem) || !pem_decode(ca_pem[..], ca_der) {
             return kboot_ddd::err_infra("https_ca", "failed loading CA certificate");
+        }
+        var last_sl: i64 = -1;
+        for i in ca_cert_path.len { if ca_cert_path[i] == '/' { last_sl = i; } }
+        if last_sl > 0 {
+            let prev_p = str(ca_cert_path[..last_sl], "/prev-server-ca.crt");
+            var prev_pem: u8[>..] = [];
+            if file_exists(prev_p[..]) && read_file(prev_p[..], prev_pem) {
+                let _ = pem_decode(prev_pem[..], alt_ca_der);
+            }
         }
     }
     let eff_host: const u8[:] = if host.len > 0 { host } else { "127.0.0.1" };
@@ -644,7 +863,7 @@ fn https_request(host: const u8[:], port: i32, ca_cert_path: const u8[:],
     let _ = net::set_timeout(fd, timeout_ms, timeout_ms);
 
     var ch = crypto_tls::Channel { .. };
-    if !crypto_tls::tls13_client_handshake(fd, eff_host, ca_der[..], ch) {
+    if !crypto_tls::tls13_client_handshake(fd, eff_host, ca_der[..], ch, alt_ca_der[..]) {
         return kboot_ddd::err_infra("https_tls", "pure-K TLS 1.3 handshake failed");
     }
 
@@ -699,4 +918,105 @@ fn https_request(host: const u8[:], port: i32, ca_cert_path: const u8[:],
     resp_out.append(raw[hdr_end + 4..]);
     let _ = crypto_tls::shutdown(fd, ch);
     return kboot_ddd::ok_err();
+}
+
+// Perform an HTTPS request over an already-connected TCP socket with optional DER CA and chunked support.
+fn decode_chunked_body(raw: const u8[:], out: u8[>..]&) {
+    var pos: i64 = 0;
+    while pos < raw.len {
+        let crlf = find(raw[pos..], "\r\n");
+        if crlf <= 0 { break; }
+        let hex_line = trim(raw[pos..pos + crlf]);
+        let semi = find(hex_line, ";");
+        let hex_s = if semi >= 0 { hex_line[..semi] } else { hex_line };
+        var sz: i64 = 0;
+        for ch in hex_s {
+            let v: i64 = if ch >= '0' && ch <= '9' { (ch - '0') as i64 }
+                         else if ch >= 'a' && ch <= 'f' { (ch - 'a' + 10) as i64 }
+                         else if ch >= 'A' && ch <= 'F' { (ch - 'A' + 10) as i64 }
+                         else { -1 };
+            if v < 0 { break; }
+            sz = sz * 16 + v;
+        }
+        pos += crlf + 2;
+        if sz <= 0 || pos + sz > raw.len { break; }
+        out.append(raw[pos..pos + sz]);
+        pos += sz + 2;
+    }
+}
+
+fn https_request_on_fd(fd: i64, sni_host: const u8[:], port: i32, ca_der: const u8[:],
+                       method: const u8[:], path: const u8[:], body: const u8[:],
+                       status_out: i32&, resp_out: u8[>..]&, timeout_ms: i32 = 10000,
+                       extra_headers: const u8[:] = "") -> kboot_ddd::DomainError {
+    resp_out.clear();
+    status_out = 0;
+    let _ = net::set_timeout(fd, timeout_ms, timeout_ms);
+    let eff_host: const u8[:] = if sni_host.len > 0 { sni_host } else { "localhost" };
+    var ch = crypto_tls::Channel { .. };
+    var alt_ca: u8[>..] = [];
+    if !crypto_tls::tls13_client_handshake(fd, eff_host, ca_der, ch, alt_ca[..], ca_der.len == 0) {
+        return kboot_ddd::err_infra("https_tls", "pure-K TLS 1.3 handshake failed");
+    }
+    var req: u8[>..] = [];
+    format(req, method, " ", path, " HTTP/1.1\r\nHost: ", eff_host, ":", port,
+           "\r\nAccept: application/json\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: ",
+           body.len, "\r\n", extra_headers, "\r\n");
+    if body.len > 0 { req.append(body); }
+    var off: i64 = 0;
+    while off < req.len {
+        let take = if req.len - off > 16384 { 16384 } else { req.len - off };
+        if !crypto_tls::send(fd, ch, req[off..off + take]) {
+            return kboot_ddd::err_infra("https_send", "TLS send failed");
+        }
+        off += take;
+    }
+    var raw: u8[>..] = [];
+    var hdr_end: i64 = -1;
+    var clen: i64 = -1;
+    for _ in 4096 {
+        if !crypto_tls::receive(fd, ch, raw) { break; }
+        if hdr_end < 0 {
+            hdr_end = find_header_end(raw[..]);
+            if hdr_end >= 0 { clen = parse_content_length(raw[..hdr_end]); }
+        }
+        if hdr_end >= 0 && clen >= 0 && raw.len >= hdr_end + 4 + clen { break; }
+    }
+    let _ = crypto_tls::shutdown(fd, ch);
+    if hdr_end < 0 { return kboot_ddd::err_infra("https_resp", "incomplete HTTPS response"); }
+    let sp = find(raw[..hdr_end], " ");
+    if sp > 0 && sp + 4 <= hdr_end {
+        let sc, ok = parse_int(raw[sp + 1..sp + 4]);
+        if ok { status_out = sc as! i32; }
+    }
+    let bslice = raw[hdr_end + 4..];
+    if find(raw[..hdr_end], "chunked") >= 0 || find(raw[..hdr_end], "Chunked") >= 0 {
+        decode_chunked_body(bslice, resp_out);
+    } else if clen >= 0 && bslice.len >= clen {
+        resp_out.append(bslice[..clen]);
+    } else {
+        resp_out.append(bslice);
+    }
+    return kboot_ddd::ok_err();
+}
+
+// Perform a kubelet HTTPS readiness/liveness GET probe over an already-connected pod socket.
+fn https_probe_fd(fd: i64, path: const u8[:]) -> bool {
+    var ch = crypto_tls::Channel { .. };
+    var empty_ca: u8[>..] = [];
+    if !crypto_tls::tls13_client_handshake(fd, "localhost", empty_ca[..], ch, empty_ca[..], true) { return false; }
+    var req: u8[>..] = [];
+    format(req, "GET ", path, " HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    if !crypto_tls::send(fd, ch, req[..]) { return false; }
+    var raw: u8[>..] = [];
+    for _ in 16 {
+        if !crypto_tls::receive(fd, ch, raw) { break; }
+        if raw.len >= 12 { break; }
+    }
+    let _ = crypto_tls::shutdown(fd, ch);
+    if raw.len < 12 || !starts_with(raw[..], "HTTP/") { return false; }
+    let sp = find(raw[..], " ");
+    if sp < 0 || sp + 4 > raw.len { return false; }
+    let code, cok = parse_int(raw[sp + 1..sp + 4]);
+    return cok && code >= 200 && code < 400;
 }

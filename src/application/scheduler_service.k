@@ -79,30 +79,62 @@ fn pod_fits_resources(used_cpu: i64, req_cpu: i64, cap_cpu: i64,
     return used_cpu + req_cpu <= cap_cpu && used_mem + req_mem <= cap_mem;
 }
 
-fn pod_matches_labels_obj(pod_labels_json: const u8[:], match_labels: json::Node?) -> bool {
-    if !match_labels || !match_labels.first { return false; }
+fn pod_matches_selector(pod_labels_json: const u8[:], selector: json::Node?) -> bool {
+    if !selector { return false; }
+    let match_labels = json::member(selector, "matchLabels");
+    let match_exprs = json::member(selector, "matchExpressions");
+    if (!match_labels || !match_labels.first) && (!match_exprs || !match_exprs.first) { return false; }
     if pod_labels_json.len < 2 || pod_labels_json[0] != '{' { return false; }
     var pn: json::Node[>..] = []; var pb: u8[>..] = [];
     let proot, perr = json::parse(pod_labels_json, pn, pb);
     if perr.len > 0 || !proot { return false; }
-    var f .= match_labels.first;
-    while f {
-        let want, ok = json::as_string(f);
-        if !ok || jstr(proot, f.key) != want { return false; }
-        f .= f.next;
+    if match_labels {
+        var f .= match_labels.first;
+        while f {
+            let want, ok = json::as_string(f);
+            if !ok || jstr(proot, f.key) != want { return false; }
+            f .= f.next;
+        }
+    }
+    if match_exprs {
+        var e .= match_exprs.first;
+        while e {
+            let ek = jstr(e, "key");
+            let op = jstr(e, "operator");
+            let has_k = json::member(proot, ek) != null;
+            let actual = jstr(proot, ek);
+            if op == "Exists" {
+                if !has_k { return false; }
+            } else if op == "DoesNotExist" {
+                if has_k { return false; }
+            } else if op == "In" || op == "NotIn" {
+                let vals = json::member(e, "values");
+                var hit = false;
+                if has_k && vals {
+                    var v .= vals.first;
+                    while v {
+                        let vs, vok = json::as_string(v);
+                        if vok && vs == actual { hit = true; break; }
+                        v .= v.next;
+                    }
+                }
+                if (op == "In" && !hit) || (op == "NotIn" && hit) { return false; }
+            }
+            e .= e.next;
+        }
     }
     return true;
 }
 
 fn count_matching_pods_in_domain(nodes: const cluster_ctx::NodeAggregate[:], pods: const workload_ctx::PodAggregate[:],
-                                 topo_key: const u8[:], topo_val: const u8[:], match_labels: json::Node?) -> i64 {
+                                 topo_key: const u8[:], topo_val: const u8[:], selector: json::Node?) -> i64 {
     var cnt: i64 = 0;
     var lv: u8[>..] = [];
     for pi in pods.len {
         let p = pods[pi];
         if p.deletion_timestamp_ms > 0 || p.node_name.len == 0 ||
            p.phase[..] == "Succeeded" || p.phase[..] == "Failed" { continue; }
-        if !pod_matches_labels_obj(p.labels_json[..], match_labels) { continue; }
+        if !pod_matches_selector(p.labels_json[..], selector) { continue; }
         for ni in nodes.len {
             if nodes[ni].name[..] == p.node_name[..] {
                 if node_label_value(nodes[ni], topo_key, lv) && lv[..] == topo_val { cnt += 1; }
@@ -129,10 +161,10 @@ fn node_matches_pod_affinity_and_spread(nodes: const cluster_ctx::NodeAggregate[
             var term .= paa.first;
             while term {
                 let tk = jstr(term, "topologyKey");
-                let ml = json::member(json::member(term, "labelSelector"), "matchLabels");
+                let sel = json::member(term, "labelSelector");
                 var lv: u8[>..] = [];
-                if tk.len > 0 && ml && node_label_value(nodes[ni], tk, lv) {
-                    if count_matching_pods_in_domain(nodes, pods, tk, lv[..], ml) > 0 { return false; }
+                if tk.len > 0 && sel && node_label_value(nodes[ni], tk, lv) {
+                    if count_matching_pods_in_domain(nodes, pods, tk, lv[..], sel) > 0 { return false; }
                 }
                 term .= term.next;
             }
@@ -142,10 +174,10 @@ fn node_matches_pod_affinity_and_spread(nodes: const cluster_ctx::NodeAggregate[
             var term .= pa.first;
             while term {
                 let tk = jstr(term, "topologyKey");
-                let ml = json::member(json::member(term, "labelSelector"), "matchLabels");
+                let sel = json::member(term, "labelSelector");
                 var lv: u8[>..] = [];
-                if tk.len > 0 && ml {
-                    if !node_label_value(nodes[ni], tk, lv) || count_matching_pods_in_domain(nodes, pods, tk, lv[..], ml) == 0 {
+                if tk.len > 0 && sel {
+                    if !node_label_value(nodes[ni], tk, lv) || count_matching_pods_in_domain(nodes, pods, tk, lv[..], sel) == 0 {
                         return false;
                     }
                 }
@@ -157,19 +189,21 @@ fn node_matches_pod_affinity_and_spread(nodes: const cluster_ctx::NodeAggregate[
     if tsc {
         var c .= tsc.first;
         while c {
+            let wu = jstr(c, "whenUnsatisfiable");
+            if wu == "ScheduleAnyway" { c .= c.next; continue; }
             let tk = jstr(c, "topologyKey");
             let skew, sok = json::as_i64(json::member(c, "maxSkew"));
-            let ml = json::member(json::member(c, "labelSelector"), "matchLabels");
+            let sel = json::member(c, "labelSelector");
             var lv: u8[>..] = [];
-            if tk.len > 0 && sok && skew >= 1 && ml {
+            if tk.len > 0 && sok && skew >= 1 && sel {
                 if !node_label_value(nodes[ni], tk, lv) { return false; }
-                let cur_cnt = count_matching_pods_in_domain(nodes, pods, tk, lv[..], ml);
+                let cur_cnt = count_matching_pods_in_domain(nodes, pods, tk, lv[..], sel);
                 var min_cnt = cur_cnt;
                 var olv: u8[>..] = [];
                 for oj in nodes.len {
                     if !nodes[oj].ready || !nodes[oj].schedulable { continue; }
                     if node_label_value(nodes[oj], tk, olv) {
-                        let oc = count_matching_pods_in_domain(nodes, pods, tk, olv[..], ml);
+                        let oc = count_matching_pods_in_domain(nodes, pods, tk, olv[..], sel);
                         if oc < min_cnt { min_cnt = oc; }
                     }
                 }
@@ -411,6 +445,79 @@ fn prepare_binding(db: const kboot_orm::Db&) -> u64 {
     """);
 }
 
+fn pod_collect_host_ports(extra: const u8[:], ports_out: i64[16]&, protos_out: i32[16]&, ips_out: u8[..47][16]&) -> i64 {
+    if extra.len < 10 || find(extra, "\"hostPort\"") < 0 { return 0; }
+    var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
+    let root, err = json::parse(extra, nodes, buf);
+    if err.len > 0 || !root { return 0; }
+    var cnt: i64 = 0;
+    let p_arr = json::member(root, "ports");
+    if p_arr {
+        var cur .= p_arr.first;
+        while cur && cnt < 16 {
+            let hp, ok = json::as_i64(json::member(cur, "hostPort"));
+            if ok && hp > 0 && hp <= 65535 {
+                let pr, _ = json::as_string(json::member(cur, "protocol"));
+                let hip, _ = json::as_string(json::member(cur, "hostIP"));
+                ports_out[cnt] = hp;
+                protos_out[cnt] = if pr == "UDP" { 1 } else if pr == "SCTP" { 2 } else { 0 };
+                ips_out[cnt] = kboot_ddd::clip(hip, 47);
+                cnt += 1;
+            }
+            cur .= cur.next;
+        }
+    }
+    let scs = json::member(root, "sidecars");
+    if scs {
+        var sc .= scs.first;
+        while sc && cnt < 16 {
+            let sp = json::member(sc, "ports");
+            if sp {
+                var cur .= sp.first;
+                while cur && cnt < 16 {
+                    let hp, ok = json::as_i64(json::member(cur, "hostPort"));
+                    if ok && hp > 0 && hp <= 65535 {
+                        let pr, _ = json::as_string(json::member(cur, "protocol"));
+                        let hip, _ = json::as_string(json::member(cur, "hostIP"));
+                        ports_out[cnt] = hp;
+                        protos_out[cnt] = if pr == "UDP" { 1 } else if pr == "SCTP" { 2 } else { 0 };
+                        ips_out[cnt] = kboot_ddd::clip(hip, 47);
+                        cnt += 1;
+                    }
+                    cur .= cur.next;
+                }
+            }
+            sc .= sc.next;
+        }
+    }
+    return cnt;
+}
+
+fn node_has_hostport_conflict(node_name: const u8[:], pods: const workload_ctx::PodAggregate[:], candidate_extra: const u8[:]) -> bool {
+    var want_p: i64[16] = [0; 16]; var want_pr: i32[16] = [0; 16]; var want_ip: u8[..47][16] = [""; 16];
+    let wcnt = pod_collect_host_ports(candidate_extra, want_p, want_pr, want_ip);
+    if wcnt == 0 { return false; }
+    for i in pods.len {
+        let p = pods[i];
+        if p.deletion_timestamp_ms > 0 || p.node_name[..] != node_name ||
+           p.phase[..] == "Succeeded" || p.phase[..] == "Failed" { continue; }
+        var used_p: i64[16] = [0; 16]; var used_pr: i32[16] = [0; 16]; var used_ip: u8[..47][16] = [""; 16];
+        let ucnt = pod_collect_host_ports(p.extra[..], used_p, used_pr, used_ip);
+        for wi in wcnt {
+            let wip = want_ip[wi][..];
+            let w_any = wip.len == 0 || wip == "0.0.0.0";
+            for ui in ucnt {
+                let uip = used_ip[ui][..];
+                let u_any = uip.len == 0 || uip == "0.0.0.0";
+                if want_p[wi] == used_p[ui] && want_pr[wi] == used_pr[ui] && (w_any || u_any || wip == uip) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
 fn schedule_pending_pods_local(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                                local_node: const u8[:], now_ms: i64) -> i64 {
     var nodes: cluster_ctx::NodeAggregate[>..] = [];
@@ -486,6 +593,7 @@ fn schedule_pending_pods_local(db: const kboot_orm::Db&, hub: kboot_realtime::Wa
             let cap_mem: i64 = 4096 * 1048576;
             if spec.satisfied && pod_fits_resources(used_cpu[ni], req_cpu, cap_cpu, used_mem[ni], req_mem, cap_mem) &&
                node_matches_pod_constraints(nodes[ni], pod.extra[..]) &&
+               !node_has_hostport_conflict(nodes[ni].name[..], pods[..], pod.extra[..]) &&
                node_matches_pod_affinity_and_spread(nodes[..], ni, pods[..], pod.extra[..]) {
                 let score = node_soft_affinity_score(nodes[ni], pod.extra[..]) * 100 - load;
                 if score > best_score {

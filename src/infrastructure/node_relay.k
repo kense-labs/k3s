@@ -67,8 +67,8 @@ fn pump_pair(a: i64, b: i64) {
     var buf: u8[>..] = [];
     var a_eof = false;
     var b_eof = false;
-    var idle: i64 = 0;
-    while !(a_eof && b_eof) && idle < 1200 {
+    var last_active = clock_ns();
+    while !(a_eof && b_eof) && (clock_ns() - last_active) < 600000000000 {
         var moved = false;
         if !a_eof {
             buf.clear();
@@ -79,6 +79,8 @@ fn pump_pair(a: i64, b: i64) {
             } else if n == 0 {
                 a_eof = true;
                 let _ = net::shutdown_write(b);
+            } else if n != -2 {
+                break;
             }
         }
         if !b_eof {
@@ -90,10 +92,12 @@ fn pump_pair(a: i64, b: i64) {
             } else if n == 0 {
                 b_eof = true;
                 let _ = net::shutdown_write(a);
+            } else if n != -2 {
+                break;
             }
         }
-        if moved { idle = 0; }
-        else { idle += 1; sleep_ms(2); }
+        if moved { last_active = clock_ns(); }
+        else { sleep_ms(2); }
     }
 }
 
@@ -116,12 +120,13 @@ fn handle_relay_conn(cfd: i64, rt: const cri_runtime::RuntimeClient&, secret: co
         let pod_ip = next_tok(line[..], pos);
         let port_s = next_tok(line[..], pos);
         let node_uid = next_tok(line[..], pos);
+        let src_ip = next_tok(line[..], pos);
         let port_i, ok = parse_int(port_s);
         if !ok || port_i <= 0 || port_i > 65535 {
             let _ = net::write_all(cfd, "ERR bad_port\n");
             return;
         }
-        let ufd = cri_runtime::dial_pod_tcp(rt, cid, pod_uid, node, pod_ip, port_i as! i32, node_uid);
+        let ufd = cri_runtime::dial_pod_tcp(rt, cid, pod_uid, node, pod_ip, port_i as! i32, node_uid, src_ip);
         if ufd <= 0 {
             let _ = net::write_all(cfd, "ERR dial_failed\n");
             return;
@@ -136,8 +141,26 @@ fn handle_relay_conn(cfd: i64, rt: const cri_runtime::RuntimeClient&, secret: co
         let pod_uid = next_tok(line[..], pos);
         let node = next_tok(line[..], pos);
         let node_uid = next_tok(line[..], pos);
+        let cname = next_tok(line[..], pos);
+        var eff_cid: u8[>..] = [];
+        if cname.len > 0 {
+            var found_c = false;
+            for _ in 24 {
+                if cri_runtime::find_pod_container_id(rt, pod_uid, node, node_uid, cname, eff_cid) {
+                    found_c = true;
+                    break;
+                }
+                sleep_ms(250);
+            }
+            if !found_c {
+                let _ = net::write_all(cfd, "ERR container_not_found\n");
+                return;
+            }
+        } else {
+            eff_cid.append(cid);
+        }
         var logs: u8[>..] = [];
-        let err = cri_runtime::container_logs(rt, cid, pod_uid, node, logs, node_uid);
+        let err = cri_runtime::container_logs(rt, eff_cid[..], pod_uid, node, logs, node_uid);
         if kboot_ddd::is_err(err) {
             let _ = net::write_all(cfd, str("ERR ", err.message[..], "\n")[..]);
             return;
@@ -146,12 +169,57 @@ fn handle_relay_conn(cfd: i64, rt: const cri_runtime::RuntimeClient&, secret: co
         if logs.len > 0 { let _ = net::write_all(cfd, logs[..]); }
         return;
     }
+    if op == "POD_RESIZE" {
+        let cid = next_tok(line[..], pos);
+        let mem_s = next_tok(line[..], pos);
+        let quota_s = next_tok(line[..], pos);
+        let period_s = next_tok(line[..], pos);
+        let shares_s = next_tok(line[..], pos);
+        let pod_uid = next_tok(line[..], pos);
+        let node = next_tok(line[..], pos);
+        let node_uid = next_tok(line[..], pos);
+        let cname = next_tok(line[..], pos);
+        let mv, _ = parse_int(mem_s);
+        let qv, _ = parse_int(quota_s);
+        let pv, _ = parse_int(period_s);
+        let sv, _ = parse_int(shares_s);
+        var eff_cid: u8[>..] = [];
+        if cname.len > 0 && pod_uid.len > 0 {
+            if !cri_runtime::find_pod_container_id(rt, pod_uid, node, node_uid, cname, eff_cid) {
+                let _ = net::write_all(cfd, "ERR container_not_found\n");
+                return;
+            }
+        } else {
+            eff_cid.append(cid);
+        }
+        let ok = cri_runtime::update_container_resources(rt, eff_cid[..], mv, qv, pv, sv);
+        let _ = net::write_all(cfd, if ok { "OK\n" } else { "ERR resize_failed\n" });
+        return;
+    }
     if op == "EXEC" {
         let cid = next_tok(line[..], pos);
         let pod_uid = next_tok(line[..], pos);
         let node = next_tok(line[..], pos);
         let node_uid = next_tok(line[..], pos);
         let cmd_b64 = next_tok(line[..], pos);
+        let cname = next_tok(line[..], pos);
+        var eff_cid: u8[>..] = [];
+        if cname.len > 0 {
+            var found_c = false;
+            for _ in 24 {
+                if cri_runtime::find_pod_container_id(rt, pod_uid, node, node_uid, cname, eff_cid) {
+                    found_c = true;
+                    break;
+                }
+                sleep_ms(250);
+            }
+            if !found_c {
+                let _ = net::write_all(cfd, "ERR container_not_found\n");
+                return;
+            }
+        } else {
+            eff_cid.append(cid);
+        }
         var cmd_json: u8[>..] = [];
         if !base64::decode(cmd_json, cmd_b64) || cmd_json.len == 0 {
             let _ = net::write_all(cfd, "ERR bad_cmd\n");
@@ -160,7 +228,7 @@ fn handle_relay_conn(cfd: i64, rt: const cri_runtime::RuntimeClient&, secret: co
         var ob: u8[>..] = [];
         var eb: u8[>..] = [];
         var code: i64 = 0;
-        let err = cri_runtime::exec_container_argv(rt, cid, pod_uid, node, cmd_json[..], ob, eb, code, node_uid);
+        let err = cri_runtime::exec_container_argv(rt, eff_cid[..], pod_uid, node, cmd_json[..], ob, eb, code, node_uid);
         if kboot_ddd::is_err(err) {
             eb.append(err.message[..]);
             eb.push('\n');
@@ -174,6 +242,28 @@ fn handle_relay_conn(cfd: i64, rt: const cri_runtime::RuntimeClient&, secret: co
         let _ = net::write_all(cfd, hdr[..]);
         if ob64.len > 0 { let _ = net::write_all(cfd, ob64[..]); }
         if eb64.len > 0 { let _ = net::write_all(cfd, eb64[..]); }
+        return;
+    }
+    if op == "POD_UDP" {
+        let cid = next_tok(line[..], pos);
+        let pod_uid = next_tok(line[..], pos);
+        let node = next_tok(line[..], pos);
+        let node_uid = next_tok(line[..], pos);
+        let pod_ip = next_tok(line[..], pos);
+        let port_s = next_tok(line[..], pos);
+        let pl_b64 = next_tok(line[..], pos);
+        let port_i, ok = parse_int(port_s);
+        var payload: u8[>..] = [];
+        if !ok || port_i <= 0 || port_i > 65535 || pod_ip.len == 0 || !base64::decode(payload, pl_b64) {
+            let _ = net::write_all(cfd, "ERR bad_pod_udp\n"); return;
+        }
+        var reply: u8[>..] = [];
+        if !cri_runtime::udp_pod_roundtrip(rt, cid, pod_uid, node, pod_ip, port_i as! i32, payload[..], reply, node_uid) {
+            let _ = net::write_all(cfd, "ERR udp_failed\n"); return;
+        }
+        var rb64: u8[>..] = [];
+        base64::encode(rb64, reply[..]);
+        let _ = net::write_all(cfd, str("OK ", rb64[..], "\n")[..]);
         return;
     }
     if op == "UDP" {
@@ -261,13 +351,18 @@ fn stop_relay_pool(pool: RelayPool&) {
 // Returns a live connected fd (>0) or -1 on error.
 fn remote_dial_pod(node_ip: const u8[:], relay_port: i32, secret: const u8[:],
                    cid: const u8[:], pod_uid: const u8[:], node: const u8[:],
-                   pod_ip: const u8[:], port: i32, node_uid: const u8[:]) -> i64 {
+                   pod_ip: const u8[:], port: i32, node_uid: const u8[:],
+                   src_ip: const u8[:] = "") -> i64 {
     if node_ip.len == 0 || relay_port <= 0 || secret.len == 0 { return -1; }
     let fd = net::connect_tcp(node_ip, relay_port, 5000);
     if fd <= 0 { return -1; }
     let _ = net::set_timeout(fd, 5000, 5000);
     var req: u8[>..] = [];
-    format(req, "DIAL ", secret, " ", cid, " ", pod_uid, " ", node, " ", pod_ip, " ", port, " ", node_uid, "\n");
+    if src_ip.len > 0 {
+        format(req, "DIAL ", secret, " ", cid, " ", pod_uid, " ", node, " ", pod_ip, " ", port, " ", node_uid, " ", src_ip, "\n");
+    } else {
+        format(req, "DIAL ", secret, " ", cid, " ", pod_uid, " ", node, " ", pod_ip, " ", port, " ", node_uid, "\n");
+    }
     if !net::write_all(fd, req[..]) { net::close(fd); return -1; }
     var resp: u8[>..] = [];
     if !read_line(fd, resp, 512) || resp[..] != "OK" {
@@ -277,10 +372,30 @@ fn remote_dial_pod(node_ip: const u8[:], relay_port: i32, secret: const u8[:],
     return fd;
 }
 
+fn remote_udp_pod_roundtrip(node_ip: const u8[:], relay_port: i32, secret: const u8[:],
+                            cid: const u8[:], pod_uid: const u8[:], node: const u8[:],
+                            pod_ip: const u8[:], port: i32, node_uid: const u8[:],
+                            payload: const u8[:], reply_out: u8[>..]&) -> bool {
+    reply_out.clear();
+    if node_ip.len == 0 || relay_port <= 0 || secret.len == 0 { return false; }
+    let fd = net::connect_tcp(node_ip, relay_port, 3000);
+    if fd <= 0 { return false; }
+    defer net::close(fd);
+    let _ = net::set_timeout(fd, 3000, 3000);
+    var pb64: u8[>..] = [];
+    base64::encode(pb64, payload);
+    var req: u8[>..] = [];
+    format(req, "POD_UDP ", secret, " ", cid, " ", pod_uid, " ", node, " ", node_uid, " ", pod_ip, " ", port, " ", pb64[..], "\n");
+    if !net::write_all(fd, req[..]) { return false; }
+    var resp: u8[>..] = [];
+    if !read_line(fd, resp, 8192) || !starts_with(resp[..], "OK ") { return false; }
+    return base64::decode(reply_out, resp[3..]);
+}
+
 // Client: fetch container logs from a remote node's relay.
 fn remote_container_logs(node_ip: const u8[:], relay_port: i32, secret: const u8[:],
                          cid: const u8[:], pod_uid: const u8[:], node: const u8[:],
-                         node_uid: const u8[:], logs_out: u8[>..]&) -> kboot_ddd::DomainError {
+                         node_uid: const u8[:], logs_out: u8[>..]&, cname: const u8[:] = "") -> kboot_ddd::DomainError {
     logs_out.clear();
     if node_ip.len == 0 || relay_port <= 0 || secret.len == 0 {
         return kboot_ddd::err_infra("remote_logs", "remote node relay unavailable");
@@ -290,7 +405,11 @@ fn remote_container_logs(node_ip: const u8[:], relay_port: i32, secret: const u8
     defer net::close(fd);
     let _ = net::set_timeout(fd, 10000, 10000);
     var req: u8[>..] = [];
-    format(req, "LOGS ", secret, " ", cid, " ", pod_uid, " ", node, " ", node_uid, "\n");
+    if cname.len > 0 {
+        format(req, "LOGS ", secret, " ", cid, " ", pod_uid, " ", node, " ", node_uid, " ", cname, "\n");
+    } else {
+        format(req, "LOGS ", secret, " ", cid, " ", pod_uid, " ", node, " ", node_uid, "\n");
+    }
     if !net::write_all(fd, req[..]) { return kboot_ddd::err_infra("remote_logs", "write failed"); }
     var hdr: u8[>..] = [];
     if !read_line(fd, hdr, 1024) { return kboot_ddd::err_infra("remote_logs", "read header failed"); }
@@ -306,11 +425,31 @@ fn remote_container_logs(node_ip: const u8[:], relay_port: i32, secret: const u8
     return kboot_ddd::ok_err();
 }
 
+// Client: update container resources (live cgroup resize) on a remote node's relay.
+fn remote_update_resources(node_ip: const u8[:], relay_port: i32, secret: const u8[:],
+                           cid: const u8[:], mem_bytes: i64, cpu_quota: i64, cpu_period: i64, cpu_shares: i64,
+                           pod_uid: const u8[:] = "", node: const u8[:] = "", node_uid: const u8[:] = "", cname: const u8[:] = "") -> bool {
+    if node_ip.len == 0 || relay_port <= 0 || secret.len == 0 || (cid.len == 0 && cname.len == 0) { return false; }
+    let fd = net::connect_tcp(node_ip, relay_port, 5000);
+    if fd <= 0 { return false; }
+    defer net::close(fd);
+    let _ = net::set_timeout(fd, 5000, 5000);
+    var req: u8[>..] = [];
+    if cname.len > 0 && pod_uid.len > 0 {
+        format(req, "POD_RESIZE ", secret, " ", if cid.len > 0 { cid } else { "-" }, " ", mem_bytes, " ", cpu_quota, " ", cpu_period, " ", cpu_shares, " ", pod_uid, " ", node, " ", node_uid, " ", cname, "\n");
+    } else {
+        format(req, "POD_RESIZE ", secret, " ", cid, " ", mem_bytes, " ", cpu_quota, " ", cpu_period, " ", cpu_shares, "\n");
+    }
+    if !net::write_all(fd, req[..]) { return false; }
+    var resp: u8[>..] = [];
+    return read_line(fd, resp, 256) && starts_with(resp[..], "OK");
+}
+
 // Client: execute a command inside a container running on a remote node.
 fn remote_exec_container(node_ip: const u8[:], relay_port: i32, secret: const u8[:],
                          cid: const u8[:], pod_uid: const u8[:], node: const u8[:],
                          node_uid: const u8[:], cmd_json: const u8[:],
-                         out_buf: u8[>..]&, err_buf: u8[>..]&, exit_code: i64&) -> kboot_ddd::DomainError {
+                         out_buf: u8[>..]&, err_buf: u8[>..]&, exit_code: i64&, cname: const u8[:] = "") -> kboot_ddd::DomainError {
     out_buf.clear(); err_buf.clear(); exit_code = 1;
     if node_ip.len == 0 || relay_port <= 0 || secret.len == 0 {
         return kboot_ddd::err_infra("remote_exec", "remote node relay unavailable");
@@ -322,7 +461,11 @@ fn remote_exec_container(node_ip: const u8[:], relay_port: i32, secret: const u8
     var cb64: u8[>..] = [];
     base64::encode(cb64, cmd_json);
     var req: u8[>..] = [];
-    format(req, "EXEC ", secret, " ", cid, " ", pod_uid, " ", node, " ", node_uid, " ", cb64[..], "\n");
+    if cname.len > 0 {
+        format(req, "EXEC ", secret, " ", cid, " ", pod_uid, " ", node, " ", node_uid, " ", cb64[..], " ", cname, "\n");
+    } else {
+        format(req, "EXEC ", secret, " ", cid, " ", pod_uid, " ", node, " ", node_uid, " ", cb64[..], "\n");
+    }
     if !net::write_all(fd, req[..]) { return kboot_ddd::err_infra("remote_exec", "write failed"); }
     var hdr: u8[>..] = [];
     if !read_line(fd, hdr, 1024) { return kboot_ddd::err_infra("remote_exec", "read header failed"); }

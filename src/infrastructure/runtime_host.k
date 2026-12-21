@@ -159,6 +159,31 @@ fn acquire(runtime: const u8[:][:], data_dir: const u8[:], configured: const u8[
     return child;
 }
 
+fn reset_pinned_images(data_dir: const u8[:]) {
+    if data_dir.len == 0 { return; }
+    let pfile = str(data_dir, "/krun/images/pinned.txt");
+    if file_exists(pfile[..]) { let _ = delete_file(pfile[..]); }
+}
+
+fn record_pinned_image(data_dir: const u8[:], ref: const u8[:]) {
+    if data_dir.len == 0 || ref.len == 0 { return; }
+    let img_dir = str(data_dir, "/krun/images");
+    if stat_kind(img_dir[..], false) != 2 { let _ = make_dir(img_dir[..]); }
+    let pfile = str(img_dir[..], "/pinned.txt");
+    var cur: u8[>..] = [];
+    if file_exists(pfile[..]) { let _ = read_file(pfile[..], cur); }
+    var pos: i64 = 0;
+    while pos < cur.len {
+        var end = pos;
+        while end < cur.len && cur[end] != '\n' { end += 1; }
+        if trim(cur[pos..end]) == ref { return; }
+        pos = end + 1;
+    }
+    cur.append(ref);
+    cur.push('\n');
+    let _ = write_file_atomic(pfile[..], cur[..]);
+}
+
 // Auto-import OCI `.tar`/`.tar.gz` archives and `.txt` image reference lists placed in
 // `<data_dir>/agent/images/` (equivalent to Go K3s `docker/autoimport`), using pure-K krun.
 fn sync_autoimport(data_dir: const u8[:], runtime_id: const u8[:], rt: const cri_runtime::RuntimeClient&,
@@ -220,12 +245,21 @@ fn sync_autoimport(data_dir: const u8[:], runtime_id: const u8[:], rt: const cri
                 krun_cri::pb_write_string_field(image, 1, ref);
                 krun_cri::pb_write_submsg_always(req, 1, image[..]);
                 if cri_runtime::rpc(rt, "ImageStatus", req[..], resp, err) == 0 && cri_runtime::value(resp[..], 1, image) {
+                    record_pinned_image(data_dir, ref);
                     continue;
                 }
                 all_ready = false;
-                if rt.background_pull {
+                let pull_tag = str("pulling:", ref);
+                var queued = false;
+                for i in seen.len {
+                    if seen[i][..] == pull_tag[..] { queued = true; break; }
+                }
+                if !queued && rt.background_pull {
                     let _, available = qpoll<cri_runtime::PullSlot>();
-                    if available { qput(cri_runtime::PullRequest { image: kboot_ddd::clip(ref, 255) }); }
+                    if available {
+                        seen.push(kboot_ddd::clip(pull_tag[..], 255));
+                        qput(cri_runtime::PullRequest { image: kboot_ddd::clip(ref, 255) });
+                    }
                 }
             }
             if all_ready { seen.push(kboot_ddd::clip(stamp[..], 255)); }

@@ -32,5 +32,15 @@ stage_node_tools() {
     sqlite=$(ldconfig -p | awk '$1=="libsqlite3.so.0" && !found {print $NF;found=1}')
     mkdir -p "$work/root$(dirname "$sqlite")"
     cp -L "$sqlite" "$work/root$sqlite"
+    # glibc getaddrinfo() dlopens NSS DNS/files modules lazily for OCI registry pulls.
+    for nss in libnss_dns.so.2 libnss_files.so.2 libresolv.so.2 libgcc_s.so.1; do
+        lib=$(ldconfig -p | awk -v n="$nss" '$1==n && !found {print $NF;found=1}')
+        if [[ -n "$lib" ]]; then
+            mkdir -p "$work/root$(dirname "$lib")"
+            cp -L "$lib" "$work/root$lib"
+        fi
+    done
+    mkdir -p "$work/root/etc"
+    printf 'hosts: files dns\n' > "$work/root/etc/nsswitch.conf"
     chmod 1777 "$work/root/tmp"
 }

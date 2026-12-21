@@ -384,7 +384,8 @@ def rbac_names():
 
 def node_address():
     source = (ROOT/"cli.k").read_text()
-    require(source, 'configured_ip.len == 0 && cordis_cli::count(inv,F_BIND_ADDR) == 0 && file_exists("/proc/net/route") && find_on_path("ip",ip_tool)')
+    require(source, 'configured_ip.len == 0 && file_exists("/proc/net/route") && find_on_path("ip",ip_tool)')
+    require(source, 'if !detect_node_ip(ip_tool[..],configured_ip) && cordis_cli::count(inv,F_BIND_ADDR) == 0 {')
     require(source, 'if dev.len == 0 || dev == "lo" { continue; }')
     require(source, 'if cidr && (preferred.len == 0 || preferred == host) && tls_pki::parse_ipv4(host,octets[..]) { address.append(host); return true; }')
     require(source, 'let end = min(deadline, clock_ns() + 2000000000);')
@@ -440,18 +441,21 @@ def raft_quorum_safety():
 def pod_cidr_disjointness():
     svc = (ROOT.parent/"application/apiserver_service.k").read_text()
     require(svc, "fn allocate_node_pod_cidr(")
-    require(svc, 'format(out, "10.88.", chosen, ".0/24");')
-    # Distinct /24 slots s1 != s2 in [1..254] yield strictly disjoint IPv4 32-bit intervals.
+    require(svc, 'format(out, eff_pfx, chosen, ".0/24");')
+    # Distinct /24 slots s1 != s2 in [1..254] under any /16 prefix (p0, p1) yield strictly disjoint IPv4 intervals.
     model = """
 (set-logic QF_LIA)
+(declare-const p0 Int)
+(declare-const p1 Int)
 (declare-const s1 Int)
 (declare-const s2 Int)
 (declare-const h1 Int)
 (declare-const h2 Int)
+(assert (and (<= 0 p0) (<= p0 255) (<= 0 p1) (<= p1 255)))
 (assert (and (<= 1 s1) (<= s1 254) (<= 1 s2) (<= s2 254) (distinct s1 s2)))
 (assert (and (<= 0 h1) (<= h1 255) (<= 0 h2) (<= h2 255)))
-(define-fun ip1 () Int (+ (* 16777216 10) (* 65536 88) (* 256 s1) h1))
-(define-fun ip2 () Int (+ (* 16777216 10) (* 65536 88) (* 256 s2) h2))
+(define-fun ip1 () Int (+ (* 16777216 p0) (* 65536 p1) (* 256 s1) h1))
+(define-fun ip2 () Int (+ (* 16777216 p0) (* 65536 p1) (* 256 s2) h2))
 (assert (= ip1 ip2))
 """
     check(model)

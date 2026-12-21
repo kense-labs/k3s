@@ -105,9 +105,124 @@ recursive fn serialize_json_node(node: json::Node?, out: u8[>..]&, depth: i32) {
     }
 }
 
-// Pure-K RFC 6902 JSON Patch applier on a JSON object string (supports add/replace/remove on
-// 1-level, 2-level, and 3-level object paths such as `/metadata/labels/foo`, `/spec/replicas`, `/spec/taints`).
-// Strictly requires a JSON Array of valid patch ops; returns false on non-array (e.g. `{}`).
+// Pure-K RFC 6902 JSON Patch applier supporting arbitrary depth of nested objects and arrays.
+recursive fn apply_json_patch_node(node: json::Node?, segs: const u8[..127][:], depth: i64,
+                                   op: const u8[:], val_s: const u8[:], out: u8[>..]&) -> bool {
+    guard node else { return false; }
+    if depth < 0 || depth >= segs.len || depth > 24 { return false; }
+    let seg = segs[depth][..];
+    let is_last = (depth + 1 == segs.len);
+    match node.val {
+        Obj => {
+            out.push('{');
+            var first = true;
+            var found = false;
+            var f .= node.first;
+            while f {
+                if f.key == seg {
+                    found = true;
+                    if is_last {
+                        if op == "remove" { f .= f.next; continue; }
+                        if !first { out.push(','); }
+                        first = false;
+                        json::format_string(out, seg); out.push(':'); out.append(val_s);
+                    } else {
+                        if !first { out.push(','); }
+                        first = false;
+                        json::format_string(out, seg); out.push(':');
+                        if !apply_json_patch_node(f, segs, depth + 1, op, val_s, out) { return false; }
+                    }
+                } else {
+                    if !first { out.push(','); }
+                    first = false;
+                    json::format_string(out, f.key); out.push(':'); serialize_json_node(f, out, 0);
+                }
+                f .= f.next;
+            }
+            if !found {
+                if op != "add" { return false; }
+                if !first { out.push(','); }
+                json::format_string(out, seg); out.push(':');
+                if is_last {
+                    out.append(val_s);
+                } else {
+                    // Auto-create intermediate objects for deep add paths
+                    var d = depth + 1;
+                    while d < segs.len - 1 {
+                        out.push('{'); json::format_string(out, segs[d][..]); out.push(':');
+                        d += 1;
+                    }
+                    out.push('{'); json::format_string(out, segs[segs.len - 1][..]); out.push(':');
+                    out.append(val_s);
+                    var c = depth + 1;
+                    while c < segs.len { out.push('}'); c += 1; }
+                }
+            }
+            out.push('}');
+            return true;
+        },
+        Arr => {
+            var count: i64 = 0;
+            var it0 .= node.first;
+            while it0 { count += 1; it0 .= it0.next; }
+            var target_idx: i64 = -1;
+            if seg == "-" {
+                if !is_last || op != "add" { return false; }
+                target_idx = count;
+            } else {
+                let idx_v, ok = parse_int(seg);
+                if !ok || idx_v < 0 { return false; }
+                target_idx = idx_v;
+            }
+            if is_last {
+                if op == "add" && target_idx > count { return false; }
+                if (op == "replace" || op == "remove") && target_idx >= count { return false; }
+            } else if target_idx >= count {
+                return false;
+            }
+            out.push('[');
+            var first = true;
+            var cur_idx: i64 = 0;
+            var it .= node.first;
+            while it {
+                if cur_idx == target_idx {
+                    if is_last {
+                        if op == "add" {
+                            if !first { out.push(','); }
+                            first = false;
+                            out.append(val_s);
+                            out.push(',');
+                            serialize_json_node(it, out, 0);
+                        } else if op == "replace" {
+                            if !first { out.push(','); }
+                            first = false;
+                            out.append(val_s);
+                        }
+                        // op == "remove": skip element
+                    } else {
+                        if !first { out.push(','); }
+                        first = false;
+                        if !apply_json_patch_node(it, segs, depth + 1, op, val_s, out) { return false; }
+                    }
+                } else {
+                    if !first { out.push(','); }
+                    first = false;
+                    serialize_json_node(it, out, 0);
+                }
+                cur_idx += 1;
+                it .= it.next;
+            }
+            if is_last && op == "add" && target_idx == count {
+                if !first { out.push(','); }
+                out.append(val_s);
+            }
+            out.push(']');
+            return true;
+        },
+        _ => { return false; },
+    }
+}
+
 fn apply_json_patch_single(doc_json: const u8[:], op: const u8[:], ptr: const u8[:],
                            val_s: const u8[:], out: u8[>..]&) -> bool {
     out.clear();
@@ -124,121 +239,13 @@ fn apply_json_patch_single(doc_json: const u8[:], op: const u8[:], ptr: const u8
         if end >= ptr.len { break; }
         pos = end + 1;
     }
-    if segs.len < 1 || segs.len > 3 { return false; }
+    if segs.len < 1 || segs.len > 16 { return false; }
     if op != "remove" && val_s.len == 0 { return false; }
     var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
     let root, err = json::parse(doc_json, nodes, buf);
     guard root else { return false; }
     if err.len > 0 || !object(root) { return false; }
-
-    // Rebuild root object with the targeted 1-, 2-, or 3-segment path updated/added/removed
-    let k0 = segs[0][..];
-    out.push('{');
-    var first0 = true;
-    var found0 = false;
-    var f0 .= root.first;
-    while f0 {
-        if f0.key == k0 {
-            found0 = true;
-            if segs.len == 1 {
-                if op == "remove" { f0 .= f0.next; continue; }
-                if !first0 { out.push(','); }
-                first0 = false;
-                json::format_string(out, k0); out.push(':'); out.append(val_s);
-            } else {
-                if !object(f0) { return false; }
-                let k1 = segs[1][..];
-                if !first0 { out.push(','); }
-                first0 = false;
-                json::format_string(out, k0); out.append(":{");
-                var first1 = true;
-                var found1 = false;
-                var f1 .= f0.first;
-                while f1 {
-                    if f1.key == k1 {
-                        found1 = true;
-                        if segs.len == 2 {
-                            if op == "remove" { f1 .= f1.next; continue; }
-                            if !first1 { out.push(','); }
-                            first1 = false;
-                            json::format_string(out, k1); out.push(':'); out.append(val_s);
-                        } else {
-                            if !object(f1) { return false; }
-                            let k2 = segs[2][..];
-                            if !first1 { out.push(','); }
-                            first1 = false;
-                            json::format_string(out, k1); out.append(":{");
-                            var first2 = true;
-                            var found2 = false;
-                            var f2 .= f1.first;
-                            while f2 {
-                                if f2.key == k2 {
-                                    found2 = true;
-                                    if op == "remove" { f2 .= f2.next; continue; }
-                                    if !first2 { out.push(','); }
-                                    first2 = false;
-                                    json::format_string(out, k2); out.push(':'); out.append(val_s);
-                                } else {
-                                    if !first2 { out.push(','); }
-                                    first2 = false;
-                                    json::format_string(out, f2.key); out.push(':'); serialize_json_node(f2, out, 0);
-                                }
-                                f2 .= f2.next;
-                            }
-                            if !found2 {
-                                if op == "remove" || op == "replace" { return false; }
-                                if !first2 { out.push(','); }
-                                json::format_string(out, k2); out.push(':'); out.append(val_s);
-                            }
-                            out.push('}');
-                        }
-                    } else {
-                        if !first1 { out.push(','); }
-                        first1 = false;
-                        json::format_string(out, f1.key); out.push(':'); serialize_json_node(f1, out, 0);
-                    }
-                    f1 .= f1.next;
-                }
-                if !found1 {
-                    if op == "remove" || (op == "replace" && segs.len == 2) { return false; }
-                    if segs.len == 2 {
-                        if !first1 { out.push(','); }
-                        json::format_string(out, k1); out.push(':'); out.append(val_s);
-                    } else {
-                        if op != "add" { return false; }
-                        if !first1 { out.push(','); }
-                        json::format_string(out, k1); out.append(":{");
-                        json::format_string(out, segs[2][..]); out.push(':'); out.append(val_s);
-                        out.push('}');
-                    }
-                }
-                out.push('}');
-            }
-        } else {
-            if !first0 { out.push(','); }
-            first0 = false;
-            json::format_string(out, f0.key); out.push(':'); serialize_json_node(f0, out, 0);
-        }
-        f0 .= f0.next;
-    }
-    if !found0 {
-        if op != "add" { return false; }
-        if !first0 { out.push(','); }
-        if segs.len == 1 {
-            json::format_string(out, k0); out.push(':'); out.append(val_s);
-        } else if segs.len == 2 {
-            json::format_string(out, k0); out.append(":{");
-            json::format_string(out, segs[1][..]); out.push(':'); out.append(val_s);
-            out.push('}');
-        } else {
-            json::format_string(out, k0); out.append(":{");
-            json::format_string(out, segs[1][..]); out.append(":{");
-            json::format_string(out, segs[2][..]); out.push(':'); out.append(val_s);
-            out.append("}}");
-        }
-    }
-    out.push('}');
-    return true;
+    return apply_json_patch_node(root, segs[..], 0, op, val_s, out);
 }
 
 struct JsonPatchOp {
@@ -292,7 +299,8 @@ fn apply_json_patch(current_json: const u8[:], patch_body: const u8[:], out_json
 }
 
 fn check_identity(req: const kboot_http::Request&, root: json::Node?, ns: const u8[:],
-                  name: const u8[:], current: const kboot_ddd::AggregateMeta&, metadata: bool = false) -> kboot_ddd::DomainError {
+                  name: const u8[:], current: const kboot_ddd::AggregateMeta&, metadata: bool = false,
+                  global_rv: i64 = 0) -> kboot_ddd::DomainError {
     if !object(root) { return kboot_ddd::err_validation("body","object required"); }
     if req.method[..] == "PATCH" {
         let mime = kboot_http::req_header(req,"Content-Type");
@@ -309,14 +317,17 @@ fn check_identity(req: const kboot_http::Request&, root: json::Node?, ns: const 
             let v, ok = json::as_string(f);
             if f.key == "uid" || f.key == "resourceVersion" {
                 if !ok || v.len == 0 { return kboot_ddd::err_validation("metadata","invalid precondition"); }
-                if (f.key == "uid" && v != current.id[..]) || (f.key == "resourceVersion" && v != str(current.version)[..]) {
+                if (f.key == "uid" && v != current.id[..]) || (f.key == "resourceVersion" && v != str(current.version)[..] && !(global_rv > 0 && v == str(global_rv)[..])) {
                     return kboot_ddd::err_conflict("preconditions","stale UID or resourceVersion");
                 }
             } else if f.key == "name" || f.key == "namespace" {
                 if !ok || (f.key == "name" && v != name) || (f.key == "namespace" && v != ns) {
                     return kboot_ddd::err_validation("metadata","identity differs from URL");
                 }
-            } else if !metadata && f.key != "creationTimestamp" {
+            } else if !metadata && f.key != "creationTimestamp" && f.key != "annotations" && f.key != "labels" &&
+                      f.key != "generation" && f.key != "managedFields" && f.key != "finalizers" &&
+                      f.key != "ownerReferences" && f.key != "selfLink" && f.key != "deletionTimestamp" &&
+                      f.key != "deletionGracePeriodSeconds" {
                 return kboot_ddd::err_validation("metadata","unsupported metadata change");
             }
             f .= f.next;
@@ -355,20 +366,22 @@ fn append_entries(obj: json::Node?, shadow: json::Node?, extra: json::Node?,
 
 fn data_map(root: json::Node?, prior: const u8[:], secret: bool, merge: bool, out: u8[>..]&) -> bool {
     let data = json::member(root,"data");
+    let bdata = json::member(root,"binaryData");
     let text = json::member(root,"stringData");
     if !secret && text { return false; }
+    if secret && bdata { return false; }
     guard root else { return false; }
     var f .= root.first;
     while f {
         if f.key == "immutable" {
             let _, valid = json::as_bool(f);
-            if secret || !valid { return false; }
+            if !valid { return false; }
         } else if f.key == "kind" || f.key == "apiVersion" || (secret && f.key == "type") {
             let value, valid = json::as_string(f);
             if !valid || value.len == 0 { return false; }
             if f.key == "kind" && value != (if secret { "Secret" } else { "ConfigMap" }) { return false; }
             if f.key == "apiVersion" && value != "v1" { return false; }
-        } else if f.key != "metadata" && f.key != "data" && f.key != "stringData" {
+        } else if f.key != "metadata" && f.key != "data" && f.key != "stringData" && f.key != "binaryData" {
             return false;
         }
         f .= f.next;
@@ -379,7 +392,9 @@ fn data_map(root: json::Node?, prior: const u8[:], secret: bool, merge: bool, ou
         let base, err = json::parse(prior,nodes,buf);
         if err.len > 0 || !append_entries(base,data,text,false,false,out) { return false; }
     }
-    if !append_entries(data,text,null,secret,merge,out) || !append_entries(text,null,null,false,merge,out) { return false; }
+    if !append_entries(data,text,bdata,secret,merge,out) ||
+       !append_entries(bdata,text,null,true,merge,out) ||
+       !append_entries(text,null,null,false,merge,out) { return false; }
     out.push('}');
     return true;
 }
@@ -453,8 +468,30 @@ fn metadata_update(req: const kboot_http::Request&, db: const kboot_orm::Db&, hu
     if invalid.len > 0 || !old { return kboot_ddd::err_infra("metadata","invalid stored object"); }
     var field .= root.first;
     while field {
-        if field.key != "metadata" && !same_value(field,json::member(old,field.key),0) {
-            return kboot_ddd::err_validation("body","only labels and annotations may change");
+        if field.key != "metadata" && field.key != "status" && field.key != "apiVersion" && field.key != "kind" {
+            let of = json::member(old, field.key);
+            if field.key == "spec" && of {
+                // Reject only when an immutable core spec field actually changed; allow Go client-go defaulted fields on full PUT.
+                var sp .= of.first;
+                while sp {
+                    let nf = json::member(field, sp.key);
+                    if nf && (sp.key == "nodeName" || sp.key == "restartPolicy" || sp.key == "clusterIP" || sp.key == "replicas") &&
+                       !same_value(nf, sp, 0) {
+                        return kboot_ddd::err_validation("body","only labels and annotations may change");
+                    }
+                    if sp.key == "containers" && nf && sp.first && nf.first {
+                        let oc = sp.first;
+                        let nc = nf.first;
+                        let oi = json::member(oc, "image"); let ni = json::member(nc, "image");
+                        if oi && ni && !same_value(ni, oi, 0) {
+                            return kboot_ddd::err_validation("body","only labels and annotations may change");
+                        }
+                    }
+                    sp .= sp.next;
+                }
+            } else if !same_value(field, of, 0) {
+                return kboot_ddd::err_validation("body","only labels and annotations may change");
+            }
         }
         field .= field.next;
     }
@@ -463,6 +500,8 @@ fn metadata_update(req: const kboot_http::Request&, db: const kboot_orm::Db&, hu
     var f .= attrs.first;
     while f {
         if f.key != "labels" && f.key != "annotations" && f.key != "resourceVersion" && f.key != "uid" &&
+           f.key != "creationTimestamp" && f.key != "managedFields" && f.key != "generation" &&
+           f.key != "finalizers" && f.key != "ownerReferences" && f.key != "name" && f.key != "namespace" &&
            !same_value(f,json::member(json::member(old,"metadata"),f.key),0) {
             return kboot_ddd::err_validation("metadata","unsupported metadata change");
         }
@@ -589,6 +628,10 @@ fn edit_node(req: const kboot_http::Request&, node: cluster_ctx::NodeAggregate&)
                     if !node_labels(node,f,req.method[..]=="PATCH" && !is_jp) {
                         return kboot_ddd::err_validation("labels","invalid node labels");
                     }
+                } else if field.key == "metadata" && (f.key == "annotations" || f.key == "finalizers" || f.key == "managedFields" || f.key == "ownerReferences" || f.key == "creationTimestamp" || f.key == "generation") {
+                    // Accepted node metadata fields
+                } else if field.key == "spec" && (f.key == "podCIDR" || f.key == "podCIDRs" || f.key == "providerID" || f.key == "externalID" || f.key == "configSource") {
+                    // Accepted node spec fields
                 } else if !same_value(f,json::member(original,f.key),0) {
                     return kboot_ddd::err_validation("node","unsupported node change");
                 }
@@ -598,6 +641,8 @@ fn edit_node(req: const kboot_http::Request&, node: cluster_ctx::NodeAggregate&)
                 if !saw_unsched { node.schedulable = true; }
                 if !saw_taints { node.taints_json = "[]"; }
             }
+        } else if field.key == "status" {
+            // Node status updates on main endpoint ignored per K8s spec
         } else if !same_value(field,original,0) {
             return kboot_ddd::err_validation("node","unsupported node change");
         }

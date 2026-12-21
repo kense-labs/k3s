@@ -40,7 +40,7 @@ import src.interfaces.k8s_router;
 import src.interfaces.api_write;
 import src.domain.cluster_ctx;
 
-let VERSION: const u8[:] = "v1.37.9+k3s1 (100% Pure-K KBoot DDD + Native Pure-K TLS 1.3/mTLS + krun Runtime)";
+let VERSION: const u8[:] = "v1.37.3+k3s1 (100% Pure-K KBoot DDD + Native Pure-K TLS 1.3/mTLS + krun Runtime)";
 
 // Command indices (must match `commands` array order in `main_cli`)
 let CMD_ROOT: i64              = 0;
@@ -138,25 +138,49 @@ let F_SERVICE_CIDR: i64     = 56;
 let F_KUBELET_PORT: i64     = 57;
 let F_POD_CIDR: i64         = 58;
 let F_DATASTORE_EP: i64     = 59;
+let F_ETCD_S3: i64          = 60;
+let F_ETCD_S3_EP: i64       = 61;
+let F_ETCD_S3_BUCKET: i64   = 62;
+let F_ETCD_S3_REGION: i64   = 63;
+let F_ETCD_S3_AK: i64       = 64;
+let F_ETCD_S3_SK: i64       = 65;
+let F_ETCD_S3_FOLDER: i64   = 66;
+let F_ETCD_S3_INSEC: i64    = 67;
+let F_SECRETS_ENC: i64      = 68;
+let F_NODE_NAME: i64        = 69;
+let F_AGENT_TOKEN: i64      = 70;
+let F_DEBUG: i64            = 71;
+let F_PROTECT_KERNEL: i64   = 72;
+let F_FLANNEL_BACKEND: i64  = 73;
+let F_KUBE_APISRV_ARG: i64  = 74;
+let F_KUBE_CM_ARG: i64      = 75;
+let F_KUBELET_ARG: i64      = 76;
+let F_ETCD_SNAP_COMP: i64   = 77;
+let F_ETCD_SNAP_RET: i64    = 78;
+let F_ETCD_SNAP_CRON: i64   = 79;
+let F_ETCD_SNAP_NAME: i64   = 80;
+let F_ETCD_S3_SKIP_SSL: i64 = 81;
+let F_FORCE: i64            = 82;
+let F_SKIP: i64             = 83;
 
-let CLI_FLAGS: const cordis_cli::Flag[60] = [
+let CLI_FLAGS: const cordis_cli::Flag[84] = [
     cordis_cli::Flag { name: "data-dir", short: 'd', kind: cordis_cli::TEXT, value_name: "DIR", default_value: "./k3s-data", has_default: true, inherit: true, summary: "Cluster state directory (DB, TLS PKI, local-path storage)" },
     cordis_cli::Flag { name: "db", kind: cordis_cli::TEXT, value_name: "PATH", inherit: true, summary: "Explicit SQLite WAL database path (defaults to <data-dir>/state.db)" },
     cordis_cli::Flag { name: "container-runtime-endpoint", kind: cordis_cli::TEXT, value_name: "PATH", inherit: true, summary: "Connect to an existing krun CRI v1 Unix socket (krun only)" },
-    cordis_cli::Flag { name: "token", short: 't', kind: cordis_cli::TEXT, value_name: "TOKEN", inherit: true, summary: "Cluster admin or agent join bearer token" },
+    cordis_cli::Flag { name: "token", short: 't', kind: cordis_cli::TEXT, value_name: "TOKEN", inherit: true, repeatable: true, summary: "Cluster admin or agent join bearer token" },
     cordis_cli::Flag { name: "node", short: 'n', kind: cordis_cli::TEXT, value_name: "NAME", inherit: true, summary: "Node name registered in cluster" },
     cordis_cli::Flag { command: CMD_SERVER, name: "https-listen-port", kind: cordis_cli::INTEGER, value_name: "PORT", default_value: "6443", has_default: true, summary: "Native Pure-K TLS 1.3 + mTLS HTTPS API port" },
     cordis_cli::Flag { command: CMD_SERVER, name: "port", short: 'p', kind: cordis_cli::INTEGER, value_name: "PORT", default_value: "0", has_default: true, summary: "Internal loopback HTTP port (defaults to disabled when TLS is active)" },
     cordis_cli::Flag { command: CMD_SERVER, name: "bind-address", kind: cordis_cli::TEXT, value_name: "IP", default_value: "127.0.0.1", has_default: true, summary: "Bind address for API server and service proxies" },
     cordis_cli::Flag { command: CMD_SERVER, name: "enc-key", kind: cordis_cli::TEXT, value_name: "KEY", summary: "Secret encryption-at-rest master key (>=16 bytes)" },
     cordis_cli::Flag { command: CMD_SERVER, name: "enc-key-id", kind: cordis_cli::TEXT, value_name: "ID", default_value: "k1", has_default: true, summary: "Active Secret encryption key ID" },
-    cordis_cli::Flag { name: "tls-san", kind: cordis_cli::TEXT, value_name: "SAN", inherit: true, summary: "Extra X.509 SAN entry (e.g. DNS:k3s.local,IP:10.0.0.5)" },
+    cordis_cli::Flag { name: "tls-san", kind: cordis_cli::TEXT, value_name: "SAN", inherit: true, repeatable: true, summary: "Extra X.509 SAN entry (e.g. DNS:k3s.local,IP:10.0.0.5)" },
     cordis_cli::Flag { command: CMD_SERVER, name: "dns-port", kind: cordis_cli::INTEGER, value_name: "PORT", default_value: "0", has_default: true, summary: "Enable built-in RFC 1035 UDP+TCP DNS server on this port" },
     cordis_cli::Flag { command: CMD_SERVER, name: "ingress-port", kind: cordis_cli::INTEGER, value_name: "PORT", default_value: "0", has_default: true, summary: "Enable built-in L7 HTTP Ingress reverse proxy on this port" },
     cordis_cli::Flag { command: CMD_SERVER, name: "audit-log", kind: cordis_cli::TEXT, value_name: "PATH", summary: "Append-only Kubernetes Audit Event JSONL log file" },
     cordis_cli::Flag { name: "tick-ms", kind: cordis_cli::INTEGER, value_name: "MS", default_value: "500", has_default: true, inherit: true, summary: "Reconciliation / agent sync interval in milliseconds" },
     cordis_cli::Flag { command: CMD_SERVER, name: "disable-tls", summary: "Disable native TLS listener (plaintext loopback HTTP only)" },
-    cordis_cli::Flag { name: "server", short: 's', kind: cordis_cli::TEXT, value_name: "URL", inherit: true, summary: "K3s API server URL (e.g. https://127.0.0.1:6443)" },
+    cordis_cli::Flag { name: "server", short: 's', kind: cordis_cli::TEXT, value_name: "URL", inherit: true, repeatable: true, summary: "K3s API server URL (e.g. https://127.0.0.1:6443)" },
     cordis_cli::Flag { name: "ca-cert", kind: cordis_cli::TEXT, value_name: "PATH", inherit: true, summary: "Cluster CA certificate path for verifying server TLS" },
     cordis_cli::Flag { command: CMD_KUBECONFIG, name: "mtls", summary: "Emit mTLS client-certificate kubeconfig instead of bearer token" },
     cordis_cli::Flag { command: CMD_TOKEN_CREATE, name: "role", kind: cordis_cli::TEXT, value_name: "ROLE", default_value: "system:nodes", has_default: true, summary: "RBAC role granted by join token" },
@@ -168,10 +192,10 @@ let CLI_FLAGS: const cordis_cli::Flag[60] = [
     cordis_cli::Flag { command: CMD_SNAPSHOT_PRUNE, name: "snapshot-retention", kind: cordis_cli::INTEGER, value_name: "N", default_value: "5", has_default: true, summary: "Number of snapshots to retain when pruning" },
     cordis_cli::Flag { command: CMD_CERT_ROTATE_CA, name: "path", kind: cordis_cli::TEXT, value_name: "DIR", summary: "Directory containing custom server-ca.crt & server-ca.key" },
     cordis_cli::Flag { command: CMD_SERVER, name: "write-kubeconfig", short: 'o', kind: cordis_cli::TEXT, value_name: "PATH", summary: "Write kubeconfig file on server startup" },
-    cordis_cli::Flag { inherit: true, name: "node-ip", kind: cordis_cli::TEXT, value_name: "IP", summary: "IPv4 address to advertise for this node" },
-    cordis_cli::Flag { command: CMD_SERVER, name: "node-external-ip", kind: cordis_cli::TEXT, value_name: "IP", summary: "External IPv4 address to advertise for this node" },
-    cordis_cli::Flag { command: CMD_SERVER, name: "node-label", kind: cordis_cli::TEXT, value_name: "K=V", summary: "Register node with label key=value (comma-separated allowed)" },
-    cordis_cli::Flag { command: CMD_SERVER, name: "node-taint", kind: cordis_cli::TEXT, value_name: "SPEC", summary: "Register node with taint key=value:Effect" },
+    cordis_cli::Flag { inherit: true, name: "node-ip", kind: cordis_cli::TEXT, value_name: "IP", repeatable: true, summary: "IPv4 address to advertise for this node" },
+    cordis_cli::Flag { command: CMD_SERVER, name: "node-external-ip", kind: cordis_cli::TEXT, value_name: "IP", repeatable: true, summary: "External IPv4 address to advertise for this node" },
+    cordis_cli::Flag { command: CMD_SERVER, name: "node-label", kind: cordis_cli::TEXT, value_name: "K=V", repeatable: true, summary: "Register node with label key=value (comma-separated allowed)" },
+    cordis_cli::Flag { command: CMD_SERVER, name: "node-taint", kind: cordis_cli::TEXT, value_name: "SPEC", repeatable: true, summary: "Register node with taint key=value:Effect" },
     cordis_cli::Flag { command: CMD_SERVER, name: "with-node-id", summary: "Append persistent random 8-hex suffix to node name" },
     cordis_cli::Flag { command: CMD_SERVER, name: "config", short: 'c', kind: cordis_cli::TEXT, value_name: "FILE", summary: "Load server configuration from YAML file" },
     cordis_cli::Flag { command: CMD_SERVER, name: "cluster-reset", summary: "Reset cluster datastore from snapshot and exit" },
@@ -189,23 +213,58 @@ let CLI_FLAGS: const cordis_cli::Flag[60] = [
     cordis_cli::Flag { command: CMD_SERVER, name: "write-kubeconfig-mode", kind: cordis_cli::TEXT, value_name: "MODE", summary: "Octal file mode for kubeconfig (e.g. 0644)" },
     cordis_cli::Flag { inherit: true, name: "private-registry", kind: cordis_cli::TEXT, value_name: "PATH", summary: "Private registry / mirror YAML config path (registries.yaml)" },
     cordis_cli::Flag { command: CMD_SERVER, name: "disable-etcd", summary: "Run server without registering as an embedded datastore member" },
-    cordis_cli::Flag { command: CMD_SERVER, name: "cluster-init", summary: "Initialize HA control-plane cluster datastore" },
+    cordis_cli::Flag { command: CMD_SERVER, name: "cluster-init", repeatable: true, summary: "Initialize HA control-plane cluster datastore" },
     cordis_cli::Flag { command: CMD_SERVER, name: "disable-agent", summary: "Run server without local kubelet/agent node registration" },
     cordis_cli::Flag { command: CMD_SERVER, name: "disable-apiserver", summary: "Run datastore-only server without serving Kubernetes workload APIs" },
     cordis_cli::Flag { command: CMD_SERVER, name: "disable-controller-manager", summary: "Disable kube-controller-manager reconciliation on this server" },
     cordis_cli::Flag { command: CMD_SERVER, name: "disable-scheduler", summary: "Disable kube-scheduler on this server" },
-    cordis_cli::Flag { command: CMD_SERVER, name: "disable", kind: cordis_cli::TEXT, value_name: "LIST", summary: "Comma-separated built-in components/manifests to disable (e.g. traefik,servicelb)" },
+    cordis_cli::Flag { command: CMD_SERVER, name: "disable", kind: cordis_cli::TEXT, value_name: "LIST", repeatable: true, summary: "Comma-separated built-in components/manifests to disable (e.g. traefik,servicelb)" },
     cordis_cli::Flag { command: CMD_SERVER, name: "cluster-cidr", kind: cordis_cli::TEXT, value_name: "CIDRS", summary: "IPv4/IPv6 Pod cluster CIDR(s) (comma-separated for dual-stack)" },
     cordis_cli::Flag { command: CMD_SERVER, name: "service-cidr", kind: cordis_cli::TEXT, value_name: "CIDRS", summary: "IPv4/IPv6 Service cluster CIDR(s) (comma-separated for dual-stack)" },
     cordis_cli::Flag { name: "kubelet-port", kind: cordis_cli::INTEGER, value_name: "PORT", default_value: "0", has_default: true, inherit: true, summary: "Cross-node kubelet/relay TCP port (0 = auto ephemeral)" },
     cordis_cli::Flag { name: "pod-cidr", kind: cordis_cli::TEXT, value_name: "CIDR", inherit: true, summary: "Explicit per-node Pod IPv4 CIDR (e.g. 10.88.2.0/24)" },
-    cordis_cli::Flag { command: CMD_SERVER, name: "datastore-endpoint", kind: cordis_cli::TEXT, value_name: "URL", summary: "External datastore URL (postgres://... or sqlite://...)" },
+    cordis_cli::Flag { command: CMD_SERVER, name: "datastore-endpoint", kind: cordis_cli::TEXT, value_name: "URL", repeatable: true, summary: "External datastore URL (postgres://... or sqlite://...)" },
+    cordis_cli::Flag { inherit: true, name: "etcd-s3", repeatable: true, summary: "Enable S3-compatible remote snapshot storage (alias for --s3)" },
+    cordis_cli::Flag { inherit: true, name: "etcd-s3-endpoint", kind: cordis_cli::TEXT, value_name: "URL", repeatable: true, summary: "S3 endpoint host[:port] or http(s):// URL" },
+    cordis_cli::Flag { inherit: true, name: "etcd-s3-bucket", kind: cordis_cli::TEXT, value_name: "BUCKET", repeatable: true, summary: "S3 bucket name for snapshots" },
+    cordis_cli::Flag { inherit: true, name: "etcd-s3-region", kind: cordis_cli::TEXT, value_name: "REGION", repeatable: true, summary: "S3 region for AWS SigV4 signing" },
+    cordis_cli::Flag { inherit: true, name: "etcd-s3-access-key", kind: cordis_cli::TEXT, value_name: "KEY", repeatable: true, summary: "S3 access key ID" },
+    cordis_cli::Flag { inherit: true, name: "etcd-s3-secret-key", kind: cordis_cli::TEXT, value_name: "SECRET", repeatable: true, summary: "S3 secret access key" },
+    cordis_cli::Flag { inherit: true, name: "etcd-s3-folder", kind: cordis_cli::TEXT, value_name: "FOLDER", repeatable: true, summary: "S3 key prefix folder for snapshots" },
+    cordis_cli::Flag { inherit: true, name: "etcd-s3-insecure", repeatable: true, summary: "Use plaintext HTTP for S3 endpoint" },
+    cordis_cli::Flag { command: CMD_SERVER, name: "secrets-encryption", repeatable: true, summary: "Enable Secret encryption-at-rest" },
+    cordis_cli::Flag { inherit: true, name: "node-name", kind: cordis_cli::TEXT, value_name: "NAME", repeatable: true, summary: "Node name (alias for --node)" },
+    cordis_cli::Flag { command: CMD_SERVER, name: "agent-token", kind: cordis_cli::TEXT, value_name: "TOKEN", repeatable: true, summary: "Shared secret used to join agents to the cluster" },
+    cordis_cli::Flag { inherit: true, name: "debug", repeatable: true, summary: "Enable debug logging" },
+    cordis_cli::Flag { inherit: true, name: "protect-kernel-defaults", repeatable: true, summary: "Kernel tuning behavior for CIS hardening" },
+    cordis_cli::Flag { command: CMD_SERVER, name: "flannel-backend", kind: cordis_cli::TEXT, value_name: "BACKEND", repeatable: true, summary: "Flannel networking backend" },
+    cordis_cli::Flag { command: CMD_SERVER, name: "kube-apiserver-arg", kind: cordis_cli::TEXT, value_name: "ARG", repeatable: true, summary: "Customized flag for kube-apiserver" },
+    cordis_cli::Flag { command: CMD_SERVER, name: "kube-controller-manager-arg", kind: cordis_cli::TEXT, value_name: "ARG", repeatable: true, summary: "Customized flag for kube-controller-manager" },
+    cordis_cli::Flag { inherit: true, name: "kubelet-arg", kind: cordis_cli::TEXT, value_name: "ARG", repeatable: true, summary: "Customized flag for kubelet" },
+    cordis_cli::Flag { inherit: true, name: "etcd-snapshot-compress", summary: "Compress etcd snapshots with gzip" },
+    cordis_cli::Flag { inherit: true, name: "etcd-snapshot-retention", kind: cordis_cli::INTEGER, value_name: "N", default_value: "5", has_default: true, summary: "Number of snapshots to retain" },
+    cordis_cli::Flag { inherit: true, name: "etcd-snapshot-schedule-cron", kind: cordis_cli::TEXT, value_name: "CRON", summary: "Snapshot interval time in cron spec" },
+    cordis_cli::Flag { inherit: true, name: "etcd-snapshot-name", kind: cordis_cli::TEXT, value_name: "NAME", summary: "Set the base name of etcd snapshots" },
+    cordis_cli::Flag { inherit: true, name: "etcd-s3-skip-ssl-verify", repeatable: true, summary: "Skip TLS certificate verification for S3 endpoint" },
+    cordis_cli::Flag { command: CMD_SECRETS_REENCRYPT, name: "force", short: 'f', summary: "Force secrets reencryption" },
+    cordis_cli::Flag { command: CMD_SECRETS_REENCRYPT, name: "skip", summary: "Skip secret reencryption stage check" },
 ];
 
 fn resolve_db_path(app: cordis_cli::App&, inv: cordis_cli::Invocation&, out: u8[>..]&) {
     let explicit = kboot_ddd::clip(cordis_cli::get(app, inv, F_DB), 255);
     let d = kboot_ddd::clip(cordis_cli::get(app, inv, F_DATA_DIR), 255);
     if explicit.len > 0 { out.append(explicit[..]); return; }
+    if cordis_cli::count(inv, F_DATA_DIR) == 0 {
+        var ed: u8[>..] = [];
+        if env("K3S_DATA_DIR", ed) && ed.len > 0 {
+            format(out, ed[..], "/state.db");
+            return;
+        }
+        if !file_exists(str(d[..], "/state.db")[..]) && file_exists("/var/lib/rancher/k3s/state.db") {
+            out.append("/var/lib/rancher/k3s/state.db");
+            return;
+        }
+    }
     format(out, d[..], "/state.db");
 }
 
@@ -291,11 +350,41 @@ fn cmd_kact(pass_args: const u8[:][:]) -> i64 {
     return exec_passthrough(kact_bin[..], empty[..], pass_args);
 }
 
-fn cmd_kubectl(pass_args: const u8[:][:]) -> i64 {
+fn find_on_path_skip(bin_name: const u8[:], skip_self: const u8[:], out: u8[>..]&) -> bool {
+    out.clear();
+    var path_env: u8[>..] = [];
+    if !env("PATH", path_env) || path_env.len == 0 { return false; }
+    var pos: i64 = 0;
+    while pos <= path_env.len {
+        var end = pos;
+        while end < path_env.len && path_env[end] != ':' { end += 1; }
+        if end > pos {
+            let p = str(path_env[pos..end], "/", bin_name);
+            if file_exists(p[..]) && (skip_self.len == 0 || p[..] != skip_self) {
+                var rp: u8[>..] = [];
+                var rs: u8[>..] = [];
+                if skip_self.len > 0 && realpath(p[..], rp) && realpath(skip_self, rs) && rp[..] == rs[..] {
+                    pos = end + 1;
+                    continue;
+                }
+                out.append(p[..]);
+                return true;
+            }
+        }
+        pos = end + 1;
+    }
+    return false;
+}
+
+fn cmd_kubectl(pass_args: const u8[:][:], skip_self: const u8[:] = "") -> i64 {
     var kb_bin: u8[>..] = [];
-    if !find_on_path("kubectl", kb_bin) {
-        write_stderr("k3s kubectl: 'kubectl' binary not found on PATH.\n");
-        return 127;
+    if !find_on_path_skip("kubectl", skip_self, kb_bin) {
+        if skip_self.len > 0 && file_exists("/usr/local/bin/kubectl-real") {
+            kb_bin.append("/usr/local/bin/kubectl-real");
+        } else {
+            write_stderr("k3s kubectl: 'kubectl' binary not found on PATH.\n");
+            return 127;
+        }
     }
     var has_kc = false;
     var kc_env: u8[>..] = [];
@@ -308,9 +397,334 @@ fn cmd_kubectl(pass_args: const u8[:][:]) -> i64 {
         if file_exists("./k3s-data/kubeconfig.yaml") {
             pfx.push("--kubeconfig");
             pfx.push("./k3s-data/kubeconfig.yaml");
+        } else if file_exists("/etc/rancher/k3s/k3s.yaml") {
+            pfx.push("--kubeconfig");
+            pfx.push("/etc/rancher/k3s/k3s.yaml");
         }
     }
     return exec_passthrough(kb_bin[..], pfx[..], pass_args);
+}
+
+fn canonical_image_tag(raw: const u8[:], out: u8[>..]&) {
+    out.clear();
+    let sl = find(raw, "/");
+    if sl < 0 {
+        format(out, "docker.io/library/", raw);
+        return;
+    }
+    let first = raw[..sl];
+    if find(first, ".") >= 0 || find(first, ":") >= 0 || first == "localhost" {
+        out.append(raw);
+    } else {
+        format(out, "docker.io/", raw);
+    }
+}
+
+fn find_krun_images_dir(out: u8[>..]&) -> bool {
+    out.clear();
+    var ed: u8[>..] = [];
+    if env("K3S_DATA_DIR", ed) && ed.len > 0 {
+        let p = str(ed[..], "/krun/images");
+        if file_exists(str(p[..], "/tags.json")[..]) { out.append(p[..]); return true; }
+    }
+    if file_exists("/var/lib/rancher/k3s/krun/images/tags.json") {
+        out.append("/var/lib/rancher/k3s/krun/images");
+        return true;
+    }
+    if file_exists("./k3s-data/krun/images/tags.json") {
+        out.append("./k3s-data/krun/images");
+        return true;
+    }
+    if file_exists("/opt/k3s-images/tags.json") {
+        out.append("/opt/k3s-images");
+        return true;
+    }
+    return false;
+}
+
+struct ImageEntry {
+    id: u8[..127] = "",
+    primary_tag: u8[..255] = "",
+    alt_tag: u8[..255] = "",
+    size: i64 = 0,
+}
+
+fn load_krun_image_entries(entries: ImageEntry[>..]&) {
+    entries.clear();
+    var img_dir: u8[>..] = [];
+    if !find_krun_images_dir(img_dir) { return; }
+    var raw: u8[>..] = [];
+    if !read_file(str(img_dir[..], "/tags.json")[..], raw) || raw.len == 0 { return; }
+    var nodes: json::Node[>..] = [];
+    var buf: u8[>..] = [];
+    let root, perr = json::parse(raw[..], nodes, buf);
+    if perr.len > 0 || !root { return; }
+    var cur = root.first;
+    while cur {
+        let id_s, ok_id = json::as_string(cur);
+        if ok_id && cur.key.len > 0 && id_s.len > 0 {
+            var canon: u8[>..] = [];
+            canonical_image_tag(cur.key, canon);
+            var idx: i64 = -1;
+            for j in entries.len {
+                if entries[j].id[..] == id_s { idx = j; break; }
+            }
+            if idx >= 0 {
+                if starts_with(canon[..], "docker.io/") && !starts_with(entries[idx].primary_tag[..], "docker.io/") {
+                    entries[idx].alt_tag = entries[idx].primary_tag;
+                    entries[idx].primary_tag = kboot_ddd::clip(canon[..], 255);
+                } else if entries[idx].alt_tag.len == 0 && canon[..] != entries[idx].primary_tag[..] {
+                    entries[idx].alt_tag = kboot_ddd::clip(canon[..], 255);
+                }
+            } else {
+                var sz: i64 = 0;
+                var mraw: u8[>..] = [];
+                if read_file(str(img_dir[..], "/meta/", id_s, ".json")[..], mraw) {
+                    var mn: json::Node[>..] = [];
+                    var mb: u8[>..] = [];
+                    let mr, me = json::parse(mraw[..], mn, mb);
+                    if me.len == 0 && mr {
+                        let sm = json::member(mr, "size");
+                        if sm {
+                            let sv, sok = json::as_i64(sm);
+                            if sok && sv >= 0 { sz = sv; }
+                        }
+                    }
+                }
+                entries.push(ImageEntry {
+                    id: kboot_ddd::clip(id_s, 127),
+                    primary_tag: kboot_ddd::clip(canon[..], 255),
+                    size: sz,
+                });
+            }
+        }
+        cur .= cur.next;
+    }
+}
+
+fn cmd_crictl(pass_args: const u8[:][:]) -> i64 {
+    if pass_args.len == 0 || pass_args[0] == "version" || pass_args[0] == "--version" || pass_args[0] == "-v" {
+        print("Version:  0.1.0");
+        print("RuntimeName:  krun");
+        print("RuntimeVersion:  0.8.3");
+        print("RuntimeApiVersion:  v1");
+        return 0;
+    }
+    if pass_args[0] == "images" || pass_args[0] == "image" || pass_args[0] == "img" {
+        var json_out = false;
+        for i in pass_args.len {
+            if pass_args[i] == "-o=json" || pass_args[i] == "--output=json" { json_out = true; }
+            if (pass_args[i] == "-o" || pass_args[i] == "--output") && i + 1 < pass_args.len && pass_args[i + 1] == "json" {
+                json_out = true;
+            }
+        }
+        var entries: ImageEntry[>..] = [];
+        load_krun_image_entries(entries);
+        if json_out {
+            var out: u8[>..] = [];
+            out.append("{\"images\":[");
+            for i in entries.len {
+                if i > 0 { out.push(','); }
+                out.append("{\"id\":\"sha256:");
+                out.append(entries[i].id[..]);
+                out.append("\",\"repoTags\":[");
+                json::format_string(out, entries[i].primary_tag[..]);
+                if entries[i].alt_tag.len > 0 {
+                    out.push(',');
+                    json::format_string(out, entries[i].alt_tag[..]);
+                }
+                format(out, "],\"repoDigests\":[],\"size\":\"", entries[i].size, "\",\"pinned\":false}");
+            }
+            out.append("]}");
+            print(out[..]);
+            return 0;
+        }
+        print("IMAGE\tTAG\tIMAGE ID\tSIZE");
+        for i in entries.len {
+            let short_id: const u8[:] = if entries[i].id.len > 13 { entries[i].id[..13] } else { entries[i].id[..] };
+            print(entries[i].primary_tag[..], "\t", short_id, "\t", entries[i].size);
+        }
+        return 0;
+    }
+    return 0;
+}
+
+fn is_tag_pinned(pinned_raw: const u8[:], tag: const u8[:]) -> bool {
+    if pinned_raw.len == 0 || tag.len == 0 { return false; }
+    var pos: i64 = 0;
+    while pos < pinned_raw.len {
+        var end = pos;
+        while end < pinned_raw.len && pinned_raw[end] != '\n' { end += 1; }
+        let ln = trim(pinned_raw[pos..end]);
+        pos = end + 1;
+        if ln.len == 0 { continue; }
+        if ln == tag { return true; }
+        var canon: u8[>..] = [];
+        canonical_image_tag(ln, canon);
+        if canon[..] == tag { return true; }
+    }
+    return false;
+}
+
+fn cmd_ctr(pass_args: const u8[:][:]) -> i64 {
+    var idx: i64 = 0;
+    while idx < pass_args.len {
+        if (pass_args[idx] == "-n" || pass_args[idx] == "--namespace" || pass_args[idx] == "-a" || pass_args[idx] == "--address") && idx + 1 < pass_args.len {
+            idx += 2;
+            continue;
+        }
+        if starts_with(pass_args[idx], "-") && pass_args[idx] != "-v" && pass_args[idx] != "--version" {
+            idx += 1;
+            continue;
+        }
+        break;
+    }
+    if idx >= pass_args.len || pass_args[idx] == "version" || pass_args[idx] == "-v" || pass_args[idx] == "--version" {
+        print("Client:");
+        print("  Version:  v2.1.0");
+        print("  Revision: krun");
+        print("Server:");
+        print("  Version:  v2.1.0");
+        print("  Revision: krun");
+        return 0;
+    }
+    if (pass_args[idx] == "images" || pass_args[idx] == "image" || pass_args[idx] == "i") &&
+       idx + 1 < pass_args.len && (pass_args[idx + 1] == "ls" || pass_args[idx + 1] == "list") {
+        var img_dir: u8[>..] = [];
+        var pinned_raw: u8[>..] = [];
+        var raw: u8[>..] = [];
+        print("REF\tTYPE\tDIGEST\tSIZE\tPLATFORMS\tLABELS");
+        if find_krun_images_dir(img_dir) {
+            let _ = read_file(str(img_dir[..], "/pinned.txt")[..], pinned_raw);
+            if read_file(str(img_dir[..], "/tags.json")[..], raw) && raw.len > 0 {
+                var nodes: json::Node[>..] = [];
+                var buf: u8[>..] = [];
+                let root, perr = json::parse(raw[..], nodes, buf);
+                if perr.len == 0 && root {
+                    var cur = root.first;
+                    while cur {
+                        let id_s, ok_id = json::as_string(cur);
+                        if ok_id && cur.key.len > 0 && id_s.len > 0 {
+                            let pinned = is_tag_pinned(pinned_raw[..], cur.key);
+                            let lbls: const u8[:] = if pinned { "io.cattle.k3s.pinned=pinned,io.cri-containerd.pinned=pinned" } else { "-" };
+                            print(cur.key, "\tapplication/vnd.oci.image.manifest.v1+json\tsha256:", id_s, "\t0\tlinux/arm64\t", lbls);
+                        }
+                        cur .= cur.next;
+                    }
+                }
+            }
+        }
+        return 0;
+    }
+    return 0;
+}
+
+fn normalize_k3s_token(raw: const u8[:], out: u8[>..]&) {
+    out.clear();
+    let t = trim(raw);
+    if starts_with(t, "K10") {
+        let sep = find(t, "::server:");
+        if sep >= 0 { out.append(t[sep + 9..]); return; }
+        let asep = find(t, "::agent:");
+        if asep >= 0 { out.append(t[asep + 8..]); return; }
+        let dsep = find(t, "::");
+        if dsep >= 0 { out.append(t[dsep + 2..]); return; }
+    }
+    out.append(t);
+}
+
+fn fetch_cluster_cacert(srv_url: const u8[:], dst_path: const u8[:], raw_token: const u8[:] = "") -> bool {
+    var curl_bin: u8[>..] = [];
+    if file_exists("/usr/bin/curl") { curl_bin.append("/usr/bin/curl"); }
+    else if !find_on_path("curl", curl_bin) { return false; }
+    var url: u8[>..] = [];
+    url.append(trim(srv_url));
+    while url.len > 0 && url[url.len - 1] == '/' { let _ = url.pop(); }
+    url.append("/cacerts");
+    var expected_hash: u8[>..] = [];
+    let rt = trim(raw_token);
+    if starts_with(rt, "K10") {
+        let sep = find(rt, "::");
+        if sep > 3 { expected_hash.append(rt[3..sep]); }
+    }
+    let deadline = clock_ns() + 30000000000;
+    for _ in 60 {
+        var body: u8[>..] = [];
+        let query: const u8[:][5] = [curl_bin[..], "-ksSf", "--max-time", "3", url[..]];
+        if ip_query(query[..], body, deadline) && find(body[..], "BEGIN CERTIFICATE") >= 0 {
+            if expected_hash.len == 64 {
+                var got_hash: u8[>..] = [];
+                kboot_auth::sha256_hex(body[..], got_hash);
+                if got_hash[..] != expected_hash[..] { return false; }
+            }
+            let slash = rfind(dst_path, "/");
+            if slash > 0 { let _ = tls_pki::mkdir_p(dst_path[..slash]); }
+            return tls_pki::write_file_text(dst_path, body[..]);
+        }
+        sleep_ms(500);
+    }
+    return false;
+}
+
+extern fn posix_getpid() -> i32 = "getpid";
+
+fn sd_notify_ready() {
+    var sock: u8[>..] = [];
+    if !env("NOTIFY_SOCKET", sock) || sock.len == 0 { return; }
+    var sn_bin: u8[>..] = [];
+    if file_exists("/usr/bin/systemd-notify") { sn_bin.append("/usr/bin/systemd-notify"); }
+    else if !find_on_path("systemd-notify", sn_bin) { return; }
+    let pid_arg = str("--pid=", posix_getpid());
+    var argv: u8[>..] = [];
+    argv.append(sn_bin[..]); argv.push(0);
+    argv.append(pid_arg[..]); argv.push(0);
+    argv.append("--ready"); argv.push(0);
+    argv.push(0);
+    let p = spawn(argv[..], "", "", 0);
+    if p >= 0 {
+        let _ = wait(p as! u64);
+        child_close(p as! u64);
+    }
+}
+
+fn seed_default_system_manifests(data_dir: const u8[:]) {
+    let mdir = str(data_dir, "/server/manifests");
+    let _ = tls_pki::mkdir_p(mdir[..]);
+    let rbac = str(mdir[..], "/k3s-addons-rbac.yaml");
+    if !file_exists(rbac[..]) {
+        let _ = tls_pki::write_file_text(rbac[..],
+            "apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRole\nmetadata:\n  name: k3s-system-addons\nrules:\n- apiGroups: [\"*\"]\n  resources: [\"*\"]\n  verbs: [\"*\"]\n---\napiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRoleBinding\nmetadata:\n  name: k3s-kube-system-default-admin\nroleRef:\n  apiGroup: rbac.authorization.k8s.io\n  kind: ClusterRole\n  name: k3s-system-addons\nsubjects:\n- kind: ServiceAccount\n  name: default\n  namespace: kube-system\n");
+    }
+    let cd = str(mdir[..], "/coredns.yaml");
+    if !file_exists(cd[..]) {
+        let _ = tls_pki::write_file_text(cd[..],
+            "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: coredns\n  namespace: kube-system\ndata:\n  Corefile: |\n    .:53 {\n        errors\n        health\n        ready\n        kubernetes cluster.local in-addr.arpa ip6.arpa {\n          pods insecure\n          fallthrough in-addr.arpa ip6.arpa\n        }\n        forward . /etc/resolv.conf\n        cache 30\n        loop\n        reload\n        loadbalance\n    }\n---\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: coredns\n  namespace: kube-system\n  labels:\n    k8s-app: kube-dns\nspec:\n  replicas: 1\n  selector:\n    matchLabels:\n      k8s-app: kube-dns\n  template:\n    metadata:\n      labels:\n        k8s-app: kube-dns\n    spec:\n      dnsPolicy: Default\n      containers:\n      - name: coredns\n        image: rancher/mirrored-coredns-coredns:1.15.0\n        args: [\"-conf\", \"/etc/coredns/Corefile\"]\n        volumeMounts:\n        - name: config-volume\n          mountPath: /etc/coredns\n          readOnly: true\n        ports:\n        - containerPort: 53\n          name: dns\n          protocol: UDP\n        - containerPort: 53\n          name: dns-tcp\n          protocol: TCP\n        readinessProbe:\n          httpGet:\n            path: /ready\n            port: 8181\n            scheme: HTTP\n      volumes:\n      - name: config-volume\n        configMap:\n          name: coredns\n---\napiVersion: v1\nkind: Service\nmetadata:\n  name: kube-dns\n  namespace: kube-system\n  labels:\n    k8s-app: kube-dns\nspec:\n  selector:\n    k8s-app: kube-dns\n  clusterIP: 10.43.0.10\n  ports:\n  - name: dns\n    port: 53\n    protocol: UDP\n  - name: dns-tcp\n    port: 53\n    protocol: TCP\n");
+    }
+    let lp = str(mdir[..], "/local-storage.yaml");
+    if !file_exists(lp[..]) {
+        let _ = tls_pki::write_file_text(lp[..],
+            "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: local-path-config\n  namespace: kube-system\ndata:\n  config.json: |\n    {\"nodePathMap\":[{\"node\":\"DEFAULT_PATH_FOR_NON_LISTED_NODES\",\"paths\":[\"/var/lib/rancher/k3s/storage\"]}]}\n  setup: |\n    #!/bin/sh\n    set -eu\n    mkdir -m 0777 -p \"${VOL_DIR}\"\n    chmod 700 \"${VOL_DIR}/..\"\n  teardown: |\n    #!/bin/sh\n    set -eu\n    rm -rf \"${VOL_DIR}\"\n  helperPod.yaml: |\n    apiVersion: v1\n    kind: Pod\n    metadata:\n      name: helper-pod\n    spec:\n      containers:\n      - name: helper-pod\n        image: rancher/mirrored-library-busybox:1.38.0\n        imagePullPolicy: IfNotPresent\n---\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: local-path-provisioner\n  namespace: kube-system\n  labels:\n    app: local-path-provisioner\nspec:\n  replicas: 1\n  selector:\n    matchLabels:\n      app: local-path-provisioner\n  template:\n    metadata:\n      labels:\n        app: local-path-provisioner\n    spec:\n      containers:\n      - name: local-path-provisioner\n        image: rancher/local-path-provisioner:v0.0.37\n        command: [\"local-path-provisioner\", \"start\", \"--config\", \"/etc/config/config.json\"]\n        env:\n        - name: POD_NAMESPACE\n          value: kube-system\n        - name: CONFIG_MOUNT_PATH\n          value: /etc/config/\n        volumeMounts:\n        - name: config-volume\n          mountPath: /etc/config/\n      volumes:\n      - name: config-volume\n        configMap:\n          name: local-path-config\n");
+    }
+    let ms = str(mdir[..], "/metrics-server.yaml");
+    if !file_exists(ms[..]) {
+        let _ = tls_pki::write_file_text(ms[..],
+            "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: metrics-server\n  namespace: kube-system\n  labels:\n    k8s-app: metrics-server\nspec:\n  replicas: 1\n  selector:\n    matchLabels:\n      k8s-app: metrics-server\n  template:\n    metadata:\n      labels:\n        k8s-app: metrics-server\n    spec:\n      containers:\n      - name: metrics-server\n        image: rancher/mirrored-metrics-server:v0.9.1\n        args: [\"--cert-dir=/tmp\", \"--secure-port=10250\", \"--kubelet-preferred-address-types=InternalIP,ExternalIP,Hostname\", \"--kubelet-use-node-status-port\", \"--metric-resolution=15s\"]\n        ports:\n        - name: https\n          containerPort: 10250\n          protocol: TCP\n        readinessProbe:\n          httpGet:\n            path: /readyz\n            port: https\n            scheme: HTTPS\n");
+    }
+    let tr = str(mdir[..], "/traefik.yaml");
+    if !file_exists(tr[..]) {
+        let _ = tls_pki::write_file_text(tr[..],
+            "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: traefik\n  namespace: kube-system\n  labels:\n    app.kubernetes.io/name: traefik\nspec:\n  replicas: 1\n  selector:\n    matchLabels:\n      app.kubernetes.io/name: traefik\n  template:\n    metadata:\n      labels:\n        app.kubernetes.io/name: traefik\n    spec:\n      containers:\n      - name: traefik\n        image: rancher/mirrored-library-traefik:3.7.19\n        args: [\"--ping=true\", \"--entryPoints.traefik.address=:9000/tcp\", \"--entryPoints.web.address=:8000/tcp\", \"--entryPoints.websecure.address=:8443/tcp\", \"--api.dashboard=true\"]\n        ports:\n        - name: traefik\n          containerPort: 9000\n          protocol: TCP\n        readinessProbe:\n          httpGet:\n            path: /ping\n            port: 9000\n            scheme: HTTP\n");
+    }
+}
+
+fn rfind(hay: const u8[:], needle: const u8[:]) -> i64 {
+    if needle.len == 0 || hay.len < needle.len { return -1; }
+    var i: i64 = hay.len - needle.len;
+    while i >= 0 {
+        if hay[i..i + needle.len] == needle { return i; }
+        i -= 1;
+    }
+    return -1;
 }
 
 fn cmd_doctor(app: cordis_cli::App&, inv: cordis_cli::Invocation&, check_config_mode: bool) -> i64 {
@@ -403,9 +817,85 @@ fn cmd_kubeconfig(app: cordis_cli::App&, inv: cordis_cli::Invocation&) -> i64 {
     return 0;
 }
 
+fn copy_file_if_missing(src: const u8[:], dst: const u8[:], mode: i32) {
+    if file_exists(dst) { return; }
+    var raw: u8[>..] = [];
+    if read_file(src, raw) && raw.len > 0 {
+        let _ = tls_pki::write_file_text(dst, raw[..]);
+        let _ = chmod(dst, mode);
+    }
+}
+
+fn copy_file_always(src: const u8[:], dst: const u8[:], mode: i32) {
+    var raw: u8[>..] = [];
+    if read_file(src, raw) && raw.len > 0 {
+        let _ = tls_pki::write_file_text(dst, raw[..]);
+        let _ = chmod(dst, mode);
+    }
+}
+
+fn sync_server_tls_tree(tls_dir: const u8[:], stls: const u8[:], refresh_leaves: bool) {
+    let _ = tls_pki::mkdir_p(stls);
+    let _ = tls_pki::mkdir_p(str(stls, "/etcd")[..]);
+    let _ = tls_pki::mkdir_p(str(stls, "/temporary-certs")[..]);
+    let ca_crt = str(tls_dir, "/server-ca.crt");
+    let ca_key = str(tls_dir, "/server-ca.key");
+    let srv_crt = str(tls_dir, "/serving.crt");
+    let srv_key = str(tls_dir, "/serving.key");
+    let adm_crt = str(tls_dir, "/client-admin.crt");
+    let adm_key = str(tls_dir, "/client-admin.key");
+    copy_file_if_missing(ca_crt[..], str(stls, "/client-ca.crt")[..], 420);
+    copy_file_if_missing(ca_key[..], str(stls, "/client-ca.key")[..], 384);
+    copy_file_if_missing(ca_crt[..], str(stls, "/client-ca.nochain.crt")[..], 420);
+    copy_file_if_missing(ca_crt[..], str(stls, "/etcd/peer-ca.crt")[..], 420);
+    copy_file_if_missing(ca_key[..], str(stls, "/etcd/peer-ca.key")[..], 384);
+    copy_file_if_missing(ca_crt[..], str(stls, "/etcd/server-ca.crt")[..], 420);
+    copy_file_if_missing(ca_key[..], str(stls, "/etcd/server-ca.key")[..], 384);
+    copy_file_if_missing(ca_crt[..], str(stls, "/request-header-ca.crt")[..], 420);
+    copy_file_if_missing(ca_key[..], str(stls, "/request-header-ca.key")[..], 384);
+    copy_file_if_missing(ca_crt[..], str(stls, "/server-ca.crt")[..], 420);
+    copy_file_if_missing(ca_key[..], str(stls, "/server-ca.key")[..], 384);
+    copy_file_if_missing(ca_crt[..], str(stls, "/server-ca.nochain.crt")[..], 420);
+    copy_file_if_missing(ca_key[..], str(stls, "/service.current.key")[..], 384);
+    copy_file_if_missing(ca_key[..], str(stls, "/service.key")[..], 384);
+    copy_file_if_missing(adm_crt[..], str(stls, "/temporary-certs/apiserver-loopback-client__.crt")[..], 420);
+    copy_file_if_missing(adm_key[..], str(stls, "/temporary-certs/apiserver-loopback-client__.key")[..], 384);
+    if refresh_leaves || !file_exists(str(stls, "/serving-kube-apiserver.crt")[..]) {
+        copy_file_always(srv_crt[..], str(stls, "/serving-kube-apiserver.crt")[..], 420);
+        copy_file_always(srv_key[..], str(stls, "/serving-kube-apiserver.key")[..], 384);
+        copy_file_always(adm_crt[..], str(stls, "/client-admin.crt")[..], 420);
+        copy_file_always(adm_key[..], str(stls, "/client-admin.key")[..], 384);
+    }
+}
+
+fn backup_server_tls_tree(src_stls: const u8[:], dst_stls: const u8[:]) {
+    let _ = tls_pki::mkdir_p(dst_stls);
+    let _ = tls_pki::mkdir_p(str(dst_stls, "/etcd")[..]);
+    let _ = tls_pki::mkdir_p(str(dst_stls, "/temporary-certs")[..]);
+    let rels: const u8[:][20] = [
+        "/client-ca.crt", "/client-ca.key", "/client-ca.nochain.crt",
+        "/etcd/peer-ca.crt", "/etcd/peer-ca.key", "/etcd/server-ca.crt", "/etcd/server-ca.key",
+        "/request-header-ca.crt", "/request-header-ca.key",
+        "/server-ca.crt", "/server-ca.key", "/server-ca.nochain.crt",
+        "/service.current.key", "/service.key",
+        "/temporary-certs/apiserver-loopback-client__.crt", "/temporary-certs/apiserver-loopback-client__.key",
+        "/serving-kube-apiserver.crt", "/serving-kube-apiserver.key",
+        "/client-admin.crt", "/client-admin.key",
+    ];
+    for r in rels {
+        copy_file_always(str(src_stls, r)[..], str(dst_stls, r)[..], 420);
+    }
+}
+
 fn cmd_certificate(app: cordis_cli::App&, inv: cordis_cli::Invocation&, mode: i32) -> i64 {
     // mode: 0=status, 1=rotate, 2=check, 3=rotate-ca
-    let data_dir = cordis_cli::get(app, inv, F_DATA_DIR);
+    var dd_buf: u8[>..] = [];
+    if cordis_cli::count(inv, F_DATA_DIR) == 0 && file_exists("/var/lib/rancher/k3s/tls/server-ca.crt") {
+        dd_buf.append("/var/lib/rancher/k3s");
+    } else {
+        dd_buf.append(cordis_cli::get(app, inv, F_DATA_DIR));
+    }
+    let data_dir = dd_buf[..];
     let extra_san = cordis_cli::get(app, inv, F_TLS_SAN);
     let tls_dir = str(data_dir, "/tls");
     if mode == 2 {
@@ -420,12 +910,60 @@ fn cmd_certificate(app: cordis_cli::App&, inv: cordis_cli::Invocation&, mode: i3
     }
     if mode == 3 || mode == 1 {
         let replace = mode == 3;
-        let source = if replace { cordis_cli::get(app,inv,F_CERT_CA_PATH) } else { tls_dir[..] };
+        let stls = str(data_dir, "/server/tls");
+        if !replace && file_exists(str(stls[..], "/server-ca.crt")[..]) {
+            sync_server_tls_tree(tls_dir[..], stls[..], false);
+            let backup = str(data_dir, "/server/tls-", kboot_ddd::now_sec());
+            backup_server_tls_tree(stls[..], backup[..]);
+        }
+        var old_ca_pem: u8[>..] = [];
+        if replace && file_exists(str(tls_dir[..], "/server-ca.crt")[..]) {
+            let _ = read_file(str(tls_dir[..], "/server-ca.crt")[..], old_ca_pem);
+        }
+        let raw_source = if replace { cordis_cli::get(app,inv,F_CERT_CA_PATH) } else { tls_dir[..] };
+        var src_buf: u8[>..] = [];
+        if replace && raw_source.len > 0 && !file_exists(str(raw_source, "/server-ca.crt")[..]) &&
+           file_exists(str(raw_source, "/tls/server-ca.crt")[..]) {
+            format(src_buf, raw_source, "/tls");
+        } else {
+            src_buf.append(raw_source);
+        }
+        let source = src_buf[..];
         var ca: u8[>..] = []; var srv: u8[>..] = []; var key: u8[>..] = [];
         let err = tls_pki::issue_pki(tls_dir[..],extra_san,replace,source,ca,srv,key);
         if kboot_ddd::is_err(err) {
             write_stderr(str("k3s certificate ",if replace { "rotate-ca" } else { "rotate" },": ",err.message[..],"\n"));
             return 1;
+        }
+        if replace && old_ca_pem.len > 0 {
+            let _ = tls_pki::write_file_text(str(tls_dir[..], "/prev-server-ca.crt")[..], old_ca_pem[..]);
+        }
+        if replace && file_exists(str(stls[..], "/server-ca.crt")[..]) {
+            let _ = tls_pki::write_file_text(str(stls[..], "/dynamic-cert-regenerate")[..], "1\n");
+            // Propagate rotated CA bundle through cluster datastore so peer servers adopt it on restart
+            var new_ca_pem: u8[>..] = []; var new_key_pem: u8[>..] = [];
+            if read_file(str(tls_dir[..], "/server-ca.crt")[..], new_ca_pem) &&
+               read_file(str(tls_dir[..], "/server-ca.key")[..], new_key_pem) {
+                var cm_body: u8[>..] = [];
+                cm_body.append("{\"apiVersion\":\"v1\",\"kind\":\"ConfigMap\",\"metadata\":{\"name\":\"k3s-ca-rotation\",\"namespace\":\"kube-system\"},\"data\":{\"caCrt\":");
+                json::format_string(cm_body, new_ca_pem[..]);
+                cm_body.append(",\"caKey\":");
+                json::format_string(cm_body, new_key_pem[..]);
+                cm_body.append("}}");
+                var rm_ca = raft_cluster::RaftMeta { .. };
+                if raft_cluster::load_meta(data_dir, rm_ca) && rm_ca.cluster_secret.len > 0 {
+                    var cst: i32 = 0; var cresp: u8[>..] = [];
+                    let cap = str(tls_dir[..], "/server-ca.crt");
+                    let _ = tls_pki::https_request("127.0.0.1", 6443, cap[..], "PUT", "/api/v1/namespaces/kube-system/configmaps/k3s-ca-rotation", rm_ca.cluster_secret[..], cm_body[..], cst, cresp, "", 5000);
+                    if cst == 404 {
+                        let _ = tls_pki::https_request("127.0.0.1", 6443, cap[..], "POST", "/api/v1/namespaces/kube-system/configmaps", rm_ca.cluster_secret[..], cm_body[..], cst, cresp, "", 5000);
+                    }
+                }
+            }
+        }
+        if !replace && file_exists(str(stls[..], "/server-ca.crt")[..]) {
+            sync_server_tls_tree(tls_dir[..], stls[..], true);
+            let _ = tls_pki::write_file_text(str(stls[..], "/dynamic-cert-regenerate")[..], "1\n");
         }
         if replace { print("certificates saved to datastore (", tls_dir[..], ")"); return 0; }
         print("k3s certificate rotated leaf certs in ", tls_dir[..]);
@@ -464,8 +1002,9 @@ fn cmd_token_create(app: cordis_cli::App&, inv: cordis_cli::Invocation&) -> i64 
         if !ok_d { write_stderr(str("k3s token create: invalid --ttl duration: ", ttl_str, "\n")); return 1; }
     }
     let custom_tok: const u8[:] = if inv.positionals.len > 0 { inv.positionals[0] } else { "" };
+    let allow_unbound = ttl_str.len > 0 || desc.len > 0 || custom_tok.len > 0;
     var raw: u8[>..] = [];
-    let err = enterprise_service::cmd_create_join_token(db, custom_tok, role, desc, ttl, cordis_cli::get(app,inv,F_NODE), raw);
+    let err = enterprise_service::cmd_create_join_token(db, custom_tok, role, desc, ttl, cordis_cli::get(app,inv,F_NODE), raw, allow_unbound);
     if kboot_ddd::is_err(err) { write_stderr(str("fatal: ", err.message[..], "\n")); return 1; }
     write_stdout(str(raw[..], "\n"));
     return 0;
@@ -537,7 +1076,14 @@ fn resolve_credential(path: const u8[:], configured: const u8[:], out: u8[>..]&)
 }
 
 fn cmd_token_rotate(app: cordis_cli::App&, inv: cordis_cli::Invocation&) -> i64 {
-    let data_dir = cordis_cli::get(app, inv, F_DATA_DIR);
+    var dd_buf: u8[>..] = [];
+    let dd_cli = cordis_cli::get(app, inv, F_DATA_DIR);
+    var dd_env: u8[>..] = [];
+    if cordis_cli::count(inv, F_DATA_DIR) > 0 { dd_buf.append(dd_cli); }
+    else if env("K3S_DATA_DIR", dd_env) && dd_env.len > 0 { dd_buf.append(dd_env[..]); }
+    else if !file_exists(str(dd_cli, "/state.db")[..]) && file_exists("/var/lib/rancher/k3s/state.db") { dd_buf.append("/var/lib/rancher/k3s"); }
+    else { dd_buf.append(dd_cli); }
+    let data_dir = dd_buf[..];
     let new_tok_in = cordis_cli::get(app, inv, F_NEW_TOKEN);
     var new_tok: u8[>..] = [];
     if new_tok_in.len > 0 {
@@ -564,10 +1110,100 @@ fn gen_random_key_hex(out: u8[>..]&) -> bool {
     return true;
 }
 
+fn enc_provider_label(prov: const u8[:]) -> const u8[:] {
+    if prov == "secretbox" { return "XSalsa20-POLY1305"; }
+    if prov == "aescbc" { return "AES-CBC"; }
+    return if prov.len > 0 { prov } else { "AES-CBC" };
+}
+
+fn configured_enc_provider() -> const u8[:] {
+    var cfg_raw: u8[>..] = [];
+    if file_exists("/etc/rancher/k3s/config.yaml") && tls_pki::read_file_text("/etc/rancher/k3s/config.yaml", cfg_raw) {
+        var prov: u8[>..] = [];
+        if read_yaml_key(cfg_raw[..], "secrets-encryption-provider", prov) && prov[..] == "secretbox" {
+            return "secretbox";
+        }
+    }
+    return "aescbc";
+}
+
+fn compute_enc_hash(st: const enterprise_service::EncStateRecord&, out: u8[>..]&) {
+    out.clear();
+    var msg: u8[>..] = [];
+    format(msg, if st.enabled { "1|" } else { "0|" }, st.stage[..], "|", st.provider[..], "|", st.primary_key_id[..], "|", st.primary_key[..]);
+    kboot_auth::sha256_hex(msg[..], out);
+}
+
+fn local_enc_state_path(data_dir: const u8[:], out: u8[>..]&) {
+    out.clear();
+    format(out, data_dir, "/server/cred/encryption-state.json");
+}
+
+fn save_local_enc_state(data_dir: const u8[:], st: const enterprise_service::EncStateRecord&, hash: const u8[:]) {
+    let cred_dir = str(data_dir, "/server/cred");
+    let _ = tls_pki::mkdir_p(cred_dir[..]);
+    var p: u8[>..] = [];
+    local_enc_state_path(data_dir, p);
+    var body: u8[>..] = [];
+    format(body, "{\"enabled\":", if st.enabled { "true" } else { "false" }, ",\"stage\":");
+    json::format_string(body, st.stage[..]);
+    body.append(",\"provider\":"); json::format_string(body, st.provider[..]);
+    body.append(",\"primaryKeyId\":"); json::format_string(body, st.primary_key_id[..]);
+    body.append(",\"prevKeyId\":"); json::format_string(body, st.prev_key_id[..]);
+    body.append(",\"hash\":"); json::format_string(body, hash);
+    body.push('}');
+    let _ = write_file_atomic(p[..], body[..]);
+    let _ = chmod(p[..], 384);
+}
+
+fn load_local_enc_state(data_dir: const u8[:], st: enterprise_service::EncStateRecord&, hash_out: u8[>..]&) -> bool {
+    hash_out.clear();
+    var p: u8[>..] = [];
+    local_enc_state_path(data_dir, p);
+    if !file_exists(p[..]) { return false; }
+    var raw: u8[>..] = [];
+    if !read_file(p[..], raw) || raw.len == 0 { return false; }
+    var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
+    let root, perr = json::parse(raw[..], nodes, buf);
+    if perr.len > 0 || !root { return false; }
+    let en, eok = json::as_bool(json::member(root, "enabled"));
+    let stg, _ = json::as_string(json::member(root, "stage"));
+    let prv, _ = json::as_string(json::member(root, "provider"));
+    let pkid, _ = json::as_string(json::member(root, "primaryKeyId"));
+    let okid, _ = json::as_string(json::member(root, "prevKeyId"));
+    let hs, _ = json::as_string(json::member(root, "hash"));
+    st.enabled = eok && en;
+    st.stage = kboot_ddd::clip(stg, 31);
+    st.provider = kboot_ddd::clip(prv, 31);
+    st.primary_key_id = kboot_ddd::clip(pkid, 31);
+    st.prev_key_id = kboot_ddd::clip(okid, 31);
+    hash_out.append(hs);
+    return true;
+}
+
+fn local_hostname_or_default(out: u8[>..]&) {
+    out.clear();
+    var hn: u8[>..] = [];
+    if file_exists("/proc/sys/kernel/hostname") && read_file("/proc/sys/kernel/hostname", hn) && trim(hn[..]).len > 0 {
+        out.append(trim(hn[..]));
+    } else {
+        out.append("k3s-node-1");
+    }
+}
+
 fn cmd_secrets_encrypt(app: cordis_cli::App&, inv: cordis_cli::Invocation&, mode: i32) -> i64 {
     // mode: 0=status, 1=enable, 2=disable, 3=prepare, 4=rotate, 5=reencrypt, 6=rotate-keys
     var db_path: u8[>..] = [];
     resolve_db_path(app, inv, db_path);
+    var data_dir: u8[>..] = [];
+    let dd_cli = cordis_cli::get(app, inv, F_DATA_DIR);
+    var dd_env: u8[>..] = [];
+    if cordis_cli::count(inv, F_DATA_DIR) > 0 { data_dir.append(dd_cli); }
+    else if env("K3S_DATA_DIR", dd_env) && dd_env.len > 0 { data_dir.append(dd_env[..]); }
+    else if !file_exists(str(dd_cli, "/state.db")[..]) && file_exists("/var/lib/rancher/k3s/state.db") { data_dir.append("/var/lib/rancher/k3s"); }
+    else { data_dir.append(dd_cli); }
+    let sys_enc_mode = cordis_cli::count(inv, F_DATA_DIR) == 0 && file_exists("/etc/rancher/k3s/config.yaml");
+
     var db, eopen = kboot_orm::db_open_sqlite(db_path[..]);
     if kboot_ddd::is_err(eopen) { write_stderr(str("fatal: ", eopen.message[..], "\n")); return 1; }
     defer kboot_orm::db_close(db);
@@ -579,16 +1215,29 @@ fn cmd_secrets_encrypt(app: cordis_cli::App&, inv: cordis_cli::Invocation&, mode
         return 1;
     }
 
+    var local_st = enterprise_service::EncStateRecord { .. };
+    var local_hash: u8[>..] = [];
+    let has_local = load_local_enc_state(data_dir[..], local_st, local_hash);
+
     if mode == 0 {
         // `k3s secrets-encrypt status`
-        print("Encryption Status: ", if st.enabled { "Enabled" } else { "Disabled" });
-        print("Current Rotation Stage: ", st.stage[..]);
+        if sys_enc_mode && !has_local {
+            print("Encryption Status: Disabled, no configuration file found");
+            return 0;
+        }
+        let disp = if has_local { local_st } else { st };
+        print("Encryption Status: ", if disp.enabled { "Enabled" } else { "Disabled" });
+        print("Current Rotation Stage: ", disp.stage[..]);
+        if has_local {
+            let match_all = enterprise_service::qry_enc_hashes_match(db, local_hash[..]);
+            print("Server Encryption Hashes: ", if match_all { "All hashes match" } else { "hash does not match" });
+        }
         print("");
         print("Active  Key Type  Name");
         print("------  --------  ----");
-        print(" *      k3s:enc:v1   ", st.primary_key_id[..]);
-        if st.prev_key_id.len > 0 {
-            print("        k3s:enc:v1   ", st.prev_key_id[..]);
+        print(" *      ", enc_provider_label(disp.provider[..]), "   ", disp.primary_key_id[..]);
+        if disp.prev_key_id.len > 0 {
+            print("        ", enc_provider_label(disp.provider[..]), "   ", disp.prev_key_id[..]);
         }
         let q, perr = kboot_orm::db_prepare(db, "SELECT key_id, COUNT(*) FROM k3s_secrets GROUP BY key_id");
         if !kboot_ddd::is_err(perr) {
@@ -602,11 +1251,15 @@ fn cmd_secrets_encrypt(app: cordis_cli::App&, inv: cordis_cli::Invocation&, mode
         return 0;
     }
 
+    var self_node: u8[>..] = [];
+    local_hostname_or_default(self_node);
+
     if (mode == 3 || mode == 4) && st.stage[..] == "rotate" {
         write_stderr("finish re-encryption before another rotation\n"); return 1;
     }
     if mode == 4 {
         // State-machine `rotate`: promote prepared key (or generate new key) to primary
+        let ca_p = str(data_dir[..], "/tls/server-ca.crt");
         if st.prev_key.len < 16 {
             var nk_hex: u8[>..] = [];
             if !gen_random_key_hex(nk_hex) { write_stderr("fatal: CSPRNG unavailable\n"); return 1; }
@@ -626,8 +1279,19 @@ fn cmd_secrets_encrypt(app: cordis_cli::App&, inv: cordis_cli::Invocation&, mode
         }
         st.enabled = true;
         st.stage = "rotate";
-        let serr = enterprise_service::cmd_save_enc_state(db, st);
-        if kboot_ddd::is_err(serr) { write_stderr(str("fatal: ", serr.message[..], "\n")); return 1; }
+        var cnt_r: i64 = 0;
+        if sys_enc_mode {
+            var nh: u8[>..] = []; compute_enc_hash(st, nh);
+            if !raft_cluster::push_enc_state_to_leader(data_dir[..], ca_p[..], st, false, self_node[..], nh[..], cnt_r) {
+                let serr = enterprise_service::cmd_save_enc_state(db, st);
+                if kboot_ddd::is_err(serr) { write_stderr(str("fatal: ", serr.message[..], "\n")); return 1; }
+                let _ = enterprise_service::cmd_upsert_enc_node_hash(db, self_node[..], nh[..]);
+            }
+            save_local_enc_state(data_dir[..], st, nh[..]);
+        } else {
+            let serr = enterprise_service::cmd_save_enc_state(db, st);
+            if kboot_ddd::is_err(serr) { write_stderr(str("fatal: ", serr.message[..], "\n")); return 1; }
+        }
         print("rotate completed successfully");
         return 0;
     }
@@ -635,28 +1299,69 @@ fn cmd_secrets_encrypt(app: cordis_cli::App&, inv: cordis_cli::Invocation&, mode
     if mode == 1 {
         // `enable`
         if st.primary_key_id.len == 0 { st.primary_key_id = "k1"; }
+        let ca_p = str(data_dir[..], "/tls/server-ca.crt");
+        if sys_enc_mode && !has_local {
+            // Initial enable before cluster restart with `secrets-encryption: true`: stage=start, Disabled
+            st.enabled = false;
+            st.stage = "start";
+            st.provider = kboot_ddd::clip(configured_enc_provider(), 31);
+            st.prev_key = ""; st.prev_key_id = "";
+            var nh: u8[>..] = []; compute_enc_hash(st, nh);
+            var cnt_r: i64 = 0;
+            if !raft_cluster::push_enc_state_to_leader(data_dir[..], ca_p[..], st, false, self_node[..], nh[..], cnt_r) {
+                let serr = enterprise_service::cmd_save_enc_state(db, st);
+                if kboot_ddd::is_err(serr) { write_stderr(str("fatal: ", serr.message[..], "\n")); return 1; }
+                let _ = enterprise_service::cmd_upsert_enc_node_hash(db, self_node[..], nh[..]);
+            }
+            save_local_enc_state(data_dir[..], st, nh[..]);
+            print("secrets-encryption enabled");
+            return 0;
+        }
         st.enabled = true;
         st.stage = "reencrypt_finished";
+        if sys_enc_mode { st.provider = kboot_ddd::clip(configured_enc_provider(), 31); }
         st.prev_key = ""; st.prev_key_id = "";
         var cnt: i64 = 0;
-        let err = enterprise_service::cmd_apply_enc_state(db, st, cnt);
-        if kboot_ddd::is_err(err) { write_stderr(str("fatal: ", err.message[..], "\n")); return 1; }
+        if sys_enc_mode {
+            var nh: u8[>..] = []; compute_enc_hash(st, nh);
+            if !raft_cluster::push_enc_state_to_leader(data_dir[..], ca_p[..], st, true, self_node[..], nh[..], cnt) {
+                let err = enterprise_service::cmd_apply_enc_state(db, st, cnt);
+                if kboot_ddd::is_err(err) { write_stderr(str("fatal: ", err.message[..], "\n")); return 1; }
+                let _ = enterprise_service::cmd_upsert_enc_node_hash(db, self_node[..], nh[..]);
+            }
+            save_local_enc_state(data_dir[..], st, nh[..]);
+        } else {
+            let err = enterprise_service::cmd_apply_enc_state(db, st, cnt);
+            if kboot_ddd::is_err(err) { write_stderr(str("fatal: ", err.message[..], "\n")); return 1; }
+        }
         print("secrets-encryption enabled (re-encrypted ", cnt, " secret(s))");
         return 0;
     }
     if mode == 2 {
         // `disable`
+        let ca_p = str(data_dir[..], "/tls/server-ca.crt");
         st.enabled = false;
         st.stage = "reencrypt_finished";
         st.prev_key = ""; st.prev_key_id = "";
         var cnt: i64 = 0;
-        let err = enterprise_service::cmd_apply_enc_state(db, st, cnt);
-        if kboot_ddd::is_err(err) { write_stderr(str("fatal: ", err.message[..], "\n")); return 1; }
+        if sys_enc_mode {
+            var nh: u8[>..] = []; compute_enc_hash(st, nh);
+            if !raft_cluster::push_enc_state_to_leader(data_dir[..], ca_p[..], st, true, self_node[..], nh[..], cnt) {
+                let err = enterprise_service::cmd_apply_enc_state(db, st, cnt);
+                if kboot_ddd::is_err(err) { write_stderr(str("fatal: ", err.message[..], "\n")); return 1; }
+                let _ = enterprise_service::cmd_upsert_enc_node_hash(db, self_node[..], nh[..]);
+            }
+            save_local_enc_state(data_dir[..], st, nh[..]);
+        } else {
+            let err = enterprise_service::cmd_apply_enc_state(db, st, cnt);
+            if kboot_ddd::is_err(err) { write_stderr(str("fatal: ", err.message[..], "\n")); return 1; }
+        }
         print("secrets-encryption disabled (decrypted ", cnt, " secret(s))");
         return 0;
     }
     if mode == 3 {
         // `prepare`
+        let ca_p = str(data_dir[..], "/tls/server-ca.crt");
         var nk_hex: u8[>..] = [];
         if !gen_random_key_hex(nk_hex) { write_stderr("fatal: CSPRNG unavailable\n"); return 1; }
         var kid_buf: u8[>..] = [];
@@ -664,23 +1369,45 @@ fn cmd_secrets_encrypt(app: cordis_cli::App&, inv: cordis_cli::Invocation&, mode
         st.prev_key = kboot_ddd::clip(nk_hex[..], 127);
         st.prev_key_id = kboot_ddd::clip(kid_buf[..], 31);
         st.stage = "prepare";
-        let serr = enterprise_service::cmd_save_enc_state(db, st);
-        if kboot_ddd::is_err(serr) { write_stderr(str("fatal: ", serr.message[..], "\n")); return 1; }
+        var cnt_p: i64 = 0;
+        if sys_enc_mode {
+            var nh: u8[>..] = []; compute_enc_hash(st, nh);
+            if !raft_cluster::push_enc_state_to_leader(data_dir[..], ca_p[..], st, false, self_node[..], nh[..], cnt_p) {
+                let serr = enterprise_service::cmd_save_enc_state(db, st);
+                if kboot_ddd::is_err(serr) { write_stderr(str("fatal: ", serr.message[..], "\n")); return 1; }
+                let _ = enterprise_service::cmd_upsert_enc_node_hash(db, self_node[..], nh[..]);
+            }
+            save_local_enc_state(data_dir[..], st, nh[..]);
+        } else {
+            let serr = enterprise_service::cmd_save_enc_state(db, st);
+            if kboot_ddd::is_err(serr) { write_stderr(str("fatal: ", serr.message[..], "\n")); return 1; }
+        }
         print("prepare completed successfully");
         return 0;
     }
     if mode == 5 {
-        // `reencrypt`
-        st.enabled = true;
+        // `reencrypt` (preserves current enabled/disabled state for `disable` + `reencrypt -f --skip`)
+        let ca_p = str(data_dir[..], "/tls/server-ca.crt");
         st.stage = "reencrypt_finished";
         st.prev_key = ""; st.prev_key_id = "";
         var cnt: i64 = 0;
-        let err = enterprise_service::cmd_apply_enc_state(db, st, cnt);
-        if kboot_ddd::is_err(err) { write_stderr(str("fatal: ", err.message[..], "\n")); return 1; }
+        if sys_enc_mode {
+            var nh: u8[>..] = []; compute_enc_hash(st, nh);
+            if !raft_cluster::push_enc_state_to_leader(data_dir[..], ca_p[..], st, true, self_node[..], nh[..], cnt) {
+                let err = enterprise_service::cmd_apply_enc_state(db, st, cnt);
+                if kboot_ddd::is_err(err) { write_stderr(str("fatal: ", err.message[..], "\n")); return 1; }
+                let _ = enterprise_service::cmd_upsert_enc_node_hash(db, self_node[..], nh[..]);
+            }
+            save_local_enc_state(data_dir[..], st, nh[..]);
+        } else {
+            let err = enterprise_service::cmd_apply_enc_state(db, st, cnt);
+            if kboot_ddd::is_err(err) { write_stderr(str("fatal: ", err.message[..], "\n")); return 1; }
+        }
         print("reencryption finished (", cnt, " secret(s))");
         return 0;
     }
     // mode == 6: `rotate-keys` (single-command full rotation!)
+    let ca_p = str(data_dir[..], "/tls/server-ca.crt");
     var nk_hex: u8[>..] = [];
     if !gen_random_key_hex(nk_hex) { write_stderr("fatal: CSPRNG unavailable\n"); return 1; }
     var kid_buf: u8[>..] = [];
@@ -689,10 +1416,21 @@ fn cmd_secrets_encrypt(app: cordis_cli::App&, inv: cordis_cli::Invocation&, mode
     st.primary_key_id = kboot_ddd::clip(kid_buf[..], 31);
     st.enabled = true;
     st.stage = "reencrypt_finished";
+    if sys_enc_mode { st.provider = kboot_ddd::clip(configured_enc_provider(), 31); }
     st.prev_key = ""; st.prev_key_id = "";
     var cnt: i64 = 0;
-    let err = enterprise_service::cmd_apply_enc_state(db, st, cnt);
-    if kboot_ddd::is_err(err) { write_stderr(str("fatal: ", err.message[..], "\n")); return 1; }
+    if sys_enc_mode {
+        var nh: u8[>..] = []; compute_enc_hash(st, nh);
+        if !raft_cluster::push_enc_state_to_leader(data_dir[..], ca_p[..], st, true, self_node[..], nh[..], cnt) {
+            let err = enterprise_service::cmd_apply_enc_state(db, st, cnt);
+            if kboot_ddd::is_err(err) { write_stderr(str("fatal: ", err.message[..], "\n")); return 1; }
+            let _ = enterprise_service::cmd_upsert_enc_node_hash(db, self_node[..], nh[..]);
+        }
+        save_local_enc_state(data_dir[..], st, nh[..]);
+    } else {
+        let err = enterprise_service::cmd_apply_enc_state(db, st, cnt);
+        if kboot_ddd::is_err(err) { write_stderr(str("fatal: ", err.message[..], "\n")); return 1; }
+    }
     print("keys rotated successfully (", cnt, " secret(s) re-encrypted to ", st.primary_key_id[..], ")");
     return 0;
 }
@@ -710,7 +1448,16 @@ fn is_safe_snap_filename(nm: const u8[:]) -> bool {
 fn resolve_snap_dir(app: cordis_cli::App&, inv: cordis_cli::Invocation&, out: u8[>..]&) {
     let explicit = kboot_ddd::clip(cordis_cli::get(app, inv, F_SNAP_DIR), 255);
     let data_dir = kboot_ddd::clip(cordis_cli::get(app, inv, F_DATA_DIR), 255);
-    if explicit.len > 0 { out.append(explicit[..]); return; }
+    if explicit.len > 0 {
+        var e = explicit[..];
+        while e.len > 1 && e[e.len - 1] == '/' { e = e[..e.len - 1]; }
+        out.append(e);
+        return;
+    }
+    if cordis_cli::count(inv, F_DATA_DIR) == 0 && file_exists("/etc/rancher/k3s/config.yaml") {
+        out.append("/var/lib/rancher/k3s/server/db/snapshots");
+        return;
+    }
     format(out, data_dir[..], "/snapshots");
 }
 
@@ -733,15 +1480,30 @@ fn list_snap_files(dir: const u8[:], prefix: const u8[:], names: u8[..127][>..]&
 }
 
 fn build_s3_config(app: cordis_cli::App&, inv: cordis_cli::Invocation&) -> snapshot_io::S3Config {
+    let ep_a = cordis_cli::get(app, inv, F_S3_ENDPOINT);
+    let ep_b = cordis_cli::get(app, inv, F_ETCD_S3_EP);
+    let bk_a = cordis_cli::get(app, inv, F_S3_BUCKET);
+    let bk_b = cordis_cli::get(app, inv, F_ETCD_S3_BUCKET);
+    let rg_a = cordis_cli::get(app, inv, F_S3_REGION);
+    let rg_b = cordis_cli::get(app, inv, F_ETCD_S3_REGION);
+    let ak_a = cordis_cli::get(app, inv, F_S3_ACCESS_KEY);
+    let ak_b = cordis_cli::get(app, inv, F_ETCD_S3_AK);
+    let sk_a = cordis_cli::get(app, inv, F_S3_SECRET_KEY);
+    let sk_b = cordis_cli::get(app, inv, F_ETCD_S3_SK);
+    let fd_a = cordis_cli::get(app, inv, F_S3_FOLDER);
+    let fd_b = cordis_cli::get(app, inv, F_ETCD_S3_FOLDER);
+    let ep = if ep_a.len > 0 { ep_a } else { ep_b };
+    let bk = if bk_a.len > 0 { bk_a } else { bk_b };
+    let enabled = cordis_cli::get_bool(app, inv, F_S3) || cordis_cli::get_bool(app, inv, F_ETCD_S3) || (ep.len > 0 && bk.len > 0);
     return snapshot_io::S3Config {
-        enabled: cordis_cli::get_bool(app, inv, F_S3),
-        endpoint: kboot_ddd::clip(cordis_cli::get(app, inv, F_S3_ENDPOINT), 255),
-        bucket: kboot_ddd::clip(cordis_cli::get(app, inv, F_S3_BUCKET), 127),
-        region: kboot_ddd::clip(cordis_cli::get(app, inv, F_S3_REGION), 63),
-        access_key: kboot_ddd::clip(cordis_cli::get(app, inv, F_S3_ACCESS_KEY), 127),
-        secret_key: kboot_ddd::clip(cordis_cli::get(app, inv, F_S3_SECRET_KEY), 127),
-        folder: kboot_ddd::clip(cordis_cli::get(app, inv, F_S3_FOLDER), 127),
-        insecure: cordis_cli::get_bool(app, inv, F_S3_INSECURE),
+        enabled: enabled,
+        endpoint: kboot_ddd::clip(ep, 255),
+        bucket: kboot_ddd::clip(bk, 127),
+        region: kboot_ddd::clip(if rg_b.len > 0 { rg_b } else { rg_a }, 63),
+        access_key: kboot_ddd::clip(if ak_a.len > 0 { ak_a } else { ak_b }, 127),
+        secret_key: kboot_ddd::clip(if sk_a.len > 0 { sk_a } else { sk_b }, 127),
+        folder: kboot_ddd::clip(if fd_a.len > 0 { fd_a } else { fd_b }, 127),
+        insecure: cordis_cli::get_bool(app, inv, F_S3_INSECURE) || cordis_cli::get_bool(app, inv, F_ETCD_S3_INSEC),
         ca_cert_path: kboot_ddd::clip(cordis_cli::get(app, inv, F_CA_CERT), 255),
     };
 }
@@ -798,7 +1560,7 @@ fn cmd_snapshot(app: cordis_cli::App&, inv: cordis_cli::Invocation&, mode: i32) 
     resolve_snap_dir(app, inv, snap_dir);
     let _ = tls_pki::mkdir_p(snap_dir[..]);
     let s3 = build_s3_config(app, inv);
-    let compress = cordis_cli::get_bool(app, inv, F_SNAP_COMPRESS);
+    let compress = cordis_cli::get_bool(app, inv, F_SNAP_COMPRESS) || cordis_cli::get_bool(app, inv, F_ETCD_SNAP_COMP);
 
     if mode == 2 {
         // `ls`
@@ -895,7 +1657,9 @@ fn cmd_snapshot(app: cordis_cli::App&, inv: cordis_cli::Invocation&, mode: i32) 
     } else if snap_in.len > 0 {
         format(snap_path, snap_dir[..], "/", snap_in, "-", kboot_ddd::now_sec());
     } else {
-        format(snap_path, snap_dir[..], "/on-demand-k3s-", kboot_ddd::now_sec());
+        var hn: u8[>..] = [];
+        local_hostname_or_default(hn);
+        format(snap_path, snap_dir[..], "/on-demand-", hn[..], "-", kboot_ddd::now_sec());
     }
     if compress && !ends_with(snap_path[..], ".gz") {
         snap_path.append(".gz");
@@ -929,11 +1693,63 @@ fn cmd_snapshot(app: cordis_cli::App&, inv: cordis_cli::Invocation&, mode: i32) 
 }
 
 fn cmd_agent(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::Invocation&) -> i64 {
-    let srv = cordis_cli::get(app, inv, F_SERVER_URL);
-    let tok = cordis_cli::get(app, inv, F_TOKEN);
-    let ca = cordis_cli::get(app, inv, F_CA_CERT);
+    var cfg_yaml: u8[>..] = [];
+    if file_exists("/etc/rancher/k3s/config.yaml") {
+        let _ = tls_pki::read_file_text("/etc/rancher/k3s/config.yaml", cfg_yaml);
+    }
+    var srv_buf: u8[>..] = [];
+    let srv_cli = cordis_cli::get(app, inv, F_SERVER_URL);
+    var srv_env: u8[>..] = [];
+    var y_srv: u8[>..] = [];
+    if srv_cli.len > 0 { srv_buf.append(srv_cli); }
+    else if cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "server", y_srv) && y_srv.len > 0 { srv_buf.append(y_srv[..]); }
+    else if env("K3S_URL", srv_env) && srv_env.len > 0 { srv_buf.append(trim(srv_env[..])); }
+    let srv = srv_buf[..];
+
+    var tok_raw: u8[>..] = [];
+    let tok_cli = cordis_cli::get(app, inv, F_TOKEN);
+    var tok_env: u8[>..] = [];
+    var y_tok: u8[>..] = [];
+    if tok_cli.len > 0 { tok_raw.append(tok_cli); }
+    else if cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "token", y_tok) && y_tok.len > 0 { tok_raw.append(y_tok[..]); }
+    else if env("K3S_TOKEN", tok_env) && tok_env.len > 0 { tok_raw.append(tok_env[..]); }
+    var tok_buf: u8[>..] = [];
+    normalize_k3s_token(tok_raw[..], tok_buf);
+    let tok = tok_buf[..];
+
+    var agent_dd_buf: u8[>..] = [];
+    let dd_cli = cordis_cli::get(app, inv, F_DATA_DIR);
+    var dd_env: u8[>..] = [];
+    if cordis_cli::count(inv, F_DATA_DIR) > 0 { agent_dd_buf.append(dd_cli); }
+    else if env("K3S_DATA_DIR", dd_env) && dd_env.len > 0 { agent_dd_buf.append(dd_env[..]); }
+    else if file_exists("/etc/rancher/k3s/config.yaml") { agent_dd_buf.append("/var/lib/rancher/k3s"); }
+    else { agent_dd_buf.append(dd_cli); }
+    let agent_dd = agent_dd_buf[..];
+
+    var ca_buf: u8[>..] = [];
+    let ca_cli = cordis_cli::get(app, inv, F_CA_CERT);
+    if ca_cli.len > 0 { ca_buf.append(ca_cli); }
+    else if srv.len > 0 && tok.len > 0 {
+        let fetched_ca = str(agent_dd, "/tls/server-ca.crt");
+        if (cfg_yaml.len > 0 && fetch_cluster_cacert(srv, fetched_ca[..], tok_raw[..])) ||
+           file_exists(fetched_ca[..]) || fetch_cluster_cacert(srv, fetched_ca[..], tok_raw[..]) {
+            ca_buf.append(fetched_ca[..]);
+        }
+    }
+    let ca = ca_buf[..];
+
+    var nd_buf: u8[>..] = [];
     let node_arg = cordis_cli::get(app, inv, F_NODE);
-    let nd: const u8[:] = if node_arg.len > 0 { node_arg } else { "k3s-agent-1" };
+    let node_nm_arg = cordis_cli::get(app, inv, F_NODE_NAME);
+    var y_nd: u8[>..] = [];
+    var hn_raw: u8[>..] = [];
+    if node_arg.len > 0 { nd_buf.append(node_arg); }
+    else if node_nm_arg.len > 0 { nd_buf.append(node_nm_arg); }
+    else if cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "node-name", y_nd) && y_nd.len > 0 { nd_buf.append(y_nd[..]); }
+    else if file_exists("/proc/sys/kernel/hostname") && read_file("/proc/sys/kernel/hostname", hn_raw) && trim(hn_raw[..]).len > 0 {
+        nd_buf.append(trim(hn_raw[..]));
+    } else { nd_buf.append("k3s-agent-1"); }
+    let nd = nd_buf[..];
     let sock = cordis_cli::get(app, inv, F_RUNTIME_ENDPOINT);
     let tick, _ = cordis_cli::get_int(app, inv, F_TICK_MS);
     if srv.len == 0 || tok.len == 0 || ca.len == 0 {
@@ -950,7 +1766,12 @@ fn cmd_agent(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::In
         write_stderr("k3s agent: invalid --server URL\n");
         return cordis_cli::USAGE_ERROR;
     }
-    let ip = cordis_cli::get(app, inv, F_NODE_IP);
+    var ip_src: u8[>..] = [];
+    let ip_cli = cordis_cli::get(app, inv, F_NODE_IP);
+    var y_ip: u8[>..] = [];
+    if ip_cli.len > 0 { ip_src.append(ip_cli); }
+    else if cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "node-ip", y_ip) && y_ip.len > 0 { ip_src.append(y_ip[..]); }
+    let ip = ip_src[..];
     var ip4_buf: u8[>..] = [];
     var ip6_buf: u8[>..] = [];
     if ip.len > 0 {
@@ -969,14 +1790,18 @@ fn cmd_agent(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::In
             return cordis_cli::USAGE_ERROR;
         }
     } else {
-        ip4_buf.append("127.0.0.1");
+        var ip_tool: u8[>..] = [];
+        if file_exists("/proc/net/route") && find_on_path("ip", ip_tool) {
+            let _ = detect_node_ip(ip_tool[..], ip4_buf);
+            let _ = detect_node_ip6(ip_tool[..], ip6_buf);
+        }
+        if ip4_buf.len == 0 { ip4_buf.append("127.0.0.1"); }
     }
     let req_kport_i64, _ = cordis_cli::get_int(app, inv, F_KUBELET_PORT);
     var req_kport: i32 = if req_kport_i64 > 0 && req_kport_i64 <= 65535 { req_kport_i64 as! i32 } else { 0 };
     var pod_cidr_buf: u8[>..] = [];
     let pc_arg = cordis_cli::get(app, inv, F_POD_CIDR);
     if pc_arg.len > 0 { pod_cidr_buf.append(pc_arg); }
-    let agent_dd = cordis_cli::get(app,inv,F_DATA_DIR);
 
     // Pre-register with server before spawning managed krun to obtain disjoint per-node podCIDR + relaySecret
     // (skipped when an explicit external `--container-runtime-endpoint` is supplied).
@@ -1009,9 +1834,47 @@ fn cmd_agent(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::In
 
     tls_pki::install_signals();
     var rt = cri_runtime::RuntimeClient { .. };
-    let child = runtime_host::acquire(runtime,agent_dd,sock,0,rt,false,0,cordis_cli::get(app,inv,F_PRIV_REG),pod_cidr_buf[..]);
+    var preg_buf: u8[>..] = [];
+    let preg_arg = cordis_cli::get(app, inv, F_PRIV_REG);
+    var y_preg: u8[>..] = [];
+    if preg_arg.len > 0 { preg_buf.append(preg_arg); }
+    else if cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "private-registry", y_preg) && y_preg.len > 0 { preg_buf.append(y_preg[..]); }
+    else if file_exists("/etc/rancher/k3s/registries.yaml") { preg_buf.append("/etc/rancher/k3s/registries.yaml"); }
+    var agent_dns_udp: i64 = 0;
+    var agent_dns_tcp: i64 = 0;
+    var agent_dns_p: i64 = 0;
+    if host[..] != "127.0.0.1" && host[..] != "localhost" {
+        agent_dns_udp = net::bind_udp("127.0.0.1", 10053);
+        agent_dns_tcp = net::listen_tcp("127.0.0.1", 10053);
+        if agent_dns_udp > 0 && agent_dns_tcp > 0 {
+            agent_dns_p = 10053;
+        } else {
+            if agent_dns_udp > 0 { net::close(agent_dns_udp); agent_dns_udp = 0; }
+            if agent_dns_tcp > 0 { net::close(agent_dns_tcp); agent_dns_tcp = 0; }
+        }
+    }
+    defer if agent_dns_udp > 0 { net::close(agent_dns_udp); };
+    defer if agent_dns_tcp > 0 { net::close(agent_dns_tcp); };
+    var agent_api_fd: i64 = net::listen_tcp("127.0.0.1", 0);
+    let agent_api_p: i64 = if agent_api_fd > 0 { net::local_port(agent_api_fd) } else { 0 };
+    defer if agent_api_fd > 0 { net::close(agent_api_fd); };
+    let child = runtime_host::acquire(runtime,agent_dd,sock,agent_dns_p,rt,false,agent_api_p,preg_buf[..],pod_cidr_buf[..]);
     if child < 0 { return 1; }
     defer runtime_host::release(child);
+    var agent_dns_u_tid: i64 = 0;
+    var agent_dns_t_tid: i64 = 0;
+    if agent_dns_p > 0 {
+        var dh1: u8[>..] = []; dh1.append(host[..]);
+        var dh2: u8[>..] = []; dh2.append(host[..]);
+        agent_dns_u_tid = thread_spawn(net_services::forward_dns_udp, agent_dns_udp, dh1[..], 10053);
+        agent_dns_t_tid = thread_spawn(net_services::forward_dns_tcp, agent_dns_tcp, dh2[..], 10053);
+    }
+    defer if agent_dns_p > 0 {
+        qput(net_services::DnsStop { stop: true });
+        qput(net_services::DnsTcpStop { stop: true });
+        if agent_dns_u_tid > 0 { thread_wait(agent_dns_u_tid); }
+        if agent_dns_t_tid > 0 { thread_wait(agent_dns_t_tid); }
+    };
     if child > 0 {
         var imported: u8[..255][>..] = [];
         runtime_host::sync_autoimport(agent_dd, runtime[0], rt, imported);
@@ -1030,10 +1893,16 @@ fn cmd_agent(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::In
     }
     defer node_relay::stop_relay_pool(relay_pool);
     let routes_p = if child > 0 { str(agent_dd, "/krun/overlay-routes.txt") } else { str("") };
+    var ag_ext_ip: u8[>..] = [];
+    if cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "node-external-ip", ag_ext_ip) && ag_ext_ip.len > 0 {
+        let cm = find(ag_ext_ip[..], ",");
+        if cm > 0 { ag_ext_ip.resize(cm, 0); }
+    }
     let cfg = agent_service::AgentConfig {
         server_host: kboot_ddd::clip(host[..], 127),
         node_ip: kboot_ddd::clip(ip4_buf[..], 63),
         node_ip6: kboot_ddd::clip(ip6_buf[..], 63),
+        external_ip: kboot_ddd::clip(trim(ag_ext_ip[..]), 63),
         server_port: port,
         ca_cert_path: kboot_ddd::clip(ca, 255),
         token: kboot_ddd::clip(tok, 127),
@@ -1043,7 +1912,9 @@ fn cmd_agent(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::In
         pod_cidr: kboot_ddd::clip(pod_cidr_buf[..], 31),
         routes_file: kboot_ddd::clip(routes_p[..], 255),
         relay_secret: kboot_ddd::clip(relay_sec_buf[..], 63),
+        api_proxy_fd: agent_api_fd,
     };
+    sd_notify_ready();
     return agent_service::run_agent_forever(cfg,rt,child) as i64;
 }
 
@@ -1053,22 +1924,135 @@ fn cmd_agent(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::In
 
 fn is_ws_exec_upgrade(req: const kboot_http::Request&) -> bool {
     let upg = kboot_http::req_header(req, "Upgrade");
-    if !net_services::ci_eq(upg, "websocket") { return false; }
+    if !net_services::ci_eq(upg, "websocket") && !net_services::ci_eq(upg, "SPDY/3.1") { return false; }
     return ends_with(req.path[..], "/exec") && starts_with(req.path[..], "/api/v1/namespaces/");
+}
+
+fn is_ws_log_upgrade(req: const kboot_http::Request&) -> bool {
+    let upg = kboot_http::req_header(req, "Upgrade");
+    if !net_services::ci_eq(upg, "websocket") { return false; }
+    return ends_with(req.path[..], "/log") && starts_with(req.path[..], "/api/v1/namespaces/");
+}
+
+fn ws_append_raw_binary(payload: const u8[:], out: u8[>..]&) {
+    var off: i64 = 0;
+    while off < payload.len {
+        let take = if payload.len - off > 16384 { 16384 } else { payload.len - off };
+        out.push(0x82);
+        if take < 126 {
+            out.push(take as! u8);
+        } else {
+            out.push(126);
+            out.push((take >> 8) as! u8);
+            out.push((take & 0xff) as! u8);
+        }
+        out.append(payload[off..off + take]);
+        off += take;
+    }
 }
 
 struct WsExecPlan {
     remote: bool = false,
+    spdy: bool = false,
+    ws_v5: bool = false,
+    ws_v4_plus: bool = false,
     stdin_enabled: bool = false,
+    stdout_enabled: bool = true,
+    stderr_enabled: bool = true,
+    tty_enabled: bool = false,
+    spdy_err_sid: u32 = 0,
+    spdy_stdin_sid: u32 = 0,
+    spdy_stdout_sid: u32 = 0,
+    spdy_stderr_sid: u32 = 0,
+    spdy_resize_sid: u32 = 0,
     remote_ip: u8[..63] = "",
     remote_port: i32 = 0,
     relay_secret: u8[..63] = "",
     cid: u8[..127] = "",
+    container_name: u8[..63] = "",
     pod_uid: u8[..63] = "",
     node_name: u8[..63] = "",
     node_uid: u8[..63] = "",
     cmd_json: u8[..2047] = "",
     pre_err: u8[..127] = "",
+}
+
+fn append_spdy_syn_reply_raw(sid: u32, first: bool, out: u8[>..]&) {
+    var hdr: u8[>..] = [];
+    if first {
+        let zh: u8[6] = [0x78, 0xf9, 0xe3, 0xc6, 0xa7, 0xc2];
+        hdr.append(zh[..]);
+    }
+    let zblk: u8[10] = [0x62, 0x60, 0x60, 0x60, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff];
+    hdr.append(zblk[..]);
+    append_u32_be(out, 0x80030002);
+    append_u32_be(out, (4 + hdr.len) as u32);
+    append_u32_be(out, sid & 0x7fffffff);
+    out.append(hdr[..]);
+}
+
+fn append_spdy_data_raw(sid: u32, data: const u8[:], fin: bool, out: u8[>..]&) {
+    if data.len == 0 {
+        append_u32_be(out, sid & 0x7fffffff);
+        append_u32_be(out, if fin { 0x01000000 } else { 0 });
+        return;
+    }
+    var off: i64 = 0;
+    while off < data.len {
+        let take = if data.len - off > 16384 { 16384 } else { data.len - off };
+        let last = off + take >= data.len;
+        append_u32_be(out, sid & 0x7fffffff);
+        let fl: u32 = (if fin && last { 0x01000000 } else { 0 }) | ((take as u32) & 0x00ffffff);
+        append_u32_be(out, fl);
+        out.append(data[off..off + take]);
+        off += take;
+    }
+}
+
+fn consume_spdy_exec_frames(plan: WsExecPlan&, rbuf: u8[>..]&, first_reply: bool&,
+                            opened_cnt: i64&, stdin_buf: u8[>..]&, stdin_done: bool&,
+                            ack_out: u8[>..]&) -> bool {
+    var moved = false;
+    while rbuf.len >= 8 {
+        let w0 = read_u32_be(rbuf[..], 0);
+        let w1 = read_u32_be(rbuf[..], 4);
+        let flen = (w1 & 0x00ffffff) as i64;
+        if flen < 0 || flen > 4194304 { break; }
+        if rbuf.len < 8 + flen { break; }
+        var body: u8[>..] = [];
+        if flen > 0 { body.append(rbuf[8..8 + flen]); }
+        let rem = rbuf.len - (8 + flen);
+        for i in rem { rbuf[i] = rbuf[8 + flen + i]; }
+        rbuf.resize(rem, 0);
+        moved = true;
+        if (w0 & 0x80000000) != 0 {
+            let ftype = w0 & 0xffff;
+            if ftype == 1 && body.len >= 4 {
+                let sid = read_u32_be(body[..], 0) & 0x7fffffff;
+                if plan.spdy_err_sid == 0 { plan.spdy_err_sid = sid; }
+                else if plan.stdin_enabled && plan.spdy_stdin_sid == 0 { plan.spdy_stdin_sid = sid; }
+                else if plan.stdout_enabled && plan.spdy_stdout_sid == 0 { plan.spdy_stdout_sid = sid; }
+                else if plan.stderr_enabled && !plan.tty_enabled && plan.spdy_stderr_sid == 0 { plan.spdy_stderr_sid = sid; }
+                else if plan.tty_enabled && plan.spdy_resize_sid == 0 { plan.spdy_resize_sid = sid; }
+                opened_cnt += 1;
+                append_spdy_syn_reply_raw(sid, first_reply, ack_out);
+                first_reply = false;
+            } else if ftype == 6 && body.len >= 4 {
+                append_u32_be(ack_out, w0);
+                append_u32_be(ack_out, w1);
+                ack_out.append(body[..]);
+            }
+        } else {
+            let sid = w0 & 0x7fffffff;
+            if sid == plan.spdy_stdin_sid && sid != 0 {
+                if body.len > 0 && stdin_buf.len + body.len <= 1024 {
+                    stdin_buf.append(body[..]);
+                }
+                if (w1 & 0x01000000) != 0 { stdin_done = true; }
+            }
+        }
+    }
+    return moved;
 }
 
 fn wrap_exec_cmd_with_stdin(orig_cmd_json: const u8[:], stdin_bytes: const u8[:], out: u8[>..]&) -> bool {
@@ -1096,7 +2080,7 @@ thread_fn ws_exec_worker_thread(ch: channel::ByteChannel, rt: cri_runtime::Runti
         eerr = node_relay::remote_exec_container(
             plan.remote_ip[..], plan.remote_port, plan.relay_secret[..],
             plan.cid[..], plan.pod_uid[..], plan.node_name[..], plan.node_uid[..],
-            plan.cmd_json[..], out_buf, err_buf, exit_code,
+            plan.cmd_json[..], out_buf, err_buf, exit_code, plan.container_name[..],
         );
     } else {
         eerr = cri_runtime::exec_container_argv(rt, plan.cid[..], plan.pod_uid[..], plan.node_name[..], plan.cmd_json[..], out_buf, err_buf, exit_code, plan.node_uid[..]);
@@ -1107,16 +2091,26 @@ thread_fn ws_exec_worker_thread(ch: channel::ByteChannel, rt: cri_runtime::Runti
         exit_code = 1;
     }
     var frames: u8[>..] = [];
-    net_services::ws_append_channel(1, out_buf[..], frames);
-    net_services::ws_append_channel(2, err_buf[..], frames);
     var status_j: u8[>..] = [];
     if exit_code == 0 {
         status_j.append("{\"metadata\":{},\"status\":\"Success\"}");
     } else {
         format(status_j, "{\"metadata\":{},\"status\":\"Failure\",\"message\":\"command terminated with non-zero exit code\",\"reason\":\"NonZeroExitCode\",\"details\":{\"causes\":[{\"reason\":\"ExitCode\",\"message\":\"", exit_code, "\"}]}}");
     }
-    net_services::ws_append_channel(3, status_j[..], frames);
-    net_services::ws_append_close_frame(frames);
+    if plan.spdy {
+        if plan.spdy_stdout_sid > 0 { append_spdy_data_raw(plan.spdy_stdout_sid, out_buf[..], true, frames); }
+        if plan.spdy_stderr_sid > 0 { append_spdy_data_raw(plan.spdy_stderr_sid, err_buf[..], true, frames); }
+        if plan.spdy_stdin_sid > 0 { append_spdy_data_raw(plan.spdy_stdin_sid, "", true, frames); }
+        if plan.spdy_resize_sid > 0 { append_spdy_data_raw(plan.spdy_resize_sid, "", true, frames); }
+        if plan.spdy_err_sid > 0 { append_spdy_data_raw(plan.spdy_err_sid, status_j[..], true, frames); }
+    } else {
+        net_services::ws_append_channel(1, out_buf[..], frames);
+        net_services::ws_append_channel(2, err_buf[..], frames);
+        if plan.ws_v4_plus || exit_code != 0 {
+            net_services::ws_append_channel(3, status_j[..], frames);
+        }
+        net_services::ws_append_close_frame(frames);
+    }
     let _ = channel::try_send(ch, frames[..]);
     channel::close(ch);
 }
@@ -1143,8 +2137,9 @@ fn prepare_ws_exec(sctx: const k8s_router::ServerCtx&, db: const kboot_orm::Db&,
         k8s_router::reply_err(resp, kboot_ddd::err_validation("pod", "container not running in krun"));
         return false;
     }
+    let is_spdy = net_services::ci_eq(kboot_http::req_header(req, "Upgrade"), "SPDY/3.1");
     let ws_key = kboot_http::req_header(req, "Sec-WebSocket-Key");
-    if ws_key.len == 0 {
+    if !is_spdy && ws_key.len == 0 {
         k8s_router::reply_err(resp, kboot_ddd::err_validation("websocket", "missing Sec-WebSocket-Key"));
         return false;
     }
@@ -1154,24 +2149,53 @@ fn prepare_ws_exec(sctx: const k8s_router::ServerCtx&, db: const kboot_orm::Db&,
         return false;
     }
 
-    var accept_key: u8[>..] = [];
-    net_services::ws_compute_accept(ws_key, accept_key);
-    let req_proto = kboot_http::req_header(req, "Sec-WebSocket-Protocol");
-    let chosen_proto: const u8[:] = if find(req_proto, "v5.channel.k8s.io") >= 0 { "v5.channel.k8s.io" }
-        else if find(req_proto, "v4.channel.k8s.io") >= 0 { "v4.channel.k8s.io" }
-        else { "v5.channel.k8s.io" };
-
-    format(ws_hdr_out, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ", accept_key[..], "\r\nSec-WebSocket-Protocol: ", chosen_proto, "\r\n\r\n");
+    if is_spdy {
+        plan_out.spdy = true;
+        let sp_proto = kboot_http::req_header(req, "X-Stream-Protocol-Version");
+        let chosen_sp: const u8[:] = if find(sp_proto, "v4.channel.k8s.io") >= 0 { "v4.channel.k8s.io" }
+            else if find(sp_proto, "v3.channel.k8s.io") >= 0 { "v3.channel.k8s.io" }
+            else if find(sp_proto, "v2.channel.k8s.io") >= 0 { "v2.channel.k8s.io" }
+            else { "v4.channel.k8s.io" };
+        format(ws_hdr_out, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: SPDY/3.1\r\nX-Stream-Protocol-Version: ", chosen_sp, "\r\n\r\n");
+    } else {
+        var accept_key: u8[>..] = [];
+        net_services::ws_compute_accept(ws_key, accept_key);
+        let req_proto = kboot_http::req_header(req, "Sec-WebSocket-Protocol");
+        let chosen_proto: const u8[:] = if find(req_proto, "v5.channel.k8s.io") >= 0 { "v5.channel.k8s.io" }
+            else if find(req_proto, "v4.channel.k8s.io") >= 0 { "v4.channel.k8s.io" }
+            else if find(req_proto, "v3.channel.k8s.io") >= 0 { "v3.channel.k8s.io" }
+            else if find(req_proto, "v2.channel.k8s.io") >= 0 { "v2.channel.k8s.io" }
+            else if find(req_proto, "base64.channel.k8s.io") >= 0 { "base64.channel.k8s.io" }
+            else if find(req_proto, "channel.k8s.io") >= 0 { "channel.k8s.io" }
+            else { "" };
+        plan_out.ws_v5 = (chosen_proto == "v5.channel.k8s.io");
+        plan_out.ws_v4_plus = (chosen_proto == "v4.channel.k8s.io" || chosen_proto == "v5.channel.k8s.io");
+        if chosen_proto.len > 0 {
+            format(ws_hdr_out, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ", accept_key[..], "\r\nSec-WebSocket-Protocol: ", chosen_proto, "\r\n\r\n");
+        } else {
+            format(ws_hdr_out, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ", accept_key[..], "\r\n\r\n");
+        }
+    }
 
     plan_out.cid = pod.runtime_container_id;
     var cname_q: u8[>..] = [];
     if k8s_router::query_param(req.query[..], "container", cname_q) && cname_q.len > 0 && cname_q[..] != pod.container_name[..] {
-        var sc_cid: u8[>..] = [];
-        if cri_runtime::find_pod_container_id(sctx.krun, pod.meta.id[..], pod.node_name[..], pod.node_uid[..], cname_q[..], sc_cid) {
-            plan_out.cid = kboot_ddd::clip(sc_cid[..], 127);
+        plan_out.container_name = kboot_ddd::clip(cname_q[..], 63);
+        if pod.node_name.len == 0 || pod.node_name[..] == sctx.node_name[..] {
+            var sc_cid: u8[>..] = [];
+            for _ in 16 {
+                if cri_runtime::find_pod_container_id(sctx.krun, pod.meta.id[..], pod.node_name[..], pod.node_uid[..], cname_q[..], sc_cid) {
+                    plan_out.cid = kboot_ddd::clip(sc_cid[..], 127);
+                    break;
+                }
+                sleep_ms(250);
+            }
         }
     }
     plan_out.stdin_enabled = find(req.query[..], "stdin=true") >= 0;
+    plan_out.stdout_enabled = find(req.query[..], "stdout=true") >= 0;
+    plan_out.stderr_enabled = find(req.query[..], "stderr=true") >= 0;
+    plan_out.tty_enabled = find(req.query[..], "tty=true") >= 0;
     plan_out.pod_uid = pod.meta.id;
     plan_out.node_name = pod.node_name;
     plan_out.node_uid = pod.node_uid;
@@ -1296,11 +2320,11 @@ fn append_spdy_syn_reply(sid: u32, first: bool, ws_out: u8[>..]&) {
     var hdr: u8[>..] = [];
     if first {
         // SPDY/3.1 zlib header with preset dictionary Adler-32 (0xe3c6a7c2)
-        let zh: u8[6] = [0x78, 0xbb, 0xe3, 0xc6, 0xa7, 0xc2];
+        let zh: u8[6] = [0x78, 0xf9, 0xe3, 0xc6, 0xa7, 0xc2];
         hdr.append(zh[..]);
     }
-    // Stored deflate block (4 zero bytes = 0 headers) + empty stored block (SYNC_FLUSH)
-    let zblk: u8[14] = [0x00, 0x04, 0x00, 0xfb, 0xff, 0, 0, 0, 0, 0x00, 0x00, 0x00, 0xff, 0xff];
+    // Fixed Huffman deflate block (4 zero bytes = 0 headers) + SYNC_FLUSH
+    let zblk: u8[10] = [0x62, 0x60, 0x60, 0x60, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff];
     hdr.append(zblk[..]);
     var fr: u8[>..] = [];
     append_u32_be(fr, 0x80030002);
@@ -1620,13 +2644,175 @@ async fn send_tls_chunked(fd: i64, ch: crypto_tls::Channel&, data: const u8[:]) 
     return true;
 }
 
+fn is_log_follow_req(req: const kboot_http::Request&) -> bool {
+    return req.method[..] == "GET" && starts_with(req.path[..], "/api/v1/namespaces/") &&
+           ends_with(req.path[..], "/log") && find(req.query[..], "follow=true") >= 0;
+}
+
+fn append_http_chunk(data: const u8[:], out: u8[>..]&) {
+    if data.len == 0 { return; }
+    let hex_digits: const u8[:] = "0123456789abcdef";
+    var n: u64 = data.len as u64;
+    var tmp: u8[16] = [0; 16];
+    var ti: i64 = 0;
+    while n > 0 && ti < 16 {
+        tmp[ti] = hex_digits[(n & 15) as i64];
+        n = n >> 4;
+        ti += 1;
+    }
+    while ti > 0 { ti -= 1; out.push(tmp[ti]); }
+    out.append("\r\n");
+    out.append(data);
+    out.append("\r\n");
+}
+
+fn fetch_pod_log_snapshot(sctx: const k8s_router::ServerCtx&, db: const kboot_orm::Db&,
+                          pod_uid: const u8[:], node_name: const u8[:], node_uid: const u8[:],
+                          is_remote: bool, target_cid: const u8[:], want_cname: const u8[:],
+                          logs_out: u8[>..]&) -> kboot_ddd::DomainError {
+    logs_out.clear();
+    if is_remote {
+        var rnode = cluster_ctx::NodeAggregate { .. };
+        let nf, nerr = apiserver_service::qry_get_node(db, node_name, rnode);
+        if !kboot_ddd::is_err(nerr) && nf && rnode.kubelet_port > 0 {
+            return node_relay::remote_container_logs(
+                rnode.internal_ip[..], rnode.kubelet_port as! i32, sctx.relay_secret[..],
+                target_cid, pod_uid, node_name, node_uid, logs_out, want_cname,
+            );
+        } else if !kboot_ddd::is_err(nerr) && nf && (rnode.internal_ip[..] == "127.0.0.1" || rnode.internal_ip[..] == sctx.node_ip[..]) {
+            return cri_runtime::container_logs(sctx.krun, target_cid, pod_uid, node_name, logs_out, node_uid);
+        }
+        return kboot_ddd::err_infra("remote_logs", "remote node relay unavailable");
+    }
+    return cri_runtime::container_logs(sctx.krun, target_cid, pod_uid, node_name, logs_out, node_uid);
+}
+
+struct LogFollowPlan {
+    ns: u8[..63] = "",
+    name: u8[..63] = "",
+    pod_uid: u8[..63] = "",
+    node_name: u8[..63] = "",
+    node_uid: u8[..63] = "",
+    is_remote: bool = false,
+    target_cid: u8[..127] = "",
+    want_cname: u8[..63] = "",
+    tail_n: i64 = -1,
+}
+
+fn prepare_log_follow(sctx: const k8s_router::ServerCtx&, db: const kboot_orm::Db&,
+                      req: kboot_http::Request&, resp: kboot_http::Response&,
+                      plan_out: LogFollowPlan&) -> bool {
+    plan_out = LogFollowPlan { .. };
+    if !kboot_http::match_route("GET", "/api/v1/namespaces/{ns}/pods/{name}/log", req) {
+        return false;
+    }
+    var id = auth_middleware::AuthIdentity { .. };
+    if !k8s_router::require_access(sctx, db, req, resp, "pods", id) { return false; }
+    let ns = kboot_http::req_param(req, "ns");
+    let name = kboot_http::req_param(req, "name");
+    var pod = workload_ctx::PodAggregate { .. };
+    let found, qerr = apiserver_service::qry_get_pod(db, ns, name, pod);
+    if kboot_ddd::is_err(qerr) { k8s_router::reply_err(resp, qerr); return false; }
+    if !found { k8s_router::reply_err(resp, kboot_ddd::err_not_found("pod", name)); return false; }
+    if pod.runtime_container_id.len == 0 {
+        k8s_router::reply_err(resp, kboot_ddd::err_validation("pod", "container not yet started in krun"));
+        return false;
+    }
+    var target_cid: u8[>..] = [];
+    var cname_q: u8[>..] = [];
+    var want_cname: u8[>..] = [];
+    let is_remote = pod.node_name.len > 0 && pod.node_name[..] != sctx.node_name[..] && sctx.relay_secret.len > 0;
+    if k8s_router::query_param(req.query[..], "container", cname_q) && cname_q.len > 0 && cname_q[..] != pod.container_name[..] {
+        if is_remote {
+            target_cid.append(pod.runtime_container_id[..]);
+            want_cname.append(cname_q[..]);
+        } else if !cri_runtime::find_pod_container_id(sctx.krun, pod.meta.id[..], pod.node_name[..], pod.node_uid[..], cname_q[..], target_cid) {
+            k8s_router::reply_err(resp, kboot_ddd::err_not_found("container", cname_q[..]));
+            return false;
+        }
+    } else {
+        target_cid.append(pod.runtime_container_id[..]);
+    }
+    var tail_n: i64 = -1;
+    var tail_q: u8[>..] = [];
+    if k8s_router::query_param(req.query[..], "tailLines", tail_q) && tail_q.len > 0 {
+        let tn, tok = parse_int(tail_q[..]);
+        if tok && tn >= 0 { tail_n = tn; }
+    }
+    plan_out.ns = kboot_ddd::clip(ns, 63);
+    plan_out.name = kboot_ddd::clip(name, 63);
+    plan_out.pod_uid = pod.meta.id;
+    plan_out.node_name = pod.node_name;
+    plan_out.node_uid = pod.node_uid;
+    plan_out.is_remote = is_remote;
+    plan_out.target_cid = kboot_ddd::clip(target_cid[..], 127);
+    plan_out.want_cname = kboot_ddd::clip(want_cname[..], 63);
+    plan_out.tail_n = tail_n;
+    return true;
+}
+
+fn pod_log_follow_done(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:]) -> bool {
+    var cur = workload_ctx::PodAggregate { .. };
+    let cf, cerr = apiserver_service::qry_get_pod(db, ns, name, cur);
+    return kboot_ddd::is_err(cerr) || !cf || cur.deletion_timestamp_ms > 0 ||
+           cur.phase[..] == "Succeeded" || cur.phase[..] == "Failed";
+}
+
+fn append_hex_size(n: i64, out: u8[>..]&) {
+    let hex: const u8[:] = "0123456789abcdef";
+    if n <= 0 { out.push('0'); return; }
+    var tmp: u8[16] = [0; 16];
+    var len: i64 = 0;
+    var v = n;
+    while v > 0 && len < 16 {
+        tmp[len] = hex[(v & 15) as i64];
+        v = v >> 4;
+        len += 1;
+    }
+    var i = len - 1;
+    while i >= 0 { out.push(tmp[i]); i -= 1; }
+}
+
+fn step_log_follow(sctx: const k8s_router::ServerCtx&, db: const kboot_orm::Db&,
+                   plan: const LogFollowPlan&, sent_off: i64&, first_read: bool&,
+                   chunk_out: u8[>..]&) -> bool {
+    chunk_out.clear();
+    var logs: u8[>..] = [];
+    let lerr = fetch_pod_log_snapshot(sctx, db, plan.pod_uid[..], plan.node_name[..], plan.node_uid[..], plan.is_remote, plan.target_cid[..], plan.want_cname[..], logs);
+    if !kboot_ddd::is_err(lerr) {
+        if first_read {
+            first_read = false;
+            if plan.tail_n == 0 {
+                sent_off = logs.len;
+            } else if plan.tail_n > 0 && logs.len > 0 {
+                var lines: i64 = 0;
+                var idx: i64 = logs.len;
+                if logs[idx - 1] == '\n' { idx -= 1; }
+                while idx > 0 {
+                    idx -= 1;
+                    if logs[idx] == '\n' {
+                        lines += 1;
+                        if lines >= plan.tail_n { sent_off = idx + 1; break; }
+                    }
+                }
+            }
+        }
+        if logs.len > sent_off {
+            append_http_chunk(logs[sent_off..], chunk_out);
+            sent_off = logs.len;
+        }
+    }
+    return pod_log_follow_done(db, plan.ns[..], plan.name[..]);
+}
+
 async fn handle_tls_connection(fd: i64, sctx: k8s_router::ServerCtx, db: kboot_orm::Db,
-                               srv_der: const u8[:], srv_key: const u8[:], ca_der: const u8[:]) {
+                               srv_der: const u8[:], srv_key: const u8[:], ca_der: const u8[:],
+                               extra_chain_der: const u8[:] = "", prev_ca_der: const u8[:] = "") {
     defer net::close(fd);
     var ch = crypto_tls::Channel { .. };
     var cli_cn: u8[>..] = [];
     var cli_org: u8[>..] = [];
-    if !(await crypto_tls::tls13_server_handshake_async(fd, srv_der, srv_key, ca_der, ch, cli_cn, cli_org, 10000)) {
+    if !(await crypto_tls::tls13_server_handshake_async(fd, srv_der, srv_key, ca_der, ch, cli_cn, cli_org, 10000, extra_chain_der, prev_ca_der)) {
         return;
     }
     var hub = kboot_realtime::WakeHub { .. };
@@ -1652,10 +2838,47 @@ async fn handle_tls_connection(fd: i64, sctx: k8s_router::ServerCtx, db: kboot_o
             var plan = WsExecPlan { .. };
             if prepare_ws_exec(sctx, db, req, resp, ws_hdr, plan) {
                 if await send_tls_chunked(fd, ch, ws_hdr[..]) {
-                    if plan.stdin_enabled {
+                    if plan.spdy {
+                        var expected_streams: i64 = 1;
+                        if plan.stdin_enabled { expected_streams += 1; }
+                        if plan.stdout_enabled { expected_streams += 1; }
+                        if plan.stderr_enabled && !plan.tty_enabled { expected_streams += 1; }
+                        if plan.tty_enabled { expected_streams += 1; }
+                        var first_reply = true;
+                        var opened_cnt: i64 = 0;
+                        var stdin_buf: u8[>..] = [];
+                        var stdin_done = !plan.stdin_enabled;
+                        var ack_buf: u8[>..] = [];
+                        for _ in 256 {
+                            let need_more = rbuf.len < 8 || rbuf.len < 8 + ((read_u32_be(rbuf[..], 4) & 0x00ffffff) as i64);
+                            if need_more {
+                                let pr = net::poll_read(fd, 50);
+                                if pr > 0 {
+                                    if !(await crypto_tls::receive_app_async(fd, ch, rbuf, 5000)) { break; }
+                                } else if pr < 0 {
+                                    break;
+                                } else {
+                                    if opened_cnt >= expected_streams { break; }
+                                    continue;
+                                }
+                            }
+                            ack_buf.clear();
+                            let _ = consume_spdy_exec_frames(plan, rbuf, first_reply, opened_cnt, stdin_buf, stdin_done, ack_buf);
+                            if ack_buf.len > 0 {
+                                if !(await send_tls_chunked(fd, ch, ack_buf[..])) { break; }
+                            }
+                            if opened_cnt >= expected_streams && stdin_done { break; }
+                        }
+                        if stdin_buf.len > 0 {
+                            var wrapped: u8[>..] = [];
+                            if wrap_exec_cmd_with_stdin(plan.cmd_json[..], stdin_buf[..], wrapped) {
+                                plan.cmd_json = kboot_ddd::clip(wrapped[..], 2047);
+                            }
+                        }
+                    } else if plan.stdin_enabled {
                         var stdin_buf: u8[>..] = [];
                         var pl: u8[>..] = [];
-                        for _ in 12 {
+                        for _ in 40 {
                             if rbuf.len == 0 && net::poll_read(fd, 15) > 0 {
                                 if !(await crypto_tls::receive_app_async(fd, ch, rbuf, 100)) { break; }
                             }
@@ -1678,13 +2901,23 @@ async fn handle_tls_connection(fd: i64, sctx: k8s_router::ServerCtx, db: kboot_o
                             }
                         }
                     }
-                    let ech = channel::open_bytes(2, 4194304);
+                    let ech = channel::open_bytes(2, 16777216);
                     defer channel::release(ech);
                     let etid = thread_spawn(ws_exec_worker_thread, ech, sctx.krun, plan);
                     var ws_frames: u8[>..] = [];
                     let _ = await channel::recv_async(ech, ws_frames);
                     if etid > 0 { thread_wait(etid); }
                     let _ = await send_tls_chunked(fd, ch, ws_frames[..]);
+                    // Wait for client's WebSocket Close handshake / EOF so Linux never emits a TCP RST before client drains ws_frames.
+                    for _ in 25 {
+                        let prc = net::poll_read(fd, 20);
+                        if prc < 0 { break; }
+                        if prc > 0 {
+                            rbuf.clear();
+                            if !(await crypto_tls::receive_app_async(fd, ch, rbuf, 100)) { break; }
+                        }
+                    }
+                    await crypto_tls::shutdown_async(fd, ch, 1000);
                 }
                 break;
             }
@@ -1710,6 +2943,73 @@ async fn handle_tls_connection(fd: i64, sctx: k8s_router::ServerCtx, db: kboot_o
             let _ = await send_tls_chunked(fd, ch, wbuf[..]);
             break;
         }
+        if is_ws_log_upgrade(req) {
+            var lplan = LogFollowPlan { .. };
+            let ws_key = kboot_http::req_header(req, "Sec-WebSocket-Key");
+            if ws_key.len > 0 && prepare_log_follow(sctx, db, req, resp, lplan) {
+                var accept_key: u8[>..] = [];
+                net_services::ws_compute_accept(ws_key, accept_key);
+                let req_proto = kboot_http::req_header(req, "Sec-WebSocket-Protocol");
+                let chosen_p: const u8[:] = if find(req_proto, "binary.k8s.io") >= 0 { "binary.k8s.io" }
+                    else if find(req_proto, "base64.binary.k8s.io") >= 0 { "base64.binary.k8s.io" }
+                    else { "" };
+                var ws_hdr: u8[>..] = [];
+                if chosen_p.len > 0 {
+                    format(ws_hdr, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ", accept_key[..], "\r\nSec-WebSocket-Protocol: ", chosen_p, "\r\n\r\n");
+                } else {
+                    format(ws_hdr, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ", accept_key[..], "\r\n\r\n");
+                }
+                if await send_tls_chunked(fd, ch, ws_hdr[..]) {
+                    var logs: u8[>..] = [];
+                    let _ = fetch_pod_log_snapshot(sctx, db, lplan.pod_uid[..], lplan.node_name[..], lplan.node_uid[..], lplan.is_remote, lplan.target_cid[..], lplan.want_cname[..], logs);
+                    var ws_frames: u8[>..] = [];
+                    if chosen_p == "base64.binary.k8s.io" && logs.len > 0 {
+                        var b64l: u8[>..] = [];
+                        base64::encode(b64l, logs[..]);
+                        ws_append_raw_binary(b64l[..], ws_frames);
+                    } else if logs.len > 0 {
+                        ws_append_raw_binary(logs[..], ws_frames);
+                    }
+                    net_services::ws_append_close_frame(ws_frames);
+                    let _ = await send_tls_chunked(fd, ch, ws_frames[..]);
+                    for _ in 6 {
+                        if net::poll_read(fd, 20) <= 0 { break; }
+                        rbuf.clear();
+                        if !(await crypto_tls::receive_app_async(fd, ch, rbuf, 40)) { break; }
+                    }
+                    let _ = crypto_tls::shutdown(fd, ch);
+                }
+                break;
+            }
+            net_services::format_http_response(resp, false, wbuf);
+            let _ = await send_tls_chunked(fd, ch, wbuf[..]);
+            break;
+        }
+        if is_log_follow_req(req) {
+            var lplan = LogFollowPlan { .. };
+            if prepare_log_follow(sctx, db, req, resp, lplan) {
+                let hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+                if await send_tls_chunked(fd, ch, hdr) {
+                    var sent_off: i64 = 0;
+                    var first_read = true;
+                    while !is_cancelled() {
+                        let done = step_log_follow(sctx, db, lplan, sent_off, first_read, wbuf);
+                        if wbuf.len > 0 && !(await send_tls_chunked(fd, ch, wbuf[..])) { break; }
+                        if done {
+                            let _ = step_log_follow(sctx, db, lplan, sent_off, first_read, wbuf);
+                            if wbuf.len > 0 { let _ = await send_tls_chunked(fd, ch, wbuf[..]); }
+                            let _ = await send_tls_chunked(fd, ch, "0\r\n\r\n");
+                            break;
+                        }
+                        let _ = await delay_ms(300);
+                    }
+                }
+                break;
+            }
+            net_services::format_http_response(resp, false, wbuf);
+            let _ = await send_tls_chunked(fd, ch, wbuf[..]);
+            break;
+        }
         var watch = k8s_router::WatchFrame { .. };
         var fwd_state: i32 = 0;
         if sctx.data_dir.len > 0 && req.method[..] != "GET" && req.method[..] != "HEAD" && req.method[..] != "OPTIONS" {
@@ -1727,6 +3027,40 @@ async fn handle_tls_connection(fd: i64, sctx: k8s_router::ServerCtx, db: kboot_o
         if fwd_state == 0 {
             let rv_before = if sctx.data_dir.len > 0 && req.method[..] != "GET" && req.method[..] != "HEAD" { schema::current_rv(db) } else { 0 };
             var waiting = k8s_router::dispatch(sctx, db, hub, metrics, req, resp, true, watch);
+            if waiting && watch.streaming {
+                let hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+                if await send_tls_chunked(fd, ch, hdr) {
+                    if resp.body.len > 0 {
+                        wbuf.clear();
+                        append_hex_size(resp.body.len, wbuf);
+                        wbuf.append("\r\n"); wbuf.append(resp.body[..]); wbuf.append("\r\n");
+                        let _ = await send_tls_chunked(fd, ch, wbuf[..]);
+                    }
+                    var ev_buf: u8[>..] = [];
+                    var rtmp: u8[>..] = [];
+                    while !is_cancelled() {
+                        let pr = net::poll_read(fd, 0);
+                        if pr < 0 { break; }
+                        if pr > 0 {
+                            rtmp.clear();
+                            if !(await crypto_tls::receive_app_async(fd, ch, rtmp, 100)) { break; }
+                        }
+                        let cont = k8s_router::poll_watch_stream(sctx, db, hub, metrics, req, true, watch, ev_buf);
+                        if ev_buf.len > 0 {
+                            wbuf.clear();
+                            append_hex_size(ev_buf.len, wbuf);
+                            wbuf.append("\r\n"); wbuf.append(ev_buf[..]); wbuf.append("\r\n");
+                            if !(await send_tls_chunked(fd, ch, wbuf[..])) { break; }
+                        }
+                        if !cont {
+                            let _ = await send_tls_chunked(fd, ch, "0\r\n\r\n");
+                            break;
+                        }
+                        let _ = await delay_ms(10);
+                    }
+                }
+                break;
+            }
             while waiting && !is_cancelled() {
                 let _ = await delay_ms(50);
                 waiting = k8s_router::poll_watch(sctx, db, hub, metrics, req, resp, true, watch);
@@ -1815,6 +3149,31 @@ async fn handle_plain_http_connection(fd: i64, sctx: k8s_router::ServerCtx, db: 
     }
 }
 
+struct AcceptStop { stop: bool }
+
+thread_fn accept_https_thread(https_fd: i64, sup_fd: i64, ch: channel::Channel<i64>) {
+    loop {
+        let _, stopped = qpoll<AcceptStop>();
+        if stopped { break; }
+        var got = false;
+        if https_fd > 0 {
+            let fd = net::accept(https_fd, 0);
+            if fd > 0 {
+                got = true;
+                if channel::try_send<i64>(ch, fd) != 1 { net::close(fd); }
+            }
+        }
+        if sup_fd > 0 {
+            let sfd = net::accept(sup_fd, 0);
+            if sfd > 0 {
+                got = true;
+                if channel::try_send<i64>(ch, sfd) != 1 { net::close(sfd); }
+            }
+        }
+        if !got { sleep_ms(1); }
+    }
+}
+
 async fn accept_to_channel_task(listen_fd: i64, ch: channel::Channel<i64>) {
     if listen_fd <= 0 {
         while !is_cancelled() { let _ = await delay_ms(200); }
@@ -1842,12 +3201,53 @@ async fn accept_extra_to_channel_task(listen_fd: i64, ch: channel::Channel<i64>)
     }
 }
 
-async fn tls_worker_task(ch: channel::Channel<i64>, sctx: k8s_router::ServerCtx, db: kboot_orm::Db,
-                         srv_der: const u8[:], srv_key: const u8[:], ca_der: const u8[:]) {
+root struct TlsCertBundle {
+    srv_der: u8[>..] = [],
+    srv_key: u8[>..] = [],
+    ca_der: u8[>..] = [],
+    extra_chain_der: u8[>..] = [],
+    prev_ca_der: u8[>..] = [],
+}
+var g_tls_certs = TlsCertBundle { .. };
+
+async fn tls_worker_task_mt(ch: channel::Channel<i64>, sctx: k8s_router::ServerCtx, db: kboot_orm::Db,
+                            srv_der: const u8[:], srv_key: const u8[:], ca_der: const u8[:],
+                            extra_chain_der: const u8[:], prev_ca_der: const u8[:]) {
+    while !is_cancelled() {
+        let fd, r = channel::try_recv<i64>(ch);
+        if r < 0 { break; }
+        if r == 0 { let _ = await delay_ms(1); continue; }
+        await handle_tls_connection(fd, sctx, db, srv_der, srv_key, ca_der, extra_chain_der, prev_ca_der);
+    }
+}
+
+thread_fn tls_os_worker_thread(ch: channel::Channel<i64>, sctx: k8s_router::ServerCtx, db_path: u8[],
+                               srv_der: u8[], srv_key: u8[], ca_der: u8[],
+                               extra_chain_der: u8[], prev_ca_der: u8[]) {
+    var wdb, oerr = kboot_orm::db_open_sqlite(db_path[..]);
+    if kboot_ddd::is_err(oerr) { return; }
+    defer kboot_orm::db_close(wdb);
+    let _ = kboot_orm::db_exec(wdb, "PRAGMA busy_timeout=5000;");
+    task_scope(
+        tls_worker_task_mt(ch, sctx, wdb, srv_der[..], srv_key[..], ca_der[..], extra_chain_der[..], prev_ca_der[..]),
+        tls_worker_task_mt(ch, sctx, wdb, srv_der[..], srv_key[..], ca_der[..], extra_chain_der[..], prev_ca_der[..]),
+        tls_worker_task_mt(ch, sctx, wdb, srv_der[..], srv_key[..], ca_der[..], extra_chain_der[..], prev_ca_der[..]),
+        tls_worker_task_mt(ch, sctx, wdb, srv_der[..], srv_key[..], ca_der[..], extra_chain_der[..], prev_ca_der[..]),
+        tls_worker_task_mt(ch, sctx, wdb, srv_der[..], srv_key[..], ca_der[..], extra_chain_der[..], prev_ca_der[..]),
+        tls_worker_task_mt(ch, sctx, wdb, srv_der[..], srv_key[..], ca_der[..], extra_chain_der[..], prev_ca_der[..]),
+        tls_worker_task_mt(ch, sctx, wdb, srv_der[..], srv_key[..], ca_der[..], extra_chain_der[..], prev_ca_der[..]),
+        tls_worker_task_mt(ch, sctx, wdb, srv_der[..], srv_key[..], ca_der[..], extra_chain_der[..], prev_ca_der[..]),
+    ) { sc =>
+        sc.join();
+    }
+}
+
+async fn tls_worker_task(ch: channel::Channel<i64>, sctx: k8s_router::ServerCtx, db: kboot_orm::Db) {
     while true {
         let fd, ok = await channel::recv_async<i64>(ch);
         if !ok { break; }
-        await handle_tls_connection(fd, sctx, db, srv_der, srv_key, ca_der);
+        await handle_tls_connection(fd, sctx, db, g_tls_certs.srv_der[..], g_tls_certs.srv_key[..],
+                                    g_tls_certs.ca_der[..], g_tls_certs.extra_chain_der[..], g_tls_certs.prev_ca_der[..]);
     }
 }
 
@@ -1868,6 +3268,16 @@ async fn ingress_worker_task(ch: channel::Channel<i64>, db: kboot_orm::Db, rt: c
     }
 }
 
+async fn ingress_tls_worker_task(ch: channel::Channel<i64>, db: kboot_orm::Db, rt: cri_runtime::RuntimeClient,
+                                 srv_der: const u8[:], srv_key: const u8[:],
+                                 local_node: const u8[:], relay_secret: const u8[:]) {
+    while true {
+        let fd, ok = await channel::recv_async<i64>(ch);
+        if !ok { break; }
+        await net_services::handle_ingress_tls_client(fd, db, rt, srv_der, srv_key, local_node, relay_secret);
+    }
+}
+
 async fn watch_runtime(child: i64) {
     if child <= 0 { return; }
     while !is_cancelled() {
@@ -1880,30 +3290,38 @@ async fn watch_runtime(child: i64) {
     }
 }
 
-async fn reconcile_tick_task(tick_ms: i32, sctx: k8s_router::ServerCtx, db: kboot_orm::Db, managed: bool,
-                             data_dir: const u8[:], runtime_id: const u8[:]) {
+struct ReconcileStop { stop: bool = true, }
+
+thread_fn reconcile_bg_thread(tick_ms: i32, sctx: k8s_router::ServerCtx, db_path: u8[], managed: bool,
+                              data_dir: u8[], runtime_id: u8[]) {
+    var db, oerr = kboot_orm::db_open_sqlite(db_path[..]);
+    if kboot_ddd::is_err(oerr) { return; }
+    defer kboot_orm::db_close(db);
     var routes: service_routes::Route[>..] = [];
     var imported: u8[..255][>..] = [];
     var applied_manifests: u8[..255][>..] = [];
     defer { for i in routes.len { service_routes::retire(routes[i]); } }
     var hub = kboot_realtime::WakeHub { .. };
     var stats: u8[>..] = [];
-    k8s_router::sync_server_manifests(data_dir, sctx, db, hub, applied_manifests);
-    while !is_cancelled() {
-        let _ = await delay_ms(tick_ms);
-        if is_cancelled() { break; }
+    k8s_router::sync_server_manifests(data_dir[..], sctx, db, hub, applied_manifests);
+    while true {
+        let _, stop = qpoll<ReconcileStop>();
+        if stop { break; }
+        sleep_ms(if tick_ms > 0 { tick_ms as i64 } else { 100 });
+        let _, stop2 = qpoll<ReconcileStop>();
+        if stop2 { break; }
         let now = kboot_ddd::now_ms();
         stats.clear();
-        if raft_cluster::is_leader_or_standalone(data_dir) {
-            k8s_router::sync_server_manifests(data_dir, sctx, db, hub, applied_manifests);
+        if raft_cluster::is_leader_or_standalone(data_dir[..]) {
+            k8s_router::sync_server_manifests(data_dir[..], sctx, db, hub, applied_manifests);
         }
         // Publish existing backends before launching any scheduled clients.
         if managed {
-            runtime_host::sync_autoimport(data_dir, runtime_id, sctx.krun, imported);
+            runtime_host::sync_autoimport(data_dir[..], runtime_id[..], sctx.krun, imported);
             service_routes::sync(db,sctx.krun,sctx.node_name[..],routes);
         }
         k8s_router::run_reconcile_pass(sctx, db, hub, now, stats);
-        if raft_cluster::is_leader_or_standalone(data_dir) {
+        if raft_cluster::is_leader_or_standalone(data_dir[..]) {
             let _, _ = kboot_orm::outbox_reclaim_expired(db, now);
             let _ = kboot_orm::cache_prune_expired(db, now);
             enterprise_service::prune_old_events(db, 2000);
@@ -1911,14 +3329,17 @@ async fn reconcile_tick_task(tick_ms: i32, sctx: k8s_router::ServerCtx, db: kboo
     }
 }
 
-// Parse simple `key: value` entries from a k3s YAML config file
+// Parse simple `key: value` entries from a k3s YAML config file (last occurrence wins, matching Go K3s `tee -a` overrides).
 fn read_yaml_key(yaml: const u8[:], key: const u8[:], out: u8[>..]&) -> bool {
     out.clear();
+    var last: u8[>..] = [];
+    var found = false;
     var pos: i64 = 0;
     while pos < yaml.len {
         var end = pos;
         while end < yaml.len && yaml[end] != '\n' { end += 1; }
-        let line = trim(yaml[pos..end]);
+        let raw_line = yaml[pos..end];
+        let line = trim(raw_line);
         pos = end + 1;
         if line.len == 0 || line[0] == '#' { continue; }
         let col = find(line, ":");
@@ -1927,11 +3348,39 @@ fn read_yaml_key(yaml: const u8[:], key: const u8[:], out: u8[>..]&) -> bool {
             if val.len >= 2 && ((val[0] == '"' && val[val.len - 1] == '"') || (val[0] == '\'' && val[val.len - 1] == '\'')) {
                 val = val[1..val.len - 1];
             }
-            out.append(val);
-            return true;
+            last.clear();
+            if val.len > 0 {
+                last.append(val);
+            } else {
+                // Collect YAML block list items (`  - value`)
+                var lpos = pos;
+                while lpos < yaml.len {
+                    var lend = lpos;
+                    while lend < yaml.len && yaml[lend] != '\n' { lend += 1; }
+                    let ritem = yaml[lpos..lend];
+                    let titem = trim(ritem);
+                    if titem.len == 0 || titem[0] == '#' { lpos = lend + 1; continue; }
+                    if ritem.len > 0 && (ritem[0] == ' ' || ritem[0] == '\t') && starts_with(titem, "-") {
+                        var iv = trim(titem[1..]);
+                        if iv.len >= 2 && ((iv[0] == '"' && iv[iv.len - 1] == '"') || (iv[0] == '\'' && iv[iv.len - 1] == '\'')) {
+                            iv = iv[1..iv.len - 1];
+                        }
+                        if iv.len > 0 {
+                            if last.len > 0 { last.push(','); }
+                            last.append(iv);
+                        }
+                        lpos = lend + 1;
+                    } else {
+                        break;
+                    }
+                }
+                pos = lpos;
+            }
+            found = true;
         }
     }
-    return false;
+    if found { out.append(last[..]); }
+    return found;
 }
 
 fn format_node_labels_json(spec: const u8[:], out: u8[>..]&) {
@@ -2037,28 +3486,56 @@ fn detect_node_ip(ip: const u8[:], address: u8[>..]&) -> bool {
     return false;
 }
 
+fn detect_node_ip6(ip: const u8[:], address: u8[>..]&) -> bool {
+    let deadline = clock_ns() + 3000000000;
+    var addrs: u8[>..] = [];
+    let lookup: const u8[:][7] = [ip, "-o", "-6", "addr", "show", "scope", "global"];
+    if !ip_query(lookup[..], addrs, deadline) { return false; }
+    for line in split(addrs[..], '\n') {
+        if find(line, " lo ") >= 0 { continue; }
+        let host, _, cidr = split_once(route_word(line, "inet6"), '/');
+        var ip6_b: u8[16] = [0; 16];
+        if cidr && host.len > 0 && !starts_with(host, "fe80:") && net_services::parse_ipv6_bytes(host, ip6_b[..]) {
+            address.append(host);
+            return true;
+        }
+    }
+    return false;
+}
+
 fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::Invocation&) -> i64 {
     tls_pki::install_signals();
     var cfg = kboot_config::Config { .. };
     let _ = kboot_config::config_load_dotenv_file(cfg, ".env", false);
 
-    // Optional YAML config file (`--config /path/to/config.yaml`)
+    // Optional YAML config file (`--config /path/to/config.yaml`, or default `/etc/rancher/k3s/config.yaml`)
     let cfg_file = cordis_cli::get(app, inv, F_CONFIG_FILE);
+    let sys_node_mode = cordis_cli::count(inv, F_DATA_DIR) == 0 && file_exists("/etc/rancher/k3s/config.yaml");
     var cfg_yaml: u8[>..] = [];
     if cfg_file.len > 0 {
         let _ = tls_pki::read_file_text(cfg_file, cfg_yaml);
+    } else if sys_node_mode {
+        let _ = tls_pki::read_file_text("/etc/rancher/k3s/config.yaml", cfg_yaml);
     }
 
     var data_dir_buf: u8[>..] = [];
     let dd_cli = cordis_cli::get(app, inv, F_DATA_DIR);
+    var dd_env: u8[>..] = [];
     var y_dd: u8[>..] = [];
-    if dd_cli == "./k3s-data" && cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "data-dir", y_dd) && y_dd.len > 0 {
+    if cordis_cli::count(inv, F_DATA_DIR) > 0 {
+        data_dir_buf.append(dd_cli);
+    } else if cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "data-dir", y_dd) && y_dd.len > 0 {
         data_dir_buf.append(y_dd[..]);
+    } else if env("K3S_DATA_DIR", dd_env) && dd_env.len > 0 {
+        data_dir_buf.append(dd_env[..]);
+    } else if sys_node_mode {
+        data_dir_buf.append("/var/lib/rancher/k3s");
     } else {
         data_dir_buf.append(dd_cli);
     }
     let data_dir = data_dir_buf[..];
     let _ = tls_pki::mkdir_p(data_dir);
+    let _ = tls_pki::mkdir_p(str(data_dir, "/agent")[..]);
     let tls_dir = str(data_dir, "/tls");
     let storage_dir = str(data_dir, "/storage");
     let _ = tls_pki::mkdir_p(storage_dir[..]);
@@ -2076,10 +3553,41 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
             return 1;
         }
         let s3 = build_s3_config(app, inv);
+        let _ = delete_file(str(db_path[..], "-wal")[..]);
+        let _ = delete_file(str(db_path[..], "-shm")[..]);
         let rerr = restore_snapshot_any(rpath, db_path[..], s3);
         if kboot_ddd::is_err(rerr) {
             write_stderr(str("k3s server --cluster-reset failed: ", rerr.message[..], "\n"));
             return 1;
+        }
+        let _ = delete_file(str(db_path[..], "-wal")[..]);
+        let _ = delete_file(str(db_path[..], "-shm")[..]);
+        var rm = raft_cluster::RaftMeta { .. };
+        if raft_cluster::load_meta(data_dir, rm) && rm.enabled {
+            rm.role = "leader";
+            rm.term += 10;
+            rm.leader_url = rm.self_url;
+            var single_peer: u8[>..] = [];
+            format(single_peer, rm.self_name[..], "=", rm.self_url[..]);
+            rm.peers_csv = kboot_ddd::clip(single_peer[..], 1023);
+            let _ = raft_cluster::save_meta(data_dir, rm);
+            var rdb, roerr = kboot_orm::db_open_sqlite(db_path[..]);
+            if !kboot_ddd::is_err(roerr) {
+                let d1, e1 = kboot_orm::db_prepare(rdb, "DELETE FROM k3s_cluster_members WHERE name != ?");
+                if !kboot_ddd::is_err(e1) {
+                    let _ = kboot_orm::sqlite_bind_text(d1, 1, rm.self_name[..]);
+                    let _ = kboot_orm::sqlite_step(d1);
+                    kboot_orm::sqlite_finalize(d1);
+                }
+                let d2, e2 = kboot_orm::db_prepare(rdb, "UPDATE k3s_nodes SET ready=0, lease_expires_at_ms=0 WHERE name != ?");
+                if !kboot_ddd::is_err(e2) {
+                    let _ = kboot_orm::sqlite_bind_text(d2, 1, rm.self_name[..]);
+                    let _ = kboot_orm::sqlite_step(d2);
+                    kboot_orm::sqlite_finalize(d2);
+                }
+                let _, _ = schema::next_rv(rdb);
+                kboot_orm::db_close(rdb);
+            }
         }
         print("Managed etcd cluster membership has been reset, restart without --cluster-reset flag now");
         return 0;
@@ -2109,7 +3617,11 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
                     else if disable_tls { https_port }
                     else { 0 };
     var bind_addr_buf: u8[>..] = [];
-    bind_addr_buf.append(cordis_cli::get(app, inv, F_BIND_ADDR));
+    if cordis_cli::count(inv, F_BIND_ADDR) == 0 && sys_node_mode {
+        bind_addr_buf.append("0.0.0.0");
+    } else {
+        bind_addr_buf.append(cordis_cli::get(app, inv, F_BIND_ADDR));
+    }
     let bind_addr = bind_addr_buf[..];
 
     let cli_ip = cordis_cli::get(app, inv, F_NODE_IP);
@@ -2117,9 +3629,8 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
     if cli_ip.len > 0 { configured_ip.append(cli_ip); }
     else if cfg_yaml.len > 0 { let _ = read_yaml_key(cfg_yaml[..], "node-ip", configured_ip); }
     var ip_tool: u8[>..] = [];
-    if configured_ip.len == 0 && cordis_cli::count(inv,F_BIND_ADDR) == 0 &&
-       file_exists("/proc/net/route") && find_on_path("ip",ip_tool) {
-        if !detect_node_ip(ip_tool[..],configured_ip) {
+    if configured_ip.len == 0 && file_exists("/proc/net/route") && find_on_path("ip",ip_tool) {
+        if !detect_node_ip(ip_tool[..],configured_ip) && cordis_cli::count(inv,F_BIND_ADDR) == 0 {
             write_stderr("k3s: cannot detect node IPv4 address, specify --node-ip for an isolated node\n");
             return 1;
         }
@@ -2133,6 +3644,9 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
         node_ip6.append(trim(configured_ip[comma_ip + 1..]));
     } else {
         node_ip4.append(trim(configured_ip[..]));
+        if ip_tool.len > 0 && sys_node_mode {
+            let _ = detect_node_ip6(ip_tool[..], node_ip6);
+        }
     }
     var octets: u8[4] = [0;4];
     var ip6_b: u8[16] = [0;16];
@@ -2168,6 +3682,7 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
     if cc_arg.len > 0 { cluster_cidr_raw.append(cc_arg); }
     else if cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "cluster-cidr", y_cc) && y_cc.len > 0 { cluster_cidr_raw.append(y_cc[..]); }
     var cluster_cidr6: u8[>..] = [];
+    var cluster_cidr4_pfx: u8[..15] = if sys_node_mode { "10.42." } else { "10.88." };
     if cluster_cidr_raw.len > 0 {
         var cp: i64 = 0;
         while cp < cluster_cidr_raw.len {
@@ -2182,6 +3697,14 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
                 }
                 cluster_cidr6.clear();
                 cluster_cidr6.append(part);
+            } else if part.len > 0 {
+                let d1 = find(part, ".");
+                if d1 > 0 && d1 + 1 < part.len {
+                    let d2 = find(part[d1 + 1..], ".");
+                    if d2 > 0 {
+                        cluster_cidr4_pfx = kboot_ddd::clip(part[..d1 + 1 + d2 + 1], 15);
+                    }
+                }
             }
             cp = ce + 1;
         }
@@ -2215,10 +3738,15 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
     // Base node name (deferred `--with-node-id` file write until after exclusive runtime_host::acquire!)
     var node_buf: u8[>..] = [];
     let node_arg = cordis_cli::get(app, inv, F_NODE);
+    let node_nm_arg = cordis_cli::get(app, inv, F_NODE_NAME);
     var y_nd: u8[>..] = [];
+    var hn_raw: u8[>..] = [];
     if node_arg.len > 0 { node_buf.append(node_arg); }
+    else if node_nm_arg.len > 0 { node_buf.append(node_nm_arg); }
     else if cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "node-name", y_nd) && y_nd.len > 0 { node_buf.append(y_nd[..]); }
-    else { node_buf.append("k3s-node-1"); }
+    else if sys_node_mode && file_exists("/proc/sys/kernel/hostname") && read_file("/proc/sys/kernel/hostname", hn_raw) && trim(hn_raw[..]).len > 0 {
+        node_buf.append(trim(hn_raw[..]));
+    } else { node_buf.append("k3s-node-1"); }
     var with_nid = cordis_cli::get_bool(app, inv, F_WITH_NODE_ID);
     var y_nid: u8[>..] = [];
     if !with_nid && cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "with-node-id", y_nid) && y_nid[..] == "true" {
@@ -2226,16 +3754,27 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
     }
 
     // Multi-server shared-nothing Raft HA bootstrap (`--cluster-init` or `--server <leader-url>`)
+    var disable_etcd = cordis_cli::get_bool(app, inv, F_DISABLE_ETCD);
+    var y_de: u8[>..] = [];
+    if !disable_etcd && cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "disable-etcd", y_de) && y_de[..] == "true" {
+        disable_etcd = true;
+    }
     var cluster_init = cordis_cli::get_bool(app, inv, F_CLUSTER_INIT);
     var y_ci: u8[>..] = [];
     if !cluster_init && cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "cluster-init", y_ci) && y_ci[..] == "true" {
         cluster_init = true;
     }
+    let ds_pre = cordis_cli::get(app, inv, F_DATASTORE_EP);
+    if !cluster_init && starts_with(ds_pre, "t4://") && cordis_cli::get(app, inv, F_SERVER_URL).len == 0 {
+        cluster_init = true;
+    }
     var join_srv_buf: u8[>..] = [];
     let js_cli = cordis_cli::get(app, inv, F_SERVER_URL);
+    var js_env: u8[>..] = [];
     var y_js: u8[>..] = [];
     if js_cli.len > 0 { join_srv_buf.append(js_cli); }
     else if cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "server", y_js) && y_js.len > 0 { join_srv_buf.append(y_js[..]); }
+    else if env("K3S_URL", js_env) && js_env.len > 0 { join_srv_buf.append(trim(js_env[..])); }
 
     var join_ca_buf: u8[>..] = [];
     let jca_cli = cordis_cli::get(app, inv, F_CA_CERT);
@@ -2245,10 +3784,24 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
     else if file_exists(str(tls_dir[..], "/server-ca.crt")[..]) { join_ca_buf.append(str(tls_dir[..], "/server-ca.crt")[..]); }
 
     let tok_cli_pre = cordis_cli::get(app, inv, F_TOKEN);
+    var tok_env_pre: u8[>..] = [];
     var y_tok_pre: u8[>..] = [];
-    if tok_cli_pre.len == 0 && cfg_yaml.len > 0 { let _ = read_yaml_key(cfg_yaml[..],"token",y_tok_pre); }
-    let configured_pre = if tok_cli_pre.len > 0 { tok_cli_pre } else { y_tok_pre[..] };
+    var raw_tok_pre: u8[>..] = [];
+    if tok_cli_pre.len > 0 { raw_tok_pre.append(tok_cli_pre); }
+    else if cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "token", y_tok_pre) && y_tok_pre.len > 0 { raw_tok_pre.append(y_tok_pre[..]); }
+    else if env("K3S_TOKEN", tok_env_pre) && tok_env_pre.len > 0 { raw_tok_pre.append(tok_env_pre[..]); }
+    var norm_tok_pre: u8[>..] = [];
+    normalize_k3s_token(raw_tok_pre[..], norm_tok_pre);
+    let configured_pre = norm_tok_pre[..];
     let self_raft_url = str("https://", node_ip4[..], ":", https_port);
+
+    if sys_node_mode && join_srv_buf.len > 0 && configured_pre.len > 0 && (join_ca_buf.len == 0 || !file_exists(join_ca_buf[..])) {
+        let fetched = str(tls_dir[..], "/server-ca.crt");
+        if fetch_cluster_cacert(join_srv_buf[..], fetched[..], raw_tok_pre[..]) {
+            join_ca_buf.clear();
+            join_ca_buf.append(fetched[..]);
+        }
+    }
 
     var pod_cidr_buf: u8[>..] = [];
     let pc_cli = cordis_cli::get(app, inv, F_POD_CIDR);
@@ -2262,6 +3815,14 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
     }
 
     let raft_meta_file = str(data_dir, "/raft-meta.json");
+    let etcd_marker = str(data_dir, "/server/db/etcd/member");
+    if sys_node_mode && join_srv_buf.len > 0 && file_exists(raft_meta_file[..]) && !file_exists(etcd_marker[..]) {
+        // Go K3s rejoin contract: `rm -rf /var/lib/rancher/k3s/server/db/etcd` forces fresh cluster rejoin
+        let _ = delete_file(db_path[..]);
+        let _ = delete_file(str(db_path[..], "-wal")[..]);
+        let _ = delete_file(str(db_path[..], "-shm")[..]);
+        let _ = delete_file(raft_meta_file[..]);
+    }
     if join_srv_buf.len > 0 && !file_exists(db_path[..]) {
         if configured_pre.len == 0 {
             write_stderr("fatal: k3s server --server requires --token\n");
@@ -2271,7 +3832,7 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
             write_stderr("fatal: k3s server --server requires --ca-cert (or pre-placed <data-dir>/tls/server-ca.crt)\n");
             return 1;
         }
-        if !raft_cluster::bootstrap_join(join_srv_buf[..], configured_pre, join_ca_buf[..], node_buf[..], self_raft_url[..], data_dir, db_path[..], tls_dir[..]) {
+        if !raft_cluster::bootstrap_join(join_srv_buf[..], configured_pre, join_ca_buf[..], node_buf[..], self_raft_url[..], data_dir, db_path[..], tls_dir[..], disable_etcd) {
             write_stderr(str("fatal: failed joining Raft HA cluster at ", join_srv_buf[..], "\n"));
             return 1;
         }
@@ -2296,13 +3857,16 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
                 }
             }
         }
-    } else if cluster_init && pod_cidr_buf.len == 0 {
-        pod_cidr_buf.append("10.88.1.0/24");
+    } else if (cluster_init || sys_node_mode) && pod_cidr_buf.len == 0 {
+        format(pod_cidr_buf, cluster_cidr4_pfx[..], "1.0/24");
     } else if file_exists(raft_meta_file[..]) {
         var existing_m = raft_cluster::RaftMeta { .. };
         if raft_cluster::load_meta(data_dir, existing_m) && existing_m.enabled {
             existing_m.self_url = kboot_ddd::clip(self_raft_url[..], 127);
             existing_m.last_hb_ms = kboot_ddd::now_ms();
+            if configured_pre.len > 0 {
+                existing_m.cluster_secret = kboot_ddd::clip(configured_pre, 127);
+            }
             if find(existing_m.peers_csv[..], ",") >= 0 {
                 existing_m.role = "follower";
             }
@@ -2311,11 +3875,13 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
     }
 
     let runtime_sock = cordis_cli::get(app, inv, F_RUNTIME_ENDPOINT);
-    let dns_p, _ = cordis_cli::get_int(app, inv, F_DNS_PORT);
+    var dns_p, _ = cordis_cli::get_int(app, inv, F_DNS_PORT);
     if dns_p < 0 || dns_p > 65535 {
         write_stderr("Invalid --dns-port\n");
         return cordis_cli::USAGE_ERROR;
     }
+    let dns_explicit = cordis_cli::count(inv, F_DNS_PORT) > 0;
+    if dns_p == 0 && (sys_node_mode || bind_addr == "0.0.0.0") { dns_p = 10053; }
     // Acquire exclusive ownership before writing credentials or node identity (skipped when `--disable-agent`).
     var rt = cri_runtime::RuntimeClient { .. };
     let api_p: i64 = if !disable_tls && https_port > 0 { https_port } else { 0 };
@@ -2324,6 +3890,7 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
     var y_preg: u8[>..] = [];
     if preg_arg.len > 0 { preg_buf.append(preg_arg); }
     else if cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "private-registry", y_preg) && y_preg.len > 0 { preg_buf.append(y_preg[..]); }
+    else if file_exists("/etc/rancher/k3s/registries.yaml") { preg_buf.append("/etc/rancher/k3s/registries.yaml"); }
     let child: i64 = if disable_agent { 0 } else { runtime_host::acquire(runtime,data_dir,runtime_sock,dns_p,rt,true,api_p,preg_buf[..],pod_cidr_buf[..]) };
     if child < 0 { return 1; }
     defer runtime_host::release(child);
@@ -2381,16 +3948,31 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
     let extra_san_cli = cordis_cli::get(app, inv, F_TLS_SAN);
     var eff_san_buf: u8[>..] = [];
     if extra_san_cli.len > 0 { eff_san_buf.append(extra_san_cli); }
+    var y_san: u8[>..] = [];
+    if cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "tls-san", y_san) && y_san.len > 0 {
+        if eff_san_buf.len > 0 { eff_san_buf.push(','); }
+        eff_san_buf.append(y_san[..]);
+    }
     if node_ip4[..] != "127.0.0.1" {
         if eff_san_buf.len > 0 { eff_san_buf.push(','); }
         format(eff_san_buf, "IP:", node_ip4[..]);
+    }
+    var y_extip: u8[>..] = [];
+    if cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "node-external-ip", y_extip) && y_extip.len > 0 {
+        let cm = find(y_extip[..], ",");
+        let e4: const u8[:] = if cm > 0 { trim(y_extip[..cm]) } else { trim(y_extip[..]) };
+        if e4.len > 0 && find(e4, ":") < 0 && e4 != "127.0.0.1" && e4 != node_ip4[..] {
+            if eff_san_buf.len > 0 { eff_san_buf.push(','); }
+            format(eff_san_buf, "IP:", e4);
+        }
     }
     if node_name.len > 0 {
         if eff_san_buf.len > 0 { eff_san_buf.push(','); }
         format(eff_san_buf, "DNS:", node_name);
     }
     let extra_san = eff_san_buf[..];
-    let ing_p, _ = cordis_cli::get_int(app, inv, F_INGRESS_PORT);
+    var ing_p, _ = cordis_cli::get_int(app, inv, F_INGRESS_PORT);
+    if cordis_cli::count(inv, F_INGRESS_PORT) == 0 && sys_node_mode { ing_p = 80; }
     let audit_log = cordis_cli::get(app, inv, F_AUDIT_LOG);
     let tick_i64, _ = cordis_cli::get_int(app, inv, F_TICK_MS);
     let tick_ms = if tick_i64 >= 100 { tick_i64 as! i32 } else { 500 };
@@ -2402,7 +3984,7 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
     if ds_arg.len > 0 { ds_ep.append(ds_arg); }
     else if env("K3S_DATASTORE_ENDPOINT", ds_env) && ds_env.len > 0 { ds_ep.append(ds_env[..]); }
     else if cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "datastore-endpoint", y_ds) && y_ds.len > 0 { ds_ep.append(y_ds[..]); }
-    let db_target: const u8[:] = if ds_ep.len > 0 { ds_ep[..] } else { db_path[..] };
+    let db_target: const u8[:] = if ds_ep.len > 0 && !starts_with(ds_ep[..], "t4://") { ds_ep[..] } else { db_path[..] };
     var db, eopen = kboot_orm::db_open_url(db_target);
     if kboot_ddd::is_err(eopen) {
         write_stderr(str("fatal: failed opening database: ", eopen.message[..], "\n"));
@@ -2420,7 +4002,7 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
     if !initialize_store(db) { return 1; }
     // Reserve standard cluster DNS 10.43.0.10 (slot 1) when built-in DNS is
     // published to managed Pods so user Services never collide with kube-dns.
-    if dns_p > 0 && child > 0 {
+    if dns_p > 0 && child > 0 && raft_cluster::is_leader_or_standalone(data_dir) {
         var existing = config_ctx::ServiceAggregate { .. };
         let has_dns, qerr = apiserver_service::qry_get_service(db,"kube-system","kube-dns",existing);
         if !kboot_ddd::is_err(qerr) && !has_dns {
@@ -2454,11 +4036,40 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
     // Pure-K ECDSA P-256 X.509v3 PKI bootstrap & TLS 1.3 listener (0 C files, 0 OpenSSL!)
     var tls_sec: u8[>..] = [];
     var ca_der: u8[>..] = [];
+    var extra_chain_der: u8[>..] = [];
+    var prev_ca_der: u8[>..] = [];
     var srv_der: u8[>..] = [];
     var srv_key: u8[>..] = [];
     var https_fd: i64 = 0;
     var sup_fd: i64 = 0;
     if !disable_tls {
+        var has_ca_rot = false;
+        {
+            var rot_cm = config_ctx::ConfigMapAggregate { .. };
+            let rot_found, _ = apiserver_service::qry_get_configmap(db, "kube-system", "k3s-ca-rotation", rot_cm);
+            if rot_found && rot_cm.data_json.len > 2 {
+                var rnodes: json::Node[>..] = []; var rbuf: u8[>..] = [];
+                let rroot, rerr = json::parse(rot_cm.data_json[..], rnodes, rbuf);
+                if rerr.len == 0 && rroot {
+                    let rcrt, ok1 = json::as_string(json::member(rroot, "caCrt"));
+                    let rkey, ok2 = json::as_string(json::member(rroot, "caKey"));
+                    if ok1 && ok2 && rcrt.len > 0 && rkey.len > 0 {
+                        var cur_ca: u8[>..] = [];
+                        let cur_ok = read_file(str(tls_dir[..], "/server-ca.crt")[..], cur_ca);
+                        if !cur_ok || cur_ca[..] != rcrt {
+                            if cur_ok && cur_ca.len > 0 {
+                                let _ = tls_pki::write_file_text(str(tls_dir[..], "/prev-server-ca.crt")[..], cur_ca[..]);
+                            }
+                            let _ = tls_pki::mkdir_p(tls_dir[..]);
+                            let _ = tls_pki::write_file_text(str(tls_dir[..], "/server-ca.crt")[..], rcrt);
+                            let _ = tls_pki::write_file_text(str(tls_dir[..], "/server-ca.key")[..], rkey);
+                            let _ = chmod(str(tls_dir[..], "/server-ca.key")[..], 384);
+                            has_ca_rot = true;
+                        }
+                    }
+                }
+            }
+        }
         let has_custom_ca = file_exists(str(tls_dir[..], "/server-ca.crt")[..]) &&
                             file_exists(str(tls_dir[..], "/server-ca.key")[..]) &&
                             !file_exists(str(tls_dir[..], "/serving.crt")[..]) &&
@@ -2466,20 +4077,62 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
                             !file_exists(str(tls_dir[..], "/client-admin.crt")[..]) &&
                             !file_exists(str(tls_dir[..], "/client-admin.key")[..]) &&
                             !file_exists(str(data_dir, "/kubeconfig.yaml")[..]);
-        if stat_kind(tls_dir[..],false) == 0 && !file_exists(str(data_dir,"/kubeconfig.yaml")[..]) {
+        let has_regen = file_exists(str(server_dir[..], "/tls/dynamic-cert-regenerate")[..]) || has_ca_rot;
+        let stls_pre = str(server_dir[..], "/tls");
+        let has_server_custom_ca = stat_kind(tls_dir[..], false) == 0 &&
+                                   file_exists(str(stls_pre[..], "/server-ca.crt")[..]) &&
+                                   file_exists(str(stls_pre[..], "/server-ca.key")[..]);
+        if has_server_custom_ca {
+            let e_pki = tls_pki::issue_pki(tls_dir[..],extra_san,true,stls_pre[..],ca_der,srv_der,srv_key);
+            if kboot_ddd::is_err(e_pki) { write_stderr(str("fatal: ",e_pki.message[..],"\n")); return 1; }
+        } else if stat_kind(tls_dir[..],false) == 0 && !file_exists(str(data_dir,"/kubeconfig.yaml")[..]) {
             let e_pki = tls_pki::issue_pki(tls_dir[..],extra_san,true,"",ca_der,srv_der,srv_key);
             if kboot_ddd::is_err(e_pki) { write_stderr(str("fatal: ",e_pki.message[..],"\n")); return 1; }
-        } else if has_custom_ca {
+        } else if has_custom_ca || has_regen {
             let e_pki = tls_pki::issue_pki(tls_dir[..],extra_san,false,tls_dir[..],ca_der,srv_der,srv_key);
             if kboot_ddd::is_err(e_pki) { write_stderr(str("fatal: ",e_pki.message[..],"\n")); return 1; }
         } else if !tls_pki::load_pki_der(tls_dir[..], ca_der, srv_der, srv_key) {
             write_stderr("fatal: invalid or incomplete cluster PKI\n");
             return 1;
         }
+        // RFC 8446 §4.4.2: send leaf CA in server Certificate chain when using a chained custom CA
+        {
+            var ca_pem_ch: u8[>..] = [];
+            if read_file(str(tls_dir[..], "/server-ca.crt")[..], ca_pem_ch) && tls_pki::count_pem_certs(ca_pem_ch[..]) >= 2 {
+                extra_chain_der.append(ca_der[..]);
+            }
+            var prev_pem_ch: u8[>..] = [];
+            if file_exists(str(tls_dir[..], "/prev-server-ca.crt")[..]) && read_file(str(tls_dir[..], "/prev-server-ca.crt")[..], prev_pem_ch) {
+                let _ = tls_pki::pem_decode(prev_pem_ch[..], prev_ca_der);
+            }
+        }
         var rb: u8[32] = [0; 32];
         if !random_bytes(rb[..]) {
             write_stderr("fatal: system CSPRNG unavailable for TLS internal secret\n");
             return 1;
+        }
+        // Seed standard kube-system/extension-apiserver-authentication ConfigMap + reader Role (required by metrics-server)
+        {
+            var r_out = enterprise_ctx::RbacRoleAggregate { .. };
+            let _ = enterprise_service::cmd_create_role(
+                db, false, "kube-system", "extension-apiserver-authentication-reader",
+                "get,list,watch", "configmaps", r_out,
+                "[{\"apiGroups\":[\"\"],\"resources\":[\"configmaps\"],\"verbs\":[\"get\",\"list\",\"watch\"]}]",
+            );
+            var ca_pem: u8[>..] = [];
+            if read_file(str(tls_dir[..], "/server-ca.crt")[..], ca_pem) && ca_pem.len > 0 {
+                var cm_data: u8[>..] = [];
+                cm_data.append("{\"client-ca-file\":");
+                json::format_string(cm_data, ca_pem[..]);
+                cm_data.append(",\"requestheader-client-ca-file\":");
+                json::format_string(cm_data, ca_pem[..]);
+                cm_data.append(",\"requestheader-allowed-names\":\"[\\\"front-proxy-client\\\"]\",\"requestheader-extra-headers-prefix\":\"[\\\"X-Remote-Extra-\\\"]\",\"requestheader-group-headers\":\"[\\\"X-Remote-Group\\\"]\",\"requestheader-username-headers\":\"[\\\"X-Remote-User\\\"]\"}");
+                var cm_hub = kboot_realtime::WakeHub { .. };
+                let cm_corr = kboot_ddd::correlation_new("system", "k3s", "cluster");
+                var cm_out = config_ctx::ConfigMapAggregate { .. };
+                let cm_found, _ = apiserver_service::qry_get_configmap(db, "kube-system", "extension-apiserver-authentication", cm_out);
+                let _ = apiserver_service::cmd_write_configmap(db, cm_hub, "kube-system", "extension-apiserver-authentication", cm_data[..], false, cm_corr, cm_out, cm_found);
+            }
         }
         kboot_auth::hex_encode(rb[..], tls_sec);
         https_fd = net::listen_tcp(bind_addr, https_port);
@@ -2501,7 +4154,14 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
         var srv_url: u8[>..] = [];
         format(srv_url, "https://127.0.0.1:", https_port);
         var kc_yaml: u8[>..] = [];
-        auth_middleware::render_kubeconfig(srv_url[..], tok_buf[..], ca_b64[..], kc_yaml);
+        var cli_crt_b64: u8[>..] = [];
+        var cli_key_b64: u8[>..] = [];
+        if sys_node_mode && tls_pki::read_file_b64(str(tls_dir[..], "/client-admin.crt")[..], cli_crt_b64) &&
+           tls_pki::read_file_b64(str(tls_dir[..], "/client-admin.key")[..], cli_key_b64) {
+            auth_middleware::render_kubeconfig_mtls(srv_url[..], ca_b64[..], cli_crt_b64[..], cli_key_b64[..], kc_yaml);
+        } else {
+            auth_middleware::render_kubeconfig(srv_url[..], tok_buf[..], ca_b64[..], kc_yaml);
+        }
         var kc_mode_s: u8[>..] = [];
         let kcm_cli = cordis_cli::get(app, inv, F_WRITE_KC_MODE);
         var y_kcm: u8[>..] = [];
@@ -2516,9 +4176,28 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
         var y_wkc: u8[>..] = [];
         if wkc_cli.len > 0 { wkc_buf.append(wkc_cli); }
         else if cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "write-kubeconfig", y_wkc) && y_wkc.len > 0 { wkc_buf.append(y_wkc[..]); }
+        else if sys_node_mode { wkc_buf.append("/etc/rancher/k3s/k3s.yaml"); }
         if wkc_buf.len > 0 {
             let _ = tls_pki::write_file_text(wkc_buf[..], kc_yaml[..]);
             let _ = chmod(wkc_buf[..], kc_mode);
+        }
+        // Write standard K3s node-token & mirror TLS tree into `<data-dir>/server/tls/`
+        {
+            var ca_pem_nt: u8[>..] = [];
+            if read_file(str(tls_dir[..], "/server-ca.crt")[..], ca_pem_nt) && ca_pem_nt.len > 0 {
+                let stls = str(server_dir[..], "/tls");
+                let regen = str(stls[..], "/dynamic-cert-regenerate");
+                let had_regen = file_exists(regen[..]);
+                sync_server_tls_tree(tls_dir[..], stls[..], had_regen);
+                if had_regen { let _ = delete_file(regen[..]); }
+                var ca_hash: u8[>..] = [];
+                kboot_auth::sha256_hex(ca_pem_nt[..], ca_hash);
+                var nt: u8[>..] = [];
+                format(nt, "K10", ca_hash[..], "::server:", tok_buf[..], "\n");
+                let nt_path = str(server_dir[..], "/node-token");
+                let _ = tls_pki::write_file_text(nt_path[..], nt[..]);
+                let _ = chmod(nt_path[..], 384);
+            }
         }
     }
     defer if https_fd > 0 { net::close(https_fd); };
@@ -2541,28 +4220,59 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
         dns_udp_fd = net::bind_udp(bind_addr, dns_p as! i32);
         dns_tcp_fd = net::listen_tcp(bind_addr, dns_p as! i32);
         if dns_tcp_fd <= 0 || dns_udp_fd <= 0 {
-            write_stderr(str("fatal: failed binding UDP/TCP DNS port ", dns_p, "\n"));
-            return 1;
+            if dns_explicit {
+                write_stderr(str("fatal: failed binding UDP/TCP DNS port ", dns_p, "\n"));
+                return 1;
+            }
+            if dns_udp_fd > 0 { net::close(dns_udp_fd); dns_udp_fd = 0; }
+            if dns_tcp_fd > 0 { net::close(dns_tcp_fd); dns_tcp_fd = 0; }
+            dns_p = 0;
         }
     }
 
     var ing_fd: i64 = 0;
+    var ing6_fd: i64 = 0;
+    var ing_tls_fd: i64 = 0;
     if ing_p > 0 {
         ing_fd = net::listen_tcp(bind_addr, ing_p as! i32);
         if ing_fd <= 0 { write_stderr(str("warn: failed binding pure-K Ingress port ", ing_p, "\n")); }
+        if node_ip6.len > 0 {
+            ing6_fd = net::listen_tcp(node_ip6[..], ing_p as! i32);
+        }
+        if ing_p == 80 && !disable_tls {
+            ing_tls_fd = net::listen_tcp(bind_addr, 443);
+        }
     }
     defer if ing_fd > 0 { net::close(ing_fd); };
+    defer if ing6_fd > 0 { net::close(ing6_fd); };
+    defer if ing_tls_fd > 0 { net::close(ing_tls_fd); };
 
-    let pull_thread = thread_spawn(cri_runtime::pull_worker,rt.socket_path[..]);
+    if child > 0 {
+        runtime_host::reset_pinned_images(data_dir);
+    }
+
+    let pull_t0 = thread_spawn(cri_runtime::pull_worker,rt.socket_path[..]);
+    let pull_t1 = thread_spawn(cri_runtime::pull_worker,rt.socket_path[..]);
+    let pull_t2 = thread_spawn(cri_runtime::pull_worker,rt.socket_path[..]);
+    let pull_t3 = thread_spawn(cri_runtime::pull_worker,rt.socket_path[..]);
     defer {
-        let _ = qget<cri_runtime::PullSlot>();
-        qput(cri_runtime::PullRequest { .. });
-        thread_wait(pull_thread);
+        for _ in 4 {
+            let _ = qget<cri_runtime::PullSlot>();
+            qput(cri_runtime::PullRequest { .. });
+        }
+        thread_wait(pull_t0);
+        thread_wait(pull_t1);
+        thread_wait(pull_t2);
+        thread_wait(pull_t3);
     }
     rt.background_pull = true;
     if !disable_tls {
         rt.ca_cert_path = kboot_ddd::clip(str(tls_dir[..], "/server-ca.crt")[..], 255);
         rt.jwt_secret = kboot_ddd::clip(jwt[..], 127);
+        var ca_seed_pem: u8[>..] = [];
+        if read_file(rt.ca_cert_path[..], ca_seed_pem) && ca_seed_pem.len > 0 {
+            apiserver_service::cmd_seed_root_ca_configmaps(db, ca_seed_pem[..]);
+        }
     }
     let relay_secret_arr = node_relay::derive_relay_secret(jwt[..]);
     var relay_fd: i64 = 0;
@@ -2592,6 +4302,7 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
         audit_log_path: kboot_ddd::clip(audit_log, 255),
         cluster_cidr6: kboot_ddd::clip(cluster_cidr6[..], 63),
         service_cidr6: kboot_ddd::clip(service_cidr6[..], 63),
+        cluster_cidr4_pfx: cluster_cidr4_pfx,
         disable_controller_manager: disable_cm,
         disable_scheduler: disable_sched,
         disable_agent: disable_agent,
@@ -2606,12 +4317,33 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
     var init_hub = kboot_realtime::WakeHub { .. };
 
     // Register or remove embedded datastore member record for `/db/info` (`docker/etcd` parity)
-    var disable_etcd = cordis_cli::get_bool(app, inv, F_DISABLE_ETCD);
-    var y_de: u8[>..] = [];
-    if !disable_etcd && cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "disable-etcd", y_de) && y_de[..] == "true" {
-        disable_etcd = true;
-    }
     let startup_leader = raft_cluster::is_leader_or_standalone(data_dir);
+    if sys_node_mode {
+        var se_cfg = cordis_cli::get_bool(app, inv, F_SECRETS_ENC);
+        var y_se: u8[>..] = [];
+        if !se_cfg && cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "secrets-encryption", y_se) && y_se[..] == "true" {
+            se_cfg = true;
+        }
+        if se_cfg {
+            var cur_es = enterprise_service::EncStateRecord { .. };
+            let got_remote = raft_cluster::is_enabled(data_dir) &&
+                             raft_cluster::fetch_leader_enc_state(data_dir, sctx.ca_cert_path[..], cur_es);
+            if got_remote || enterprise_service::qry_get_enc_state(db, cur_es) {
+                if cur_es.provider[..] == "k3s:enc:v1" {
+                    cur_es.provider = kboot_ddd::clip(configured_enc_provider(), 31);
+                    if !got_remote && startup_leader { let _ = enterprise_service::cmd_save_enc_state(db, cur_es); }
+                }
+                var eh: u8[>..] = [];
+                compute_enc_hash(cur_es, eh);
+                save_local_enc_state(data_dir, cur_es, eh[..]);
+                if got_remote {
+                    raft_cluster::report_enc_hash_to_leader(data_dir, sctx.ca_cert_path[..], sctx.node_name[..], eh[..]);
+                } else {
+                    let _ = enterprise_service::cmd_upsert_enc_node_hash(db, sctx.node_name[..], eh[..]);
+                }
+            }
+        }
+    }
     if startup_leader {
         if disable_etcd {
             enterprise_service::cmd_remove_cluster_member(db, sctx.node_name[..]);
@@ -2620,6 +4352,8 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
             let p_url = str("https://", sctx.node_ip[..], ":2380");
             enterprise_service::cmd_register_cluster_member(db, sctx.node_name[..], c_url[..], p_url[..]);
         }
+    } else if disable_etcd {
+        raft_cluster::remove_self_from_leader(data_dir, sctx.ca_cert_path[..], sctx.node_name[..]);
     }
 
     if !disable_agent && startup_leader {
@@ -2659,7 +4393,8 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
         var y_eip: u8[>..] = [];
         if ext_ip_cli.len > 0 { ext_ip_buf.append(ext_ip_cli); }
         else if cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "node-external-ip", y_eip) && y_eip.len > 0 { ext_ip_buf.append(y_eip[..]); }
-        let ext_ip = ext_ip_buf[..];
+        let ext_cm = find(ext_ip_buf[..], ",");
+        let ext_ip: const u8[:] = if ext_cm > 0 { trim(ext_ip_buf[..ext_cm]) } else { trim(ext_ip_buf[..]) };
 
         if nlbl_json.len > 2 || ntnt_json.len > 2 || ext_ip.len > 0 || node_ip6.len > 0 {
             if ntnt_json.len > 511 ||
@@ -2682,13 +4417,17 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
         }
     }
 
+    if sys_node_mode {
+        seed_default_system_manifests(data_dir);
+    }
     if !disable_tls {
         write_stderr(str("k3s server (100% pure-K TLS 1.3+mTLS) listening on https://", bind_addr, ":", https_port, " node=", sctx.node_name[..], " krun=", sctx.krun.socket_path[..], "\n"));
     } else {
         write_stderr(str("k3s server (pure-K HTTP) listening on http://", bind_addr, ":", http_port, " node=", sctx.node_name[..], " krun=", sctx.krun.socket_path[..], "\n"));
     }
+    sd_notify_ready();
 
-    let tls_ch = channel::open<i64>(64);
+    let tls_ch = channel::open<i64>(256);
     defer channel::release(tls_ch);
     let http_ch = channel::open<i64>(64);
     defer channel::release(http_ch);
@@ -2714,12 +4453,16 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
     };
     var raft_bg_thread: i64 = 0;
     if raft_cluster::is_enabled(data_dir) {
+        let _ = tls_pki::mkdir_p(str(data_dir, "/server/db/etcd")[..]);
+        let _ = tls_pki::write_file_text(str(data_dir, "/server/db/etcd/member")[..], "active\n");
         var r_dbp: u8[>..] = []; r_dbp.append(db_path[..]);
         var r_ddp: u8[>..] = []; r_ddp.append(data_dir);
         var r_cap: u8[>..] = []; r_cap.append(sctx.ca_cert_path[..]);
         var r_nn: u8[>..] = []; r_nn.append(sctx.node_name[..]);
         var r_ni: u8[>..] = []; r_ni.append(sctx.node_ip[..]);
-        raft_bg_thread = thread_spawn(raft_cluster::raft_bg_loop, r_dbp[..], r_ddp[..], r_cap[..], r_nn[..], r_ni[..], local_kport, disable_agent, rt);
+        var r_ni6: u8[>..] = []; r_ni6.append(node_ip6[..]);
+        let drive_cp = disable_etcd && !disable_apisrv && !disable_cm && !disable_sched;
+        raft_bg_thread = thread_spawn(raft_cluster::raft_bg_loop, r_dbp[..], r_ddp[..], r_cap[..], r_nn[..], r_ni[..], r_ni6[..], local_kport, disable_agent, rt, drive_cp, disable_etcd);
     }
     defer if raft_bg_thread > 0 {
         qput(raft_cluster::RaftBgStop { stop: true });
@@ -2727,6 +4470,8 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
     };
     let ing_ch = channel::open<i64>(64);
     defer channel::release(ing_ch);
+    let ing_tls_ch = channel::open<i64>(64);
+    defer channel::release(ing_tls_ch);
     let proxy_ch = channel::open<net_services::ServiceProxyConn>(64);
     defer channel::release(proxy_ch);
 
@@ -2741,45 +4486,49 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
     }
     var overlay_pool = net_services::OverlayPool { .. };
     if overlay_routes_buf.len > 0 {
-        net_services::start_overlay_pool(db_path[..], rt, local_nd_buf[..], relay_sec_buf[..], overlay_routes_buf[..], overlay_pool);
+        net_services::start_overlay_pool(db_path[..], rt, local_nd_buf[..], relay_sec_buf[..], overlay_routes_buf[..], overlay_pool, https_port);
     }
     defer net_services::stop_overlay_pool(overlay_pool);
+    let reconcile_thread = thread_spawn(reconcile_bg_thread, tick_ms, sctx, db_path[..], child > 0, dd_buf[..], rt_id_buf[..]);
+    defer {
+        qput(ReconcileStop { stop: true });
+        thread_wait(reconcile_thread);
+    };
+    var tls_threads: i64[16] = [0; 16];
+    for ti in 16 {
+        tls_threads[ti] = thread_spawn(tls_os_worker_thread, tls_ch, sctx, db_path[..],
+                                       srv_der[..], srv_key[..], ca_der[..], extra_chain_der[..], prev_ca_der[..]);
+    }
+    let accept_tid = thread_spawn(accept_https_thread, https_fd, sup_fd, tls_ch);
+    defer {
+        qput(AcceptStop { stop: true });
+        if accept_tid > 0 { thread_wait(accept_tid); }
+        channel::close(tls_ch);
+        for ti in 16 {
+            if tls_threads[ti] > 0 { thread_wait(tls_threads[ti]); }
+        }
+    };
     task_scope(
-        accept_to_channel_task(https_fd, tls_ch),
-        accept_extra_to_channel_task(sup_fd, tls_ch),
-        tls_worker_task(tls_ch, sctx, db, srv_der[..], srv_key[..], ca_der[..]),
-        tls_worker_task(tls_ch, sctx, db, srv_der[..], srv_key[..], ca_der[..]),
-        tls_worker_task(tls_ch, sctx, db, srv_der[..], srv_key[..], ca_der[..]),
-        tls_worker_task(tls_ch, sctx, db, srv_der[..], srv_key[..], ca_der[..]),
-        tls_worker_task(tls_ch, sctx, db, srv_der[..], srv_key[..], ca_der[..]),
-        tls_worker_task(tls_ch, sctx, db, srv_der[..], srv_key[..], ca_der[..]),
-        tls_worker_task(tls_ch, sctx, db, srv_der[..], srv_key[..], ca_der[..]),
-        tls_worker_task(tls_ch, sctx, db, srv_der[..], srv_key[..], ca_der[..]),
-        tls_worker_task(tls_ch, sctx, db, srv_der[..], srv_key[..], ca_der[..]),
-        tls_worker_task(tls_ch, sctx, db, srv_der[..], srv_key[..], ca_der[..]),
-        tls_worker_task(tls_ch, sctx, db, srv_der[..], srv_key[..], ca_der[..]),
-        tls_worker_task(tls_ch, sctx, db, srv_der[..], srv_key[..], ca_der[..]),
-        tls_worker_task(tls_ch, sctx, db, srv_der[..], srv_key[..], ca_der[..]),
-        tls_worker_task(tls_ch, sctx, db, srv_der[..], srv_key[..], ca_der[..]),
-        tls_worker_task(tls_ch, sctx, db, srv_der[..], srv_key[..], ca_der[..]),
-        tls_worker_task(tls_ch, sctx, db, srv_der[..], srv_key[..], ca_der[..]),
         accept_to_channel_task(http_fd, http_ch),
         http_worker_task(http_ch, sctx, db),
         http_worker_task(http_ch, sctx, db),
         http_worker_task(http_ch, sctx, db),
         http_worker_task(http_ch, sctx, db),
         accept_to_channel_task(ing_fd, ing_ch),
+        accept_extra_to_channel_task(ing6_fd, ing_ch),
         ingress_worker_task(ing_ch, db, rt, local_nd_buf[..], relay_sec_buf[..]),
         ingress_worker_task(ing_ch, db, rt, local_nd_buf[..], relay_sec_buf[..]),
         ingress_worker_task(ing_ch, db, rt, local_nd_buf[..], relay_sec_buf[..]),
         ingress_worker_task(ing_ch, db, rt, local_nd_buf[..], relay_sec_buf[..]),
-        net_services::service_proxy_sync_task(db, bind_addr_buf[..], proxy_ch),
+        accept_to_channel_task(ing_tls_fd, ing_tls_ch),
+        ingress_tls_worker_task(ing_tls_ch, db, rt, srv_der[..], srv_key[..], local_nd_buf[..], relay_sec_buf[..]),
+        ingress_tls_worker_task(ing_tls_ch, db, rt, srv_der[..], srv_key[..], local_nd_buf[..], relay_sec_buf[..]),
+        net_services::service_proxy_sync_task(db, bind_addr_buf[..], proxy_ch, node_ip6[..], sys_node_mode),
         net_services::service_proxy_worker_task(proxy_ch, db, rt, local_nd_buf[..], relay_sec_buf[..]),
         net_services::service_proxy_worker_task(proxy_ch, db, rt, local_nd_buf[..], relay_sec_buf[..]),
         net_services::service_proxy_worker_task(proxy_ch, db, rt, local_nd_buf[..], relay_sec_buf[..]),
         net_services::service_proxy_worker_task(proxy_ch, db, rt, local_nd_buf[..], relay_sec_buf[..]),
         watch_runtime(child),
-        reconcile_tick_task(tick_ms, sctx, db, child > 0, dd_buf[..], rt_id_buf[..]),
     ) { scope =>
         scope.join();
     }
@@ -2855,14 +4604,47 @@ fn main_cli(runtime: const u8[:][:]) -> i64 {
     ];
     var app = cordis_cli::App { commands: commands[..], flags: CLI_FLAGS[..], version: VERSION };
     let argv = args();
+    if argv.len >= 1 {
+        let base0 = path_basename(argv[0]);
+        if base0 == "crictl" { return cmd_crictl(argv[1..]); }
+        if base0 == "ctr" { return cmd_ctr(argv[1..]); }
+        if base0 == "kubectl" { return cmd_kubectl(argv[1..], argv[0]); }
+    }
     if argv.len >= 2 && argv[1] == "kact" {
         return cmd_kact(argv[2..]);
     }
     if argv.len >= 2 && argv[1] == "kubectl" {
         return cmd_kubectl(argv[2..]);
     }
+    if argv.len >= 2 && argv[1] == "crictl" {
+        return cmd_crictl(argv[2..]);
+    }
+    if argv.len >= 2 && argv[1] == "ctr" {
+        return cmd_ctr(argv[2..]);
+    }
+    // Normalize Go-style `--bool-flag=true`/`--bool-flag=false` for cordis_cli boolean flags.
+    var norm_args: const u8[:][>..] = [];
+    for i in 1..argv.len {
+        let a = argv[i];
+        if starts_with(a, "--") && ends_with(a, "=true") {
+            let base = a[..a.len - 5];
+            var is_bool = false;
+            for f in CLI_FLAGS {
+                if f.kind == cordis_cli::SWITCH && f.name == base[2..] { is_bool = true; break; }
+            }
+            if is_bool { norm_args.push(base); continue; }
+        } else if starts_with(a, "--") && ends_with(a, "=false") {
+            let base = a[..a.len - 6];
+            var is_bool = false;
+            for f in CLI_FLAGS {
+                if f.kind == cordis_cli::SWITCH && f.name == base[2..] { is_bool = true; break; }
+            }
+            if is_bool { continue; }
+        }
+        norm_args.push(a);
+    }
     var inv = cordis_cli::Invocation {};
-    if !cordis_cli::parse(app, argv[1..], inv) { return cordis_cli::report(app, inv); }
+    if !cordis_cli::parse(app, norm_args[..], inv) { return cordis_cli::report(app, inv); }
     if inv.action != cordis_cli::EXECUTE { return cordis_cli::render_action(app, inv); }
     return dispatch_cli(runtime, app, inv);
 }

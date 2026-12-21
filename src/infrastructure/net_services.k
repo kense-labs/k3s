@@ -378,6 +378,40 @@ fn dns_lookup_service(db: const kboot_orm::Db&, qname: const u8[:], ip_out: u8[:
         }
         p = e + 1;
     }
+    if pc == 6 && name.len == 0 &&
+       qname[parts_s[3]..parts_e[3]] == "svc" && qname[parts_s[4]..parts_e[4]] == "cluster" && qname[parts_s[5]..parts_e[5]] == "local" {
+        // Headless/subdomain Pod DNS: `<pod-hostname>.<svc>.<ns>.svc.cluster.local`
+        let h_pod = qname[parts_s[0]..parts_e[0]];
+        let h_svc = qname[parts_s[1]..parts_e[1]];
+        let h_ns = qname[parts_s[2]..parts_e[2]];
+        let pst, perr = kboot_orm::db_prepare(db, "SELECT name, pod_ip, template_extra FROM k3s_pods WHERE namespace=? AND phase='Running' AND deletion_timestamp_ms=0 AND pod_ip!=''");
+        if !kboot_ddd::is_err(perr) {
+            let _ = kboot_orm::sqlite_bind_text(pst, 1, h_ns);
+            var pnm: u8[>..] = []; var pip: u8[>..] = []; var pex: u8[>..] = [];
+            while kboot_orm::sqlite_step(pst) == kboot_orm::SQLITE_ROW {
+                pnm.clear(); pip.clear(); pex.clear();
+                let _ = kboot_orm::sqlite_col_text(pst, 0, pnm);
+                let _ = kboot_orm::sqlite_col_text(pst, 1, pip);
+                let _ = kboot_orm::sqlite_col_text(pst, 2, pex);
+                var match_h = pnm[..] == h_pod;
+                if !match_h && pex.len > 2 && find(pex[..], h_pod) >= 0 {
+                    var en: json::Node[>..] = []; var eb: u8[>..] = [];
+                    let er, ee = json::parse(pex[..], en, eb);
+                    if ee.len == 0 && er {
+                        let hn, hok = json::as_string(json::member(er, "hostname"));
+                        let sd, sok = json::as_string(json::member(er, "subdomain"));
+                        if hok && hn == h_pod && (!sok || sd.len == 0 || sd == h_svc) { match_h = true; }
+                    }
+                }
+                if match_h && tls_pki::parse_ipv4(pip[..], ip_out) {
+                    kboot_orm::sqlite_finalize(pst);
+                    return 0;
+                }
+            }
+            kboot_orm::sqlite_finalize(pst);
+        }
+        return 3;
+    }
     if pc < 1 || (name.len > 0 && pc != 5) { return 3; }
     if pc >= 3 {
         let p2 = qname[parts_s[2]..parts_e[2]];
@@ -619,6 +653,54 @@ fn dns_lookup_ipv6(db: const kboot_orm::Db&, qname: const u8[:], ip6_out: u8[:])
     return parse_ipv6_bytes(ip6_s[..], ip6_out);
 }
 
+fn dns_encode_dotted(host: const u8[:], out: u8[>..]&) -> bool {
+    out.clear();
+    if host.len == 0 || host.len > 253 { return false; }
+    var p: i64 = 0;
+    while p < host.len {
+        var e = p;
+        while e < host.len && host[e] != '.' { e += 1; }
+        let l = e - p;
+        if l > 63 { return false; }
+        if l > 0 {
+            out.push(l as! u8);
+            out.append(host[p..e]);
+        }
+        p = e + 1;
+    }
+    out.push(0);
+    return out.len > 1;
+}
+
+fn dns_lookup_external_name(db: const kboot_orm::Db&, qname: const u8[:], cname_wire: u8[>..]&, cname_str: u8[>..]&) -> bool {
+    cname_wire.clear();
+    cname_str.clear();
+    var parts_s: i64[8] = [0; 8]; var parts_e: i64[8] = [0; 8]; var pc: i64 = 0; var p: i64 = 0;
+    while p < qname.len && pc < 8 {
+        var e = p;
+        while e < qname.len && qname[e] != '.' { e += 1; }
+        if e > p { parts_s[pc] = p; parts_e[pc] = e; pc += 1; }
+        p = e + 1;
+    }
+    if pc < 1 { return false; }
+    if pc >= 3 {
+        if qname[parts_s[2]..parts_e[2]] != "svc" { return false; }
+        if pc == 5 && (qname[parts_s[3]..parts_e[3]] != "cluster" || qname[parts_s[4]..parts_e[4]] != "local") { return false; }
+        if pc != 3 && pc != 5 { return false; }
+    }
+    let svc = qname[parts_s[0]..parts_e[0]];
+    let ns: const u8[:] = if pc >= 2 { qname[parts_s[1]..parts_e[1]] } else { "default" };
+    let st, err = kboot_orm::db_prepare(db, "SELECT external_ips FROM k3s_services WHERE namespace=? AND name=? AND service_type='ExternalName'");
+    if kboot_ddd::is_err(err) { return false; }
+    defer kboot_orm::sqlite_finalize(st);
+    let _ = kboot_orm::sqlite_bind_text(st, 1, ns);
+    let _ = kboot_orm::sqlite_bind_text(st, 2, svc);
+    if kboot_orm::sqlite_step(st) != kboot_orm::SQLITE_ROW { return false; }
+    let _ = kboot_orm::sqlite_col_text(st, 0, cname_str);
+    if cname_str.len == 0 { return false; }
+    return dns_encode_dotted(cname_str[..], cname_wire);
+}
+
 fn build_dns_response(db: const kboot_orm::Db&, q: const u8[:], resp: u8[>..]&) -> bool {
     resp.clear();
     if q.len < 17 || (q[2] & 0xfa) != 0 || q[4] != 0 || q[5] != 1 { return false; }
@@ -645,6 +727,8 @@ fn build_dns_response(db: const kboot_orm::Db&, q: const u8[:], resp: u8[>..]&) 
 
     var ip4: u8[4] = [0; 4];
     var ptr_wire: u8[>..] = [];
+    var cname_wire: u8[>..] = [];
+    var cname_str: u8[>..] = [];
     var port: i64 = 0; var rcode: u8 = 3;
     var target: i64 = 12;
     if ends_with(qname[..], ".in-addr.arpa") {
@@ -671,25 +755,56 @@ fn build_dns_response(db: const kboot_orm::Db&, q: const u8[:], resp: u8[>..]&) 
             }
         }
     } else {
-        rcode = dns_lookup_service(db,qname[..],ip4[..],"","",port);
+        if dns_lookup_external_name(db, qname[..], cname_wire, cname_str) {
+            rcode = 0;
+        } else {
+            rcode = dns_lookup_service(db,qname[..],ip4[..],"","",port);
+        }
     }
     var ip6: u8[16] = [0; 16];
-    let found_a = rcode == 0 && port == 0 && ptr_wire.len == 0 && qtype == 1;
-    let found_aaaa = rcode == 0 && port == 0 && ptr_wire.len == 0 && qtype == 28 && dns_lookup_ipv6(db, qname[..], ip6[..]);
+    let found_cname = rcode == 0 && cname_wire.len > 0 && (qtype == 5 || qtype == 1 || qtype == 28);
+    var cname_chain_a = false;
+    if found_cname && qtype == 1 {
+        var cnorm: u8[>..] = [];
+        for ci in cname_str.len {
+            let ch = cname_str[ci];
+            cnorm.push(if ch >= 'A' && ch <= 'Z' { ch + 32 } else { ch });
+        }
+        while cnorm.len > 0 && cnorm[cnorm.len - 1] == '.' { cnorm.pop(); }
+        var cport: i64 = 0;
+        if dns_lookup_service(db, cnorm[..], ip4[..], "", "", cport) == 0 {
+            cname_chain_a = true;
+        }
+    }
+    let found_a = !found_cname && rcode == 0 && port == 0 && ptr_wire.len == 0 && qtype == 1;
+    let found_aaaa = !found_cname && rcode == 0 && port == 0 && ptr_wire.len == 0 && qtype == 28 && dns_lookup_ipv6(db, qname[..], ip6[..]);
     let found_srv = rcode == 0 && port > 0 && qtype == 33;
     let found_ptr = rcode == 0 && ptr_wire.len > 0 && qtype == 12;
+    let an_cnt: u8 = if found_cname { if cname_chain_a { 2 } else { 1 } }
+        else if found_a || found_aaaa || found_srv || found_ptr { 1 } else { 0 };
 
     // Header (12 bytes): RFC 4074 — return NOERROR (empty answer) for non-A/AAAA queries on existing names
     resp.push(q[0]); resp.push(q[1]); // ID
     resp.push(0x80 | (q[2] & 1)); // QR, echo RD
     resp.push(0x80 | rcode);
     resp.push(0); resp.push(1);       // QDCOUNT=1
-    resp.push(0); resp.push(if found_a || found_aaaa || found_srv || found_ptr { 1 } else { 0 }); // ANCOUNT
+    resp.push(0); resp.push(an_cnt);  // ANCOUNT
     resp.push(0); resp.push(0);       // NSCOUNT=0
     resp.push(0); resp.push(0);       // ARCOUNT=0
     // Question echo
     resp.append(q[12..q_end]);
-    if found_a {
+    if found_cname {
+        let clen = cname_wire.len;
+        let rr: u8[12] = [0xc0, 0x0c, 0, 5, 0, 1, 0, 0, 0, 30, (clen >> 8) as! u8, (clen & 255) as! u8];
+        resp.append(rr[..]);
+        resp.append(cname_wire[..]);
+        if cname_chain_a {
+            resp.append(cname_wire[..]);
+            let rra: u8[10] = [0, 1, 0, 1, 0, 0, 0, 30, 0, 4];
+            resp.append(rra[..]);
+            resp.append(ip4[..]);
+        }
+    } else if found_a {
         // Answer RR: pointer 0xC00C, Type A(1), Class IN(1), TTL 30s, RDLENGTH 4, IPv4
         let rr: u8[12] = [0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 30, 0, 4];
         resp.append(rr[..]);
@@ -777,6 +892,44 @@ thread_fn serve_dns_tcp(fd: i64, path: u8[]) {
         let cfd = net::accept(fd, 200);
         if cfd <= 0 { continue; }
         handle_dns_tcp_sync(cfd, db);
+    }
+}
+
+thread_fn forward_dns_udp(fd: i64, up_host: u8[], up_port: i32) {
+    var q: u8[>..] = []; var peer: u8[>..] = []; var port: i32 = 0;
+    var ans: u8[>..] = []; var rpeer: u8[>..] = []; var rport: i32 = 0;
+    loop {
+        let _, stop = qpoll<DnsStop>();
+        if stop { return; }
+        q.clear(); peer.clear();
+        let n = net::recvfrom(fd, q, 4096, peer, port, 200);
+        if n == -2 { continue; }
+        if n <= 0 { continue; }
+        let ufd = net::bind_udp("0.0.0.0", 0);
+        if ufd <= 0 { continue; }
+        if net::sendto_some(ufd, q[..], up_host[..], up_port) > 0 {
+            ans.clear(); rpeer.clear();
+            let rn = net::recvfrom(ufd, ans, 4096, rpeer, rport, 2000);
+            if rn > 0 {
+                let _ = net::sendto_some(fd, ans[..], peer[..], port);
+            }
+        }
+        net::close(ufd);
+    }
+}
+
+thread_fn forward_dns_tcp(fd: i64, up_host: u8[], up_port: i32) {
+    loop {
+        let _, stop = qpoll<DnsTcpStop>();
+        if stop { return; }
+        let cfd = net::accept(fd, 200);
+        if cfd <= 0 { continue; }
+        let ufd = net::connect_tcp(up_host[..], up_port, 2000);
+        if ufd > 0 {
+            node_relay::pump_pair(cfd, ufd);
+            net::close(ufd);
+        }
+        net::close(cfd);
     }
 }
 
@@ -1040,7 +1193,31 @@ fn connect_ingress(rt: const cri_runtime::RuntimeClient&, db: const kboot_orm::D
         }
     }
     kboot_orm::sqlite_finalize(stmt);
-    if !found && !match_httproute(db, host, path, matched_ns, matched_svc, matched_port) { return -2; }
+    if !found && !match_httproute(db, host, path, matched_ns, matched_svc, matched_port) {
+        // Fallback: direct ClusterIP HTTP request on port 80 when wildcard ingress holds 0.0.0.0:80.
+        let sst, serr = kboot_orm::db_prepare(db, "SELECT namespace, name, cluster_slot, cluster_ip6, port FROM k3s_services WHERE service_type != 'ExternalName' AND cluster_slot > 0 AND port > 0");
+        if !kboot_ddd::is_err(serr) {
+            var sns: u8[>..] = []; var snm: u8[>..] = []; var sip6: u8[>..] = []; var sip4: u8[>..] = [];
+            while kboot_orm::sqlite_step(sst) == kboot_orm::SQLITE_ROW {
+                sns.clear(); snm.clear(); sip6.clear(); sip4.clear();
+                let _ = kboot_orm::sqlite_col_text(sst, 0, sns);
+                let _ = kboot_orm::sqlite_col_text(sst, 1, snm);
+                let slot = kboot_orm::sqlite_col_int(sst, 2);
+                let _ = kboot_orm::sqlite_col_text(sst, 3, sip6);
+                let sp = kboot_orm::sqlite_col_int(sst, 4);
+                config_ctx::cluster_ip_for_slot(slot, sip4);
+                if (sip4.len > 0 && sip4[..] == host) || (sip6.len > 0 && ci_eq(sip6[..], host)) {
+                    matched_ns.clear(); matched_ns.append(sns[..]);
+                    matched_svc.clear(); matched_svc.append(snm[..]);
+                    matched_port = sp;
+                    found = true;
+                    break;
+                }
+            }
+            kboot_orm::sqlite_finalize(sst);
+        }
+        if !found { return -2; }
+    }
 
     port_out = matched_port as! i32;
     return connect_service(rt,db,matched_ns[..],matched_svc[..],kboot_ddd::now_ms(),ip_out,port_out,"",str(matched_port),local_node,relay_secret);
@@ -1073,7 +1250,20 @@ fn dial_backend(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClient&,
     if cid.len == 0 || node_uid.len == 0 { return -1; }
     var r_src_ns: u8[>..] = []; var r_src_lbl: u8[>..] = [];
     var has_cross_src = false;
-    if local_node.len > 0 && node[..] != local_node {
+    var has_pod_src = false;
+    if src_ip.len > 0 && src_ip != "127.0.0.1" {
+        let sst, serr = kboot_orm::db_prepare(db, "SELECT namespace,labels_json FROM k3s_pods WHERE pod_ip=? AND phase='Running' AND deletion_timestamp_ms=0 LIMIT 1");
+        if !kboot_ddd::is_err(serr) {
+            let _ = kboot_orm::sqlite_bind_text(sst, 1, src_ip);
+            has_pod_src = kboot_orm::sqlite_step(sst) == kboot_orm::SQLITE_ROW;
+            if has_pod_src {
+                let _ = kboot_orm::sqlite_col_text(sst, 0, r_src_ns);
+                let _ = kboot_orm::sqlite_col_text(sst, 1, r_src_lbl);
+            }
+            kboot_orm::sqlite_finalize(sst);
+        }
+    }
+    if !has_pod_src && local_node.len > 0 && node[..] != local_node {
         let est, eerr = kboot_orm::db_prepare(db, "SELECT namespace,labels_json FROM k3s_pods WHERE node_name=? AND namespace=? AND phase='Running' AND deletion_timestamp_ms=0 LIMIT 1");
         if !kboot_ddd::is_err(eerr) {
             let _ = kboot_orm::sqlite_bind_text(est, 1, local_node);
@@ -1086,14 +1276,15 @@ fn dial_backend(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClient&,
             kboot_orm::sqlite_finalize(est);
         }
     }
-    let eff_src_ns: const u8[:] = if has_cross_src && r_src_ns.len > 0 { r_src_ns[..] } else { src_ns };
-    let eff_src_lbl: const u8[:] = if has_cross_src && r_src_lbl.len > 0 { r_src_lbl[..] } else { src_labels };
+    let has_eff_src = has_pod_src || has_cross_src;
+    let eff_src_ns: const u8[:] = if has_eff_src && r_src_ns.len > 0 { r_src_ns[..] } else { src_ns };
+    let eff_src_lbl: const u8[:] = if has_eff_src && r_src_lbl.len > 0 { r_src_lbl[..] } else { src_labels };
     if !enterprise_service::networkpolicy_allows_ingress(db, pod_ns[..], pod_labels[..], port, eff_src_ns, src_ip, eff_src_lbl) ||
-       (has_cross_src && !enterprise_service::networkpolicy_allows_egress(db, pod_ns[..], r_src_lbl[..], port, pod_ns[..], ip, pod_labels[..])) { return -1; }
+       (has_eff_src && !enterprise_service::networkpolicy_allows_egress(db, eff_src_ns, r_src_lbl[..], port, pod_ns[..], ip, pod_labels[..])) { return -1; }
     if local_node.len > 0 && node[..] != local_node && kport > 0 && relay_secret.len > 0 {
-        return node_relay::remote_dial_pod(node_ip[..], kport as! i32, relay_secret, cid[..], uid, node[..], ip, port, node_uid[..]);
+        return node_relay::remote_dial_pod(node_ip[..], kport as! i32, relay_secret, cid[..], uid, node[..], ip, port, node_uid[..], src_ip);
     }
-    return cri_runtime::dial_pod_tcp(rt,cid[..],uid,node[..],ip,port,node_uid[..]);
+    return cri_runtime::dial_pod_tcp(rt,cid[..],uid,node[..],ip,port,node_uid[..],src_ip);
 }
 
 async fn proxy_error(fd: i64, code: i32, msg: const u8[:]) {
@@ -1159,12 +1350,25 @@ async fn forward_ingress(fd: i64, db: kboot_orm::Db, rt: cri_runtime::RuntimeCli
         let hk = ln[..col];
         if ci_eq(hk,"host") {
             let hv = trim_ws(ln[col+1..]);
-            let pcol = find(hv,":");
-            if host.len > 0 || hv.len == 0 || pcol == 0 {
+            if host.len > 0 || hv.len == 0 {
                 await proxy_error(fd,400,"k3s ingress: invalid host\n");
                 return;
             }
-            host.append(if pcol > 0 { hv[..pcol] } else { hv });
+            if hv[0] == '[' {
+                let rb = find(hv, "]");
+                if rb <= 1 {
+                    await proxy_error(fd,400,"k3s ingress: invalid host\n");
+                    return;
+                }
+                host.append(hv[1..rb]);
+            } else {
+                let pcol = find(hv,":");
+                if pcol == 0 {
+                    await proxy_error(fd,400,"k3s ingress: invalid host\n");
+                    return;
+                }
+                host.append(if pcol > 0 { hv[..pcol] } else { hv });
+            }
         }
         if !ci_eq(hk,"connection") && !ci_eq(hk,"content-length") && !ci_eq(hk,"transfer-encoding") &&
            !ci_eq(hk,"trailer") && !ci_eq(hk,"expect") {
@@ -1199,6 +1403,100 @@ async fn forward_ingress(fd: i64, db: kboot_orm::Db, rt: cri_runtime::RuntimeCli
     }
 }
 
+async fn handle_ingress_tls_client(fd: i64, db: kboot_orm::Db, rt: cri_runtime::RuntimeClient,
+                                   srv_der: const u8[:], srv_key: const u8[:],
+                                   local_node: const u8[:] = "", relay_secret: const u8[:] = "") {
+    defer net::close(fd);
+    var ch = crypto_tls::Channel { .. };
+    var cli_cn: u8[>..] = [];
+    var cli_org: u8[>..] = [];
+    var empty_ca: u8[>..] = [];
+    if !(await crypto_tls::tls13_server_handshake_async(fd, srv_der, srv_key, empty_ca[..], ch, cli_cn, cli_org, 5000)) {
+        return;
+    }
+    var req_raw: u8[>..] = [];
+    var hend: i64 = -1;
+    var nl: i64 = -1;
+    var body: u8[>..] = [];
+    var close = false;
+    while !is_cancelled() {
+        if !(await crypto_tls::receive_app_async(fd, ch, req_raw, 3000)) { break; }
+        if req_raw.len > 17 * 1024 * 1024 { break; }
+        if hend < 0 {
+            hend = find_crlfcrlf(req_raw[..]);
+            if hend > 65536 { break; }
+            if hend < 0 {
+                if req_raw.len > 65536 { break; }
+                continue;
+            }
+            nl = find(req_raw[..hend], "\r\n");
+            if nl <= 0 { break; }
+        }
+        let consumed = request_frame(req_raw[..], hend, nl, body, close);
+        if consumed < 0 { break; }
+        if consumed == 0 { continue; }
+        let headers = req_raw[..hend];
+        let rline = headers[..nl];
+        let sp1 = find(rline, " ");
+        let sp2 = find(rline[sp1 + 1..], " ");
+        if sp1 <= 0 || sp2 <= 0 { break; }
+        let path = rline[sp1 + 1..sp1 + 1 + sp2];
+        var host: u8[>..] = [];
+        var fwd_hdrs: u8[>..] = [];
+        fwd_hdrs.append(rline);
+        fwd_hdrs.append("\r\n");
+        var hp = nl + 2;
+        while hp < headers.len {
+            var le = hp;
+            while le < headers.len && headers[le] != '\r' { le += 1; }
+            let ln = headers[hp..le];
+            let col = find(ln, ":");
+            if col > 0 {
+                let hk = ln[..col];
+                if ci_eq(hk, "host") {
+                    let hv = trim_ws(ln[col + 1..]);
+                    let pcol = find(hv, ":");
+                    if host.len == 0 && hv.len > 0 && pcol != 0 {
+                        host.append(if pcol > 0 { hv[..pcol] } else { hv });
+                    }
+                }
+                if !ci_eq(hk, "connection") && !ci_eq(hk, "content-length") && !ci_eq(hk, "transfer-encoding") &&
+                   !ci_eq(hk, "trailer") && !ci_eq(hk, "expect") {
+                    fwd_hdrs.append(ln);
+                    fwd_hdrs.append("\r\n");
+                }
+            }
+            hp = le + 2;
+        }
+        format(fwd_hdrs, "Content-Length: ", body.len, "\r\nConnection: close\r\n\r\n");
+        var pod_ip: u8[>..] = [];
+        var pod_port: i32 = 80;
+        let ufd = connect_ingress(rt, db, host[..], path, pod_ip, pod_port, local_node, relay_secret);
+        if ufd <= 0 {
+            let err_wire: const u8[:] = if ufd == -2 {
+                "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nContent-Length: 26\r\nConnection: close\r\n\r\nk3s ingress: no route/pod\n"
+            } else {
+                "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain\r\nContent-Length: 28\r\nConnection: close\r\n\r\nk3s ingress: upstream error\n"
+            };
+            let _ = await crypto_tls::send_async(fd, ch, err_wire, 3000);
+            let _ = crypto_tls::shutdown(fd, ch);
+            return;
+        }
+        defer net::close(ufd);
+        if await net::write_async(ufd, fwd_hdrs[..], 5000) != fwd_hdrs.len { return; }
+        if body.len > 0 && await net::write_async(ufd, body[..], 5000) != body.len { return; }
+        var chunk: u8[>..] = [];
+        while !is_cancelled() {
+            chunk.clear();
+            let n = await net::read_async(ufd, chunk, 16384, 5000);
+            if n <= 0 { break; }
+            if !(await crypto_tls::send_async(fd, ch, chunk[..], 5000)) { break; }
+        }
+        let _ = crypto_tls::shutdown(fd, ch);
+        return;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 4. Pure-K L4 Service TCP Proxy (`NodePort` & `LoadBalancer` -> Ready Pods)
 // ---------------------------------------------------------------------------
@@ -1221,16 +1519,171 @@ fn pod_on_node(db: const kboot_orm::Db&, uid: const u8[:], node_name: const u8[:
     return nd[..] == node_name;
 }
 
+fn svc_session_affinity_client_ip(db: const kboot_orm::Db&, ns: const u8[:], svc_name: const u8[:]) -> bool {
+    let st, err = kboot_orm::db_prepare(db, "SELECT body_json FROM k3s_generic_docs WHERE gvk_key='_internal/svc-meta' AND namespace=? AND name=? LIMIT 1");
+    if kboot_ddd::is_err(err) { return false; }
+    defer kboot_orm::sqlite_finalize(st);
+    let _ = kboot_orm::sqlite_bind_text(st, 1, ns);
+    let _ = kboot_orm::sqlite_bind_text(st, 2, svc_name);
+    var doc: u8[>..] = [];
+    if kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
+        let _ = kboot_orm::sqlite_col_text(st, 0, doc);
+    }
+    return find(doc[..], "\"ClientIP\"") >= 0;
+}
+
+fn collect_manual_endpoint_slices(db: const kboot_orm::Db&, ns: const u8[:], svc_name: const u8[:],
+                                  addrs_out: u8[>..]&, port_override: i64&, want_port_name: const u8[:] = "") {
+    addrs_out.clear();
+    port_override = 0;
+    let st, err = kboot_orm::db_prepare(db, "SELECT body_json FROM k3s_generic_docs WHERE gvk_key='discovery.k8s.io/v1/endpointslices' AND namespace=?");
+    if kboot_ddd::is_err(err) { return; }
+    defer kboot_orm::sqlite_finalize(st);
+    let _ = kboot_orm::sqlite_bind_text(st, 1, ns);
+    var doc: u8[>..] = [];
+    var ac: i64 = 0;
+    addrs_out.push('[');
+    while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
+        doc.clear();
+        let _ = kboot_orm::sqlite_col_text(st, 0, doc);
+        var dn: json::Node[>..] = []; var dbuf: u8[>..] = [];
+        let dr, de = json::parse(doc[..], dn, dbuf);
+        if de.len > 0 || !dr { continue; }
+        let lbls = json::member(json::member(dr, "metadata"), "labels");
+        let sn, sok = json::as_string(json::member(lbls, "kubernetes.io/service-name"));
+        if !sok || sn != svc_name { continue; }
+        let ports_n = json::member(dr, "ports");
+        var matched_port: i64 = 0;
+        var port_ok = want_port_name.len == 0;
+        if ports_n && ports_n.first {
+            var pcur .= ports_n.first;
+            while pcur {
+                let pnm, _ = json::as_string(json::member(pcur, "name"));
+                let pv, pok = json::as_i64(json::member(pcur, "port"));
+                if want_port_name.len > 0 {
+                    if pnm == want_port_name && pok && pv > 0 && pv <= 65535 {
+                        matched_port = pv;
+                        port_ok = true;
+                        break;
+                    }
+                } else if matched_port == 0 && pok && pv > 0 && pv <= 65535 {
+                    matched_port = pv;
+                }
+                pcur .= pcur.next;
+            }
+        }
+        if !port_ok { continue; }
+        if port_override == 0 && matched_port > 0 { port_override = matched_port; }
+        let eps = json::member(dr, "endpoints");
+        if !eps { continue; }
+        var ep .= eps.first;
+        while ep {
+            let conds = json::member(ep, "conditions");
+            let rdy_n = json::member(conds, "ready");
+            var is_rdy = true;
+            if rdy_n { let rv, rok = json::as_bool(rdy_n); if rok && !rv { is_rdy = false; } }
+            if is_rdy {
+                let addrs = json::member(ep, "addresses");
+                if addrs {
+                    var ai .= addrs.first;
+                    while ai {
+                        let ip_s, iok = json::as_string(ai);
+                        if iok && ip_s.len > 0 {
+                            if ac > 0 { addrs_out.push(','); }
+                            addrs_out.append("{\"ip\":"); json::format_string(addrs_out, ip_s); addrs_out.push('}');
+                            ac += 1;
+                        }
+                        ai .= ai.next;
+                    }
+                }
+            }
+            ep .= ep.next;
+        }
+    }
+    addrs_out.push(']');
+    if ac == 0 { addrs_out.clear(); }
+}
+
+fn lookup_pod_uid_by_ip(db: const kboot_orm::Db&, ip: const u8[:], uid_out: u8[>..]&) -> bool {
+    uid_out.clear();
+    let st, err = kboot_orm::db_prepare(db, "SELECT id FROM k3s_pods WHERE pod_ip=? AND phase='Running' AND deletion_timestamp_ms=0 LIMIT 1");
+    if kboot_ddd::is_err(err) { return false; }
+    defer kboot_orm::sqlite_finalize(st);
+    let _ = kboot_orm::sqlite_bind_text(st, 1, ip);
+    if kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
+        let _ = kboot_orm::sqlite_col_text(st, 0, uid_out);
+        return uid_out.len > 0;
+    }
+    return false;
+}
+
+fn hash_src_ip_pick(ip: const u8[:], n: i64) -> i64 {
+    if n <= 1 { return 0; }
+    var h: u64 = 14695981039346656037;
+    for i in ip.len {
+        h ^= ip[i];
+        h = h * 1099511628211;
+    }
+    return (h % (n as u64)) as i64;
+}
+
+fn resolve_pod_named_port_db(db: const kboot_orm::Db&, pod_uid: const u8[:], pname: const u8[:]) -> i32 {
+    if pod_uid.len == 0 || pname.len == 0 { return 0; }
+    let st, err = kboot_orm::db_prepare(db, "SELECT template_extra FROM k3s_pods WHERE id=?");
+    if kboot_ddd::is_err(err) { return 0; }
+    defer kboot_orm::sqlite_finalize(st);
+    let _ = kboot_orm::sqlite_bind_text(st, 1, pod_uid);
+    if kboot_orm::sqlite_step(st) != kboot_orm::SQLITE_ROW { return 0; }
+    var ex: u8[>..] = [];
+    let _ = kboot_orm::sqlite_col_text(st, 0, ex);
+    if ex.len < 2 { return 0; }
+    var en: json::Node[>..] = []; var eb: u8[>..] = [];
+    let er, ee = json::parse(ex[..], en, eb);
+    if ee.len != 0 || !er { return 0; }
+    let ports = json::member(er, "ports");
+    if ports {
+        var cur .= ports.first;
+        while cur {
+            let nm, nok = json::as_string(json::member(cur, "name"));
+            if nok && nm == pname {
+                let cp, cok = json::as_i64(json::member(cur, "containerPort"));
+                if cok && cp >= 1 && cp <= 65535 { return cp as! i32; }
+            }
+            cur .= cur.next;
+        }
+    }
+    let cs = json::member(er, "containers");
+    if cs {
+        var ci .= cs.first;
+        while ci {
+            let cports = json::member(ci, "ports");
+            if cports {
+                var pi .= cports.first;
+                while pi {
+                    let nm, nok = json::as_string(json::member(pi, "name"));
+                    if nok && nm == pname {
+                        let cp, cok = json::as_i64(json::member(pi, "containerPort"));
+                        if cok && cp >= 1 && cp <= 65535 { return cp as! i32; }
+                    }
+                    pi .= pi.next;
+                }
+            }
+            ci .= ci.next;
+        }
+    }
+    return 0;
+}
+
 fn connect_service(rt: const cri_runtime::RuntimeClient&, db: const kboot_orm::Db&, ns: const u8[:], svc_name: const u8[:],
                     rr_seq: i64, ip_out: u8[>..]&, port_out: i32&, service_uid: const u8[:] = "", requested: const u8[:] = "",
-                    local_node: const u8[:] = "", relay_secret: const u8[:] = "") -> i64 {
+                    local_node: const u8[:] = "", relay_secret: const u8[:] = "", src_ip: const u8[:] = "") -> i64 {
     ip_out.clear();
     // Accepted sockets stay bound to the Service lifetime observed on accept.
     // HTTP Ingress and API proxy requests resolve the current name instead.
     let sql = if service_uid.len > 0 {
-        "SELECT e.addresses_json,e.port,s.ports_json,s.external_traffic_policy,s.internal_traffic_policy FROM k3s_services s JOIN k3s_endpoints e ON e.namespace=s.namespace AND e.name=s.name WHERE s.id=?"
+        "SELECT COALESCE(e.addresses_json,''),COALESCE(e.port,s.target_port),s.ports_json,s.external_traffic_policy,s.internal_traffic_policy,s.namespace,s.name FROM k3s_services s LEFT JOIN k3s_endpoints e ON e.namespace=s.namespace AND e.name=s.name WHERE s.id=?"
     } else {
-        "SELECT e.addresses_json,e.port,s.ports_json,s.external_traffic_policy,s.internal_traffic_policy FROM k3s_endpoints e JOIN k3s_services s USING(namespace,name) WHERE namespace=? AND name=?"
+        "SELECT COALESCE(e.addresses_json,''),COALESCE(e.port,s.target_port),s.ports_json,s.external_traffic_policy,s.internal_traffic_policy,s.namespace,s.name FROM k3s_services s LEFT JOIN k3s_endpoints e ON e.namespace=s.namespace AND e.name=s.name WHERE s.namespace=? AND s.name=?"
     };
     let st, err = kboot_orm::db_prepare(db,sql);
     if kboot_ddd::is_err(err) { return -2; }
@@ -1244,6 +1697,8 @@ fn connect_service(rt: const cri_runtime::RuntimeClient&, db: const kboot_orm::D
     var extended: u8[>..] = [];
     var etp: u8[>..] = [];
     var itp: u8[>..] = [];
+    var eff_ns: u8[>..] = [];
+    var eff_nm: u8[>..] = [];
     var ep_port: i64 = 0;
     if kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
         let _ = kboot_orm::sqlite_col_text(st, 0, addrs_j);
@@ -1251,12 +1706,39 @@ fn connect_service(rt: const cri_runtime::RuntimeClient&, db: const kboot_orm::D
         let _ = kboot_orm::sqlite_col_text(st,2,extended);
         let _ = kboot_orm::sqlite_col_text(st,3,etp);
         let _ = kboot_orm::sqlite_col_text(st,4,itp);
+        let _ = kboot_orm::sqlite_col_text(st,5,eff_ns);
+        let _ = kboot_orm::sqlite_col_text(st,6,eff_nm);
     }
     kboot_orm::sqlite_finalize(st);
     let require_local = local_node.len > 0 && ((service_uid.len > 0 && etp[..] == "Local") || (service_uid.len == 0 && itp[..] == "Local"));
+    var es_port_override: i64 = 0;
+    if addrs_j.len < 4 && eff_ns.len > 0 && eff_nm.len > 0 {
+        var want_pname: u8[>..] = [];
+        if extended.len > 0 {
+            var entries0: json::Node[>..] = []; var scratch0: u8[>..] = [];
+            let ports0, err_p0 = json::parse(extended[..], entries0, scratch0);
+            if err_p0.len == 0 && ports0 {
+                var e0 = ports0.first;
+                while e0 {
+                    let pr0, _ = json::as_string(json::member(e0, "protocol"));
+                    let nm0, _ = json::as_string(json::member(e0, "name"));
+                    let num0, _ = json::as_i64(json::member(e0, "port"));
+                    if (pr0.len == 0 || pr0 == "TCP") && (requested.len == 0 || requested == nm0 || requested == str(num0)) {
+                        want_pname.append(nm0);
+                        break;
+                    }
+                    e0 .= e0.next;
+                }
+            }
+        }
+        collect_manual_endpoint_slices(db, eff_ns[..], eff_nm[..], addrs_j, es_port_override, want_pname[..]);
+        if es_port_override > 0 && extended.len == 0 { ep_port = es_port_override; }
+    }
     if addrs_j.len < 4 { return -2; }
+    var named_tp: u8[..63] = "";
     if extended.len > 0 {
         // HTTP callers must never dial a datagram target as TCP.
+        let fallback_ep_port = ep_port;
         var entries: json::Node[>..] = []; var scratch: u8[>..] = [];
         let ports, err_ports = json::parse(extended[..],entries,scratch);
         if err_ports.len > 0 || !ports { return -2; }
@@ -1266,10 +1748,21 @@ fn connect_service(rt: const cri_runtime::RuntimeClient&, db: const kboot_orm::D
             let protocol, _ = json::as_string(json::member(entry,"protocol"));
             let name, _ = json::as_string(json::member(entry,"name"));
             let number, _ = json::as_i64(json::member(entry,"port"));
-            if protocol == "TCP" && (requested == name || requested == str(number)) {
+            if (protocol.len == 0 || protocol == "TCP") && (requested.len == 0 || requested == name || requested == str(number)) {
                 let target, valid = json::as_i64(json::member(entry,"targetPort"));
-                if !valid || target <= 0 || target > 65535 { return -2; }
-                ep_port = target;
+                let target_s, valid_s = json::as_string(json::member(entry,"targetPort"));
+                if valid_s && target_s.len > 0 { named_tp = kboot_ddd::clip(target_s, 63); }
+                if es_port_override > 0 {
+                    ep_port = es_port_override;
+                } else if valid && target > 0 && target <= 65535 {
+                    ep_port = target;
+                } else if fallback_ep_port > 0 && fallback_ep_port <= 65535 {
+                    ep_port = fallback_ep_port;
+                } else if number > 0 && number <= 65535 {
+                    ep_port = number;
+                } else {
+                    return -2;
+                }
                 break;
             }
             entry .= entry.next;
@@ -1285,7 +1778,8 @@ fn connect_service(rt: const cri_runtime::RuntimeClient&, db: const kboot_orm::D
     var cur .= root.first;
     while cur { count += 1; cur .= cur.next; }
     if count == 0 { return -2; }
-    let pick = (rr_seq % count + count) % count;
+    let use_aff = eff_ns.len > 0 && eff_nm.len > 0 && src_ip.len > 0 && svc_session_affinity_client_ip(db, eff_ns[..], eff_nm[..]);
+    let pick = if use_aff { hash_src_ip_pick(src_ip, count) } else { (rr_seq % count + count) % count };
     // Try each eligible backend once. Never replay a request after sending any bytes.
     cur .= root.first;
     for _ in pick { if !cur { return -2; } cur .= cur.next; }
@@ -1295,13 +1789,23 @@ fn connect_service(rt: const cri_runtime::RuntimeClient&, db: const kboot_orm::D
         if !cur { return -2; }
         let pip,ok = json::as_string(json::member(cur,"ip"));
         let uid,owned = json::as_string(json::member(cur,"uid"));
-        if ok && owned && pip.len > 0 && uid.len > 0 {
-            if require_local && !pod_on_node(db, uid, local_node) {
+        var res_uid: u8[>..] = [];
+        if owned && uid.len > 0 { res_uid.append(uid); }
+        else if ok && pip.len > 0 { let _ = lookup_pod_uid_by_ip(db, pip, res_uid); }
+        if ok && pip.len > 0 && res_uid.len > 0 {
+            if require_local && !pod_on_node(db, res_uid[..], local_node) {
                 cur .= cur.next;
                 continue;
             }
             eligible += 1;
-            let fd = dial_backend(db,rt,pip,uid,port_out,local_node,relay_secret);
+            var dial_p = port_out;
+            if named_tp.len > 0 {
+                let rp = resolve_pod_named_port_db(db, res_uid[..], named_tp[..]);
+                if rp > 0 { dial_p = rp; port_out = rp; }
+                else { cur .= cur.next; continue; }
+            }
+            let eff_src: const u8[:] = if src_ip.len > 0 { src_ip } else { "127.0.0.1" };
+            let fd = dial_backend(db,rt,pip,res_uid[..],dial_p,local_node,relay_secret,eff_src);
             if fd > 0 { ip_out.append(pip); return fd; }
         }
         cur .= cur.next;
@@ -1313,27 +1817,34 @@ fn connect_service(rt: const cri_runtime::RuntimeClient&, db: const kboot_orm::D
 async fn handle_service_proxy_conn(job: ServiceProxyConn, db: kboot_orm::Db, rt: cri_runtime::RuntimeClient, local_node: const u8[:], relay_secret: const u8[:] = "") {
     let fd = job.client_fd;
     defer net::close(fd);
-    // Enforce `spec.loadBalancerSourceRanges` CIDR firewall on external Service connections.
-    let fstmt, ferr = kboot_orm::db_prepare(db, "SELECT lb_source_ranges_json FROM k3s_services WHERE id=?");
+    // Enforce `spec.loadBalancerSourceRanges` CIDR firewall and externalTrafficPolicy source IP semantics.
+    var peer_ip: u8[>..] = []; var peer_port: i32 = 0;
+    let got_peer = net::peer_addr(fd, peer_ip, peer_port);
+    var etp: u8[>..] = [];
+    let fstmt, ferr = kboot_orm::db_prepare(db, "SELECT lb_source_ranges_json, external_traffic_policy FROM k3s_services WHERE id=?");
     if !kboot_ddd::is_err(ferr) {
         let _ = kboot_orm::sqlite_bind_text(fstmt, 1, job.service_uid[..]);
         var ranges: u8[>..] = [];
         if kboot_orm::sqlite_step(fstmt) == kboot_orm::SQLITE_ROW {
             let _ = kboot_orm::sqlite_col_text(fstmt, 0, ranges);
+            let _ = kboot_orm::sqlite_col_text(fstmt, 1, etp);
         }
         kboot_orm::sqlite_finalize(fstmt);
         if ranges.len >= 4 && ranges[..] != "[]" {
-            var peer_ip: u8[>..] = []; var peer_port: i32 = 0;
-            let got_peer = net::peer_addr(fd, peer_ip, peer_port);
             if !got_peer || !lb_source_allowed(ranges[..], peer_ip[..]) {
                 await proxy_error(fd, 403, "k3s proxy: blocked by loadBalancerSourceRanges\n");
                 return;
             }
         }
     }
+    let eff_src_ip: const u8[:] = if etp[..] == "Local" {
+        if got_peer && peer_ip.len > 0 { peer_ip[..] } else { "127.0.0.1" }
+    } else {
+        "10.42.0.1"
+    };
     var pod_ip: u8[>..] = [];
     var pod_port: i32 = 0;
-    let ufd = connect_service(rt,db,"","",job.rr_seq,pod_ip,pod_port,job.service_uid[..],"",local_node,relay_secret);
+    let ufd = connect_service(rt,db,"","",job.rr_seq,pod_ip,pod_port,job.service_uid[..],"",local_node,relay_secret,eff_src_ip);
     if ufd == -2 {
         await proxy_error(fd,503,"k3s proxy: no endpoints\n");
         return;
@@ -1404,6 +1915,80 @@ struct ServiceListener {
     port: i32 = 0,
     uid: u8[..63] = "",
     fd: i64 = 0,
+    fd6: i64 = 0,
+}
+
+struct HostVipListener {
+    ip: u8[..63] = "",
+    port: i32 = 0,
+    uid: u8[..63] = "",
+    fd: i64 = 0,
+}
+
+fn ensure_lo_vip(ip_addr: const u8[:]) {
+    if ip_addr.len == 0 || !file_exists("/proc/net/route") { return; }
+    let is_v6 = contains(ip_addr, ':');
+    let cidr = str(ip_addr, if is_v6 { "/128" } else { "/32" });
+    var argv: u8[>..] = [];
+    let bin: const u8[:] = if file_exists("/sbin/ip") { "/sbin/ip" } else if file_exists("/usr/sbin/ip") { "/usr/sbin/ip" } else { "/bin/ip" };
+    if !file_exists(bin) { return; }
+    argv.append(bin); argv.push(0);
+    if is_v6 { argv.append("-6\0"); }
+    argv.append("addr\0replace\0");
+    argv.append(cidr[..]); argv.push(0);
+    argv.append("dev\0lo\0");
+    let p = proc_spawn_ex(argv[..], "", "", false, "", false, false);
+    if p > 0 {
+        let dl = clock_ns() + 2000000000;
+        while clock_ns() < dl {
+            let st = proc_poll(p, 20);
+            if st < 0 || (st & 4) != 0 { break; }
+        }
+        let _ = proc_wait(p);
+        proc_close(p);
+    }
+}
+
+fn sync_host_vips(db: const kboot_orm::Db&, active: HostVipListener[>..]&) {
+    var wanted: HostVipListener[>..] = [];
+    let st, err = kboot_orm::db_prepare(db, "SELECT id, cluster_slot, cluster_ip6, port FROM k3s_services WHERE service_type != 'ExternalName' AND namespace != 'kube-system' AND cluster_slot > 0 AND port > 0 ORDER BY cluster_slot");
+    if kboot_ddd::is_err(err) { return; }
+    var uid: u8[>..] = []; var ip6: u8[>..] = []; var cip4: u8[>..] = [];
+    while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW && wanted.len < 32 {
+        uid.clear(); ip6.clear(); cip4.clear();
+        let _ = kboot_orm::sqlite_col_text(st, 0, uid);
+        let slot = kboot_orm::sqlite_col_int(st, 1);
+        let _ = kboot_orm::sqlite_col_text(st, 2, ip6);
+        let port = kboot_orm::sqlite_col_int(st, 3);
+        if uid.len == 0 || port <= 0 || port > 65535 { continue; }
+        config_ctx::cluster_ip_for_slot(slot, cip4);
+        if cip4.len > 0 {
+            wanted.push(HostVipListener { ip: kboot_ddd::clip(cip4[..], 63), port: port as! i32, uid: kboot_ddd::clip(uid[..], 63), .. });
+        }
+        if ip6.len > 0 {
+            wanted.push(HostVipListener { ip: kboot_ddd::clip(ip6[..], 63), port: port as! i32, uid: kboot_ddd::clip(uid[..], 63), .. });
+        }
+    }
+    kboot_orm::sqlite_finalize(st);
+    for i in active.len {
+        var keep = false;
+        for w in wanted.len {
+            if wanted[w].ip[..] == active[i].ip[..] && wanted[w].port == active[i].port && wanted[w].uid[..] == active[i].uid[..] {
+                wanted[w].fd = active[i].fd;
+                keep = true;
+                break;
+            }
+        }
+        if !keep && active[i].fd > 0 { net::close(active[i].fd); }
+    }
+    active.clear();
+    for w in wanted.len {
+        if wanted[w].fd <= 0 {
+            ensure_lo_vip(wanted[w].ip[..]);
+            wanted[w].fd = net::listen_tcp(wanted[w].ip[..], wanted[w].port);
+        }
+        if wanted[w].fd > 0 { active.push(wanted[w]); }
+    }
 }
 
 fn read_listeners(db: const kboot_orm::Db&, wanted: ServiceListener[>..]&) -> bool {
@@ -1428,53 +2013,86 @@ fn read_listeners(db: const kboot_orm::Db&, wanted: ServiceListener[>..]&) -> bo
 
 // Merge two ordered sets. A different owner must get a new socket so the
 // old accept queue cannot cross a delete/recreate boundary.
-fn sync_listeners(db: const kboot_orm::Db&, bind_addr: const u8[:], active: ServiceListener[>..]&) {
+fn sync_listeners(db: const kboot_orm::Db&, bind_addr: const u8[:], active: ServiceListener[>..]&, node_ip6: const u8[:] = "") {
     var wanted: ServiceListener[>..] = [];
     if !read_listeners(db,wanted) { return; }
     var i: i64 = 0;
     for w in wanted.len {
         while i < active.len && active[i].port < wanted[w].port {
-            net::close(active[i].fd);
+            if active[i].fd > 0 { net::close(active[i].fd); }
+            if active[i].fd6 > 0 { net::close(active[i].fd6); }
             i += 1;
         }
         if i < active.len && active[i].port == wanted[w].port {
             if active[i].uid[..] == wanted[w].uid[..] {
                 wanted[w].fd = active[i].fd;
+                wanted[w].fd6 = active[i].fd6;
             } else {
-                net::close(active[i].fd);
+                if active[i].fd > 0 { net::close(active[i].fd); }
+                if active[i].fd6 > 0 { net::close(active[i].fd6); }
             }
             i += 1;
         }
     }
-    while i < active.len { net::close(active[i].fd); i += 1; }
+    while i < active.len {
+        if active[i].fd > 0 { net::close(active[i].fd); }
+        if active[i].fd6 > 0 { net::close(active[i].fd6); }
+        i += 1;
+    }
     active.clear();
     for w in wanted.len {
         if wanted[w].fd <= 0 { wanted[w].fd = net::listen_tcp(bind_addr,wanted[w].port); }
-        if wanted[w].fd > 0 { active.push(wanted[w]); }
+        if wanted[w].fd6 <= 0 && node_ip6.len > 0 { wanted[w].fd6 = net::listen_tcp(node_ip6, wanted[w].port); }
+        if wanted[w].fd > 0 || wanted[w].fd6 > 0 { active.push(wanted[w]); }
     }
 }
 
-async fn service_proxy_sync_task(db: kboot_orm::Db, bind_addr: const u8[:], ch: channel::Channel<ServiceProxyConn>) {
+async fn service_proxy_sync_task(db: kboot_orm::Db, bind_addr: const u8[:], ch: channel::Channel<ServiceProxyConn>,
+                                 node_ip6: const u8[:] = "", host_vips: bool = false) {
     var active: ServiceListener[>..] = [];
+    var vips: HostVipListener[>..] = [];
     var rr_seq: i64 = 0;
     var next_sync: i64 = 0;
     while !is_cancelled() {
         let now = clock_ns();
         if now >= next_sync {
-            sync_listeners(db,bind_addr,active);
+            sync_listeners(db,bind_addr,active,node_ip6);
+            if host_vips { sync_host_vips(db, vips); }
             next_sync = now + 250000000;
         }
         for i in active.len {
-            let cfd = net::accept(active[i].fd,0);
-            if cfd > 0 {
-                rr_seq += 1;
-                let job = ServiceProxyConn { client_fd: cfd, service_uid: active[i].uid, rr_seq: rr_seq };
-                if !(await channel::send_async(ch,job)) { net::close(cfd); }
+            if active[i].fd > 0 {
+                let cfd = net::accept(active[i].fd,0);
+                if cfd > 0 {
+                    rr_seq += 1;
+                    let job = ServiceProxyConn { client_fd: cfd, service_uid: active[i].uid, rr_seq: rr_seq };
+                    if !(await channel::send_async(ch,job)) { net::close(cfd); }
+                }
+            }
+            if active[i].fd6 > 0 {
+                let cfd6 = net::accept(active[i].fd6,0);
+                if cfd6 > 0 {
+                    rr_seq += 1;
+                    let job = ServiceProxyConn { client_fd: cfd6, service_uid: active[i].uid, rr_seq: rr_seq };
+                    if !(await channel::send_async(ch,job)) { net::close(cfd6); }
+                }
             }
         }
-        let _ = await delay_ms(if active.len > 0 { 15 } else { 50 });
+        for i in vips.len {
+            let vfd = net::accept(vips[i].fd, 0);
+            if vfd > 0 {
+                rr_seq += 1;
+                let job = ServiceProxyConn { client_fd: vfd, service_uid: vips[i].uid, rr_seq: rr_seq };
+                if !(await channel::send_async(ch, job)) { net::close(vfd); }
+            }
+        }
+        let _ = await delay_ms(if active.len > 0 || vips.len > 0 { 15 } else { 50 });
     }
-    for i in active.len { net::close(active[i].fd); }
+    for i in active.len {
+        if active[i].fd > 0 { net::close(active[i].fd); }
+        if active[i].fd6 > 0 { net::close(active[i].fd6); }
+    }
+    for i in vips.len { if vips[i].fd > 0 { net::close(vips[i].fd); } }
     channel::close(ch);
 }
 
@@ -1485,7 +2103,8 @@ async fn service_proxy_sync_task(db: kboot_orm::Db, bind_addr: const u8[:], ch: 
 struct OverlayRoute {
     vip: u8[..31] = "",
     vport: i32 = 0,
-    kind: i32 = 0, // 1 = remote Pod, 2 = ClusterIP Service
+    svc_port: i32 = 0,
+    kind: i32 = 0, // 1 = remote Pod, 2 = ClusterIP/NodePort Service
     pod_uid: u8[..63] = "",
     svc_ns: u8[..63] = "",
     svc_name: u8[..63] = "",
@@ -1498,16 +2117,116 @@ struct OverlayProxyConn {
     kind: i32 = 0,
     vip: u8[..31] = "",
     vport: i32 = 0,
+    svc_port: i32 = 0,
     pod_uid: u8[..63] = "",
     svc_ns: u8[..63] = "",
     svc_name: u8[..63] = "",
     rr_seq: i64 = 0,
 }
 
+fn dial_udp_backend(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClient&,
+                    ip: const u8[:], uid: const u8[:], port: i32, payload: const u8[:],
+                    reply_out: u8[>..]&, local_node: const u8[:] = "", relay_secret: const u8[:] = "") -> bool {
+    reply_out.clear();
+    if uid.len == 0 || ip.len == 0 || port <= 0 || port > 65535 { return false; }
+    let stmt, err = kboot_orm::db_prepare(db, "SELECT p.runtime_container_id,p.node_name,p.node_uid,n.internal_ip,n.kubelet_port FROM k3s_pods p JOIN k3s_nodes n ON n.id=p.node_uid AND n.name=p.node_name WHERE p.id=? AND p.pod_ip=? AND p.phase='Running' AND p.deletion_timestamp_ms=0 AND n.ready=1 AND n.lease_expires_at_ms>=?");
+    if kboot_ddd::is_err(err) { return false; }
+    let _ = kboot_orm::sqlite_bind_text(stmt, 1, uid);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 2, ip);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 3, kboot_ddd::now_ms());
+    var cid: u8[>..] = []; var node: u8[>..] = []; var node_uid: u8[>..] = [];
+    var node_ip: u8[>..] = []; var kport: i64 = 0;
+    if kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_ROW {
+        let _ = kboot_orm::sqlite_col_text(stmt, 0, cid);
+        let _ = kboot_orm::sqlite_col_text(stmt, 1, node);
+        let _ = kboot_orm::sqlite_col_text(stmt, 2, node_uid);
+        let _ = kboot_orm::sqlite_col_text(stmt, 3, node_ip);
+        kport = kboot_orm::sqlite_col_int(stmt, 4);
+    }
+    kboot_orm::sqlite_finalize(stmt);
+    if cid.len == 0 || node_uid.len == 0 { return false; }
+    if local_node.len > 0 && node[..] != local_node && kport > 0 && relay_secret.len > 0 {
+        return node_relay::remote_udp_pod_roundtrip(node_ip[..], kport as! i32, relay_secret, cid[..], uid, node[..], ip, port, node_uid[..], payload, reply_out);
+    }
+    return cri_runtime::udp_pod_roundtrip(rt, cid[..], uid, node[..], ip, port, payload, reply_out, node_uid[..]);
+}
+
+fn udp_service_roundtrip(rt: const cri_runtime::RuntimeClient&, db: const kboot_orm::Db&,
+                         ns: const u8[:], svc_name: const u8[:], rr_seq: i64, svc_port: i32,
+                         payload: const u8[:], reply_out: u8[>..]&,
+                         local_node: const u8[:], relay_secret: const u8[:]) -> bool {
+    reply_out.clear();
+    let st, err = kboot_orm::db_prepare(db, "SELECT COALESCE(e.addresses_json,''),COALESCE(e.port,s.target_port),s.ports_json FROM k3s_services s LEFT JOIN k3s_endpoints e ON e.namespace=s.namespace AND e.name=s.name WHERE s.namespace=? AND s.name=?");
+    if kboot_ddd::is_err(err) { return false; }
+    let _ = kboot_orm::sqlite_bind_text(st, 1, ns);
+    let _ = kboot_orm::sqlite_bind_text(st, 2, svc_name);
+    var addrs_j: u8[>..] = []; var extended: u8[>..] = [];
+    var ep_port: i64 = 0;
+    if kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
+        let _ = kboot_orm::sqlite_col_text(st, 0, addrs_j);
+        ep_port = kboot_orm::sqlite_col_int(st, 1);
+        let _ = kboot_orm::sqlite_col_text(st, 2, extended);
+    }
+    kboot_orm::sqlite_finalize(st);
+    if addrs_j.len < 4 {
+        var es_p: i64 = 0;
+        collect_manual_endpoint_slices(db, ns, svc_name, addrs_j, es_p);
+        if es_p > 0 { ep_port = es_p; }
+    }
+    if addrs_j.len < 4 { return false; }
+    var target_p: i64 = if ep_port > 0 { ep_port } else { svc_port };
+    if extended.len > 2 {
+        var pn: json::Node[>..] = []; var pb: u8[>..] = [];
+        let pr, pe = json::parse(extended[..], pn, pb);
+        if pe.len == 0 && pr {
+            var pi .= pr.first;
+            while pi {
+                let proto, _ = json::as_string(json::member(pi, "protocol"));
+                let pv, pok = json::as_i64(json::member(pi, "port"));
+                if proto == "UDP" && pok && pv == svc_port {
+                    let tv, tok = json::as_i64(json::member(pi, "targetPort"));
+                    if tok && tv > 0 && tv <= 65535 { target_p = tv; }
+                    else { target_p = svc_port; }
+                    break;
+                }
+                pi .= pi.next;
+            }
+        }
+    }
+    var jnodes: json::Node[>..] = []; var jbuf: u8[>..] = [];
+    let root, perr = json::parse(addrs_j[..], jnodes, jbuf);
+    if perr.len > 0 || !root { return false; }
+    var ips: u8[..31][>..] = []; var uids: u8[..63][>..] = [];
+    var cur .= root.first;
+    while cur {
+        let eip, ok1 = json::as_string(json::member(cur, "ip"));
+        let euid, ok2 = json::as_string(json::member(cur, "uid"));
+        var ruid: u8[>..] = [];
+        if ok2 && euid.len > 0 { ruid.append(euid); }
+        else if ok1 && eip.len > 0 { let _ = lookup_pod_uid_by_ip(db, eip, ruid); }
+        if ok1 && eip.len > 0 && ruid.len > 0 {
+            ips.push(kboot_ddd::clip(eip, 31));
+            uids.push(kboot_ddd::clip(ruid[..], 63));
+        }
+        cur .= cur.next;
+    }
+    if ips.len == 0 { return false; }
+    let start = ((rr_seq % ips.len) + ips.len) % ips.len;
+    for step in ips.len {
+        let idx = (start + step) % ips.len;
+        if dial_udp_backend(db, rt, ips[idx][..], uids[idx][..], target_p as! i32, payload, reply_out, local_node, relay_secret) {
+            return true;
+        }
+    }
+    return false;
+}
+
 fn push_overlay_unique(list: OverlayRoute[>..]&, item: OverlayRoute) {
-    if list.len >= 60 || item.vip.len == 0 || item.vport <= 0 || item.vport > 65535 { return; }
+    if list.len >= 256 || item.vip.len == 0 || item.vport <= 0 || item.vport > 65535 { return; }
+    let b_udp = item.kind == 3 || item.kind == 4;
     for i in list.len {
-        if list[i].vip[..] == item.vip[..] && list[i].vport == item.vport { return; }
+        let a_udp = list[i].kind == 3 || list[i].kind == 4;
+        if list[i].vip[..] == item.vip[..] && list[i].vport == item.vport && a_udp == b_udp { return; }
     }
     list.push(item);
 }
@@ -1516,57 +2235,161 @@ fn read_overlay_routes(db: const kboot_orm::Db&, local_node: const u8[:], wanted
     wanted.clear();
     if local_node.len == 0 { return true; }
     let now = kboot_ddd::now_ms();
-    // 1. Remote Running Pods on other Ready nodes
-    let st, err = kboot_orm::db_prepare(db, "SELECT p.id,p.pod_ip,p.container_port FROM k3s_pods p JOIN k3s_nodes n ON n.id=p.node_uid AND n.name=p.node_name WHERE p.phase='Running' AND p.deletion_timestamp_ms=0 AND p.pod_ip!='' AND p.node_name!=? AND n.ready=1 AND n.lease_expires_at_ms>=? ORDER BY p.pod_ip");
+    // 1. Remote Running Pods on other Ready nodes (all declared TCP & UDP ports)
+    let st, err = kboot_orm::db_prepare(db, "SELECT p.id,p.pod_ip,p.container_port,p.template_extra FROM k3s_pods p JOIN k3s_nodes n ON n.id=p.node_uid AND n.name=p.node_name WHERE p.phase='Running' AND p.deletion_timestamp_ms=0 AND p.pod_ip!='' AND p.node_name!=? AND n.ready=1 AND n.lease_expires_at_ms>=? ORDER BY p.pod_ip");
     if kboot_ddd::is_err(err) { return false; }
     let _ = kboot_orm::sqlite_bind_text(st, 1, local_node);
     let _ = kboot_orm::sqlite_bind_int(st, 2, now);
-    var uid: u8[>..] = []; var pip: u8[>..] = [];
+    var uid: u8[>..] = []; var pip: u8[>..] = []; var pex: u8[>..] = [];
     while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
-        uid.clear(); pip.clear();
+        uid.clear(); pip.clear(); pex.clear();
         let _ = kboot_orm::sqlite_col_text(st, 0, uid);
         let _ = kboot_orm::sqlite_col_text(st, 1, pip);
         let cport = kboot_orm::sqlite_col_int(st, 2);
+        let _ = kboot_orm::sqlite_col_text(st, 3, pex);
         let eff_p = if cport > 0 && cport <= 65535 { cport as! i32 } else { 80 };
         push_overlay_unique(wanted, OverlayRoute { vip: kboot_ddd::clip(pip[..], 31), vport: eff_p, kind: 1, pod_uid: kboot_ddd::clip(uid[..], 63), .. });
+        if pex.len > 2 && find(pex[..], "\"ports\"") >= 0 {
+            var en: json::Node[>..] = []; var eb: u8[>..] = [];
+            let er, ee = json::parse(pex[..], en, eb);
+            if ee.len == 0 && er {
+                let pl0 = json::member(er, "ports");
+                if pl0 {
+                    var pi0 .= pl0.first;
+                    while pi0 {
+                        let pv, pok = json::as_i64(json::member(pi0, "containerPort"));
+                        let pr, _ = json::as_string(json::member(pi0, "protocol"));
+                        if pok && pv > 0 && pv <= 65535 {
+                            let rk: i32 = if pr == "UDP" { 4 } else { 1 };
+                            push_overlay_unique(wanted, OverlayRoute { vip: kboot_ddd::clip(pip[..], 31), vport: pv as! i32, kind: rk, pod_uid: kboot_ddd::clip(uid[..], 63), .. });
+                        }
+                        pi0 .= pi0.next;
+                    }
+                }
+                let sc0 = json::member(er, "sidecars");
+                if sc0 {
+                    var sci .= sc0.first;
+                    while sci {
+                        let pls = json::member(sci, "ports");
+                        if pls {
+                            var pis .= pls.first;
+                            while pis {
+                                let pv, pok = json::as_i64(json::member(pis, "containerPort"));
+                                let pr, _ = json::as_string(json::member(pis, "protocol"));
+                                if pok && pv > 0 && pv <= 65535 {
+                                    let rk: i32 = if pr == "UDP" { 4 } else { 1 };
+                                    push_overlay_unique(wanted, OverlayRoute { vip: kboot_ddd::clip(pip[..], 31), vport: pv as! i32, kind: rk, pod_uid: kboot_ddd::clip(uid[..], 63), .. });
+                                }
+                                pis .= pis.next;
+                            }
+                        }
+                        sci .= sci.next;
+                    }
+                }
+            }
+        }
     }
     kboot_orm::sqlite_finalize(st);
 
-    // 2. ClusterIP Services that have at least one remote endpoint (and register remote Pod targetPort too)
-    let sst, serr = kboot_orm::db_prepare(db, "SELECT s.namespace,s.name,s.cluster_slot,s.port,e.port,e.addresses_json FROM k3s_services s JOIN k3s_endpoints e ON e.namespace=s.namespace AND e.name=s.name WHERE s.service_type!='ExternalName' AND s.cluster_slot>0 ORDER BY s.cluster_slot");
+    // Collect ready node IPs for NodePort overlay routes
+    var node_ips: u8[..31][8] = [""; 8];
+    var node_ip_cnt: i64 = 0;
+    {
+        let nst, nerr = kboot_orm::db_prepare(db, "SELECT internal_ip FROM k3s_nodes WHERE ready=1 AND internal_ip!='' AND internal_ip!='127.0.0.1' ORDER BY name ASC");
+        if !kboot_ddd::is_err(nerr) {
+            var nip: u8[>..] = [];
+            while kboot_orm::sqlite_step(nst) == kboot_orm::SQLITE_ROW && node_ip_cnt < 8 {
+                nip.clear();
+                let _ = kboot_orm::sqlite_col_text(nst, 0, nip);
+                if nip.len > 0 { node_ips[node_ip_cnt] = kboot_ddd::clip(nip[..], 31); node_ip_cnt += 1; }
+            }
+            kboot_orm::sqlite_finalize(nst);
+        }
+    }
+
+    // 2. ClusterIP & NodePort Services (both local and remote endpoints, including manual EndpointSlices & multi-port)
+    let sst, serr = kboot_orm::db_prepare(db, "SELECT s.namespace,s.name,s.cluster_slot,s.port,COALESCE(e.port,s.target_port),COALESCE(e.addresses_json,''),s.ports_json,s.node_port FROM k3s_services s LEFT JOIN k3s_endpoints e ON e.namespace=s.namespace AND e.name=s.name WHERE s.service_type!='ExternalName' AND s.cluster_slot>0 ORDER BY s.cluster_slot");
     if kboot_ddd::is_err(serr) { return true; }
-    var sns: u8[>..] = []; var snm: u8[>..] = []; var cip: u8[>..] = []; var addrs: u8[>..] = [];
+    var sns: u8[>..] = []; var snm: u8[>..] = []; var cip: u8[>..] = []; var addrs: u8[>..] = []; var pjson: u8[>..] = [];
     while kboot_orm::sqlite_step(sst) == kboot_orm::SQLITE_ROW {
-        sns.clear(); snm.clear(); cip.clear(); addrs.clear();
+        sns.clear(); snm.clear(); cip.clear(); addrs.clear(); pjson.clear();
         let _ = kboot_orm::sqlite_col_text(sst, 0, sns);
         let _ = kboot_orm::sqlite_col_text(sst, 1, snm);
         let cslot = kboot_orm::sqlite_col_int(sst, 2);
         let sport = kboot_orm::sqlite_col_int(sst, 3);
-        let tport = kboot_orm::sqlite_col_int(sst, 4);
+        var tport = kboot_orm::sqlite_col_int(sst, 4);
         let _ = kboot_orm::sqlite_col_text(sst, 5, addrs);
+        let _ = kboot_orm::sqlite_col_text(sst, 6, pjson);
+        let nport = kboot_orm::sqlite_col_int(sst, 7);
         if (sns[..] == "kube-system" && snm[..] == "kube-dns") || !config_ctx::cluster_ip_for_slot(cslot, cip) { continue; }
-        if addrs.len < 4 || sport <= 0 || sport > 65535 { continue; }
+        if addrs.len < 4 {
+            var es_p: i64 = 0;
+            collect_manual_endpoint_slices(db, sns[..], snm[..], addrs, es_p);
+            if es_p > 0 { tport = es_p; }
+        }
+        if addrs.len < 4 { continue; }
         var jnodes: json::Node[>..] = []; var jbuf: u8[>..] = [];
         let root, perr = json::parse(addrs[..], jnodes, jbuf);
         if perr.len > 0 || !root { continue; }
-        var has_remote = false;
+        var has_any = false;
         var cur .= root.first;
         while cur {
             let eip, ok1 = json::as_string(json::member(cur, "ip"));
             let euid, ok2 = json::as_string(json::member(cur, "uid"));
-            if ok1 && ok2 && eip.len > 0 && euid.len > 0 && !pod_on_node(db, euid, local_node) {
-                has_remote = true;
-                if tport > 0 && tport <= 65535 {
-                    push_overlay_unique(wanted, OverlayRoute { vip: kboot_ddd::clip(eip, 31), vport: tport as! i32, kind: 1, pod_uid: kboot_ddd::clip(euid, 63), .. });
+            var ruid: u8[>..] = [];
+            if ok2 && euid.len > 0 { ruid.append(euid); }
+            else if ok1 && eip.len > 0 { let _ = lookup_pod_uid_by_ip(db, eip, ruid); }
+            if ok1 && eip.len > 0 && ruid.len > 0 {
+                has_any = true;
+                if !pod_on_node(db, ruid[..], local_node) && tport > 0 && tport <= 65535 {
+                    push_overlay_unique(wanted, OverlayRoute { vip: kboot_ddd::clip(eip, 31), vport: tport as! i32, kind: 1, pod_uid: kboot_ddd::clip(ruid[..], 63), .. });
                 }
             }
             cur .= cur.next;
         }
-        if has_remote {
-            push_overlay_unique(wanted, OverlayRoute {
-                vip: kboot_ddd::clip(cip[..], 31), vport: sport as! i32, kind: 2,
-                svc_ns: kboot_ddd::clip(sns[..], 63), svc_name: kboot_ddd::clip(snm[..], 63), ..
-            });
+        if has_any {
+            if pjson.len > 2 {
+                var pn: json::Node[>..] = []; var pb: u8[>..] = [];
+                let pr, pe = json::parse(pjson[..], pn, pb);
+                if pe.len == 0 && pr {
+                    var pi .= pr.first;
+                    while pi {
+                        let proto, _ = json::as_string(json::member(pi, "protocol"));
+                        let pv, pok = json::as_i64(json::member(pi, "port"));
+                        let npv, npok = json::as_i64(json::member(pi, "nodePort"));
+                        if (proto.len == 0 || proto == "TCP" || proto == "UDP") && pok && pv > 0 && pv <= 65535 {
+                            let rkind: i32 = if proto == "UDP" { 3 } else { 2 };
+                            push_overlay_unique(wanted, OverlayRoute {
+                                vip: kboot_ddd::clip(cip[..], 31), vport: pv as! i32, svc_port: pv as! i32, kind: rkind,
+                                svc_ns: kboot_ddd::clip(sns[..], 63), svc_name: kboot_ddd::clip(snm[..], 63), ..
+                            });
+                            let eff_np = if npok && npv >= 30000 && npv <= 32767 { npv } else if nport >= 30000 && nport <= 32767 { nport } else { 0 };
+                            if eff_np >= 30000 {
+                                for ni in node_ip_cnt {
+                                    push_overlay_unique(wanted, OverlayRoute {
+                                        vip: node_ips[ni], vport: eff_np as! i32, svc_port: pv as! i32, kind: rkind,
+                                        svc_ns: kboot_ddd::clip(sns[..], 63), svc_name: kboot_ddd::clip(snm[..], 63), ..
+                                    });
+                                }
+                            }
+                        }
+                        pi .= pi.next;
+                    }
+                }
+            } else if sport > 0 && sport <= 65535 {
+                push_overlay_unique(wanted, OverlayRoute {
+                    vip: kboot_ddd::clip(cip[..], 31), vport: sport as! i32, svc_port: sport as! i32, kind: 2,
+                    svc_ns: kboot_ddd::clip(sns[..], 63), svc_name: kboot_ddd::clip(snm[..], 63), ..
+                });
+                if nport >= 30000 && nport <= 32767 {
+                    for ni in node_ip_cnt {
+                        push_overlay_unique(wanted, OverlayRoute {
+                            vip: node_ips[ni], vport: nport as! i32, svc_port: sport as! i32, kind: 2,
+                            svc_ns: kboot_ddd::clip(sns[..], 63), svc_name: kboot_ddd::clip(snm[..], 63), ..
+                        });
+                    }
+                }
+            }
         }
     }
     kboot_orm::sqlite_finalize(sst);
@@ -1574,7 +2397,7 @@ fn read_overlay_routes(db: const kboot_orm::Db&, local_node: const u8[:], wanted
 }
 
 fn sync_overlay_routes_local(db: const kboot_orm::Db&, local_node: const u8[:], routes_file: const u8[:],
-                             active: OverlayRoute[>..]&, last_manifest: u8[>..]&) {
+                             active: OverlayRoute[>..]&, last_manifest: u8[>..]&, https_port: i32 = 0) {
     var wanted: OverlayRoute[>..] = [];
     if !read_overlay_routes(db, local_node, wanted) { return; }
     var next: OverlayRoute[>..] = [];
@@ -1594,7 +2417,7 @@ fn sync_overlay_routes_local(db: const kboot_orm::Db&, local_node: const u8[:], 
     }
     for w in wanted.len {
         if wanted[w].fd <= 0 {
-            let lfd = net::listen_tcp("127.0.0.1", 0);
+            let lfd = if wanted[w].kind == 3 || wanted[w].kind == 4 { net::bind_udp("127.0.0.1", 0) } else { net::listen_tcp("127.0.0.1", 0) };
             if lfd > 0 {
                 wanted[w].fd = lfd;
                 wanted[w].listen_port = net::local_port(lfd);
@@ -1607,7 +2430,28 @@ fn sync_overlay_routes_local(db: const kboot_orm::Db&, local_node: const u8[:], 
 
     var manifest: u8[>..] = [];
     for i in active.len {
-        format(manifest, active[i].vip[..], " ", active[i].vport, " 127.0.0.1 ", active[i].listen_port, "\n");
+        if active[i].kind == 3 || active[i].kind == 4 {
+            format(manifest, active[i].vip[..], " ", active[i].vport, " 127.0.0.1 ", active[i].listen_port, " udp\n");
+        } else if active[i].kind == 2 {
+            format(manifest, active[i].vip[..], " ", active[i].vport, " 127.0.0.1 ", active[i].listen_port, " src\n");
+        } else {
+            format(manifest, active[i].vip[..], " ", active[i].vport, " 127.0.0.1 ", active[i].listen_port, "\n");
+        }
+    }
+    if https_port > 0 {
+        let nst, nerr = kboot_orm::db_prepare(db, "SELECT internal_ip,kubelet_port FROM k3s_nodes WHERE ready=1 AND internal_ip!='' AND internal_ip!='127.0.0.1' AND kubelet_port>0 ORDER BY name ASC");
+        if !kboot_ddd::is_err(nerr) {
+            var nip: u8[>..] = [];
+            while kboot_orm::sqlite_step(nst) == kboot_orm::SQLITE_ROW {
+                nip.clear();
+                let _ = kboot_orm::sqlite_col_text(nst, 0, nip);
+                let kp = kboot_orm::sqlite_col_int(nst, 1);
+                if nip.len > 0 && kp > 0 && kp <= 65535 {
+                    format(manifest, nip[..], " ", kp, " 127.0.0.1 ", https_port, "\n");
+                }
+            }
+            kboot_orm::sqlite_finalize(nst);
+        }
     }
     if manifest[..] != last_manifest[..] {
         if manifest.len > 0 || file_exists(routes_file) {
@@ -1623,7 +2467,7 @@ struct OverlayStop { stop: bool }
 struct OverlayPool {
     ch: channel::Channel<OverlayProxyConn> = channel::Channel<OverlayProxyConn> { .. },
     sync_tid: i64 = 0,
-    workers: i64[4] = [0; 4],
+    workers: i64[32] = [0; 32],
     active: bool = false,
 }
 
@@ -1642,8 +2486,14 @@ thread_fn overlay_worker_thread(ch: channel::Channel<OverlayProxyConn>, db_path:
         if job.kind == 1 {
             ufd = dial_backend(wdb, rt, job.vip[..], job.pod_uid[..], job.vport, local_node[..], relay_secret[..]);
         } else if job.kind == 2 {
+            var src_line: u8[>..] = [];
+            var cli_ip: u8[>..] = [];
+            if node_relay::read_line(fd, src_line, 64) && starts_with(src_line[..], "SRC ") && src_line.len > 4 {
+                cli_ip.append(src_line[4..]);
+            }
             var pip: u8[>..] = []; var pport: i32 = 0;
-            ufd = connect_service(rt, wdb, job.svc_ns[..], job.svc_name[..], job.rr_seq, pip, pport, "", str(job.vport), local_node[..], relay_secret[..]);
+            let eff_sp = if job.svc_port > 0 { job.svc_port } else { job.vport };
+            ufd = connect_service(rt, wdb, job.svc_ns[..], job.svc_name[..], job.rr_seq, pip, pport, "", str(eff_sp), local_node[..], relay_secret[..], cli_ip[..]);
         }
         if ufd > 0 {
             node_relay::pump_pair(fd, ufd);
@@ -1654,7 +2504,8 @@ thread_fn overlay_worker_thread(ch: channel::Channel<OverlayProxyConn>, db_path:
 }
 
 thread_fn overlay_sync_thread(db_path: u8[], local_node: u8[], routes_file: u8[],
-                              ch: channel::Channel<OverlayProxyConn>) {
+                              ch: channel::Channel<OverlayProxyConn>, https_port: i32,
+                              rt: cri_runtime::RuntimeClient, relay_secret: u8[]) {
     var odb, oerr = kboot_orm::db_open_sqlite(db_path[..]);
     if kboot_ddd::is_err(oerr) { channel::close(ch); return; }
     defer kboot_orm::db_close(odb);
@@ -1668,11 +2519,29 @@ thread_fn overlay_sync_thread(db_path: u8[], local_node: u8[], routes_file: u8[]
         let now = clock_ns();
         if now >= next_sync {
             if routes_file.len > 0 {
-                sync_overlay_routes_local(odb, local_node[..], routes_file[..], active, last_manifest);
+                sync_overlay_routes_local(odb, local_node[..], routes_file[..], active, last_manifest, https_port);
             }
             next_sync = now + 350000000;
         }
         for i in active.len {
+            if active[i].kind == 3 || active[i].kind == 4 {
+                var upkt: u8[>..] = []; var upeer: u8[>..] = []; var uport: i32 = 0;
+                if net::recvfrom(active[i].fd, upkt, 4096, upeer, uport, 0) > 0 {
+                    rr_seq += 1;
+                    var ureply: u8[>..] = [];
+                    var ok_u = false;
+                    if active[i].kind == 3 {
+                        let eff_sp = if active[i].svc_port > 0 { active[i].svc_port } else { active[i].vport };
+                        ok_u = udp_service_roundtrip(rt, odb, active[i].svc_ns[..], active[i].svc_name[..], rr_seq, eff_sp, upkt[..], ureply, local_node[..], relay_secret[..]);
+                    } else {
+                        ok_u = dial_udp_backend(odb, rt, active[i].vip[..], active[i].pod_uid[..], active[i].vport, upkt[..], ureply, local_node[..], relay_secret[..]);
+                    }
+                    if ok_u {
+                        let _ = net::sendto_some(active[i].fd, ureply[..], upeer[..], uport);
+                    }
+                }
+                continue;
+            }
             let cfd = net::accept(active[i].fd, 0);
             if cfd > 0 {
                 rr_seq += 1;
@@ -1681,6 +2550,7 @@ thread_fn overlay_sync_thread(db_path: u8[], local_node: u8[], routes_file: u8[]
                     kind: active[i].kind,
                     vip: active[i].vip,
                     vport: active[i].vport,
+                    svc_port: active[i].svc_port,
                     pod_uid: active[i].pod_uid,
                     svc_ns: active[i].svc_ns,
                     svc_name: active[i].svc_name,
@@ -1697,14 +2567,15 @@ thread_fn overlay_sync_thread(db_path: u8[], local_node: u8[], routes_file: u8[]
 
 fn start_overlay_pool(db_path: const u8[:], rt: const cri_runtime::RuntimeClient&,
                       local_node: const u8[:], relay_secret: const u8[:],
-                      routes_file: const u8[:], pool: OverlayPool&) {
+                      routes_file: const u8[:], pool: OverlayPool&, https_port: i32 = 0) {
     if routes_file.len == 0 { return; }
-    pool.ch = channel::open<OverlayProxyConn>(64);
+    pool.ch = channel::open<OverlayProxyConn>(256);
     var db1: u8[>..] = []; db1.append(db_path);
     var ln1: u8[>..] = []; ln1.append(local_node);
     var rf1: u8[>..] = []; rf1.append(routes_file);
-    pool.sync_tid = thread_spawn(overlay_sync_thread, db1[..], ln1[..], rf1[..], pool.ch);
-    for i in 4 {
+    var rs1: u8[>..] = []; rs1.append(relay_secret);
+    pool.sync_tid = thread_spawn(overlay_sync_thread, db1[..], ln1[..], rf1[..], pool.ch, https_port, rt, rs1[..]);
+    for i in 32 {
         var dbw: u8[>..] = []; dbw.append(db_path);
         var lnw: u8[>..] = []; lnw.append(local_node);
         var rsw: u8[>..] = []; rsw.append(relay_secret);
@@ -1718,7 +2589,7 @@ fn stop_overlay_pool(pool: OverlayPool&) {
     qput(OverlayStop { stop: true });
     if pool.sync_tid > 0 { thread_wait(pool.sync_tid); }
     channel::close(pool.ch);
-    for i in 4 {
+    for i in 32 {
         if pool.workers[i] > 0 { thread_wait(pool.workers[i]); }
     }
     channel::release(pool.ch);

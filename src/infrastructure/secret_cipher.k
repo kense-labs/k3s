@@ -65,14 +65,14 @@ fn valid_key_id(kid: const u8[:]) -> bool {
 }
 
 fn encrypt_secret(master_key: const u8[:], key_id: const u8[:],
-                  plaintext: const u8[:], out: u8[>..]&) -> kboot_ddd::DomainError {
+                  plaintext: const u8[:], out: u8[>..]&, max_bytes: i64 = 1800) -> kboot_ddd::DomainError {
     if master_key.len < 16 {
         return kboot_ddd::err_invariant("weak_master_key", "encryption master key must be >= 16 bytes");
     }
     if !valid_key_id(key_id) {
         return kboot_ddd::err_validation("key_id", "invalid encryption key_id");
     }
-    if plaintext.len > 1800 {
+    if plaintext.len > max_bytes {
         return kboot_ddd::err_validation("secret", "secret payload exceeds 1800 byte limit");
     }
     var nonce: u8[16] = [0; 16];

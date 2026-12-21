@@ -1,18 +1,18 @@
 package {
     name = "k3s"
-    version = "1.37.9"
+    version = "1.37.3"
     license = "MIT"
 }
 
 dependencies {
     krun_client = { path = "../krun/sdks/k" }
-    kboot_ddd = { path = "../kboot/packages/kboot-ddd" }
-    kboot_config = { path = "../kboot/packages/kboot-config" }
-    kboot_validation = { path = "../kboot/packages/kboot-validation" }
-    kboot_auth = { path = "../kboot/packages/kboot-auth" }
-    kboot_http = { path = "../kboot/packages/kboot-http" }
-    kboot_orm = { path = "../kboot/packages/kboot-orm" }
-    kboot_realtime = { path = "../kboot/packages/kboot-realtime" }
+    kboot_ddd = { git = "kense-labs/kboot-ddd" ref = "main" }
+    kboot_config = { git = "kense-labs/kboot-config" ref = "main" }
+    kboot_validation = { git = "kense-labs/kboot-validation" ref = "main" }
+    kboot_auth = { git = "kense-labs/kboot-auth" ref = "main" }
+    kboot_http = { git = "kense-labs/kboot-http" ref = "main" }
+    kboot_orm = { git = "kense-labs/kboot-orm" ref = "main" }
+    kboot_realtime = { git = "kense-labs/kboot-realtime" ref = "main" }
     cordis_cli = { path = "../klang/extensions/cordis/pkg" }
     crypto_tls = { path = "../k-crypto-tls" }
 }

@@ -87,7 +87,9 @@ fn authenticate_full(db: const kboot_orm::Db&, req: const kboot_http::Request&,
     }
     // 2. Static K3s admin bearer token (constant-time compare)
     if admin_token.len > 0 && ct_str_eq(tok, admin_token) {
-        return AuthIdentity { authenticated: true, subject: "system:admin", role: "system:masters", method: "token" };
+        var aid = AuthIdentity { authenticated: true, subject: "system:admin", role: "system:masters", method: "token" };
+        apply_impersonation(db, req, aid);
+        return aid;
     }
     // 3. Cluster Join Token (hashed in k3s_join_tokens — grants system:nodes for `k3s agent`!)
     var grant = enterprise_service::JoinTokenRecord { .. };
@@ -98,7 +100,7 @@ fn authenticate_full(db: const kboot_orm::Db&, req: const kboot_http::Request&,
             authenticated: true,
             subject: kboot_ddd::clip(subject[..],127),
             node_name: node, node_uid: grant.node_uid,
-            worker_grant: if node.len > 0 { grant.id[..] } else { "" },
+            worker_grant: grant.id,
             role: grant.role,
             method: "join-token",
         };
@@ -123,16 +125,30 @@ fn authenticate_full(db: const kboot_orm::Db&, req: const kboot_http::Request&,
             if err.len == 0 {
                 let sub, _ = json::as_string(json::member(root, "sub"));
                 let role, _ = json::as_string(json::member(root, "role"));
-                return AuthIdentity {
+                var jid = AuthIdentity {
                     authenticated: true,
                     subject: kboot_ddd::clip(if sub.len > 0 { sub } else { "jwt-user" }, 127),
                     role: kboot_ddd::clip(if role.len > 0 { role } else { "viewer" }, 63),
                     method: "jwt",
                 };
+                apply_impersonation(db, req, jid);
+                return jid;
             }
         }
     }
     return AuthIdentity { .. };
+}
+
+fn apply_impersonation(db: const kboot_orm::Db&, req: const kboot_http::Request&, id: AuthIdentity&) {
+    let imp_u = kboot_http::req_header(req, "Impersonate-User");
+    if imp_u.len == 0 || !id.authenticated { return; }
+    let can_imp = id.role[..] == "system:masters" || id.role[..] == "admin" ||
+        enterprise_service::authorize_dynamic_rbac(db, id.subject[..], "POST", "users", "", id.role[..], imp_u, "", "");
+    if !can_imp { return; }
+    let imp_g = kboot_http::req_header(req, "Impersonate-Group");
+    id.subject = kboot_ddd::clip(imp_u, 127);
+    id.role = kboot_ddd::clip(if imp_g.len > 0 { imp_g } else { "impersonated" }, 63);
+    id.method = "impersonate";
 }
 
 // Authorize using static cluster roles + `system:nodes` + dynamic SQLite RBAC Role/RoleBinding!
@@ -143,18 +159,23 @@ fn authorize_full(db: const kboot_orm::Db&, id: const AuthIdentity&,
     if !id.authenticated { return false; }
     // Built-in `system:nodes` role for multi-node `k3s agent` workers (least-privilege)
     if id.role[..] == "system:nodes" {
-        if id.node_name.len == 0 || id.worker_grant.len == 0 { return false; }
+        if id.worker_grant.len == 0 { return false; }
         if resource == "nodes" && method == "POST" { return true; }
-        if id.node_uid.len == 0 { return false; }
+        if id.node_name.len == 0 || id.node_uid.len == 0 { return false; }
         if resource == "pods" && method == "GET" { return true; }
         if resource == "pods/status" && method == "PUT" { return true; }
         if (resource == "pods/finalize" || resource == "pods/environment") && method == "POST" { return true; }
         return false;
     }
-    if resource == "pods/environment" { return false; }
-    if resource == "pods/status" || resource == "pods/finalize" ||
-       (resource == "nodes" && method != "GET") {
+    if resource == "pods/environment" {
         return id.role[..] == "system:masters" || id.role[..] == "admin";
+    }
+    if resource == "pods/finalize" {
+        return id.role[..] == "system:masters" || id.role[..] == "admin";
+    }
+    if resource == "pods/status" || (resource == "nodes" && method != "GET") {
+        if id.role[..] == "system:masters" || id.role[..] == "admin" { return true; }
+        return enterprise_service::authorize_dynamic_rbac(db, id.subject[..], method, resource, req_ns, id.role[..], req_name, api_group, req_path);
     }
     // Static policy (`system:masters`, `viewer`, `editor`)
     if cluster_ctx::policy_can_access(id.role[..], method, resource) {
@@ -189,8 +210,9 @@ fn render_kubeconfig(server_url: const u8[:], token: const u8[:], ca_data: const
     if ca_data.len > 0 {
         format(out, "\n    certificate-authority-data: ", ca_data);
     }
-    format(out, "\n  name: k3s\ncontexts:\n- context:\n    cluster: k3s\n    user: k3s-admin\n  name: k3s\ncurrent-context: k3s\nusers:\n- name: k3s-admin\n  user:\n    token: ",
-           token, "\n");
+    format(out, "\n  name: k3s\ncontexts:\n- context:\n    cluster: k3s\n    user: k3s-admin\n  name: k3s\ncurrent-context: k3s\nusers:\n- name: k3s-admin\n  user:\n    token: ");
+    json::format_string(out, token);
+    out.push('\n');
 }
 
 fn render_kubeconfig_mtls(server_url: const u8[:], ca_data: const u8[:],

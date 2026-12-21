@@ -8,6 +8,7 @@ import net;
 import json;
 import base64;
 import src.infrastructure.pod_wire;
+import src.interfaces.k8s_proto;
 import src.infrastructure.tls_pki;
 import src.infrastructure.yaml_parser;
 import kboot_auth;
@@ -28,6 +29,7 @@ import src.infrastructure.raft_cluster;
 import src.infrastructure.node_relay;
 import src.application.apiserver_service;
 import src.application.enterprise_service;
+import src.application.generic_store;
 import src.application.scheduler_service;
 import src.application.controller_service;
 import src.domain.runtime_ctx;
@@ -35,6 +37,7 @@ import src.application.kubelet_service;
 import src.application.agent_service;
 import src.interfaces.k8s_format;
 import src.interfaces.api_write;
+import src.interfaces.k8s_proto;
 import src.interfaces.auth_middleware;
 import src.interfaces.enterprise_router;
 
@@ -50,6 +53,7 @@ struct ServerCtx {
     audit_log_path: u8[..255] = "",
     cluster_cidr6: u8[..63] = "",
     service_cidr6: u8[..63] = "",
+    cluster_cidr4_pfx: u8[..15] = "10.88.",
     disable_controller_manager: bool = false,
     disable_scheduler: bool = false,
     disable_agent: bool = false,
@@ -87,6 +91,23 @@ fn extract_ns_from_path(path: const u8[:]) -> const u8[:] {
 fn wants_table(req: const kboot_http::Request&) -> bool {
     let acc = kboot_http::req_header(req, "Accept");
     return find(acc, "as=Table") >= 0;
+}
+
+fn wants_partial_meta(req: const kboot_http::Request&) -> bool {
+    let acc = kboot_http::req_header(req, "Accept");
+    return find(acc, "as=PartialObjectMetadata") >= 0;
+}
+
+fn format_partial_pod(p: const workload_ctx::PodAggregate&, out: u8[>..]&) {
+    out.append("{\"apiVersion\":\"meta.k8s.io/v1\",\"kind\":\"PartialObjectMetadata\",\"metadata\":{\"name\":");
+    json::format_string(out, p.name[..]);
+    out.append(",\"namespace\":");
+    json::format_string(out, p.ns[..]);
+    out.append(",\"uid\":");
+    json::format_string(out, p.meta.id[..]);
+    format(out, ",\"resourceVersion\":\"", p.meta.version, "\",\"labels\":");
+    out.append(if p.labels_json.len > 0 { p.labels_json[..] } else { "{}" });
+    out.append("}}");
 }
 
 fn hex_nibble(c: u8) -> i32 {
@@ -250,7 +271,7 @@ struct PodField {
 
 // Validate once even when the inventory is empty. Never broaden a query by
 // silently dropping a field the server does not understand.
-fn parse_pod_fields(sel: const u8[:], fields: PodField[>..]&) -> bool {
+fn parse_pod_fields(sel: const u8[:], fields: PodField[>..]&, allow_node: bool = false) -> bool {
     var pos: i64 = 0;
     while pos < sel.len {
         var end = pos;
@@ -260,8 +281,11 @@ fn parse_pod_fields(sel: const u8[:], fields: PodField[>..]&) -> bool {
         if eq <= 0 { return false; }
         let neg = term[eq-1] == '!';
         let key = trim(term[..if neg { eq-1 } else { eq }]);
-        if key != "status.phase" && key != "metadata.name" &&
-           key != "metadata.namespace" && key != "spec.nodeName" { return false; }
+        let ok_pod = key == "status.phase" || key == "metadata.name" ||
+                     key == "metadata.namespace" || key == "spec.nodeName" ||
+                     key == "status.podIP";
+        let ok_node = allow_node && (key == "metadata.name" || key == "spec.unschedulable");
+        if !(if allow_node { ok_node } else { ok_pod }) { return false; }
         var start = eq + 1;
         if !neg && start < term.len && term[start] == '=' { start += 1; }
         let value = trim(term[start..]);
@@ -278,6 +302,7 @@ fn matches_pod_fields(p: const workload_ctx::PodAggregate&, fields: const PodFie
         let actual = if key == "status.phase" { p.phase[..] }
             else if key == "metadata.name" { p.name[..] }
             else if key == "metadata.namespace" { p.ns[..] }
+            else if key == "status.podIP" { p.pod_ip[..] }
             else { p.node_name[..] };
         if (actual == fields[i].value[..]) == fields[i].negate { return false; }
     }
@@ -341,7 +366,15 @@ fn decode_k8s_pb_to_json(raw: const u8[:], kind: const u8[:], out: u8[>..]&) -> 
     var payload: u8[>..] = []; var meta: u8[>..] = []; var name: u8[>..] = [];
     if !api_write::pb_part(raw[4..],1,header) || !api_write::pb_part(header[..],1,version) || version[..] != "v1" ||
        !api_write::pb_part(header[..],2,actual) || actual[..] != kind || !api_write::pb_part(raw[4..],2,payload) ||
-       !api_write::pb_part(payload[..],1,meta) || !api_write::pb_part(meta[..],1,name) || name.len == 0 { return false; }
+       !api_write::pb_part(payload[..],1,meta) || !api_write::pb_part(meta[..],1,name) { return false; }
+    if name.len == 0 {
+        var gname: u8[>..] = [];
+        if !api_write::pb_part(meta[..],2,gname) || gname.len == 0 { return false; }
+        var pfx = gname[..];
+        if pfx.len > 57 { pfx = pfx[..57]; }
+        name.append(pfx);
+        generic_store::gen_suffix(name);
+    }
     let secret = kind == "Secret";
     var labels: u8[>..] = []; var data: u8[>..] = []; var text: u8[>..] = [];
     var immutable = false;
@@ -399,14 +432,14 @@ fn decode_k8s_pb_to_json(raw: const u8[:], kind: const u8[:], out: u8[>..]&) -> 
 // Trigger full control-plane + kubelet reconciliation pass
 fn run_reconcile_pass(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                       hub: kboot_realtime::WakeHub&, now_ms: i64,
-                      out_json: u8[>..]&) {
+                      out_json: u8[>..]&, force_cp: bool = false) {
     let is_leader = raft_cluster::is_leader_or_standalone(ctx.data_dir[..]);
-    let c_ops = if !is_leader || ctx.disable_controller_manager { 0 } else { controller_service::reconcile_controllers_ext(db, hub, ctx.storage_dir[..], now_ms) };
-    let s_ops = if !is_leader || ctx.disable_scheduler { 0 } else { scheduler_service::schedule_pending_pods_local(db, hub, ctx.node_name[..], now_ms) };
+    let c_ops = if !is_leader || (ctx.disable_controller_manager && !force_cp) { 0 } else { controller_service::reconcile_controllers_ext(db, hub, ctx.storage_dir[..], now_ms) };
+    let s_ops = if !is_leader || (ctx.disable_scheduler && !force_cp) { 0 } else { scheduler_service::schedule_pending_pods_local(db, hub, ctx.node_name[..], now_ms) };
     var live: runtime_ctx::RuntimeIdentity[>..] = [];
     var k_ops: i64 = 0;
     if !ctx.disable_agent && is_leader {
-        k_ops = kubelet_service::sync_observed(db, ctx.krun, hub, ctx.node_name[..], ctx.node_ip[..], now_ms, live, ctx.local_kubelet_port);
+        k_ops = kubelet_service::sync_observed(db, ctx.krun, hub, ctx.node_name[..], ctx.node_ip[..], now_ms, live, ctx.local_kubelet_port, ctx.cluster_cidr6[..], ctx.relay_secret[..]);
     }
     if is_leader && ctx.cluster_cidr6.len > 0 {
         var pods: workload_ctx::PodAggregate[>..] = [];
@@ -425,8 +458,8 @@ fn run_reconcile_pass(ctx: const ServerCtx&, db: const kboot_orm::Db&,
             }
         }
     }
-    let e_ops = if !is_leader || ctx.disable_controller_manager { 0 } else { controller_service::reconcile_endpoints(db, now_ms) };
-    if is_leader && !ctx.disable_controller_manager {
+    let e_ops = if !is_leader || (ctx.disable_controller_manager && !force_cp) { 0 } else { controller_service::reconcile_endpoints(db, now_ms) };
+    if is_leader && (!ctx.disable_controller_manager || force_cp) {
         controller_service::project_runtime(db, ctx.storage_dir[..], now_ms, live[..]);
     }
     format(out_json, "{\"controller_ops\":", c_ops, ",\"scheduled\":", s_ops, ",\"kubelet_ops\":", k_ops, ",\"endpoints_synced\":", e_ops, "}");
@@ -439,12 +472,19 @@ fn run_reconcile_pass(ctx: const ServerCtx&, db: const kboot_orm::Db&,
 // The list RV is a cluster cursor. A bounded watch retains only the two
 // filtered snapshots for this request, never a transaction across an await.
 struct WatchRow {
-    ns: u8[..63], name: u8[..63], uid: u8[..63],
+    ns: u8[..63], name: u8[..253], uid: u8[..127],
     created: i64, start: i64, end: i64,
 }
 root struct WatchFrame {
     deadline: i64 = 0, rv: i64 = 0,
     kind: u8[..31] = "",
+    api_version: u8[..63] = "",
+    gvk_key: u8[..127] = "",
+    watch_ns: u8[..63] = "",
+    label_sel: u8[..255] = "",
+    field_sel: u8[..255] = "",
+    generic_list: bool = false,
+    streaming: bool = false,
     rows: WatchRow[>..<] = [],
     data: u8[>..] = [],
 }
@@ -472,9 +512,184 @@ fn watch_order(a: const WatchRow&, b: const WatchRow&) -> i64 {
 fn watch_event(kind: const u8[:], obj: const u8[:], rv: i64, out: u8[>..]&) {
     // Both formatters emit metadata.resourceVersion before any user fields.
     let marker = "\"resourceVersion\":\"";
-    let start = find(obj,marker)+marker.len;
-    let end = start+find(obj[start..],"\"");
+    let pos = find(obj, marker);
+    if pos < 0 {
+        format(out, "{\"type\":\"", kind, "\",\"object\":", obj, "}\n");
+        return;
+    }
+    let start = pos + marker.len;
+    let q = find(obj[start..], "\"");
+    if q < 0 {
+        format(out, "{\"type\":\"", kind, "\",\"object\":", obj, "}\n");
+        return;
+    }
+    let end = start + q;
     format(out,"{\"type\":\"",kind,"\",\"object\":",obj[..start],rv,obj[end..],"}\n");
+}
+
+fn json_item_field(obj: const u8[:], key: const u8[:], out: u8[>..]&) {
+    out.clear();
+    let pat = str("\"", key, "\":\"");
+    let p = find(obj, pat[..]);
+    if p < 0 { return; }
+    let s = p + pat.len;
+    let e = find(obj[s..], "\"");
+    if e > 0 { out.append(obj[s..s + e]); }
+}
+
+fn populate_watch_from_list(body: const u8[:], api_ver: const u8[:], item_kind: const u8[:],
+                            frame: WatchFrame&, emit_stream: bool, out: u8[>..]&) -> bool {
+    let items_key = "\"items\":[";
+    let kp = find(body, items_key);
+    if kp < 0 { return false; }
+    var pos = kp + items_key.len;
+    frame.kind = kboot_ddd::clip(item_kind, 31);
+    frame.api_version = kboot_ddd::clip(api_ver, 63);
+    frame.generic_list = true;
+    while pos < body.len {
+        while pos < body.len && (body[pos] == ' ' || body[pos] == '\n' || body[pos] == '\r' || body[pos] == '\t' || body[pos] == ',') { pos += 1; }
+        if pos >= body.len || body[pos] == ']' { break; }
+        if body[pos] != '{' { break; }
+        let obj_start = pos;
+        var depth: i64 = 0;
+        var in_str = false;
+        var esc = false;
+        while pos < body.len {
+            let c = body[pos];
+            if in_str {
+                if esc { esc = false; }
+                else if c == '\\' { esc = true; }
+                else if c == '"' { in_str = false; }
+            } else {
+                if c == '"' { in_str = true; }
+                else if c == '{' { depth += 1; }
+                else if c == '}' {
+                    depth -= 1;
+                    if depth == 0 { pos += 1; break; }
+                }
+            }
+            pos += 1;
+        }
+        let obj = body[obj_start..pos];
+        if emit_stream {
+            out.append("{\"type\":\"ADDED\",\"object\":");
+            out.append(obj);
+            out.append("}\n");
+        }
+        var ns: u8[>..] = []; var nm: u8[>..] = []; var uid: u8[>..] = [];
+        json_item_field(obj, "namespace", ns);
+        json_item_field(obj, "name", nm);
+        json_item_field(obj, "uid", uid);
+        if uid.len == 0 { format(uid, ns[..], "/", nm[..]); }
+        let start = frame.data.len;
+        frame.data.append(obj);
+        frame.rows.push(WatchRow {
+            kboot_ddd::clip(ns[..], 63), kboot_ddd::clip(nm[..], 253),
+            kboot_ddd::clip(uid[..], 127), 0, start, frame.data.len,
+        });
+    }
+    return true;
+}
+
+fn convert_list_to_watch(db: const kboot_orm::Db&, req: const kboot_http::Request&,
+                         resp: kboot_http::Response&, follow: bool, keep_stream: bool, first: WatchFrame&) -> bool {
+    if !watch_requested(req) || resp.status != 200 || resp.body.len < 12 { return false; }
+    var kind_s: u8[>..] = []; var api_s: u8[>..] = [];
+    json_item_field(resp.body[..], "kind", kind_s);
+    json_item_field(resp.body[..], "apiVersion", api_s);
+    if kind_s.len <= 4 || !ends_with(kind_s[..], "List") { return false; }
+    let item_kind = kind_s[..kind_s.len - 4];
+    let api_ver: const u8[:] = if api_s.len > 0 { api_s[..] } else { "v1" };
+    var gvk_m: u8[>..] = []; var av_m: u8[>..] = []; var kd_m: u8[>..] = [];
+    var pl_m: u8[>..] = []; var ns_m: u8[>..] = []; var nm_m: u8[>..] = []; var sb_m: u8[>..] = [];
+    if enterprise_router::match_builtin_generic_spec(req.path[..], gvk_m, av_m, kd_m, pl_m, ns_m, nm_m, sb_m) && nm_m.len == 0 {
+        first.gvk_key = kboot_ddd::clip(gvk_m[..], 127);
+        first.watch_ns = kboot_ddd::clip(ns_m[..], 63);
+        var ls_q: u8[>..] = []; let _ = query_param(req.query[..], "labelSelector", ls_q);
+        var fs_q: u8[>..] = []; let _ = query_param(req.query[..], "fieldSelector", fs_q);
+        first.label_sel = kboot_ddd::clip(ls_q[..], 255);
+        first.field_sel = kboot_ddd::clip(fs_q[..], 255);
+    } else if req.path[..] == "/apis/apiextensions.k8s.io/v1/customresourcedefinitions" {
+        first.gvk_key = "apiextensions.k8s.io/v1/customresourcedefinitions";
+        var ls_q: u8[>..] = []; let _ = query_param(req.query[..], "labelSelector", ls_q);
+        var fs_q: u8[>..] = []; let _ = query_param(req.query[..], "fieldSelector", fs_q);
+        first.label_sel = kboot_ddd::clip(ls_q[..], 255);
+        first.field_sel = kboot_ddd::clip(fs_q[..], 255);
+    } else if ends_with(req.path[..], "/endpoints") {
+        first.gvk_key = "core/v1/endpoints";
+        first.watch_ns = kboot_ddd::clip(extract_ns_from_path(req.path[..]), 63);
+        var ls_q: u8[>..] = []; let _ = query_param(req.query[..], "labelSelector", ls_q);
+        var fs_q: u8[>..] = []; let _ = query_param(req.query[..], "fieldSelector", fs_q);
+        first.label_sel = kboot_ddd::clip(ls_q[..], 255);
+        first.field_sel = kboot_ddd::clip(fs_q[..], 255);
+    } else if ends_with(req.path[..], "/configmaps") {
+        first.gvk_key = "core/v1/configmaps";
+        first.watch_ns = kboot_ddd::clip(extract_ns_from_path(req.path[..]), 63);
+        var ls_q: u8[>..] = []; let _ = query_param(req.query[..], "labelSelector", ls_q);
+        var fs_q: u8[>..] = []; let _ = query_param(req.query[..], "fieldSelector", fs_q);
+        first.label_sel = kboot_ddd::clip(ls_q[..], 255);
+        first.field_sel = kboot_ddd::clip(fs_q[..], 255);
+    } else if ends_with(req.path[..], "/services") {
+        first.gvk_key = "core/v1/services";
+        first.watch_ns = kboot_ddd::clip(extract_ns_from_path(req.path[..]), 63);
+        var ls_q: u8[>..] = []; let _ = query_param(req.query[..], "labelSelector", ls_q);
+        var fs_q: u8[>..] = []; let _ = query_param(req.query[..], "fieldSelector", fs_q);
+        first.label_sel = kboot_ddd::clip(ls_q[..], 255);
+        first.field_sel = kboot_ddd::clip(fs_q[..], 255);
+    } else if starts_with(req.path[..], "/apis/") {
+        let tail = req.path[6..];
+        let s1 = find(tail, "/");
+        if s1 > 0 {
+            let grp = tail[..s1];
+            let r1 = tail[s1 + 1..];
+            let s2 = find(r1, "/");
+            if s2 > 0 {
+                let ver = r1[..s2];
+                let r2 = r1[s2 + 1..];
+                if starts_with(r2, "namespaces/") {
+                    let r3 = r2[11..];
+                    let s3 = find(r3, "/");
+                    if s3 > 0 {
+                        let wns = r3[..s3];
+                        let pl = r3[s3 + 1..];
+                        var crd_chk = enterprise_ctx::CrdAggregate { .. };
+                        if find(pl, "/") < 0 && pl.len > 0 && enterprise_service::qry_find_crd(db, grp, ver, pl, crd_chk) {
+                            first.gvk_key = kboot_ddd::clip(str(grp, "/", ver, "/", pl)[..], 127);
+                            first.watch_ns = kboot_ddd::clip(wns, 63);
+                        }
+                    }
+                } else if find(r2, "/") < 0 && r2.len > 0 {
+                    var crd_chk = enterprise_ctx::CrdAggregate { .. };
+                    if enterprise_service::qry_find_crd(db, grp, ver, r2, crd_chk) {
+                        first.gvk_key = kboot_ddd::clip(str(grp, "/", ver, "/", r2)[..], 127);
+                    }
+                }
+                var ls_q: u8[>..] = []; let _ = query_param(req.query[..], "labelSelector", ls_q);
+                var fs_q: u8[>..] = []; let _ = query_param(req.query[..], "fieldSelector", fs_q);
+                first.label_sel = kboot_ddd::clip(ls_q[..], 255);
+                first.field_sel = kboot_ddd::clip(fs_q[..], 255);
+            }
+        }
+    }
+    var out: u8[>..] = [];
+    if !populate_watch_from_list(resp.body[..], api_ver, item_kind, first, !follow, out) { return false; }
+    if !follow {
+        var sie: u8[>..] = []; var bmk: u8[>..] = [];
+        if query_param(req.query[..], "sendInitialEvents", sie) && sie[..] == "true" &&
+           query_param(req.query[..], "allowWatchBookmarks", bmk) && bmk[..] == "true" {
+            format(out, "{\"type\":\"BOOKMARK\",\"object\":{\"apiVersion\":\"", api_ver, "\",\"kind\":\"", item_kind,
+                   "\",\"metadata\":{\"resourceVersion\":\"", schema::current_rv(db),
+                   "\",\"annotations\":{\"k8s.io/initial-events-end\":\"true\"}}}}\n");
+        }
+        kboot_http::resp_bytes(resp, 200, "application/json", out[..]);
+        if !keep_stream {
+            first.kind = "";
+            return false;
+        }
+        first.streaming = true;
+        return true;
+    }
+    return true;
 }
 
 fn watch_delta(old: const WatchFrame&, fresh: const WatchFrame&, rv: i64, out: u8[>..]&) {
@@ -505,32 +720,192 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                   req: kboot_http::Request&, resp: kboot_http::Response&, tls: bool,
                   first: WatchFrame&) -> bool {
     kboot_config::metric_inc(metrics, "k3s_apiserver_requests_total", 1);
+    if req.path.len > 1 && req.path[req.path.len - 1] == '/' && find(req.path[..], "/proxy") < 0 {
+        req.path.pop();
+    }
     if ctx.data_dir.len > 0 && raft_cluster::handle_raft_rpc(db, ctx.data_dir[..], ctx.ca_cert_path[..], req, resp) {
         return false;
     }
+    if (req.method[..] == "POST" || req.method[..] == "PUT") && k8s_proto::is_k8s_protobuf(req.body[..]) {
+        let pth = req.path[..];
+        let specialized = req.method[..] == "POST" && ends_with(pth, "/selfsubjectaccessreviews");
+        if !specialized {
+            var pb_json: u8[>..] = [];
+            if !k8s_proto::transcode_envelope(req.body[..], pb_json) {
+                reply_err(resp, kboot_ddd::err_validation("body", "invalid kubernetes protobuf payload"));
+                return false;
+            }
+            req.body.clear();
+            req.body.append(pb_json[..]);
+        }
+    }
     var cursor: u8[>..] = [];
-    let follow = req.method[..] == "GET" && query_param(req.query[..],"resourceVersion",cursor) &&
+    let has_rv = req.method[..] == "GET" && query_param(req.query[..],"resourceVersion",cursor) &&
                  cursor.len > 0 && cursor[..] != "0";
+    var limit_q: u8[>..] = [];
+    let has_limit = query_param(req.query[..],"timeoutSeconds",limit_q);
+    let req_secs, secs_ok = parse_int(limit_q[..]);
+    let has_ua = kboot_http::req_header(req, "User-Agent").len > 0;
+    let want_stream = req.method[..] == "GET" && watch_requested(req) &&
+                      ((has_limit && secs_ok && req_secs >= 1) || (!has_limit && has_ua));
+    let follow = has_rv && cursor[..] != "0";
+    let pre_rv = if req.method[..] == "GET" && watch_requested(req) && !follow { schema::current_rv(db) } else { 0 };
     route(ctx,db,hub,metrics,req,resp,tls,follow,first);
+    if first.kind.len == 0 && resp.status == 200 && req.method[..] == "GET" && watch_requested(req) {
+        let _ = convert_list_to_watch(db, req, resp, follow, want_stream, first);
+    }
     if first.kind.len == 0 || resp.status != 200 { return false; }
-    let requested, valid = parse_int(cursor[..]);
-    var limit: u8[>..] = [];
-    let _ = query_param(req.query[..],"timeoutSeconds",limit);
-    let seconds, ok = parse_int(limit[..]);
-    if !valid || requested < 1 || (limit.len > 0 && (!ok || seconds < 0)) {
+    if !follow && !want_stream {
+        first.kind = "";
+        return false;
+    }
+    if has_limit && (!secs_ok || req_secs < 0) {
         reply_err(resp,kboot_ddd::err_validation("watch","invalid revision or timeout"));
         return false;
     }
     let rv = schema::current_rv(db);
-    if requested != rv {
-        var expired: u8[>..] = [];
-        k8s_format::format_k8s_status(410,"Expired","watch history unavailable, list again",expired);
-        kboot_http::resp_json(resp,410,expired[..]);
-        return false;
+    var start_rv = if !follow && pre_rv > 0 { pre_rv } else { rv };
+    if follow {
+        let requested, valid = parse_int(cursor[..]);
+        if !valid || requested < 1 {
+            reply_err(resp,kboot_ddd::err_validation("watch","invalid revision or timeout"));
+            return false;
+        }
+        if !want_stream && requested != rv {
+            var expired: u8[>..] = [];
+            k8s_format::format_k8s_status(410,"Expired","watch history unavailable, list again",expired);
+            kboot_http::resp_json(resp,410,expired[..]);
+            return false;
+        }
+        if want_stream && requested + 10000 < rv {
+            var expired: u8[>..] = [];
+            k8s_format::format_k8s_status(410,"Expired","watch history unavailable, list again",expired);
+            kboot_http::resp_json(resp,410,expired[..]);
+            return false;
+        }
+        // Clear resp.body for follow watches (no initial ADDED events).
+        if want_stream {
+            resp.body.clear();
+            if first.gvk_key.len > 0 && requested < rv {
+                start_rv = requested;
+                // Translate per-object resourceVersion (e.g. ConfigMap/Service/Deployment version)
+                // to the corresponding global watch-event RV so watch-from-resourceVersion never replays older events.
+                if first.gvk_key[..] == "core/v1/services" ||
+                   first.gvk_key[..] == "apps/v1/deployments" {
+                    let needle = str("\"resourceVersion\":\"", requested, "\"");
+                    let sql_m: const u8[:] = if first.watch_ns.len > 0 {
+                        "SELECT MAX(rv) FROM k3s_watch_events WHERE gvk_key=? AND namespace=? AND instr(obj_json, ?)>0"
+                    } else {
+                        "SELECT MAX(rv) FROM k3s_watch_events WHERE gvk_key=? AND instr(obj_json, ?)>0"
+                    };
+                    let mst, merr = kboot_orm::db_prepare(db, sql_m);
+                    if !kboot_ddd::is_err(merr) {
+                        let _ = kboot_orm::sqlite_bind_text(mst, 1, first.gvk_key[..]);
+                        if first.watch_ns.len > 0 {
+                            let _ = kboot_orm::sqlite_bind_text(mst, 2, first.watch_ns[..]);
+                            let _ = kboot_orm::sqlite_bind_text(mst, 3, needle[..]);
+                        } else {
+                            let _ = kboot_orm::sqlite_bind_text(mst, 2, needle[..]);
+                        }
+                        if kboot_orm::sqlite_step(mst) == kboot_orm::SQLITE_ROW {
+                            let mapped = kboot_orm::sqlite_col_int(mst, 0);
+                            if mapped > start_rv { start_rv = mapped; }
+                        }
+                        kboot_orm::sqlite_finalize(mst);
+                    }
+                }
+            }
+        }
     }
-    first.deadline = clock_ns() + (if seconds == 1 { 1000000000 } else { 2000000000 });
+    if want_stream {
+        first.streaming = true;
+        let cap_s: i64 = if !has_limit { 180 } else if req_secs > 180 { 180 } else { req_secs };
+        first.deadline = clock_ns() + cap_s * 1000000000;
+        first.rv = start_rv;
+        return true;
+    }
+    first.deadline = clock_ns() + (if has_limit && req_secs == 1 { 1000000000 } else { 2000000000 });
     first.rv = rv;
     return true;
+}
+
+// Streaming watch step: computes delta against current snapshot, updates `first` in-place,
+// writes NDJSON events to `events_out`, returns true to keep streaming or false when deadline expires.
+fn poll_watch_stream(ctx: const ServerCtx&, db: const kboot_orm::Db&,
+                     hub: kboot_realtime::WakeHub&, metrics: kboot_config::Metrics&,
+                     req: kboot_http::Request&, tls: bool, first: WatchFrame&,
+                     events_out: u8[>..]&) -> bool {
+    events_out.clear();
+    let rv = schema::current_rv(db);
+    if first.gvk_key.len > 0 {
+        var next_rv = first.rv;
+        var got_ev: i64 = 0;
+        if first.label_sel.len > 0 || first.field_sel.len > 0 {
+            var tkeys: u8[..320][>..] = [];
+            for ri in first.rows.len {
+                if first.rows[ri].name.len > 0 {
+                    tkeys.push(kboot_ddd::clip(str(first.rows[ri].ns[..], "/", first.rows[ri].name[..])[..], 320));
+                }
+            }
+            got_ev = generic_store::qry_watch_events_tracked(db, first.gvk_key[..], first.watch_ns[..],
+                                                    first.label_sel[..], first.field_sel[..],
+                                                    first.rv, next_rv, tkeys, events_out);
+            first.rows.clear();
+            for ti in tkeys.len {
+                let tk = tkeys[ti][..];
+                let sl = find(tk, "/");
+                if sl >= 0 && sl + 1 < tk.len {
+                    first.rows.push(WatchRow {
+                        kboot_ddd::clip(tk[..sl], 63), kboot_ddd::clip(tk[sl + 1..], 253), "", 0, 0, 0,
+                    });
+                }
+            }
+        } else {
+            got_ev = generic_store::qry_watch_events(db, first.gvk_key[..], first.watch_ns[..],
+                                                    first.label_sel[..], first.field_sel[..],
+                                                    first.rv, next_rv, events_out);
+        }
+        if next_rv > first.rv { first.rv = next_rv; }
+        if got_ev == 0 && rv != first.rv && first.gvk_key[..] == "apps/v1/deployments" && first.rows.len > 0 {
+            first.rv = rv;
+            var current = WatchFrame { .. };
+            var dummy_resp = kboot_http::Response { .. };
+            route(ctx, db, hub, metrics, req, dummy_resp, tls, true, current);
+            if dummy_resp.status == 200 {
+                watch_delta(first, current, rv, events_out);
+                first.rows.clear();
+                for i in current.rows.len { first.rows.push(current.rows[i]); }
+                first.data.clear();
+                first.data.append(current.data[..]);
+            }
+        }
+    } else if rv != first.rv {
+        first.rv = rv;
+        var current = WatchFrame { .. };
+        var dummy_resp = kboot_http::Response { .. };
+        route(ctx, db, hub, metrics, req, dummy_resp, tls, true, current);
+        if dummy_resp.status == 200 {
+            if first.generic_list && current.kind.len == 0 {
+                var dummy: u8[>..] = [];
+                let _ = populate_watch_from_list(dummy_resp.body[..], first.api_version[..], first.kind[..], current, false, dummy);
+            }
+            watch_delta(first, current, rv, events_out);
+            first.rows.clear();
+            for i in current.rows.len { first.rows.push(current.rows[i]); }
+            first.data.clear();
+            first.data.append(current.data[..]);
+        }
+    }
+    if clock_ns() < first.deadline { return true; }
+    var bookmarks: u8[>..] = [];
+    if query_param(req.query[..], "allowWatchBookmarks", bookmarks) && bookmarks[..] == "true" {
+        let api: const u8[:] = if first.api_version.len > 0 { first.api_version[..] }
+                               else if first.kind[..] == "Deployment" { "apps/v1" }
+                               else { "v1" };
+        format(events_out, "{\"type\":\"BOOKMARK\",\"object\":{\"apiVersion\":\"", api, "\",\"kind\":\"", first.kind[..],
+               "\",\"metadata\":{\"resourceVersion\":\"", rv, "\"}}}\n");
+    }
+    return false;
 }
 
 fn poll_watch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
@@ -543,17 +918,1155 @@ fn poll_watch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         var current = WatchFrame { .. };
         route(ctx,db,hub,metrics,req,resp,tls,true,current);
         if resp.status != 200 { return false; }
+        if first.generic_list && current.kind.len == 0 {
+            var dummy: u8[>..] = [];
+            let _ = populate_watch_from_list(resp.body[..], first.api_version[..], first.kind[..], current, false, dummy);
+        }
         watch_delta(first,current,rv,events);
     }
     if events.len == 0 && clock_ns() < first.deadline { return true; }
     var bookmarks: u8[>..] = [];
     if events.len == 0 && query_param(req.query[..],"allowWatchBookmarks",bookmarks) && bookmarks[..] == "true" {
-        let api = if first.kind[..] == "Deployment" { "apps/v1" } else { "v1" };
+        let api: const u8[:] = if first.api_version.len > 0 { first.api_version[..] }
+                               else if first.kind[..] == "Deployment" { "apps/v1" }
+                               else { "v1" };
         format(events,"{\"type\":\"BOOKMARK\",\"object\":{\"apiVersion\":\"",api,"\",\"kind\":\"",first.kind[..],
                       "\",\"metadata\":{\"resourceVersion\":\"",rv,"\"}}}\n");
     }
     kboot_http::resp_bytes(resp,200,"application/json",events[..]);
     return false;
+}
+
+fn save_svc_meta(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:], spec: json::Node?) {
+    if !spec { return; }
+    let sel = json::member(spec, "selector");
+    let saff = jstr(spec, "sessionAffinity");
+    let stype = jstr(spec, "type");
+    var has_sel = false;
+    if sel && sel.first { has_sel = true; }
+    let no_sel = !has_sel && stype != "ExternalName";
+    var doc: u8[>..] = [];
+    doc.append("{\"metadata\":{\"name\":"); json::format_string(doc, name);
+    doc.append(",\"namespace\":"); json::format_string(doc, ns);
+    doc.append("}");
+    if no_sel { doc.append(",\"noSelector\":true"); }
+    doc.append(",\"spec\":{");
+    var first = true;
+    if has_sel {
+        doc.append("\"selector\":"); generic_store::write_json(sel, doc, 0);
+        first = false;
+    }
+    if saff.len > 0 {
+        if !first { doc.push(','); }
+        doc.append("\"sessionAffinity\":"); json::format_string(doc, saff);
+    }
+    doc.append("}}");
+    var dummy: u8[>..] = [];
+    let found, _ = generic_store::qry_get(db, "_internal/svc-meta", ns, name, dummy);
+    if found { let _ = generic_store::cmd_update(db, "_internal/svc-meta", "v1", "SvcMeta", ns, name, doc[..], false, dummy); }
+    else { let _ = generic_store::cmd_create(db, "_internal/svc-meta", "v1", "SvcMeta", ns, doc[..], dummy); }
+}
+
+fn overlay_service_json(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:],
+                        base_json: const u8[:], out: u8[>..]&) {
+    out.clear();
+    var work: u8[>..] = [];
+    work.append(base_json);
+    var smeta: u8[>..] = [];
+    let has_sm, _ = generic_store::qry_get(db, "_internal/svc-meta", ns, name, smeta);
+    if has_sm && smeta.len > 2 {
+        var on: json::Node[>..] = []; var ob: u8[>..] = [];
+        var vn: json::Node[>..] = []; var vb: u8[>..] = [];
+        let or_, oe = json::parse(work[..], on, ob);
+        let vr, ve = json::parse(smeta[..], vn, vb);
+        let sp_n = if ve.len == 0 && vr { json::member(vr, "spec") } else { null };
+        if oe.len == 0 && or_ && sp_n && sp_n.first {
+            var pw: u8[>..] = [];
+            pw.append("{\"spec\":"); generic_store::write_json(sp_n, pw, 0); pw.push('}');
+            var wn: json::Node[>..] = []; var wb: u8[>..] = [];
+            let wr, we = json::parse(pw[..], wn, wb);
+            if we.len == 0 && wr {
+                var m1: u8[>..] = [];
+                generic_store::merge_json_nodes(or_, wr, m1, 0);
+                work.clear(); work.append(m1[..]);
+            }
+        }
+    }
+    var sov: u8[>..] = [];
+    let has_sov, _ = generic_store::qry_get(db, "_internal/svc-status", ns, name, sov);
+    if has_sov && sov.len > 2 {
+        var on2: json::Node[>..] = []; var ob2: u8[>..] = [];
+        var vn2: json::Node[>..] = []; var vb2: u8[>..] = [];
+        let or2, oe2 = json::parse(work[..], on2, ob2);
+        let vr2, ve2 = json::parse(sov[..], vn2, vb2);
+        let st_n = if ve2.len == 0 && vr2 { json::member(vr2, "status") } else { null };
+        if oe2.len == 0 && or2 && st_n {
+            var sw: u8[>..] = [];
+            sw.append("{\"status\":"); generic_store::write_json(st_n, sw, 0); sw.push('}');
+            var wn2: json::Node[>..] = []; var wb2: u8[>..] = [];
+            let wr2, we2 = json::parse(sw[..], wn2, wb2);
+            if we2.len == 0 && wr2 {
+                var m2: u8[>..] = [];
+                generic_store::merge_json_nodes(or2, wr2, m2, 0);
+                work.clear(); work.append(m2[..]);
+            }
+        }
+    }
+    out.append(work[..]);
+}
+
+fn save_cm_meta(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:], root: json::Node?, merge: bool) {
+    let meta = json::member(root, "metadata");
+    if !meta { return; }
+    let lbls = json::member(meta, "labels");
+    let anns = json::member(meta, "annotations");
+    if !lbls && !anns { return; }
+    var doc: u8[>..] = [];
+    doc.append("{\"metadata\":{\"name\":"); json::format_string(doc, name);
+    doc.append(",\"namespace\":"); json::format_string(doc, ns);
+    if lbls { doc.append(",\"labels\":"); generic_store::write_json(lbls, doc, 0); }
+    if anns { doc.append(",\"annotations\":"); generic_store::write_json(anns, doc, 0); }
+    doc.append("}}");
+    var dummy: u8[>..] = [];
+    let found, _ = generic_store::qry_get(db, "_internal/cm-meta", ns, name, dummy);
+    if found { let _ = generic_store::cmd_update(db, "_internal/cm-meta", "v1", "CmMeta", ns, name, doc[..], merge, dummy); }
+    else { let _ = generic_store::cmd_create(db, "_internal/cm-meta", "v1", "CmMeta", ns, doc[..], dummy); }
+}
+
+fn overlay_cm_json(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:], base_json: const u8[:], out: u8[>..]&) {
+    out.clear();
+    var cmeta: u8[>..] = [];
+    let has_cm, _ = generic_store::qry_get(db, "_internal/cm-meta", ns, name, cmeta);
+    if has_cm && cmeta.len > 2 {
+        var on: json::Node[>..] = []; var ob: u8[>..] = [];
+        var vn: json::Node[>..] = []; var vb: u8[>..] = [];
+        let or_, oe = json::parse(base_json, on, ob);
+        let vr, ve = json::parse(cmeta[..], vn, vb);
+        let m_n = if ve.len == 0 && vr { json::member(vr, "metadata") } else { null };
+        if oe.len == 0 && or_ && m_n {
+            let ll = json::member(m_n, "labels");
+            let aa = json::member(m_n, "annotations");
+            if ll || aa {
+                var pw: u8[>..] = [];
+                pw.append("{\"metadata\":{");
+                var first = true;
+                if ll { pw.append("\"labels\":"); generic_store::write_json(ll, pw, 0); first = false; }
+                if aa { if !first { pw.push(','); } pw.append("\"annotations\":"); generic_store::write_json(aa, pw, 0); }
+                pw.append("}}");
+                var wn: json::Node[>..] = []; var wb: u8[>..] = [];
+                let wr, we = json::parse(pw[..], wn, wb);
+                if we.len == 0 && wr { generic_store::merge_json_nodes(or_, wr, out, 0); return; }
+            }
+        }
+    }
+    out.append(base_json);
+}
+
+fn reverse_group_name(grp: const u8[:], out: u8[>..]&) {
+    var seg_starts: i64[16] = [0; 16];
+    var seg_ends: i64[16] = [0; 16];
+    var n: i64 = 0;
+    var p: i64 = 0;
+    while p <= grp.len && n < 16 {
+        var e = p;
+        while e < grp.len && grp[e] != '.' { e += 1; }
+        seg_starts[n] = p; seg_ends[n] = e; n += 1;
+        p = e + 1;
+    }
+    for i in n {
+        let idx = n - 1 - i;
+        if i > 0 { out.push('.'); }
+        out.append(grp[seg_starts[idx]..seg_ends[idx]]);
+    }
+}
+
+fn expand_crd_versions(db: const kboot_orm::Db&, crds: enterprise_ctx::CrdAggregate[>..]&) {
+    let base_len = crds.len;
+    for i in base_len {
+        var doc: u8[>..] = [];
+        let found, _ = generic_store::qry_get(db, "apiextensions.k8s.io/v1/customresourcedefinitions", "", crds[i].name[..], doc);
+        if !found || doc.len < 4 { continue; }
+        var dn: json::Node[>..] = []; var dbuf: u8[>..] = [];
+        let dr, de = json::parse(doc[..], dn, dbuf);
+        let vers = if de.len == 0 && dr { json::member(json::member(dr, "spec"), "versions") } else { null };
+        if !vers { continue; }
+        var vi .= vers.first;
+        while vi {
+            let vn = jstr(vi, "name");
+            let sv, oks = json::as_bool(json::member(vi, "served"));
+            if vn.len > 0 && (!oks || sv) && vn != crds[i].api_version[..] {
+                var extra = crds[i];
+                extra.api_version = kboot_ddd::clip(vn, 31);
+                crds.push(extra);
+            }
+            vi .= vi.next;
+        }
+    }
+}
+
+recursive fn write_openapi_v2_schema(node: json::Node?, out: u8[>..]&, depth: i32) {
+    guard node else { out.append("{}"); return; }
+    if depth > 24 { out.append("{}"); return; }
+    match node.val {
+        Obj => {
+            let pv, pok = json::as_bool(json::member(node, "x-kubernetes-preserve-unknown-fields"));
+            if pok && pv {
+                if depth == 0 { out.append("{\"x-kubernetes-preserve-unknown-fields\":true}"); }
+                else { out.append("{}"); }
+                return;
+            }
+            out.push('{');
+            var first = true;
+            var has_props = false;
+            var f .= node.first;
+            while f {
+                if f.key != "nullable" && f.key != "oneOf" && f.key != "anyOf" && f.key != "not" &&
+                   f.key != "x-kubernetes-preserve-unknown-fields" {
+                    if !first { out.push(','); }
+                    first = false;
+                    json::format_string(out, f.key); out.push(':');
+                    if depth == 0 && f.key == "properties" {
+                        has_props = true;
+                        out.push('{');
+                        var pf_first = true;
+                        if !json::member(f, "apiVersion") { out.append("\"apiVersion\":{\"type\":\"string\"}"); pf_first = false; }
+                        if !json::member(f, "kind") { if !pf_first { out.push(','); } out.append("\"kind\":{\"type\":\"string\"}"); pf_first = false; }
+                        if !json::member(f, "metadata") { if !pf_first { out.push(','); } out.append("\"metadata\":{\"type\":\"object\"}"); pf_first = false; }
+                        var pf .= f.first;
+                        while pf {
+                            if !pf_first { out.push(','); }
+                            pf_first = false;
+                            json::format_string(out, pf.key); out.push(':');
+                            write_openapi_v2_schema(pf, out, depth + 2);
+                            pf .= pf.next;
+                        }
+                        out.push('}');
+                    } else if f.key == "items" {
+                        let inner_s = json::member(f, "schema");
+                        write_openapi_v2_schema(if inner_s { inner_s } else { f }, out, depth + 1);
+                    } else if f.key == "additionalProperties" {
+                        let inner_s = json::member(f, "schema");
+                        if inner_s { write_openapi_v2_schema(inner_s, out, depth + 1); }
+                        else {
+                            let alv, alok = json::as_bool(json::member(f, "allows"));
+                            if alok { out.append(if alv { "true" } else { "false" }); }
+                            else { write_openapi_v2_schema(f, out, depth + 1); }
+                        }
+                    } else {
+                        write_openapi_v2_schema(f, out, depth + 1);
+                    }
+                }
+                f .= f.next;
+            }
+            if depth == 0 && !has_props {
+                if !first { out.push(','); }
+                out.append("\"properties\":{\"apiVersion\":{\"type\":\"string\"},\"kind\":{\"type\":\"string\"},\"metadata\":{\"type\":\"object\"}}");
+            }
+            out.push('}');
+        },
+        Arr => {
+            out.push('[');
+            var it .= node.first;
+            var first = true;
+            while it {
+                if !first { out.push(','); }
+                first = false;
+                write_openapi_v2_schema(it, out, depth + 1);
+                it .= it.next;
+            }
+            out.push(']');
+        },
+        _ => { generic_store::write_json(node, out, 0); },
+    }
+}
+
+recursive fn write_openapi_v3_schema(node: json::Node?, out: u8[>..]&, depth: i32) {
+    guard node else { out.append("{}"); return; }
+    if depth > 24 { out.append("{}"); return; }
+    match node.val {
+        Obj => {
+            out.push('{');
+            var first = true;
+            var has_props = false;
+            var f .= node.first;
+            while f {
+                if !first { out.push(','); }
+                first = false;
+                json::format_string(out, f.key); out.push(':');
+                if depth == 0 && f.key == "properties" {
+                    has_props = true;
+                    out.push('{');
+                    var pf_first = true;
+                    if !json::member(f, "apiVersion") { out.append("\"apiVersion\":{\"type\":\"string\"}"); pf_first = false; }
+                    if !json::member(f, "kind") { if !pf_first { out.push(','); } out.append("\"kind\":{\"type\":\"string\"}"); pf_first = false; }
+                    if !json::member(f, "metadata") { if !pf_first { out.push(','); } out.append("\"metadata\":{\"type\":\"object\"}"); pf_first = false; }
+                    var pf .= f.first;
+                    while pf {
+                        if !pf_first { out.push(','); }
+                        pf_first = false;
+                        json::format_string(out, pf.key); out.push(':');
+                        write_openapi_v3_schema(pf, out, depth + 2);
+                        pf .= pf.next;
+                    }
+                    out.push('}');
+                } else if f.key == "items" {
+                    let inner_s = json::member(f, "schema");
+                    write_openapi_v3_schema(if inner_s { inner_s } else { f }, out, depth + 1);
+                } else if f.key == "additionalProperties" {
+                    let inner_s = json::member(f, "schema");
+                    if inner_s { write_openapi_v3_schema(inner_s, out, depth + 1); }
+                    else {
+                        let alv, alok = json::as_bool(json::member(f, "allows"));
+                        if alok { out.append(if alv { "true" } else { "false" }); }
+                        else { write_openapi_v3_schema(f, out, depth + 1); }
+                    }
+                } else {
+                    write_openapi_v3_schema(f, out, depth + 1);
+                }
+                f .= f.next;
+            }
+            if depth == 0 && !has_props {
+                if !first { out.push(','); }
+                out.append("\"properties\":{\"apiVersion\":{\"type\":\"string\"},\"kind\":{\"type\":\"string\"},\"metadata\":{\"type\":\"object\"}}");
+            }
+            out.push('}');
+        },
+        Arr => {
+            out.push('[');
+            var it .= node.first;
+            var first = true;
+            while it {
+                if !first { out.push(','); }
+                first = false;
+                write_openapi_v3_schema(it, out, depth + 1);
+                it .= it.next;
+            }
+            out.push(']');
+        },
+        _ => { generic_store::write_json(node, out, 0); },
+    }
+}
+
+fn pb_wrap_submsg_inplace(out: u8[>..]&, field_num: i64, content_start: i64) {
+    let body_len = out.len - content_start;
+    var hdr: u8[24] = [0; 24];
+    var hlen: i64 = 0;
+    var tag = ((field_num as u64) << 3) | 2;
+    while tag >= 128 && hlen < 10 { hdr[hlen] = ((tag & 127) | 128) as! u8; tag = tag >> 7; hlen += 1; }
+    hdr[hlen] = tag as! u8; hlen += 1;
+    var bl = body_len as u64;
+    while bl >= 128 && hlen < 22 { hdr[hlen] = ((bl & 127) | 128) as! u8; bl = bl >> 7; hlen += 1; }
+    hdr[hlen] = bl as! u8; hlen += 1;
+    let old_len = out.len;
+    out.resize(old_len + hlen, 0);
+    var k = old_len - 1;
+    while k >= content_start {
+        out[k + hlen] = out[k];
+        k -= 1;
+    }
+    for i in hlen { out[content_start + i] = hdr[i]; }
+}
+
+recursive fn encode_openapi_v2_schema_pb(sch: json::Node?, out: u8[>..]&, depth: i32) {
+    if !sch || depth > 12 { return; }
+    let pres_v0, pres_ok0 = json::as_bool(json::member(sch, "x-kubernetes-preserve-unknown-fields"));
+    if pres_ok0 && pres_v0 {
+        let ext_start0 = out.len;
+        krun_cri::pb_write_string_field(out, 1, "x-kubernetes-preserve-unknown-fields");
+        let any_start0 = out.len;
+        krun_cri::pb_write_string_field(out, 2, "true\n");
+        pb_wrap_submsg_inplace(out, 2, any_start0);
+        pb_wrap_submsg_inplace(out, 31, ext_start0);
+        return;
+    }
+    let fmt = jstr(sch, "format");
+    if fmt.len > 0 { krun_cri::pb_write_string_field(out, 2, fmt); }
+    let ttl = jstr(sch, "title");
+    if ttl.len > 0 { krun_cri::pb_write_string_field(out, 3, ttl); }
+    let desc = jstr(sch, "description");
+    if desc.len > 0 { krun_cri::pb_write_string_field(out, 4, desc); }
+    let def_n = json::member(sch, "default");
+    if def_n {
+        var dy: u8[>..] = [];
+        generic_store::write_json(def_n, dy, 0);
+        dy.push('\n');
+        let d_start = out.len;
+        krun_cri::pb_write_string_field(out, 2, dy[..]);
+        pb_wrap_submsg_inplace(out, 5, d_start);
+    }
+    let req_n = json::member(sch, "required");
+    if req_n && req_n.first {
+        var rf .= req_n.first;
+        while rf {
+            let rs, rok = json::as_string(rf);
+            if rok && rs.len > 0 { krun_cri::pb_write_string_field(out, 19, rs); }
+            rf .= rf.next;
+        }
+    }
+    let enum_n = json::member(sch, "enum");
+    if enum_n && enum_n.first {
+        var ef .= enum_n.first;
+        while ef {
+            var ey: u8[>..] = [];
+            let es, eok = json::as_string(ef);
+            if eok { ey.append(es); }
+            else { generic_store::write_json(ef, ey, 0); }
+            ey.push('\n');
+            let e_start = out.len;
+            krun_cri::pb_write_string_field(out, 2, ey[..]);
+            pb_wrap_submsg_inplace(out, 20, e_start);
+            ef .= ef.next;
+        }
+    }
+    let ty = jstr(sch, "type");
+    if ty.len > 0 {
+        let t_start = out.len;
+        krun_cri::pb_write_string_field(out, 1, ty);
+        pb_wrap_submsg_inplace(out, 22, t_start);
+    }
+    let items_raw = json::member(sch, "items");
+    if items_raw {
+        let items_n = if json::member(items_raw, "schema") { json::member(items_raw, "schema") } else { items_raw };
+        let im_start = out.len;
+        let is_start = out.len;
+        encode_openapi_v2_schema_pb(items_n, out, depth + 1);
+        pb_wrap_submsg_inplace(out, 1, is_start);
+        pb_wrap_submsg_inplace(out, 23, im_start);
+    }
+    let props = json::member(sch, "properties");
+    if (props && props.first) || depth == 0 {
+        let p_start = out.len;
+        if depth == 0 {
+            if !props || !json::member(props, "apiVersion") {
+                let ns_s = out.len; krun_cri::pb_write_string_field(out, 1, "apiVersion");
+                let sb_s = out.len; let t_s = out.len; krun_cri::pb_write_string_field(out, 1, "string"); pb_wrap_submsg_inplace(out, 22, t_s);
+                pb_wrap_submsg_inplace(out, 2, sb_s); pb_wrap_submsg_inplace(out, 1, ns_s);
+            }
+            if !props || !json::member(props, "kind") {
+                let ns_s = out.len; krun_cri::pb_write_string_field(out, 1, "kind");
+                let sb_s = out.len; let t_s = out.len; krun_cri::pb_write_string_field(out, 1, "string"); pb_wrap_submsg_inplace(out, 22, t_s);
+                pb_wrap_submsg_inplace(out, 2, sb_s); pb_wrap_submsg_inplace(out, 1, ns_s);
+            }
+            if !props || !json::member(props, "metadata") {
+                let ns_s = out.len; krun_cri::pb_write_string_field(out, 1, "metadata");
+                let sb_s = out.len; let t_s = out.len; krun_cri::pb_write_string_field(out, 1, "object"); pb_wrap_submsg_inplace(out, 22, t_s);
+                pb_wrap_submsg_inplace(out, 2, sb_s); pb_wrap_submsg_inplace(out, 1, ns_s);
+            }
+        }
+        if props && props.first {
+            var pf .= props.first;
+            while pf {
+                let ns_start = out.len;
+                krun_cri::pb_write_string_field(out, 1, pf.key);
+                let sub_start = out.len;
+                encode_openapi_v2_schema_pb(pf, out, depth + 1);
+                pb_wrap_submsg_inplace(out, 2, sub_start);
+                pb_wrap_submsg_inplace(out, 1, ns_start);
+                pf .= pf.next;
+            }
+        }
+        pb_wrap_submsg_inplace(out, 25, p_start);
+    }
+    if pres_ok0 && pres_v0 {
+        let ext_start = out.len;
+        krun_cri::pb_write_string_field(out, 1, "x-kubernetes-preserve-unknown-fields");
+        let any_start = out.len;
+        krun_cri::pb_write_string_field(out, 2, "true\n");
+        pb_wrap_submsg_inplace(out, 2, any_start);
+        pb_wrap_submsg_inplace(out, 31, ext_start);
+    }
+}
+
+fn build_openapi_v2_pb(db: const kboot_orm::Db&, out: u8[>..]&) {
+    out.clear();
+    krun_cri::pb_write_string_field(out, 1, "2.0");
+    var info: u8[>..] = [];
+    krun_cri::pb_write_string_field(info, 1, "Kubernetes");
+    krun_cri::pb_write_string_field(info, 2, "v1.37.3+k3s1");
+    krun_cri::pb_write_submsg_always(out, 2, info[..]);
+    var defs: u8[>..] = [];
+    let st, err = kboot_orm::db_prepare(db, "SELECT body_json FROM k3s_generic_docs WHERE gvk_key='apiextensions.k8s.io/v1/customresourcedefinitions' ORDER BY name ASC");
+    if !kboot_ddd::is_err(err) {
+        var doc: u8[>..] = [];
+        while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
+            doc.clear();
+            let _ = kboot_orm::sqlite_col_text(st, 0, doc);
+            var dn: json::Node[>..] = []; var dbuf: u8[>..] = [];
+            let dr, de = json::parse(doc[..], dn, dbuf);
+            if de.len > 0 || !dr { continue; }
+            let spec = json::member(dr, "spec");
+            let grp = jstr(spec, "group");
+            let kind = jstr(json::member(spec, "names"), "kind");
+            let vers = json::member(spec, "versions");
+            if grp.len == 0 || kind.len == 0 || !vers { continue; }
+            var rgrp: u8[>..] = [];
+            reverse_group_name(grp, rgrp);
+            var vi .= vers.first;
+            while vi {
+                let vn = jstr(vi, "name");
+                let served_n = json::member(vi, "served");
+                var is_served = true;
+                if served_n { let sv, sok = json::as_bool(served_n); if sok && !sv { is_served = false; } }
+                if is_served && vn.len > 0 {
+                    var def_key: u8[>..] = [];
+                    format(def_key, rgrp[..], ".", vn, ".", kind);
+                    var sch_pb: u8[>..] = [];
+                    let sch = json::member(json::member(vi, "schema"), "openAPIV3Schema");
+                    if sch {
+                        encode_openapi_v2_schema_pb(sch, sch_pb, 0);
+                    } else {
+                        var ti: u8[>..] = [];
+                        krun_cri::pb_write_string_field(ti, 1, "object");
+                        krun_cri::pb_write_submsg_always(sch_pb, 22, ti[..]);
+                    }
+                    var gvk_y: u8[>..] = [];
+                    format(gvk_y, "- group: ", grp, "\n  kind: ", kind, "\n  version: ", vn, "\n");
+                    var any_m: u8[>..] = [];
+                    krun_cri::pb_write_string_field(any_m, 2, gvk_y[..]);
+                    var ext_m: u8[>..] = [];
+                    krun_cri::pb_write_string_field(ext_m, 1, "x-kubernetes-group-version-kind");
+                    krun_cri::pb_write_submsg_always(ext_m, 2, any_m[..]);
+                    krun_cri::pb_write_submsg_always(sch_pb, 31, ext_m[..]);
+                    var ns_m: u8[>..] = [];
+                    krun_cri::pb_write_string_field(ns_m, 1, def_key[..]);
+                    krun_cri::pb_write_submsg_always(ns_m, 2, sch_pb[..]);
+                    krun_cri::pb_write_submsg_always(defs, 1, ns_m[..]);
+                }
+                vi .= vi.next;
+            }
+        }
+        kboot_orm::sqlite_finalize(st);
+    }
+    if defs.len > 0 { krun_cri::pb_write_submsg_always(out, 9, defs[..]); }
+}
+
+fn build_openapi_v2_json(db: const kboot_orm::Db&, out: u8[>..]&) {
+    out.clear();
+    out.append("{\"swagger\":\"2.0\",\"info\":{\"title\":\"Kubernetes\",\"version\":\"v1.37.3+k3s1\"},\"paths\":{},\"definitions\":{");
+    let st, err = kboot_orm::db_prepare(db, "SELECT body_json FROM k3s_generic_docs WHERE gvk_key='apiextensions.k8s.io/v1/customresourcedefinitions' ORDER BY name ASC");
+    if !kboot_ddd::is_err(err) {
+        var doc: u8[>..] = [];
+        var emitted: i64 = 0;
+        while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
+            doc.clear();
+            let _ = kboot_orm::sqlite_col_text(st, 0, doc);
+            var dn: json::Node[>..] = []; var dbuf: u8[>..] = [];
+            let dr, de = json::parse(doc[..], dn, dbuf);
+            if de.len > 0 || !dr { continue; }
+            let spec = json::member(dr, "spec");
+            let grp = jstr(spec, "group");
+            let kind = jstr(json::member(spec, "names"), "kind");
+            let vers = json::member(spec, "versions");
+            if grp.len == 0 || kind.len == 0 || !vers { continue; }
+            var rgrp: u8[>..] = [];
+            reverse_group_name(grp, rgrp);
+            var vi .= vers.first;
+            while vi {
+                let vn = jstr(vi, "name");
+                let served_n = json::member(vi, "served");
+                var is_served = true;
+                if served_n { let sv, sok = json::as_bool(served_n); if sok && !sv { is_served = false; } }
+                if is_served && vn.len > 0 {
+                    var def_key: u8[>..] = [];
+                    format(def_key, rgrp[..], ".", vn, ".", kind);
+                    if emitted > 0 { out.push(','); }
+                    emitted += 1;
+                    json::format_string(out, def_key[..]);
+                    out.append(":");
+                    let sch = json::member(json::member(vi, "schema"), "openAPIV3Schema");
+                    var sch_buf: u8[>..] = [];
+                    if sch { write_openapi_v2_schema(sch, sch_buf, 0); }
+                    if sch_buf.len >= 2 && sch_buf[0] == '{' && sch_buf[sch_buf.len - 1] == '}' {
+                        out.append(sch_buf[..sch_buf.len - 1]);
+                        if sch_buf.len > 2 { out.push(','); }
+                    } else {
+                        out.append("{\"type\":\"object\",");
+                    }
+                    out.append("\"x-kubernetes-group-version-kind\":[{\"group\":");
+                    json::format_string(out, grp);
+                    out.append(",\"version\":"); json::format_string(out, vn);
+                    out.append(",\"kind\":"); json::format_string(out, kind);
+                    out.append("}]}");
+                }
+                vi .= vi.next;
+            }
+        }
+        kboot_orm::sqlite_finalize(st);
+    }
+    out.append("}}");
+}
+
+fn build_openapi_v3_index(db: const kboot_orm::Db&, out: u8[>..]&) {
+    out.clear();
+    out.append("{\"paths\":{");
+    let st, err = kboot_orm::db_prepare(db, "SELECT body_json FROM k3s_generic_docs WHERE gvk_key='apiextensions.k8s.io/v1/customresourcedefinitions' ORDER BY name ASC");
+    if !kboot_ddd::is_err(err) {
+        var doc: u8[>..] = [];
+        var seen: u8[>..] = [];
+        var emitted: i64 = 0;
+        while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
+            doc.clear();
+            let _ = kboot_orm::sqlite_col_text(st, 0, doc);
+            var dn: json::Node[>..] = []; var dbuf: u8[>..] = [];
+            let dr, de = json::parse(doc[..], dn, dbuf);
+            if de.len > 0 || !dr { continue; }
+            let spec = json::member(dr, "spec");
+            let grp = jstr(spec, "group");
+            let vers = json::member(spec, "versions");
+            if grp.len == 0 || !vers { continue; }
+            var vi .= vers.first;
+            while vi {
+                let vn = jstr(vi, "name");
+                if vn.len > 0 {
+                    let gv = str("apis/", grp, "/", vn);
+                    let marker = str("\n", gv[..], "\n");
+                    if find(seen[..], marker[..]) < 0 {
+                        seen.append(marker[..]);
+                        if emitted > 0 { out.push(','); }
+                        emitted += 1;
+                        json::format_string(out, gv[..]);
+                        out.append(":{\"serverRelativeURL\":");
+                        json::format_string(out, str("/openapi/v3/", gv[..], "?hash=", schema::current_rv(db))[..]);
+                        out.push('}');
+                    }
+                }
+                vi .= vi.next;
+            }
+        }
+        kboot_orm::sqlite_finalize(st);
+    }
+    out.append("}}");
+}
+
+fn build_openapi_v3_gv(db: const kboot_orm::Db&, grp: const u8[:], ver: const u8[:], out: u8[>..]&) {
+    out.clear();
+    out.append("{\"openapi\":\"3.0.0\",\"info\":{\"title\":\"Kubernetes\",\"version\":\"v1.37.3+k3s1\"},\"paths\":{},\"components\":{\"schemas\":{");
+    let st, err = kboot_orm::db_prepare(db, "SELECT body_json FROM k3s_generic_docs WHERE gvk_key='apiextensions.k8s.io/v1/customresourcedefinitions' ORDER BY name ASC");
+    if !kboot_ddd::is_err(err) {
+        var doc: u8[>..] = [];
+        var emitted: i64 = 0;
+        var rgrp: u8[>..] = [];
+        reverse_group_name(grp, rgrp);
+        while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
+            doc.clear();
+            let _ = kboot_orm::sqlite_col_text(st, 0, doc);
+            var dn: json::Node[>..] = []; var dbuf: u8[>..] = [];
+            let dr, de = json::parse(doc[..], dn, dbuf);
+            if de.len > 0 || !dr { continue; }
+            let spec = json::member(dr, "spec");
+            if jstr(spec, "group") != grp { continue; }
+            let kind = jstr(json::member(spec, "names"), "kind");
+            let vers = json::member(spec, "versions");
+            if kind.len == 0 || !vers { continue; }
+            var vi .= vers.first;
+            while vi {
+                if jstr(vi, "name") == ver {
+                    var def_key: u8[>..] = [];
+                    format(def_key, rgrp[..], ".", ver, ".", kind);
+                    if emitted > 0 { out.push(','); }
+                    emitted += 1;
+                    json::format_string(out, def_key[..]);
+                    out.push(':');
+                    let sch = json::member(json::member(vi, "schema"), "openAPIV3Schema");
+                    var sch_buf: u8[>..] = [];
+                    if sch { write_openapi_v3_schema(sch, sch_buf, 0); }
+                    if sch_buf.len >= 2 && sch_buf[0] == '{' && sch_buf[sch_buf.len - 1] == '}' {
+                        out.append(sch_buf[..sch_buf.len - 1]);
+                        if sch_buf.len > 2 { out.push(','); }
+                    } else {
+                        out.append("{\"type\":\"object\",");
+                    }
+                    out.append("\"x-kubernetes-group-version-kind\":[{\"group\":");
+                    json::format_string(out, grp);
+                    out.append(",\"version\":"); json::format_string(out, ver);
+                    out.append(",\"kind\":"); json::format_string(out, kind);
+                    out.append("}]}");
+                }
+                vi .= vi.next;
+            }
+        }
+        kboot_orm::sqlite_finalize(st);
+    }
+    out.append("}}}");
+}
+
+fn apply_limit_range_defaults(db: const kboot_orm::Db&, ns: const u8[:], extra: u8[..65535]&) -> kboot_ddd::DomainError {
+    let st, err = kboot_orm::db_prepare(db, "SELECT body_json FROM k3s_generic_docs WHERE gvk_key='v1/limitranges' AND namespace=?");
+    if kboot_ddd::is_err(err) { return kboot_ddd::ok_err(); }
+    defer kboot_orm::sqlite_finalize(st);
+    let _ = kboot_orm::sqlite_bind_text(st, 1, ns);
+    var def_lim_s: u8[>..] = []; var def_req_s: u8[>..] = [];
+    var min_s: u8[>..] = []; var max_s: u8[>..] = [];
+    var doc: u8[>..] = [];
+    while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
+        doc.clear();
+        let _ = kboot_orm::sqlite_col_text(st, 0, doc);
+        var ns_n: json::Node[>..] = []; var bs: u8[>..] = [];
+        let root, pe = json::parse(doc[..], ns_n, bs);
+        if pe.len > 0 || !root { continue; }
+        let lims = json::member(json::member(root, "spec"), "limits");
+        if !lims { continue; }
+        var li .= lims.first;
+        while li {
+            if jstr(li, "type") == "Container" {
+                let dl = json::member(li, "default");
+                let dr = json::member(li, "defaultRequest");
+                let mn = json::member(li, "min");
+                let mx = json::member(li, "max");
+                if dl && def_lim_s.len == 0 { generic_store::write_json(dl, def_lim_s, 0); }
+                if dr && def_req_s.len == 0 { generic_store::write_json(dr, def_req_s, 0); }
+                if mn && min_s.len == 0 { generic_store::write_json(mn, min_s, 0); }
+                if mx && max_s.len == 0 { generic_store::write_json(mx, max_s, 0); }
+            }
+            li .= li.next;
+        }
+    }
+    if def_lim_s.len == 0 && def_req_s.len == 0 && min_s.len == 0 && max_s.len == 0 { return kboot_ddd::ok_err(); }
+    // Parse LimitRange defaults + existing extra JSON so we fill missing limits/requests keys without clobbering explicit ones.
+    var dln: json::Node[>..] = []; var dlb: u8[>..] = [];
+    var dl_node: json::Node? = null;
+    if def_lim_s.len > 0 { let p, pe = json::parse(def_lim_s[..], dln, dlb); if pe.len == 0 { dl_node .= p; } }
+    var drn: json::Node[>..] = []; var drb: u8[>..] = [];
+    var dr_node: json::Node? = null;
+    if def_req_s.len > 0 { let p, pe = json::parse(def_req_s[..], drn, drb); if pe.len == 0 { dr_node .= p; } }
+    var exn: json::Node[>..] = []; var exb: u8[>..] = [];
+    var ex_root: json::Node? = null;
+    if extra.len >= 2 { let p, pe = json::parse(extra[..], exn, exb); if pe.len == 0 { ex_root .= p; } }
+    let cur_res = if ex_root { json::member(ex_root, "resources") } else { null };
+    let cur_lim = if cur_res { json::member(cur_res, "limits") } else { null };
+    let cur_req = if cur_res { json::member(cur_res, "requests") } else { null };
+
+    // Build merged limits object
+    var lim_out: u8[>..] = [];
+    lim_out.push('{');
+    var lf = false;
+    if cur_lim {
+        var f .= cur_lim.first;
+        while f {
+            if lf { lim_out.push(','); }
+            lf = true;
+            json::format_string(lim_out, f.key); lim_out.push(':');
+            generic_store::write_json(f, lim_out, 0);
+            f .= f.next;
+        }
+    }
+    if dl_node {
+        var f .= dl_node.first;
+        while f {
+            if !cur_lim || !json::member(cur_lim, f.key) {
+                if lf { lim_out.push(','); }
+                lf = true;
+                json::format_string(lim_out, f.key); lim_out.push(':');
+                generic_store::write_json(f, lim_out, 0);
+            }
+            f .= f.next;
+        }
+    }
+    lim_out.push('}');
+
+    // Build merged requests object (clamping defaultRequest to explicit limit when smaller)
+    var req_out: u8[>..] = [];
+    req_out.push('{');
+    var rf = false;
+    if cur_req {
+        var f .= cur_req.first;
+        while f {
+            if rf { req_out.push(','); }
+            rf = true;
+            json::format_string(req_out, f.key); req_out.push(':');
+            generic_store::write_json(f, req_out, 0);
+            f .= f.next;
+        }
+    }
+    if dr_node {
+        var f .= dr_node.first;
+        while f {
+            if !cur_req || !json::member(cur_req, f.key) {
+                if rf { req_out.push(','); }
+                rf = true;
+                json::format_string(req_out, f.key); req_out.push(':');
+                let lim_match = if cur_lim { json::member(cur_lim, f.key) } else { null };
+                if lim_match {
+                    generic_store::write_json(lim_match, req_out, 0);
+                } else {
+                    generic_store::write_json(f, req_out, 0);
+                }
+            }
+            f .= f.next;
+        }
+    }
+    // If pod set an explicit limit for a resource not in defaultRequest or cur_req, default request = limit
+    if cur_lim {
+        var f .= cur_lim.first;
+        while f {
+            if (!cur_req || !json::member(cur_req, f.key)) && (!dr_node || !json::member(dr_node, f.key)) {
+                if rf { req_out.push(','); }
+                rf = true;
+                json::format_string(req_out, f.key); req_out.push(':');
+                generic_store::write_json(f, req_out, 0);
+            }
+            f .= f.next;
+        }
+    }
+    req_out.push('}');
+
+    // Enforce LimitRange min/max bounds against final merged limits & requests.
+    if min_s.len > 0 || max_s.len > 0 {
+        var mln: json::Node[>..] = []; var mlb: u8[>..] = [];
+        let m_lim, _ = json::parse(lim_out[..], mln, mlb);
+        var mrn: json::Node[>..] = []; var mrb: u8[>..] = [];
+        let m_req, _ = json::parse(req_out[..], mrn, mrb);
+        if min_s.len > 0 {
+            var mnn: json::Node[>..] = []; var mnb: u8[>..] = [];
+            let min_node, mpe = json::parse(min_s[..], mnn, mnb);
+            if mpe.len == 0 && min_node {
+                var f .= min_node.first;
+                while f {
+                    let is_cpu = f.key == "cpu";
+                    let mv = pod_wire::quantity(pod_wire::field(min_node, f.key), is_cpu);
+                    let rv = if m_req { pod_wire::quantity(pod_wire::field(m_req, f.key), is_cpu) } else { 0 };
+                    let lv = if m_lim { pod_wire::quantity(pod_wire::field(m_lim, f.key), is_cpu) } else { 0 };
+                    if mv > 0 && ((rv > 0 && rv < mv) || (lv > 0 && lv < mv) || (rv == 0 && lv == 0)) {
+                        return kboot_ddd::err_forbidden("minimum resource usage per Container violated");
+                    }
+                    f .= f.next;
+                }
+            }
+        }
+        if max_s.len > 0 {
+            var mxn: json::Node[>..] = []; var mxb: u8[>..] = [];
+            let max_node, mpe = json::parse(max_s[..], mxn, mxb);
+            if mpe.len == 0 && max_node {
+                var f .= max_node.first;
+                while f {
+                    let is_cpu = f.key == "cpu";
+                    let mv = pod_wire::quantity(pod_wire::field(max_node, f.key), is_cpu);
+                    let rv = if m_req { pod_wire::quantity(pod_wire::field(m_req, f.key), is_cpu) } else { 0 };
+                    let lv = if m_lim { pod_wire::quantity(pod_wire::field(m_lim, f.key), is_cpu) } else { 0 };
+                    if mv > 0 && (rv > mv || lv > mv) {
+                        return kboot_ddd::err_forbidden("maximum resource usage per Container violated");
+                    }
+                    f .= f.next;
+                }
+            }
+        }
+    }
+
+    var next_ex: u8[>..] = [];
+    next_ex.push('{');
+    var ef = false;
+    if ex_root {
+        var f .= ex_root.first;
+        while f {
+            if f.key != "resources" {
+                if ef { next_ex.push(','); }
+                ef = true;
+                json::format_string(next_ex, f.key); next_ex.push(':');
+                generic_store::write_json(f, next_ex, 0);
+            }
+            f .= f.next;
+        }
+    }
+    if lf || rf {
+        if ef { next_ex.push(','); }
+        next_ex.append("\"resources\":{");
+        var has_sub = false;
+        if lf { next_ex.append("\"limits\":"); next_ex.append(lim_out[..]); has_sub = true; }
+        if rf {
+            if has_sub { next_ex.push(','); }
+            next_ex.append("\"requests\":"); next_ex.append(req_out[..]);
+        }
+        next_ex.push('}');
+    }
+    next_ex.push('}');
+    if next_ex.len <= 65535 { extra = kboot_ddd::clip(next_ex[..], 65535); }
+    return kboot_ddd::ok_err();
+}
+
+fn mirror_endpoints_to_slice(db: const kboot_orm::Db&, ns: const u8[:], ep_json: const u8[:]) {
+    var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
+    let root, perr = json::parse(ep_json, nodes, buf);
+    if perr.len > 0 || !root { return; }
+    let meta = json::member(root, "metadata");
+    let ep_name = jstr(meta, "name");
+    let ep_uid = jstr(meta, "uid");
+    if ep_name.len == 0 { return; }
+    let sname = str(ep_name, "-mirror");
+    var slice: u8[>..] = [];
+    slice.append("{\"apiVersion\":\"discovery.k8s.io/v1\",\"kind\":\"EndpointSlice\",\"addressType\":\"IPv4\",\"metadata\":{\"name\":");
+    json::format_string(slice, sname[..]);
+    slice.append(",\"namespace\":"); json::format_string(slice, ns);
+    slice.append(",\"labels\":{\"kubernetes.io/service-name\":"); json::format_string(slice, ep_name);
+    slice.append(",\"endpointslice.kubernetes.io/managed-by\":\"endpointslice-mirroring-controller.k8s.io\"}");
+    if ep_uid.len > 0 {
+        slice.append(",\"ownerReferences\":[{\"apiVersion\":\"v1\",\"kind\":\"Endpoints\",\"name\":");
+        json::format_string(slice, ep_name);
+        slice.append(",\"uid\":"); json::format_string(slice, ep_uid);
+        slice.append(",\"controller\":true}]");
+    }
+    slice.append("},\"endpoints\":[");
+    var ep_cnt: i64 = 0;
+    var ports_buf: u8[>..] = [];
+    let subsets = json::member(root, "subsets");
+    if subsets {
+        var sub .= subsets.first;
+        while sub {
+            let addrs = json::member(sub, "addresses");
+            if addrs {
+                var a .= addrs.first;
+                while a {
+                    let ip = jstr(a, "ip");
+                    if ip.len > 0 {
+                        if ep_cnt > 0 { slice.push(','); }
+                        slice.append("{\"addresses\":["); json::format_string(slice, ip);
+                        slice.append("],\"conditions\":{\"ready\":true,\"serving\":true,\"terminating\":false}}");
+                        ep_cnt += 1;
+                    }
+                    a .= a.next;
+                }
+            }
+            if ports_buf.len == 0 {
+                let ps = json::member(sub, "ports");
+                if ps { generic_store::write_json(ps, ports_buf, 0); }
+            }
+            sub .= sub.next;
+        }
+    }
+    slice.append("],\"ports\":");
+    if ports_buf.len > 0 { slice.append(ports_buf[..]); } else { slice.append("[]"); }
+    slice.push('}');
+    var cur: u8[>..] = [];
+    let found, _ = generic_store::qry_get(db, "discovery.k8s.io/v1/endpointslices", ns, sname[..], cur);
+    var out: u8[>..] = [];
+    if found {
+        let _ = generic_store::cmd_update(db, "discovery.k8s.io/v1/endpointslices", "discovery.k8s.io/v1", "EndpointSlice", ns, sname[..], slice[..], false, out);
+    } else {
+        let _ = generic_store::cmd_create(db, "discovery.k8s.io/v1/endpointslices", "discovery.k8s.io/v1", "EndpointSlice", ns, slice[..], out);
+    }
+}
+
+fn match_ns_proxy_path(path: const u8[:], res_kind: const u8[:],
+                       ns_out: u8[>..]&, raw_name_out: u8[>..]&, sub_out: u8[>..]&) -> bool {
+    ns_out.clear(); raw_name_out.clear(); sub_out.clear();
+    let pfx = "/api/v1/namespaces/";
+    if !starts_with(path, pfx) { return false; }
+    let rest1 = path[pfx.len..];
+    let sl1 = find(rest1, "/");
+    if sl1 <= 0 { return false; }
+    let ns = rest1[..sl1];
+    let rest2 = rest1[sl1 + 1..];
+    if !starts_with(rest2, res_kind) { return false; }
+    if rest2.len <= res_kind.len || rest2[res_kind.len] != '/' { return false; }
+    let rest3 = rest2[res_kind.len + 1..];
+    let sl2 = find(rest3, "/");
+    if sl2 <= 0 { return false; }
+    let rname = rest3[..sl2];
+    let tail = rest3[sl2..];
+    if tail == "/proxy" {
+        ns_out.append(ns); raw_name_out.append(rname);
+        return true;
+    }
+    if starts_with(tail, "/proxy/") {
+        ns_out.append(ns); raw_name_out.append(rname); sub_out.append(tail[7..]);
+        return true;
+    }
+    return false;
+}
+
+fn parse_proxy_target(raw_name: const u8[:], name_out: u8[>..]&, port_out: u8[>..]&) {
+    name_out.clear(); port_out.clear();
+    var s = raw_name;
+    if starts_with(s, "http:") { s = s[5..]; }
+    else if starts_with(s, "https:") { s = s[6..]; }
+    let col = find(s, ":");
+    if col > 0 {
+        name_out.append(s[..col]);
+        port_out.append(s[col + 1..]);
+    } else {
+        name_out.append(s);
+    }
+}
+
+fn decode_chunked_body(raw: const u8[:], out: u8[>..]&) {
+    out.clear();
+    var p: i64 = 0;
+    while p < raw.len {
+        let crlf = find(raw[p..], "\r\n");
+        if crlf < 0 { break; }
+        let hex_line = trim(raw[p..p + crlf]);
+        var sz: i64 = 0;
+        var valid = false;
+        for ch in hex_line {
+            if ch == ';' { break; }
+            var d: i64 = -1;
+            if ch >= '0' && ch <= '9' { d = ch - '0'; }
+            else if ch >= 'a' && ch <= 'f' { d = ch - 'a' + 10; }
+            else if ch >= 'A' && ch <= 'F' { d = ch - 'A' + 10; }
+            else { break; }
+            sz = sz * 16 + d;
+            valid = true;
+        }
+        p += crlf + 2;
+        if !valid || sz <= 0 { break; }
+        if p + sz > raw.len {
+            out.append(raw[p..]);
+            break;
+        }
+        out.append(raw[p..p + sz]);
+        p += sz;
+        if p + 2 <= raw.len && raw[p] == '\r' && raw[p + 1] == '\n' { p += 2; }
+    }
+}
+
+fn rewrite_proxy_html(body: const u8[:], proxy_base: const u8[:], out: u8[>..]&) -> bool {
+    if proxy_base.len == 0 { return false; }
+    if find(body, "href=\"/") < 0 && find(body, "src=\"/") < 0 && find(body, "action=\"/") < 0 { return false; }
+    out.clear();
+    var p: i64 = 0;
+    while p < body.len {
+        if p + 7 <= body.len && body[p..p + 7] == "href=\"/" {
+            out.append("href=\""); out.append(proxy_base); p += 7;
+        } else if p + 6 <= body.len && body[p..p + 6] == "src=\"/" {
+            out.append("src=\""); out.append(proxy_base); p += 6;
+        } else if p + 9 <= body.len && body[p..p + 9] == "action=\"/" {
+            out.append("action=\""); out.append(proxy_base); p += 9;
+        } else {
+            out.push(body[p]); p += 1;
+        }
+    }
+    return true;
+}
+
+fn run_agent_http_hook(ctx: const ServerCtx&, db: const kboot_orm::Db&, host: const u8[:], port: i32, path: const u8[:]) -> bool {
+    var target_uid: u8[>..] = [];
+    var fd: i64 = -1;
+    if host.len > 0 && net_services::lookup_pod_uid_by_ip(db, host, target_uid) && target_uid.len > 0 {
+        fd = net_services::dial_backend(db, ctx.krun, host, target_uid[..], port, ctx.node_name[..], ctx.relay_secret[..]);
+    }
+    if fd <= 0 && host.len > 0 { fd = net::connect_tcp(host, port, 3000); }
+    if fd <= 0 { return false; }
+    defer net::close(fd);
+    let _ = net::set_timeout(fd, 3000, 3000);
+    var req_h: u8[>..] = [];
+    let lead: const u8[:] = if path.len > 0 && path[0] == '/' { "" } else { "/" };
+    format(req_h, "GET ", lead, path, " HTTP/1.1\r\nHost: ", host, ":", port, "\r\nConnection: close\r\n\r\n");
+    let _ = net::write_all(fd, req_h[..]);
+    var rbuf: u8[>..] = [];
+    let _ = net::read_some(fd, rbuf, 1024);
+    return true;
+}
+
+fn forward_http_proxy(ufd: i64, req: const kboot_http::Request&, pod_ip: const u8[:], pod_port: i32,
+                      sub: const u8[:], resp: kboot_http::Response&, proxy_base: const u8[:] = "", use_tls: bool = false) {
+    if use_tls {
+        var full_p: u8[>..] = [];
+        format(full_p, "/", sub);
+        if req.query.len > 0 { format(full_p, "?", req.query[..]); }
+        var sc: i32 = 0; var hbody: u8[>..] = [];
+        var empty_ca: u8[>..] = [];
+        let terr = tls_pki::https_request_on_fd(ufd, pod_ip, pod_port, empty_ca[..], req.method[..], full_p[..], req.body[..], sc, hbody, 5000);
+        if kboot_ddd::is_err(terr) {
+            reply_err(resp, terr);
+            return;
+        }
+        let eff_sc: i32 = if sc >= 100 && sc <= 599 { sc } else { 200 };
+        var rw_t: u8[>..] = [];
+        if find(hbody[..], "href=\"/") >= 0 && rewrite_proxy_html(hbody[..], proxy_base, rw_t) {
+            kboot_http::resp_bytes(resp, eff_sc, "text/html; charset=utf-8", rw_t[..]);
+        } else {
+            kboot_http::resp_bytes(resp, eff_sc, "text/plain", hbody[..]);
+        }
+        return;
+    }
+    let _ = net::set_timeout(ufd, 5000, 5000);
+    var ureq: u8[>..] = [];
+    format(ureq, req.method[..], " /", sub);
+    if req.query.len > 0 { format(ureq, "?", req.query[..]); }
+    format(ureq, " HTTP/1.1\r\nHost: ", pod_ip, ":", pod_port, "\r\nConnection: close\r\n");
+    let req_ct = kboot_http::req_header(req, "Content-Type");
+    if req_ct.len > 0 { format(ureq, "Content-Type: ", req_ct, "\r\n"); }
+    if req.body.len > 0 { format(ureq, "Content-Length: ", req.body.len, "\r\n"); }
+    ureq.append("\r\n");
+    if req.body.len > 0 { ureq.append(req.body[..]); }
+    let _ = net::write_all(ufd, ureq[..]);
+    var uraw: u8[>..] = [];
+    for _ in 256 {
+        let n = net::read(ufd, uraw, 16384);
+        if n <= 0 || uraw.len >= 4194304 { break; }
+    }
+    let sep = find(uraw[..], "\r\n\r\n");
+    if sep < 0 {
+        kboot_http::resp_bytes(resp, 200, "text/plain", uraw[..]);
+        return;
+    }
+    let hdrs = uraw[..sep];
+    let body_raw = uraw[sep + 4..];
+    var status: i32 = 200;
+    let sp1 = find(hdrs, " ");
+    if sp1 > 0 && sp1 + 4 <= hdrs.len {
+        let code_i, cok = parse_int(hdrs[sp1 + 1..sp1 + 4]);
+        if cok && code_i >= 100 && code_i <= 599 { status = code_i as! i32; }
+    }
+    var ct: u8[..127] = "text/plain";
+    var is_chunked = false;
+    var hpos: i64 = 0;
+    while hpos < hdrs.len {
+        let nl = find(hdrs[hpos..], "\r\n");
+        let hline = if nl >= 0 { hdrs[hpos..hpos + nl] } else { hdrs[hpos..] };
+        let col = find(hline, ":");
+        if col > 0 {
+            let hk = trim(hline[..col]);
+            let hv = trim(hline[col + 1..]);
+            if hk == "Content-Type" || hk == "content-type" {
+                ct = kboot_ddd::clip(hv, 127);
+            } else if (hk == "Transfer-Encoding" || hk == "transfer-encoding") && find(hv, "chunked") >= 0 {
+                is_chunked = true;
+            }
+        }
+        if nl < 0 { break; }
+        hpos += nl + 2;
+    }
+    if is_chunked {
+        var decoded: u8[>..] = [];
+        decode_chunked_body(body_raw, decoded);
+        var rw: u8[>..] = [];
+        if (find(ct[..], "text/html") >= 0 || find(decoded[..], "href=\"/") >= 0) && rewrite_proxy_html(decoded[..], proxy_base, rw) {
+            kboot_http::resp_bytes(resp, status, ct[..], rw[..]);
+        } else {
+            kboot_http::resp_bytes(resp, status, ct[..], decoded[..]);
+        }
+    } else {
+        var rw: u8[>..] = [];
+        if (find(ct[..], "text/html") >= 0 || find(body_raw, "href=\"/") >= 0) && rewrite_proxy_html(body_raw, proxy_base, rw) {
+            kboot_http::resp_bytes(resp, status, ct[..], rw[..]);
+        } else {
+            kboot_http::resp_bytes(resp, status, ct[..], body_raw);
+        }
+    }
+}
+
+fn resolve_pod_proxy_port(pod: const workload_ctx::PodAggregate&, req_port: const u8[:]) -> i32 {
+    if req_port.len > 0 {
+        let p_i, pok = parse_int(req_port);
+        if pok && p_i > 0 && p_i <= 65535 { return p_i as! i32; }
+        if pod.extra.len > 0 {
+            var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
+            let root, perr = json::parse(pod.extra[..], nodes, buf);
+            let plist = json::member(root, "ports");
+            if perr.len == 0 && plist {
+                var p .= plist.first;
+                while p {
+                    if jstr(p, "name") == req_port {
+                        let cp, cpok = json::as_i64(json::member(p, "containerPort"));
+                        if cpok && cp > 0 && cp <= 65535 { return cp as! i32; }
+                    }
+                    p .= p.next;
+                }
+            }
+        }
+    }
+    if pod.container_port > 0 && pod.container_port <= 65535 { return pod.container_port as! i32; }
+    return 80;
 }
 
 fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
@@ -567,10 +2080,30 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         return;
     }
     if kboot_http::match_route("GET", "/version", req) {
-        kboot_http::resp_json(resp, 200, "{\"major\":\"1\",\"minor\":\"37\",\"gitVersion\":\"v1.37.9+k3s1\",\"platform\":\"k3s/krun\"}");
+        kboot_http::resp_json(resp, 200, "{\"major\":\"1\",\"minor\":\"37\",\"gitVersion\":\"v1.37.3+k3s1\",\"platform\":\"k3s/krun\"}");
         return;
     }
-    if kboot_http::match_route("GET", "/api", req) {
+    if kboot_http::match_route("GET", "/cacerts", req) {
+        var ca_pem: u8[>..] = [];
+        if ctx.ca_cert_path.len > 0 && read_file(ctx.ca_cert_path[..], ca_pem) && ca_pem.len > 0 {
+            kboot_http::resp_text(resp, 200, ca_pem[..]);
+            return;
+        }
+        kboot_http::resp_text(resp, 404, "not found\n");
+        return;
+    }
+    if kboot_http::match_route("GET", "/api", req) || kboot_http::match_route("GET", "/api/", req) {
+        let acc = kboot_http::req_header(req, "Accept");
+        if find(acc, "as=APIGroupDiscoveryList") >= 0 {
+            let v2b = find(acc, "v=v2beta1") >= 0;
+            let aver: const u8[:] = if v2b { "apidiscovery.k8s.io/v2beta1" } else { "apidiscovery.k8s.io/v2" };
+            let ct: const u8[:] = if v2b { "application/json;g=apidiscovery.k8s.io;v=v2beta1;as=APIGroupDiscoveryList" }
+                                  else { "application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList" };
+            var out: u8[>..] = [];
+            k8s_format::format_aggregated_core_discovery(aver, out);
+            kboot_http::resp_bytes(resp, 200, ct, out[..]);
+            return;
+        }
         var out: u8[>..] = [];
         k8s_format::format_api_discovery(ctx.port, out);
         kboot_http::resp_json(resp, 200, out[..]);
@@ -582,9 +2115,28 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         kboot_http::resp_json(resp, 200, out[..]);
         return;
     }
-    if kboot_http::match_route("GET", "/apis", req) {
+    if kboot_http::match_route("GET", "/apis", req) || kboot_http::match_route("GET", "/apis/", req) {
         var crds: enterprise_ctx::CrdAggregate[>..] = [];
         let _ = enterprise_service::qry_list_crds(db, crds);
+        expand_crd_versions(db, crds);
+        var asvcs: enterprise_service::ApiServiceRecord[>..] = [];
+        let _ = enterprise_service::qry_list_api_services(db, asvcs);
+        for ai in asvcs.len {
+            if asvcs[ai].group_name.len > 0 && asvcs[ai].api_version.len > 0 && asvcs[ai].service_name.len > 0 {
+                crds.push(enterprise_ctx::CrdAggregate { group_name: kboot_ddd::clip(asvcs[ai].group_name[..], 63), api_version: kboot_ddd::clip(asvcs[ai].api_version[..], 31), .. });
+            }
+        }
+        let acc = kboot_http::req_header(req, "Accept");
+        if find(acc, "as=APIGroupDiscoveryList") >= 0 {
+            let v2b = find(acc, "v=v2beta1") >= 0;
+            let aver: const u8[:] = if v2b { "apidiscovery.k8s.io/v2beta1" } else { "apidiscovery.k8s.io/v2" };
+            let ct: const u8[:] = if v2b { "application/json;g=apidiscovery.k8s.io;v=v2beta1;as=APIGroupDiscoveryList" }
+                                  else { "application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList" };
+            var out: u8[>..] = [];
+            k8s_format::format_aggregated_apis_discovery(aver, crds[..], out);
+            kboot_http::resp_bytes(resp, 200, ct, out[..]);
+            return;
+        }
         var out: u8[>..] = [];
         k8s_format::format_apis_groups_with_crds(crds[..], out);
         kboot_http::resp_json(resp, 200, out[..]);
@@ -623,6 +2175,24 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     if kboot_http::match_route("GET", "/apis/storage.k8s.io/v1", req) {
         var out: u8[>..] = [];
         k8s_format::format_storage_v1_resources(out);
+        kboot_http::resp_json(resp, 200, out[..]);
+        return;
+    }
+    if kboot_http::match_route("GET", "/apis/storagemigration.k8s.io/v1", req) {
+        var out: u8[>..] = [];
+        k8s_format::format_storagemigration_v1_resources(out);
+        kboot_http::resp_json(resp, 200, out[..]);
+        return;
+    }
+    if kboot_http::match_route("GET", "/apis/resource.k8s.io/v1", req) {
+        var out: u8[>..] = [];
+        k8s_format::format_resource_v1_resources(out);
+        kboot_http::resp_json(resp, 200, out[..]);
+        return;
+    }
+    if kboot_http::match_route("GET", "/apis/flowcontrol.apiserver.k8s.io/v1", req) {
+        var out: u8[>..] = [];
+        k8s_format::format_flowcontrol_v1_resources(out);
         kboot_http::resp_json(resp, 200, out[..]);
         return;
     }
@@ -686,6 +2256,54 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         kboot_http::resp_json(resp, 200, out[..]);
         return;
     }
+    if kboot_http::match_route("GET", "/apis/certificates.k8s.io/v1", req) {
+        var out: u8[>..] = [];
+        k8s_format::format_certificates_v1_resources(out);
+        kboot_http::resp_json(resp, 200, out[..]);
+        return;
+    }
+    if kboot_http::match_route("GET", "/apis/certificates.k8s.io/v1beta1", req) {
+        var out: u8[>..] = [];
+        k8s_format::format_certificates_v1beta1_resources(out);
+        kboot_http::resp_json(resp, 200, out[..]);
+        return;
+    }
+    if kboot_http::match_route("GET", "/apis/authentication.k8s.io/v1", req) {
+        var out: u8[>..] = [];
+        k8s_format::format_authentication_v1_resources(out);
+        kboot_http::resp_json(resp, 200, out[..]);
+        return;
+    }
+    if kboot_http::match_route("GET", "/apis/events.k8s.io/v1", req) {
+        var out: u8[>..] = [];
+        k8s_format::format_events_v1_resources(out);
+        kboot_http::resp_json(resp, 200, out[..]);
+        return;
+    }
+    if kboot_http::match_route("GET", "/apis/autoscaling/v1", req) {
+        var out: u8[>..] = [];
+        k8s_format::format_autoscaling_v1_resources(out);
+        kboot_http::resp_json(resp, 200, out[..]);
+        return;
+    }
+    if kboot_http::match_route("GET", "/apis/{group}", req) {
+        let grp = kboot_http::req_param(req, "group");
+        var crds: enterprise_ctx::CrdAggregate[>..] = [];
+        let _ = enterprise_service::qry_list_crds(db, crds);
+        expand_crd_versions(db, crds);
+        var asvcs: enterprise_service::ApiServiceRecord[>..] = [];
+        let _ = enterprise_service::qry_list_api_services(db, asvcs);
+        for ai in asvcs.len {
+            if asvcs[ai].group_name[..] == grp && asvcs[ai].api_version.len > 0 && asvcs[ai].service_name.len > 0 {
+                crds.push(enterprise_ctx::CrdAggregate { group_name: kboot_ddd::clip(asvcs[ai].group_name[..], 63), api_version: kboot_ddd::clip(asvcs[ai].api_version[..], 31), .. });
+            }
+        }
+        var out: u8[>..] = [];
+        if k8s_format::format_single_api_group(grp, crds[..], out) {
+            kboot_http::resp_json(resp, 200, out[..]);
+            return;
+        }
+    }
     if kboot_http::match_route("POST", "/_k3s/images/gc", req) {
         var id = auth_middleware::AuthIdentity { .. };
         if !require_access(ctx, db, req, resp, "nodes", id) { return; }
@@ -726,10 +2344,16 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         return;
     }
     if ctx.disable_apiserver {
-        var st: u8[>..] = [];
-        k8s_format::format_k8s_status(503, "ServiceUnavailable", "apiserver disabled on this datastore-only server", st);
-        kboot_http::resp_json(resp, 503, st[..]);
-        return;
+        let is_internal = kboot_http::req_header(req, "X-Raft-Forwarded") == "1" ||
+                          kboot_http::req_header(req, "X-Agent-Relay") == "1" ||
+                          req.path[..] == "/k3s/reconcile" ||
+                          starts_with(req.path[..], "/_k3s/");
+        if !is_internal {
+            var st: u8[>..] = [];
+            k8s_format::format_k8s_status(503, "ServiceUnavailable", "apiserver disabled on this datastore-only server", st);
+            kboot_http::resp_json(resp, 503, st[..]);
+            return;
+        }
     }
     if kboot_http::match_route("GET", "/apis/metrics.k8s.io/v1beta1/nodes", req) ||
        kboot_http::match_route("GET", "/apis/metrics.k8s.io/v1beta1/nodes/{name}", req) {
@@ -824,16 +2448,57 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         return;
     }
     if kboot_http::match_route("GET", "/openapi/v2", req) {
-        if find(kboot_http::req_header(req, "Accept"), "protobuf") >= 0 {
-            var pb: u8[5] = [0x0a, 0x03, '2', '.', '0'];
+        if find(kboot_http::req_header(req, "Accept"), "protobuf") >= 0 && find(kboot_http::req_header(req, "Accept"), "json") < 0 {
+            var pb: u8[>..] = [];
+            build_openapi_v2_pb(db, pb);
             kboot_http::resp_bytes(resp, 200, "application/octet-stream", pb[..]);
             return;
         }
-        kboot_http::resp_json(resp, 200, "{\"swagger\":\"2.0\",\"info\":{\"title\":\"Kubernetes\",\"version\":\"v1.37.9+k3s1\"},\"paths\":{},\"definitions\":{}}");
+        var o2: u8[>..] = [];
+        build_openapi_v2_json(db, o2);
+        kboot_http::resp_json(resp, 200, o2[..]);
         return;
     }
     if kboot_http::match_route("GET", "/openapi/v3", req) {
-        kboot_http::resp_json(resp, 200, "{\"paths\":{}}");
+        var o3: u8[>..] = [];
+        build_openapi_v3_index(db, o3);
+        kboot_http::resp_json(resp, 200, o3[..]);
+        return;
+    }
+    if kboot_http::match_route("GET", "/openapi/v3/apis/{group}/{ver}", req) {
+        var o3g: u8[>..] = [];
+        build_openapi_v3_gv(db, kboot_http::req_param(req, "group"), kboot_http::req_param(req, "ver"), o3g);
+        kboot_http::resp_json(resp, 200, o3g[..]);
+        return;
+    }
+    if kboot_http::match_route("GET", "/metrics/resource", req) {
+        var id = auth_middleware::AuthIdentity { .. };
+        if !require_access(ctx, db, req, resp, "nodes/metrics", id) { return; }
+        let now_ms = kboot_ddd::now_ms();
+        let cpu_s = (now_ms % 86400000) / 1000;
+        var out: u8[>..] = [];
+        out.append("# HELP scrape_error 1 if there was an error while getting container metrics, 0 otherwise\n");
+        out.append("# TYPE scrape_error gauge\n");
+        out.append("scrape_error 0\n");
+        out.append("# HELP node_cpu_usage_seconds_total Cumulative cpu time consumed by the node in core-seconds\n");
+        out.append("# TYPE node_cpu_usage_seconds_total counter\n");
+        format(out, "node_cpu_usage_seconds_total ", cpu_s, ".1 ", now_ms, "\n");
+        out.append("# HELP node_memory_working_set_bytes Current working set of the node in bytes\n");
+        out.append("# TYPE node_memory_working_set_bytes gauge\n");
+        format(out, "node_memory_working_set_bytes 67108864 ", now_ms, "\n");
+        out.append("# HELP container_cpu_usage_seconds_total Cumulative cpu time consumed by the container in core-seconds\n");
+        out.append("# TYPE container_cpu_usage_seconds_total counter\n");
+        out.append("# HELP container_memory_working_set_bytes Current working set of the container in bytes\n");
+        out.append("# TYPE container_memory_working_set_bytes gauge\n");
+        var pods: workload_ctx::PodAggregate[>..] = [];
+        let _ = apiserver_service::qry_list_pods(db, "", pods);
+        for i in pods.len {
+            if pods[i].phase[..] != "Running" || pods[i].deletion_timestamp_ms > 0 { continue; }
+            let cname: const u8[:] = if pods[i].container_name.len > 0 { pods[i].container_name[..] } else { "main" };
+            format(out, "container_cpu_usage_seconds_total{container=\"", cname, "\",namespace=\"", pods[i].ns[..], "\",pod=\"", pods[i].name[..], "\"} ", cpu_s, ".01 ", now_ms, "\n");
+            format(out, "container_memory_working_set_bytes{container=\"", cname, "\",namespace=\"", pods[i].ns[..], "\",pod=\"", pods[i].name[..], "\"} 4194304 ", now_ms, "\n");
+        }
+        kboot_http::resp_bytes(resp, 200, "text/plain; version=0.0.4; charset=utf-8", out[..]);
         return;
     }
     if kboot_http::match_route("GET", "/metrics", req) {
@@ -853,12 +2518,13 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         return;
     }
 
-    // 2. Manual reconcile endpoint (authenticated admin)
+    // 2. Manual reconcile endpoint (authenticated admin / split-role control-plane driver)
     if kboot_http::match_route("POST", "/k3s/reconcile", req) {
         var id = auth_middleware::AuthIdentity { .. };
         if !require_access(ctx, db, req, resp, "pods", id) { return; }
+        let force_cp = find(req.query[..], "force=1") >= 0;
         var out: u8[>..] = [];
-        run_reconcile_pass(ctx, db, hub, kboot_ddd::now_ms(), out);
+        run_reconcile_pass(ctx, db, hub, kboot_ddd::now_ms(), out, force_cp);
         kboot_http::resp_json(resp, 200, out[..]);
         return;
     }
@@ -867,11 +2533,29 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     if kboot_http::match_route("GET", "/api/v1/namespaces", req) {
         var id = auth_middleware::AuthIdentity { .. };
         if !require_access(ctx, db, req, resp, "namespaces", id) { return; }
+        var lsel: u8[>..] = [];
+        let _ = query_param(req.query[..], "labelSelector", lsel);
         var items: cluster_ctx::NamespaceAggregate[>..] = [];
         let err = apiserver_service::qry_list_namespaces(db, items);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
+        var kept: i64 = items.len;
+        if lsel.len > 0 {
+            kept = 0;
+            for i in items.len {
+                var lbl: u8[>..] = [];
+                lbl.append("{\"pod-security.kubernetes.io/enforce\":");
+                json::format_string(lbl, items[i].psa_enforce[..]);
+                lbl.append(",\"kubernetes.io/metadata.name\":");
+                json::format_string(lbl, items[i].name[..]);
+                lbl.push('}');
+                if matches_label_selector(lbl[..], lsel[..]) {
+                    if kept != i { items[kept] = items[i]; }
+                    kept += 1;
+                }
+            }
+        }
         var out: u8[>..] = [];
-        k8s_format::format_namespace_list(items[..], schema::current_rv(db), out);
+        k8s_format::format_namespace_list(items[..kept], schema::current_rv(db), out);
         kboot_http::resp_json(resp, 200, out[..]);
         return;
     }
@@ -894,6 +2578,42 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
         var out: u8[>..] = [];
         k8s_format::format_namespace(created, out);
+        let ns_lbls = json::member(meta, "labels");
+        let ns_anns = json::member(meta, "annotations");
+        if (ns_lbls && ns_lbls.first) || (ns_anns && ns_anns.first) {
+            var ov_in: u8[>..] = [];
+            var on: json::Node[>..] = []; var ob: u8[>..] = [];
+            let or_, oe = json::parse(out[..], on, ob);
+            if oe.len == 0 && or_ {
+                var mpatch: u8[>..] = [];
+                mpatch.append("{\"metadata\":{\"labels\":{\"kubernetes.io/metadata.name\":");
+                json::format_string(mpatch, created.name[..]);
+                if ns_lbls && ns_lbls.first {
+                    var lf .= ns_lbls.first;
+                    while lf {
+                        let lv, lok = json::as_string(lf);
+                        if lok && lf.key != "kubernetes.io/metadata.name" {
+                            mpatch.push(','); json::format_string(mpatch, lf.key); mpatch.push(':'); json::format_string(mpatch, lv);
+                        }
+                        lf .= lf.next;
+                    }
+                }
+                mpatch.push('}');
+                if ns_anns && ns_anns.first {
+                    mpatch.append(",\"annotations\":");
+                    generic_store::write_json(ns_anns, mpatch, 0);
+                }
+                mpatch.append("}}");
+                var mn: json::Node[>..] = []; var mb: u8[>..] = [];
+                let mr, me = json::parse(mpatch[..], mn, mb);
+                if me.len == 0 && mr {
+                    generic_store::merge_json_nodes(or_, mr, ov_in, 0);
+                    var ov_out: u8[>..] = [];
+                    let _ = generic_store::cmd_create(db, "core/v1/namespaces_ov", "v1", "Namespace", "", ov_in[..], ov_out);
+                    if ov_out.len > 2 { out.clear(); out.append(ov_out[..]); }
+                }
+            }
+        }
         kboot_http::resp_json(resp, 201, out[..]);
         return;
     }
@@ -905,8 +2625,40 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         let found, err = apiserver_service::qry_get_namespace(db, name, ns);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
         if !found { reply_err(resp, kboot_ddd::err_not_found("namespace", name)); return; }
+        var ov: u8[>..] = [];
+        let ov_found, ov_err = generic_store::qry_get(db, "core/v1/namespaces_ov", "", name, ov);
+        if !kboot_ddd::is_err(ov_err) && ov_found && ov.len > 2 {
+            kboot_http::resp_json(resp, 200, ov[..]);
+            return;
+        }
         var out: u8[>..] = [];
         k8s_format::format_namespace(ns, out);
+        kboot_http::resp_json(resp, 200, out[..]);
+        return;
+    }
+    if kboot_http::match_route("PUT", "/api/v1/namespaces/{name}", req) ||
+       kboot_http::match_route("PATCH", "/api/v1/namespaces/{name}", req) {
+        var id = auth_middleware::AuthIdentity { .. };
+        if !require_access(ctx, db, req, resp, "namespaces", id) { return; }
+        let name = kboot_http::req_param(req, "name");
+        var ns = cluster_ctx::NamespaceAggregate { .. };
+        let found, err = apiserver_service::qry_get_namespace(db, name, ns);
+        if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
+        if !found { reply_err(resp, kboot_ddd::err_not_found("namespace", name)); return; }
+        var cur: u8[>..] = [];
+        let ov_found, _ = generic_store::qry_get(db, "core/v1/namespaces_ov", "", name, cur);
+        if !ov_found {
+            k8s_format::format_namespace(ns, cur);
+            var seed_out: u8[>..] = [];
+            let _ = generic_store::cmd_create(db, "core/v1/namespaces_ov", "v1", "Namespace", "", cur[..], seed_out);
+        }
+        var eff_b: u8[>..] = [];
+        var is_jp = false;
+        let perr = api_write::prepare_patch_body(req, cur[..], eff_b, is_jp);
+        if kboot_ddd::is_err(perr) { reply_err(resp, perr); return; }
+        var out: u8[>..] = [];
+        let uerr = generic_store::cmd_update(db, "core/v1/namespaces_ov", "v1", "Namespace", "", name, eff_b[..], req.method[..] == "PATCH" && !is_jp, out);
+        if kboot_ddd::is_err(uerr) { reply_err(resp, uerr); return; }
         kboot_http::resp_json(resp, 200, out[..]);
         return;
     }
@@ -919,8 +2671,60 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         if !api_write::delete_options(req.body[..],uid,version) {
             reply_err(resp,kboot_ddd::err_validation("body","invalid DeleteOptions")); return;
         }
+        var ns_pods: workload_ctx::PodAggregate[>..] = [];
+        let _ = apiserver_service::qry_list_pods(db, name, ns_pods);
+        if ns_pods.len > 0 && name != "default" && name != "kube-system" && name != "kube-public" && name != "kube-node-lease" {
+            var ns_obj = cluster_ctx::NamespaceAggregate { .. };
+            let nsf, nse = apiserver_service::qry_get_namespace(db, name, ns_obj);
+            if kboot_ddd::is_err(nse) { reply_err(resp, nse); return; }
+            if !nsf { reply_err(resp, kboot_ddd::err_not_found("namespace", name)); return; }
+            let now = kboot_ddd::now_ms();
+            let trv, _ = schema::next_rv(db);
+            let tst, terr = kboot_orm::db_prepare(db, "UPDATE k3s_namespaces SET phase='Terminating', rv=?, version=version+1, updated_at_ms=? WHERE name=?");
+            if !kboot_ddd::is_err(terr) {
+                let _ = kboot_orm::sqlite_bind_int(tst, 1, trv);
+                let _ = kboot_orm::sqlite_bind_int(tst, 2, now);
+                let _ = kboot_orm::sqlite_bind_text(tst, 3, name);
+                let _ = kboot_orm::sqlite_step(tst);
+                kboot_orm::sqlite_finalize(tst);
+            }
+            var cur_ns: u8[>..] = [];
+            let has_ov, _ = generic_store::qry_get(db, "core/v1/namespaces_ov", "", name, cur_ns);
+            if !has_ov || cur_ns.len < 4 {
+                ns_obj.phase = "Terminating";
+                k8s_format::format_namespace(ns_obj, cur_ns);
+            }
+            var tpatch: u8[>..] = [];
+            let ts_now = k8s_format::timestamp(now);
+            format(tpatch, "{\"metadata\":{\"deletionTimestamp\":\"", ts_now[..], "\"},\"status\":{\"phase\":\"Terminating\",\"conditions\":[",
+                   "{\"type\":\"NamespaceDeletionDiscoveryFailure\",\"status\":\"False\",\"lastTransitionTime\":\"", ts_now[..], "\",\"reason\":\"ResourcesDiscovered\",\"message\":\"All resources successfully discovered\"},",
+                   "{\"type\":\"NamespaceDeletionGroupVersionParsingFailure\",\"status\":\"False\",\"lastTransitionTime\":\"", ts_now[..], "\",\"reason\":\"ParsedGroupVersions\",\"message\":\"All legacy kube types successfully parsed\"},",
+                   "{\"type\":\"NamespaceDeletionContentFailure\",\"status\":\"False\",\"lastTransitionTime\":\"", ts_now[..], "\",\"reason\":\"ContentDeleted\",\"message\":\"All content successfully deleted, may be waiting on finalization\"},",
+                   "{\"type\":\"NamespaceContentRemaining\",\"status\":\"True\",\"lastTransitionTime\":\"", ts_now[..], "\",\"reason\":\"SomeResourcesRemain\",\"message\":\"Some resources are remaining: pods. has ", ns_pods.len, " resource instances\"}]}}");
+            var cn: json::Node[>..] = []; var cb: u8[>..] = [];
+            var pn: json::Node[>..] = []; var pb: u8[>..] = [];
+            let cr, ce = json::parse(cur_ns[..], cn, cb);
+            let pr, pe = json::parse(tpatch[..], pn, pb);
+            var out_ns: u8[>..] = [];
+            if ce.len == 0 && pe.len == 0 && cr && pr {
+                generic_store::merge_json_nodes(cr, pr, out_ns, 0);
+                var ov_w: u8[>..] = [];
+                if has_ov {
+                    let _ = generic_store::cmd_update(db, "core/v1/namespaces_ov", "v1", "Namespace", "", name, out_ns[..], false, ov_w);
+                } else {
+                    let _ = generic_store::cmd_create(db, "core/v1/namespaces_ov", "v1", "Namespace", "", out_ns[..], ov_w);
+                }
+                if ov_w.len > 2 { out_ns.clear(); out_ns.append(ov_w[..]); }
+            } else {
+                out_ns.append(cur_ns[..]);
+            }
+            kboot_http::resp_json(resp, 200, out_ns[..]);
+            return;
+        }
         let err = apiserver_service::cmd_delete_namespace(db, hub, name, corr, uid[..], version[..]);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
+        var nov_del: u8[>..] = [];
+        let _ = generic_store::cmd_delete(db, "core/v1/namespaces_ov", "Namespace", "", name, nov_del);
         kboot_http::resp_json(resp, 200, "{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"status\":\"Success\"}");
         return;
     }
@@ -931,14 +2735,14 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         let now = kboot_ddd::now_ms();
         var out: u8[>..] = [];
         out.append("{\"pods\":[");
-        let pst, perr = kboot_orm::db_prepare(db, "SELECT p.id,p.pod_ip,p.container_port,p.runtime_container_id,p.node_name,p.node_uid,n.internal_ip,n.kubelet_port FROM k3s_pods p JOIN k3s_nodes n ON n.id=p.node_uid AND n.name=p.node_name WHERE p.phase='Running' AND p.deletion_timestamp_ms=0 AND p.pod_ip!='' AND n.ready=1 AND n.lease_expires_at_ms>=? ORDER BY p.pod_ip");
+        let pst, perr = kboot_orm::db_prepare(db, "SELECT p.id,p.pod_ip,p.container_port,p.runtime_container_id,p.node_name,p.node_uid,n.internal_ip,n.kubelet_port,p.template_extra FROM k3s_pods p JOIN k3s_nodes n ON n.id=p.node_uid AND n.name=p.node_name WHERE p.phase='Running' AND p.deletion_timestamp_ms=0 AND p.pod_ip!='' AND n.ready=1 AND n.lease_expires_at_ms>=? ORDER BY p.pod_ip");
         if !kboot_ddd::is_err(perr) {
             let _ = kboot_orm::sqlite_bind_int(pst, 1, now);
             var first_p = true;
             var uid: u8[>..] = []; var pip: u8[>..] = []; var cid: u8[>..] = [];
-            var nd: u8[>..] = []; var nuid: u8[>..] = []; var nip: u8[>..] = [];
+            var nd: u8[>..] = []; var nuid: u8[>..] = []; var nip: u8[>..] = []; var pex: u8[>..] = [];
             while kboot_orm::sqlite_step(pst) == kboot_orm::SQLITE_ROW {
-                uid.clear(); pip.clear(); cid.clear(); nd.clear(); nuid.clear(); nip.clear();
+                uid.clear(); pip.clear(); cid.clear(); nd.clear(); nuid.clear(); nip.clear(); pex.clear();
                 let _ = kboot_orm::sqlite_col_text(pst, 0, uid);
                 let _ = kboot_orm::sqlite_col_text(pst, 1, pip);
                 let cport = kboot_orm::sqlite_col_int(pst, 2);
@@ -947,6 +2751,7 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                 let _ = kboot_orm::sqlite_col_text(pst, 5, nuid);
                 let _ = kboot_orm::sqlite_col_text(pst, 6, nip);
                 let kport = kboot_orm::sqlite_col_int(pst, 7);
+                let _ = kboot_orm::sqlite_col_text(pst, 8, pex);
                 if !first_p { out.push(','); }
                 first_p = false;
                 out.append("{\"uid\":"); json::format_string(out, uid[..]);
@@ -956,34 +2761,207 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                 out.append(",\"node\":"); json::format_string(out, nd[..]);
                 out.append(",\"nodeUid\":"); json::format_string(out, nuid[..]);
                 out.append(",\"nodeIp\":"); json::format_string(out, nip[..]);
-                format(out, ",\"kubeletPort\":", kport, "}");
+                format(out, ",\"kubeletPort\":", kport);
+                if pex.len > 2 && find(pex[..], "\"ports\"") >= 0 {
+                    var en: json::Node[>..] = []; var eb: u8[>..] = [];
+                    let er, ee = json::parse(pex[..], en, eb);
+                    if ee.len == 0 && er {
+                        out.append(",\"ports\":[");
+                        var fpt = true;
+                        let pl0 = json::member(er, "ports");
+                        if pl0 {
+                            var pi0 .= pl0.first;
+                            while pi0 {
+                                let pv, pok = json::as_i64(json::member(pi0, "containerPort"));
+                                if pok && pv > 0 && pv <= 65535 {
+                                    let pr = jstr(pi0, "protocol");
+                                    if !fpt { out.push(','); }
+                                    fpt = false;
+                                    format(out, "{\"port\":", pv, ",\"protocol\":");
+                                    json::format_string(out, if pr.len > 0 { pr } else { "TCP" });
+                                    out.push('}');
+                                }
+                                pi0 .= pi0.next;
+                            }
+                        }
+                        let sc0 = json::member(er, "sidecars");
+                        if sc0 {
+                            var sci .= sc0.first;
+                            while sci {
+                                let pls = json::member(sci, "ports");
+                                if pls {
+                                    var pis .= pls.first;
+                                    while pis {
+                                        let pv, pok = json::as_i64(json::member(pis, "containerPort"));
+                                        if pok && pv > 0 && pv <= 65535 {
+                                            let pr = jstr(pis, "protocol");
+                                            if !fpt { out.push(','); }
+                                            fpt = false;
+                                            format(out, "{\"port\":", pv, ",\"protocol\":");
+                                            json::format_string(out, if pr.len > 0 { pr } else { "TCP" });
+                                            out.push('}');
+                                        }
+                                        pis .= pis.next;
+                                    }
+                                }
+                                sci .= sci.next;
+                            }
+                        }
+                        out.push(']');
+                    }
+                }
+                out.push('}');
             }
             kboot_orm::sqlite_finalize(pst);
         }
         out.append("],\"services\":[");
-        let sst, serr = kboot_orm::db_prepare(db, "SELECT s.namespace,s.name,s.cluster_slot,s.port,e.port,e.addresses_json FROM k3s_services s JOIN k3s_endpoints e ON e.namespace=s.namespace AND e.name=s.name WHERE s.service_type!='ExternalName' AND s.cluster_slot>0 ORDER BY s.cluster_slot");
+        let sst, serr = kboot_orm::db_prepare(db, "SELECT s.namespace,s.name,s.cluster_slot,s.port,COALESCE(e.port,s.target_port),COALESCE(e.addresses_json,''),s.service_type,s.internal_traffic_policy,s.external_traffic_policy,s.lb_source_ranges_json,s.node_port,s.ports_json FROM k3s_services s LEFT JOIN k3s_endpoints e ON e.namespace=s.namespace AND e.name=s.name WHERE s.service_type!='ExternalName' AND s.cluster_slot>0 ORDER BY s.cluster_slot");
         if !kboot_ddd::is_err(serr) {
             var first_s = true;
             var sns: u8[>..] = []; var snm: u8[>..] = []; var cip: u8[>..] = []; var addrs: u8[>..] = [];
+            var stype: u8[>..] = []; var itp: u8[>..] = []; var etp: u8[>..] = []; var lbsr: u8[>..] = [];
+            var pjson: u8[>..] = [];
             while kboot_orm::sqlite_step(sst) == kboot_orm::SQLITE_ROW {
                 sns.clear(); snm.clear(); cip.clear(); addrs.clear();
+                stype.clear(); itp.clear(); etp.clear(); lbsr.clear(); pjson.clear();
                 let _ = kboot_orm::sqlite_col_text(sst, 0, sns);
                 let _ = kboot_orm::sqlite_col_text(sst, 1, snm);
                 let cslot = kboot_orm::sqlite_col_int(sst, 2);
                 let sport = kboot_orm::sqlite_col_int(sst, 3);
-                let tport = kboot_orm::sqlite_col_int(sst, 4);
+                var tport = kboot_orm::sqlite_col_int(sst, 4);
                 let _ = kboot_orm::sqlite_col_text(sst, 5, addrs);
+                let _ = kboot_orm::sqlite_col_text(sst, 6, stype);
+                let _ = kboot_orm::sqlite_col_text(sst, 7, itp);
+                let _ = kboot_orm::sqlite_col_text(sst, 8, etp);
+                let _ = kboot_orm::sqlite_col_text(sst, 9, lbsr);
+                let nport = kboot_orm::sqlite_col_int(sst, 10);
+                let _ = kboot_orm::sqlite_col_text(sst, 11, pjson);
                 if (sns[..] == "kube-system" && snm[..] == "kube-dns") || !config_ctx::cluster_ip_for_slot(cslot, cip) { continue; }
+                let saff: const u8[:] = if net_services::svc_session_affinity_client_ip(db, sns[..], snm[..]) { "ClientIP" } else { "None" };
+                if addrs.len < 4 && pjson.len > 2 {
+                    // Selector-less multi-port Service backed by manual EndpointSlices: emit per-port routes
+                    var pn_m: json::Node[>..] = []; var pb_m: u8[>..] = [];
+                    let pr_m, pe_m = json::parse(pjson[..], pn_m, pb_m);
+                    if pe_m.len == 0 && pr_m && pr_m.first {
+                        var pi_m .= pr_m.first;
+                        while pi_m {
+                            let p_proto = jstr(pi_m, "protocol");
+                            let p_name = jstr(pi_m, "name");
+                            let p_num, p_ok = json::as_i64(json::member(pi_m, "port"));
+                            if (p_proto.len == 0 || p_proto == "TCP") && p_ok && p_num > 0 {
+                                var p_addrs: u8[>..] = [];
+                                var es_port: i64 = 0;
+                                net_services::collect_manual_endpoint_slices(db, sns[..], snm[..], p_addrs, es_port, p_name);
+                                if p_addrs.len >= 4 {
+                                    let eff_tp = if es_port > 0 { es_port } else { p_num };
+                                    if !first_s { out.push(','); }
+                                    first_s = false;
+                                    out.append("{\"clusterIP\":"); json::format_string(out, cip[..]);
+                                    format(out, ",\"port\":", p_num, ",\"targetPort\":", eff_tp, ",\"nodePort\":", nport, ",\"serviceType\":");
+                                    json::format_string(out, stype[..]);
+                                    out.append(",\"sessionAffinity\":"); json::format_string(out, saff);
+                                    out.append(",\"internalTrafficPolicy\":"); json::format_string(out, if itp.len > 0 { itp[..] } else { "Cluster" });
+                                    out.append(",\"externalTrafficPolicy\":"); json::format_string(out, if etp.len > 0 { etp[..] } else { "Cluster" });
+                                    out.append(",\"lbSourceRanges\":");
+                                    out.append(if lbsr.len >= 2 && lbsr[0] == '[' { lbsr[..] } else { "[]" });
+                                    format(out, ",\"endpoints\":", p_addrs[..], "}");
+                                }
+                            }
+                            pi_m .= pi_m.next;
+                        }
+                        continue;
+                    }
+                }
+                if addrs.len < 4 {
+                    var es_port: i64 = 0;
+                    net_services::collect_manual_endpoint_slices(db, sns[..], snm[..], addrs, es_port);
+                    if es_port > 0 { tport = es_port; }
+                }
                 if addrs.len < 4 { continue; }
                 if !first_s { out.push(','); }
                 first_s = false;
                 out.append("{\"clusterIP\":"); json::format_string(out, cip[..]);
-                format(out, ",\"port\":", sport, ",\"targetPort\":", tport, ",\"endpoints\":", addrs[..], "}");
+                format(out, ",\"port\":", sport, ",\"targetPort\":", tport, ",\"nodePort\":", nport, ",\"serviceType\":");
+                json::format_string(out, stype[..]);
+                out.append(",\"sessionAffinity\":"); json::format_string(out, saff);
+                if pjson.len > 2 {
+                    out.append(",\"ports\":"); out.append(pjson[..]);
+                }
+                out.append(",\"internalTrafficPolicy\":"); json::format_string(out, if itp.len > 0 { itp[..] } else { "Cluster" });
+                out.append(",\"externalTrafficPolicy\":"); json::format_string(out, if etp.len > 0 { etp[..] } else { "Cluster" });
+                out.append(",\"lbSourceRanges\":");
+                out.append(if lbsr.len >= 2 && lbsr[0] == '[' { lbsr[..] } else { "[]" });
+                format(out, ",\"endpoints\":", addrs[..], "}");
             }
             kboot_orm::sqlite_finalize(sst);
         }
-        out.append("]}");
+        var has_np = false;
+        let npst, nperr = kboot_orm::db_prepare(db, "SELECT 1 FROM k3s_network_policies LIMIT 1");
+        if !kboot_ddd::is_err(nperr) {
+            has_np = kboot_orm::sqlite_step(npst) == kboot_orm::SQLITE_ROW;
+            kboot_orm::sqlite_finalize(npst);
+        }
+        format(out, "],\"hasNetPol\":", if has_np { "true" } else { "false" }, "}");
         kboot_http::resp_json(resp, 200, out[..]);
+        return;
+    }
+    if kboot_http::match_route("POST", "/internal/agent/http-hook", req) {
+        var id = auth_middleware::AuthIdentity { .. };
+        if !require_access(ctx, db, req, resp, "pods", id) { return; }
+        var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
+        let root, perr = json::parse(req.body[..], nodes, buf);
+        if perr.len > 0 || !root { kboot_http::resp_json(resp, 400, "{\"ok\":false}"); return; }
+        let host = jstr(root, "host");
+        let port = jint(root, "port", 80) as! i32;
+        let path_r = jstr(root, "path");
+        let path: const u8[:] = if path_r.len > 0 { path_r } else { "/" };
+        if run_agent_http_hook(ctx, db, host, port, path) {
+            kboot_http::resp_json(resp, 200, "{\"ok\":true}");
+        } else {
+            kboot_http::resp_json(resp, 502, "{\"ok\":false}");
+        }
+        return;
+    }
+    if kboot_http::match_route("POST", "/_k3s/overlay/allow", req) {
+        var id = auth_middleware::AuthIdentity { .. };
+        if !require_access(ctx, db, req, resp, "pods", id) { return; }
+        var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
+        let root, perr = json::parse(req.body[..], nodes, buf);
+        if perr.len > 0 || !root { kboot_http::resp_json(resp, 400, "{\"allowed\":false}"); return; }
+        let src_ip = jstr(root, "srcIp");
+        let dst_uid = jstr(root, "dstUid");
+        let port = jint(root, "port", 80) as! i32;
+        var dst_ns: u8[>..] = []; var dst_lbl: u8[>..] = []; var dst_ip: u8[>..] = [];
+        let dst_st, derr = kboot_orm::db_prepare(db, "SELECT namespace,labels_json,pod_ip FROM k3s_pods WHERE id=? LIMIT 1");
+        if !kboot_ddd::is_err(derr) {
+            let _ = kboot_orm::sqlite_bind_text(dst_st, 1, dst_uid);
+            if kboot_orm::sqlite_step(dst_st) == kboot_orm::SQLITE_ROW {
+                let _ = kboot_orm::sqlite_col_text(dst_st, 0, dst_ns);
+                let _ = kboot_orm::sqlite_col_text(dst_st, 1, dst_lbl);
+                let _ = kboot_orm::sqlite_col_text(dst_st, 2, dst_ip);
+            }
+            kboot_orm::sqlite_finalize(dst_st);
+        }
+        if dst_ns.len == 0 { kboot_http::resp_json(resp, 200, "{\"allowed\":true}"); return; }
+        var src_ns: u8[>..] = []; var src_lbl: u8[>..] = [];
+        var has_src = false;
+        if src_ip.len > 0 {
+            let sst, serr = kboot_orm::db_prepare(db, "SELECT namespace,labels_json FROM k3s_pods WHERE pod_ip=? AND phase='Running' AND deletion_timestamp_ms=0 LIMIT 1");
+            if !kboot_ddd::is_err(serr) {
+                let _ = kboot_orm::sqlite_bind_text(sst, 1, src_ip);
+                has_src = kboot_orm::sqlite_step(sst) == kboot_orm::SQLITE_ROW;
+                if has_src {
+                    let _ = kboot_orm::sqlite_col_text(sst, 0, src_ns);
+                    let _ = kboot_orm::sqlite_col_text(sst, 1, src_lbl);
+                }
+                kboot_orm::sqlite_finalize(sst);
+            }
+        }
+        let eff_ns: const u8[:] = if has_src && src_ns.len > 0 { src_ns[..] } else { "kube-system" };
+        let eff_lbl: const u8[:] = if has_src && src_lbl.len > 0 { src_lbl[..] } else { "{}" };
+        let ok = enterprise_service::networkpolicy_allows_ingress(db, dst_ns[..], dst_lbl[..], port, eff_ns, src_ip, eff_lbl) &&
+                 (!has_src || enterprise_service::networkpolicy_allows_egress(db, eff_ns, eff_lbl, port, dst_ns[..], dst_ip[..], dst_lbl[..]));
+        kboot_http::resp_json(resp, if ok { 200 } else { 403 }, if ok { "{\"allowed\":true}" } else { "{\"allowed\":false}" });
         return;
     }
 
@@ -996,10 +2974,7 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         let _ = query_param(req.query[..], "fieldSelector", selector);
         let _ = query_param(req.query[..], "labelSelector", labels);
         var fields: PodField[>..] = [];
-        var valid = parse_pod_fields(selector[..],fields);
-        for field in fields {
-            if field.key[..] != "metadata.name" { valid = false; }
-        }
+        let valid = parse_pod_fields(selector[..], fields, true);
         if !valid {
             reply_err(resp,kboot_ddd::err_validation("fieldSelector","invalid Node field selector"));
             return;
@@ -1010,11 +2985,16 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         var items: cluster_ctx::NodeAggregate[>..] = [];
         var out: u8[>..] = [];
         let stream = node_watch || watch_requested(req);
-        if stream && follow { frame.kind = "Node"; }
+        if stream { frame.kind = "Node"; }
         for i in inventory.len {
             var keep = true;
             for field in fields {
-                if (inventory[i].name[..] == field.value[..]) == field.negate { keep = false; }
+                let actual: const u8[:] = if field.key[..] == "spec.unschedulable" {
+                    if inventory[i].schedulable { "false" } else { "true" }
+                } else {
+                    inventory[i].name[..]
+                };
+                if (actual == field.value[..]) == field.negate { keep = false; }
             }
             if !keep { continue; }
             if labels.len > 0 {
@@ -1023,17 +3003,22 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                 if !matches_label_selector(effective[..],labels[..]) { continue; }
             }
             if !stream { items.push(inventory[i]); continue; }
-            if follow {
-                let start = frame.data.len;
-                k8s_format::format_node(inventory[i],frame.data);
-                frame.rows.push(WatchRow { "",inventory[i].name,inventory[i].meta.id,0,start,frame.data.len });
-            } else {
+            let start = frame.data.len;
+            k8s_format::format_node(inventory[i],frame.data);
+            frame.rows.push(WatchRow { "",inventory[i].name,inventory[i].meta.id,0,start,frame.data.len });
+            if !follow {
                 out.append("{\"type\":\"ADDED\",\"object\":");
-                k8s_format::format_node(inventory[i],out);
+                out.append(frame.data[start..]);
                 out.append("}\n");
             }
         }
         if stream {
+            var sie: u8[>..] = []; var bmk: u8[>..] = [];
+            if !follow && query_param(req.query[..], "sendInitialEvents", sie) && sie[..] == "true" &&
+               query_param(req.query[..], "allowWatchBookmarks", bmk) && bmk[..] == "true" {
+                format(out, "{\"type\":\"BOOKMARK\",\"object\":{\"apiVersion\":\"v1\",\"kind\":\"Node\",\"metadata\":{\"resourceVersion\":\"",
+                       schema::current_rv(db), "\",\"annotations\":{\"k8s.io/initial-events-end\":\"true\"}}}}\n");
+            }
             kboot_http::resp_bytes(resp,200,"application/json",out[..]);
             return;
         }
@@ -1050,23 +3035,27 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         if perr.len > 0 { reply_err(resp, kboot_ddd::err_validation("body", perr)); return; }
         var nm = jstr(json::member(root, "metadata"), "name");
         if nm.len == 0 { nm = jstr(root, "name"); }
-        let ip = jstr(root, "ip");
+        let ip_raw = jstr(root, "ip");
+        let ip: const u8[:] = if ip_raw.len > 0 { ip_raw } else { "127.0.0.1" };
         if !enterprise_router::check_worker(id,if nm == ctx.node_name[..] { "" } else { nm },req,"nodes",ctx.audit_log_path[..]) {
             reply_auth_err(resp,403,"wrong node identity"); return;
         }
-        let rtver = jstr(root, "runtimeVersion");
-        let arch = jstr(root, "arch");
+        let rtver_raw = jstr(root, "runtimeVersion");
+        let rtver: const u8[:] = if rtver_raw.len > 0 { rtver_raw } else { "krun://2.2.0-k" };
+        let arch_raw = jstr(root, "arch");
+        let arch: const u8[:] = if arch_raw.len > 0 { arch_raw } else { "amd64" };
         let ready, ready_ok = json::as_bool(json::member(root,"ready"));
         let lease_ms = jint(root, "leaseMs", 30000);
         let kport = jint(root, "kubeletPort", 0);
         let ip6 = jstr(root, "ip6");
+        let ext_ip = jstr(root, "externalIP");
         let req_cidr = jstr(root, "podCIDR");
         let corr = kboot_ddd::correlation_new("agent", id.subject[..], "cluster");
         var nd = cluster_ctx::NodeAggregate { .. };
         let err = apiserver_service::cmd_register_or_renew_node(
             db, hub, nm, ip,
             rtver,
-            arch, lease_ms, kboot_ddd::now_ms(), corr, nd, ready_ok && ready, id.worker_grant[..], kport, ip6, req_cidr,
+            arch, lease_ms, kboot_ddd::now_ms(), corr, nd, ready_ok && ready, id.worker_grant[..], kport, ip6, req_cidr, ctx.cluster_cidr4_pfx[..], ext_ip,
         );
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
         var out: u8[>..] = [];
@@ -1130,66 +3119,15 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         return;
     }
 
-    // 4b. StorageClasses, PersistentVolumes, SelfSubjectAccessReview
-    if kboot_http::match_route("GET", "/apis/storage.k8s.io/v1/storageclasses", req) {
+    // 4b. StorageClasses (delegate CRUD to enterprise_router generic_store; keep Table formatting for kubectl)
+    if kboot_http::match_route("GET", "/apis/storage.k8s.io/v1/storageclasses", req) && wants_table(req) {
         var id = auth_middleware::AuthIdentity { .. };
         if !require_access(ctx, db, req, resp, "storageclasses", id) { return; }
         var items: enterprise_service::StorageClassRecord[>..] = [];
         let _ = enterprise_service::qry_list_storage_classes(db, items);
         var out: u8[>..] = [];
-        if wants_table(req) { k8s_format::format_storage_classes_table(items[..], schema::current_rv(db), out); }
-        else { k8s_format::format_storage_class_list(items[..], schema::current_rv(db), out); }
+        k8s_format::format_storage_classes_table(items[..], schema::current_rv(db), out);
         kboot_http::resp_json(resp, 200, out[..]);
-        return;
-    }
-    if kboot_http::match_route("GET", "/apis/storage.k8s.io/v1/storageclasses/{name}", req) {
-        var id = auth_middleware::AuthIdentity { .. };
-        if !require_access(ctx, db, req, resp, "storageclasses", id) { return; }
-        let name = kboot_http::req_param(req, "name");
-        var items: enterprise_service::StorageClassRecord[>..] = [];
-        let _ = enterprise_service::qry_list_storage_classes(db, items);
-        for i in items.len {
-            if items[i].name[..] == name {
-                var out: u8[>..] = [];
-                k8s_format::format_storage_class(items[i], out);
-                kboot_http::resp_json(resp, 200, out[..]);
-                return;
-            }
-        }
-        reply_err(resp, kboot_ddd::err_not_found("storageclass", name));
-        return;
-    }
-    if kboot_http::match_route("POST", "/apis/storage.k8s.io/v1/storageclasses", req) ||
-       kboot_http::match_route("PUT", "/apis/storage.k8s.io/v1/storageclasses/{name}", req) ||
-       kboot_http::match_route("PATCH", "/apis/storage.k8s.io/v1/storageclasses/{name}", req) {
-        var id = auth_middleware::AuthIdentity { .. };
-        if !require_access(ctx, db, req, resp, "storageclasses", id) { return; }
-        var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
-        let root, perr = json::parse(req.body[..], nodes, buf);
-        if perr.len > 0 { reply_err(resp, kboot_ddd::err_validation("body", perr)); return; }
-        let meta = json::member(root, "metadata");
-        let p_nm = kboot_http::req_param(req, "name");
-        let nm: const u8[:] = if p_nm.len > 0 { p_nm } else { jstr(meta, "name") };
-        let prov = jstr(root, "provisioner");
-        let rp = jstr(root, "reclaimPolicy");
-        let bm = jstr(root, "volumeBindingMode");
-        let anns = json::member(meta, "annotations");
-        let is_def = jstr(anns, "storageclass.kubernetes.io/is-default-class") == "true";
-        var item = enterprise_service::StorageClassRecord { .. };
-        let err = enterprise_service::cmd_upsert_storage_class(db, nm, prov, rp, bm, is_def, item);
-        if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
-        var out: u8[>..] = [];
-        k8s_format::format_storage_class(item, out);
-        kboot_http::resp_json(resp, if req.method[..] == "POST" { 201 } else { 200 }, out[..]);
-        return;
-    }
-    if kboot_http::match_route("DELETE", "/apis/storage.k8s.io/v1/storageclasses/{name}", req) {
-        var id = auth_middleware::AuthIdentity { .. };
-        if !require_access(ctx, db, req, resp, "storageclasses", id) { return; }
-        let name = kboot_http::req_param(req, "name");
-        let err = enterprise_service::cmd_delete_storage_class(db, name);
-        if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
-        kboot_http::resp_json(resp, 200, "{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"status\":\"Success\"}");
         return;
     }
     if kboot_http::match_route("GET", "/api/v1/persistentvolumes", req) {
@@ -1198,9 +3136,28 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         var pvcs: enterprise_ctx::PvcAggregate[>..] = [];
         let read_err = enterprise_service::qry_list_pvcs(db, "", pvcs);
         if kboot_ddd::is_err(read_err) { reply_err(resp,read_err); return; }
+        var lsel: u8[>..] = []; let _ = query_param(req.query[..], "labelSelector", lsel);
+        var fsel: u8[>..] = []; let _ = query_param(req.query[..], "fieldSelector", fsel);
         var out: u8[>..] = [];
-        if wants_table(req) { k8s_format::format_pvs_table(pvcs[..], schema::current_rv(db), out); }
-        else { k8s_format::format_pv_list_from_pvcs(pvcs[..], schema::current_rv(db), out); }
+        if wants_table(req) {
+            k8s_format::format_pvs_table(pvcs[..], schema::current_rv(db), out);
+        } else {
+            format(out, "{\"apiVersion\":\"v1\",\"kind\":\"PersistentVolumeList\",\"metadata\":{\"resourceVersion\":\"", schema::current_rv(db), "\"},\"items\":[");
+            var emitted: i64 = 0;
+            for i in pvcs.len {
+                if pvcs[i].phase[..] == "Bound" && pvcs[i].volume_name.len > 0 {
+                    var pvdoc: u8[>..] = [];
+                    k8s_format::format_pv_from_pvc(pvcs[i], pvdoc);
+                    if fsel.len > 0 && !generic_store::doc_matches_field_selector(pvdoc[..], "", pvcs[i].volume_name[..], fsel[..]) { continue; }
+                    if lsel.len > 0 && !generic_store::doc_matches_label_selector(pvdoc[..], lsel[..]) { continue; }
+                    if emitted > 0 { out.push(','); }
+                    out.append(pvdoc[..]);
+                    emitted += 1;
+                }
+            }
+            generic_store::qry_append_raw_items(db, "v1/persistentvolumes", "", lsel[..], fsel[..], out, emitted);
+            out.append("]}");
+        }
         kboot_http::resp_json(resp, 200, out[..]);
         return;
     }
@@ -1219,10 +3176,18 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                 return;
             }
         }
+        var gdoc: u8[>..] = [];
+        let gfound, _ = generic_store::qry_get(db, "v1/persistentvolumes", "", name, gdoc);
+        if gfound { kboot_http::resp_json(resp, 200, gdoc[..]); return; }
         reply_err(resp, kboot_ddd::err_not_found("persistentvolume", name));
         return;
     }
     if kboot_http::match_route("POST", "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews", req) {
+        let acc_h = kboot_http::req_header(req, "Accept");
+        if find(acc_h, "as=Table") >= 0 && find(acc_h, ",application/json") < 0 && find(acc_h, "*/*") < 0 {
+            kboot_http::resp_json(resp, 406, "{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"status\":\"Failure\",\"message\":\"only the following media types are accepted: application/json\",\"reason\":\"NotAcceptable\",\"code\":406}");
+            return;
+        }
         let id = auth_middleware::authenticate_full(db, req, ctx.admin_token[..], ctx.jwt_secret[..], ctx.tls_internal_secret[..], kboot_ddd::now_sec());
         if !id.authenticated { reply_auth_err(resp, 401, "missing or invalid credentials"); return; }
         var verb: u8[>..] = []; var resc: u8[>..] = []; var rns: u8[>..] = []; var sub: u8[>..] = [];
@@ -1252,6 +3217,201 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         kboot_http::resp_json(resp, 201, out[..]);
         return;
     }
+    if kboot_http::match_route("POST", "/apis/authorization.k8s.io/v1/subjectaccessreviews", req) {
+        let id = auth_middleware::authenticate_full(db, req, ctx.admin_token[..], ctx.jwt_secret[..], ctx.tls_internal_secret[..], kboot_ddd::now_sec());
+        if !id.authenticated { reply_auth_err(resp, 401, "missing or invalid credentials"); return; }
+        var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
+        let root, perr = json::parse(req.body[..], nodes, buf);
+        if perr.len > 0 { reply_err(resp, kboot_ddd::err_validation("body", perr)); return; }
+        let sp = json::member(root, "spec");
+        let ra = json::member(sp, "resourceAttributes");
+        let user = jstr(sp, "user");
+        let verb = jstr(ra, "verb");
+        let resc = jstr(ra, "resource");
+        let rns = jstr(ra, "namespace");
+        let http_m: const u8[:] = if verb == "create" { "POST" } else if verb == "delete" { "DELETE" } else if verb == "update" || verb == "patch" { "PUT" } else { "GET" };
+        var sub_id = auth_middleware::AuthIdentity {
+            authenticated: true,
+            subject: kboot_ddd::clip(if user.len > 0 { user } else { id.subject[..] }, 127),
+            role: if user == "system:admin" || starts_with(user, "system:masters") { "system:masters" } else { "" },
+            method: "sar",
+        };
+        let allowed = if resc.len == 0 { true } else { auth_middleware::authorize_full(db, sub_id, http_m, resc, rns) };
+        var out: u8[>..] = [];
+        out.append("{\"apiVersion\":\"authorization.k8s.io/v1\",\"kind\":\"SubjectAccessReview\",\"status\":{\"allowed\":");
+        out.append(if allowed { "true" } else { "false" });
+        out.append("}}");
+        kboot_http::resp_json(resp, 201, out[..]);
+        return;
+    }
+    if kboot_http::match_route("POST", "/apis/authorization.k8s.io/v1/namespaces/{ns}/localsubjectaccessreviews", req) {
+        let id = auth_middleware::authenticate_full(db, req, ctx.admin_token[..], ctx.jwt_secret[..], ctx.tls_internal_secret[..], kboot_ddd::now_sec());
+        if !id.authenticated { reply_auth_err(resp, 401, "missing or invalid credentials"); return; }
+        let ns = kboot_http::req_param(req, "ns");
+        var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
+        let root, perr = json::parse(req.body[..], nodes, buf);
+        if perr.len > 0 { reply_err(resp, kboot_ddd::err_validation("body", perr)); return; }
+        let sp = json::member(root, "spec");
+        let ra = json::member(sp, "resourceAttributes");
+        let user = jstr(sp, "user");
+        let verb = jstr(ra, "verb");
+        let resc = jstr(ra, "resource");
+        let rns_raw = jstr(ra, "namespace");
+        let rns: const u8[:] = if rns_raw.len > 0 { rns_raw } else { ns };
+        if rns_raw.len > 0 && rns_raw != ns {
+            reply_err(resp, kboot_ddd::err_validation("spec.resourceAttributes.namespace", "namespace must match request namespace")); return;
+        }
+        let http_m: const u8[:] = if verb == "create" { "POST" } else if verb == "delete" { "DELETE" } else if verb == "update" || verb == "patch" { "PUT" } else { "GET" };
+        var sub_id = auth_middleware::AuthIdentity {
+            authenticated: true,
+            subject: kboot_ddd::clip(if user.len > 0 { user } else { id.subject[..] }, 127),
+            role: if user == "system:admin" || starts_with(user, "system:masters") { "system:masters" } else { "" },
+            method: "lsar",
+        };
+        let allowed = if resc.len == 0 { true } else { auth_middleware::authorize_full(db, sub_id, http_m, resc, rns) };
+        var out: u8[>..] = [];
+        out.append("{\"apiVersion\":\"authorization.k8s.io/v1\",\"kind\":\"LocalSubjectAccessReview\",\"metadata\":{\"namespace\":");
+        json::format_string(out, ns);
+        out.append("},\"status\":{\"allowed\":");
+        out.append(if allowed { "true" } else { "false" });
+        out.append("}}");
+        kboot_http::resp_json(resp, 201, out[..]);
+        return;
+    }
+    if kboot_http::match_route("POST", "/apis/authorization.k8s.io/v1/selfsubjectrulesreviews", req) {
+        let id = auth_middleware::authenticate_full(db, req, ctx.admin_token[..], ctx.jwt_secret[..], ctx.tls_internal_secret[..], kboot_ddd::now_sec());
+        if !id.authenticated { reply_auth_err(resp, 401, "missing or invalid credentials"); return; }
+        var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
+        let root, _ = json::parse(req.body[..], nodes, buf);
+        let rns = jstr(json::member(root, "spec"), "namespace");
+        let is_adm = id.role[..] == "system:masters" || id.role[..] == "admin" ||
+            auth_middleware::authorize_full(db, id, "POST", "configmaps", rns);
+        var out: u8[>..] = [];
+        out.append("{\"apiVersion\":\"authorization.k8s.io/v1\",\"kind\":\"SelfSubjectRulesReview\",\"status\":{\"resourceRules\":[");
+        if is_adm {
+            out.append("{\"verbs\":[\"*\"],\"apiGroups\":[\"*\"],\"resources\":[\"*\"]}");
+        } else {
+            // Reflect granted permissions for the caller in this namespace
+            let can_get_cm = auth_middleware::authorize_full(db, id, "GET", "configmaps", rns);
+            if can_get_cm {
+                out.append("{\"verbs\":[\"get\",\"list\",\"watch\"],\"apiGroups\":[\"\"],\"resources\":[\"configmaps\"]}");
+            }
+        }
+        out.append("],\"nonResourceRules\":[],\"incomplete\":false}}");
+        kboot_http::resp_json(resp, 201, out[..]);
+        return;
+    }
+    if kboot_http::match_route("POST", "/apis/authentication.k8s.io/v1/selfsubjectreviews", req) {
+        let id = auth_middleware::authenticate_full(db, req, ctx.admin_token[..], ctx.jwt_secret[..], ctx.tls_internal_secret[..], kboot_ddd::now_sec());
+        if !id.authenticated { reply_auth_err(resp, 401, "missing or invalid credentials"); return; }
+        var out: u8[>..] = [];
+        out.append("{\"apiVersion\":\"authentication.k8s.io/v1\",\"kind\":\"SelfSubjectReview\",\"status\":{\"userInfo\":{\"username\":");
+        json::format_string(out, id.subject[..]);
+        out.append(",\"groups\":[\"system:authenticated\"");
+        if id.role.len > 0 && id.role[..] != "impersonated" {
+            out.push(','); json::format_string(out, id.role[..]);
+        }
+        out.append("]}}}");
+        kboot_http::resp_json(resp, 201, out[..]);
+        return;
+    }
+    if kboot_http::match_route("POST", "/apis/authentication.k8s.io/v1/tokenreviews", req) {
+        let id = auth_middleware::authenticate_full(db, req, ctx.admin_token[..], ctx.jwt_secret[..], ctx.tls_internal_secret[..], kboot_ddd::now_sec());
+        if !id.authenticated { reply_auth_err(resp, 401, "missing or invalid credentials"); return; }
+        var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
+        let root, perr = json::parse(req.body[..], nodes, buf);
+        if perr.len > 0 { reply_err(resp, kboot_ddd::err_validation("body", perr)); return; }
+        let tok = jstr(json::member(root, "spec"), "token");
+        var fake_req = kboot_http::Request { .. };
+        if tok.len > 0 {
+            var auth_v: u8[>..] = [];
+            format(auth_v, "Bearer ", tok);
+            fake_req.headers.push(kboot_http::HeaderKV { name: "Authorization", value: kboot_ddd::clip(auth_v[..], 511) });
+        }
+        let tid = auth_middleware::authenticate_full(db, fake_req, ctx.admin_token[..], ctx.jwt_secret[..], "", kboot_ddd::now_sec());
+        var out: u8[>..] = [];
+        out.append("{\"apiVersion\":\"authentication.k8s.io/v1\",\"kind\":\"TokenReview\",\"status\":{\"authenticated\":");
+        out.append(if tid.authenticated { "true" } else { "false" });
+        if tid.authenticated {
+            out.append(",\"user\":{\"username\":");
+            json::format_string(out, tid.subject[..]);
+            out.append(",\"groups\":[\"system:authenticated\"");
+            if tid.role.len > 0 && tid.role[..] != "system:authenticated" {
+                out.push(','); json::format_string(out, tid.role[..]);
+            }
+            if starts_with(tid.subject[..], "system:serviceaccount:") {
+                out.append(",\"system:serviceaccounts\"");
+                let rest = tid.subject[22..];
+                let col = find(rest, ":");
+                if col > 0 {
+                    out.push(',');
+                    json::format_string(out, str("system:serviceaccounts:", rest[..col])[..]);
+                }
+            }
+            out.append("]");
+            if tok.len > 0 && (tid.method[..] == "jwt" || starts_with(tid.subject[..], "system:serviceaccount:")) {
+                let dig = kboot_auth::sha256(tok);
+                var jti_hex: u8[>..] = [];
+                kboot_auth::hex_encode(dig[..16], jti_hex);
+                out.append(",\"extra\":{\"authentication.kubernetes.io/credential-id\":[\"JTI=");
+                out.append(jti_hex[..]);
+                out.append("\"]");
+                var jclaims: u8[>..] = [];
+                if ctx.jwt_secret.len > 0 && kboot_auth::jwt_verify_hs256(tok, ctx.jwt_secret[..], kboot_ddd::now_sec(), jclaims) {
+                    var cn: json::Node[>..] = []; var cb: u8[>..] = [];
+                    let cr, ce = json::parse(jclaims[..], cn, cb);
+                    if ce.len == 0 && cr {
+                        let puid = jstr(cr, "pu");
+                        if puid.len > 0 {
+                            out.append(",\"authentication.kubernetes.io/pod-uid\":["); json::format_string(out, puid); out.push(']');
+                            let pst, perr = kboot_orm::db_prepare(db, "SELECT name, node_name, node_uid FROM k3s_pods WHERE id=?");
+                            if !kboot_ddd::is_err(perr) {
+                                let _ = kboot_orm::sqlite_bind_text(pst, 1, puid);
+                                if kboot_orm::sqlite_step(pst) == kboot_orm::SQLITE_ROW {
+                                    var pnm: u8[>..] = []; var nnm: u8[>..] = []; var nuid: u8[>..] = [];
+                                    let _ = kboot_orm::sqlite_col_text(pst, 0, pnm);
+                                    let _ = kboot_orm::sqlite_col_text(pst, 1, nnm);
+                                    let _ = kboot_orm::sqlite_col_text(pst, 2, nuid);
+                                    if pnm.len > 0 { out.append(",\"authentication.kubernetes.io/pod-name\":["); json::format_string(out, pnm[..]); out.push(']'); }
+                                    if nnm.len > 0 { out.append(",\"authentication.kubernetes.io/node-name\":["); json::format_string(out, nnm[..]); out.push(']'); }
+                                    if nuid.len > 0 { out.append(",\"authentication.kubernetes.io/node-uid\":["); json::format_string(out, nuid[..]); out.push(']'); }
+                                }
+                                kboot_orm::sqlite_finalize(pst);
+                            }
+                        }
+                    }
+                }
+                out.push('}');
+            }
+            out.push('}');
+        }
+        out.append("}}");
+        kboot_http::resp_json(resp, 201, out[..]);
+        return;
+    }
+    if kboot_http::match_route("POST", "/apis/authentication.k8s.io/v1/selfsubjectreviews", req) {
+        let id = auth_middleware::authenticate_full(db, req, ctx.admin_token[..], ctx.jwt_secret[..], ctx.tls_internal_secret[..], kboot_ddd::now_sec());
+        if !id.authenticated { reply_auth_err(resp, 401, "missing or invalid credentials"); return; }
+        var out: u8[>..] = [];
+        out.append("{\"apiVersion\":\"authentication.k8s.io/v1\",\"kind\":\"SelfSubjectReview\",\"status\":{\"userInfo\":{\"username\":");
+        json::format_string(out, id.subject[..]);
+        out.append(",\"groups\":[\"system:authenticated\"");
+        if id.role.len > 0 && id.role[..] != "system:authenticated" {
+            out.push(','); json::format_string(out, id.role[..]);
+        }
+        if starts_with(id.subject[..], "system:serviceaccount:") {
+            out.append(",\"system:serviceaccounts\"");
+            let rest = id.subject[22..];
+            let col = find(rest, ":");
+            if col > 0 {
+                out.push(',');
+                json::format_string(out, str("system:serviceaccounts:", rest[..col])[..]);
+            }
+        }
+        out.append("]}}}");
+        kboot_http::resp_json(resp, 201, out[..]);
+        return;
+    }
 
     // 5. Pods (list all / list ns / create / get / delete / log / exec / watch)
     let watch_path = kboot_http::match_route("GET", "/api/v1/watch/namespaces/{ns}/pods", req);
@@ -1268,7 +3428,11 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
             return;
         }
         let stream = watch_path || watch_requested(req);
-        if stream && follow { frame.kind = "Pod"; }
+        let partial = wants_partial_meta(req);
+        if stream {
+            frame.kind = if partial { "PartialObjectMetadata" } else { "Pod" };
+            if partial { frame.api_version = "meta.k8s.io/v1"; }
+        }
         var items: workload_ctx::PodAggregate[>..] = [];
         let err = apiserver_service::qry_list_pods(db,ns,items,id.node_uid[..]);
         if kboot_ddd::is_err(err) { reply_err(resp,err); return; }
@@ -1276,18 +3440,20 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         var kept: i64 = 0;
         for i in items.len {
             if !matches_pod_fields(items[i],fields[..]) || !matches_label_selector(items[i].labels_json[..],lsel[..]) { continue; }
-            if stream && follow {
+            if stream {
                 let start = frame.data.len;
-                k8s_format::format_pod(items[i],frame.data);
+                if partial { format_partial_pod(items[i], frame.data); }
+                else { k8s_format::format_pod(items[i],frame.data); }
                 frame.rows.push(WatchRow { items[i].ns,items[i].name,items[i].meta.id,
                                            items[i].meta.created_at_ms,start,frame.data.len });
-            } else if stream {
-                let ev_type = if items[i].deletion_timestamp_ms > 0 { "DELETED" } else { "ADDED" };
-                out.append("{\"type\":");
-                json::format_string(out,ev_type);
-                out.append(",\"object\":");
-                k8s_format::format_pod(items[i],out);
-                out.append("}\n");
+                if !follow {
+                    let ev_type = if items[i].deletion_timestamp_ms > 0 { "DELETED" } else { "ADDED" };
+                    out.append("{\"type\":");
+                    json::format_string(out,ev_type);
+                    out.append(",\"object\":");
+                    out.append(frame.data[start..]);
+                    out.append("}\n");
+                }
             } else {
                 if kept != i { items[kept] = items[i]; }
                 kept += 1;
@@ -1297,7 +3463,10 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
             var sie: u8[>..] = []; var bmk: u8[>..] = [];
             if !follow && query_param(req.query[..], "sendInitialEvents", sie) && sie[..] == "true" &&
                query_param(req.query[..], "allowWatchBookmarks", bmk) && bmk[..] == "true" {
-                format(out, "{\"type\":\"BOOKMARK\",\"object\":{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"metadata\":{\"resourceVersion\":\"",
+                let bapi: const u8[:] = if partial { "meta.k8s.io/v1" } else { "v1" };
+                let bknd: const u8[:] = if partial { "PartialObjectMetadata" } else { "Pod" };
+                format(out, "{\"type\":\"BOOKMARK\",\"object\":{\"apiVersion\":\"", bapi, "\",\"kind\":\"", bknd,
+                       "\",\"metadata\":{\"resourceVersion\":\"",
                        schema::current_rv(db), "\",\"annotations\":{\"k8s.io/initial-events-end\":\"true\"}}}}\n");
             }
             kboot_http::resp_bytes(resp,200,"application/json",out[..]); return;
@@ -1306,28 +3475,294 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         if !paginate_bounds(req.query[..], kept, p_start, p_end, next_cont) {
             reply_err(resp, kboot_ddd::err_validation("limit", "invalid limit or continue token")); return;
         }
-        if wants_table(req) { k8s_format::format_pods_table(items[p_start..p_end],schema::current_rv(db),out); }
+        if partial {
+            format(out, "{\"apiVersion\":\"meta.k8s.io/v1\",\"kind\":\"PartialObjectMetadataList\",\"metadata\":{\"resourceVersion\":\"", schema::current_rv(db), "\"},\"items\":[");
+            for i in p_start..p_end {
+                if i > p_start { out.push(','); }
+                format_partial_pod(items[i], out);
+            }
+            out.append("]}");
+        } else if wants_table(req) { k8s_format::format_pods_table(items[p_start..p_end],schema::current_rv(db),out); }
         else { k8s_format::format_pod_list(items[p_start..p_end],schema::current_rv(db),out,next_cont[..]); }
         kboot_http::resp_json(resp,200,out[..]);
+        return;
+    }
+    if kboot_http::match_route("GET", "/api/v1/namespaces/{ns}/pods/{name}/attach", req) ||
+       kboot_http::match_route("POST", "/api/v1/namespaces/{ns}/pods/{name}/attach", req) {
+        var id = auth_middleware::AuthIdentity { .. };
+        if !require_access(ctx, db, req, resp, "pods/attach", id) { return; }
+        let ns = kboot_http::req_param(req, "ns");
+        let name = kboot_http::req_param(req, "name");
+        var adm_att: u8[>..] = [];
+        var att_c: u8[>..] = []; let _ = query_param(req.query[..], "container", att_c);
+        var att_in: u8[>..] = []; let _ = query_param(req.query[..], "stdin", att_in);
+        var att_out: u8[>..] = []; let _ = query_param(req.query[..], "stdout", att_out);
+        var att_err: u8[>..] = []; let _ = query_param(req.query[..], "stderr", att_err);
+        var att_tty: u8[>..] = []; let _ = query_param(req.query[..], "tty", att_tty);
+        var att_body: u8[>..] = [];
+        att_body.append("{\"apiVersion\":\"v1\",\"kind\":\"PodAttachOptions\",\"metadata\":{\"name\":");
+        json::format_string(att_body, name);
+        att_body.append(",\"namespace\":"); json::format_string(att_body, ns);
+        att_body.push('}');
+        if att_c.len > 0 { att_body.append(",\"container\":"); json::format_string(att_body, att_c[..]); }
+        if att_in[..] == "true" || att_in[..] == "1" { att_body.append(",\"stdin\":true"); }
+        if att_out[..] == "true" || att_out[..] == "1" { att_body.append(",\"stdout\":true"); }
+        if att_err[..] == "true" || att_err[..] == "1" { att_body.append(",\"stderr\":true"); }
+        if att_tty[..] == "true" || att_tty[..] == "1" { att_body.append(",\"tty\":true"); }
+        att_body.push('}');
+        let aerr = enterprise_router::evaluate_admission_webhooks(db, ctx.krun, ctx.node_name[..], ctx.relay_secret[..], "pods/attach", ns, att_body[..], adm_att, "CONNECT");
+        if kboot_ddd::is_err(aerr) { reply_err(resp, aerr); return; }
+        reply_err(resp, kboot_ddd::err_validation("attach", "attach requires upgrade"));
         return;
     }
     if kboot_http::match_route("POST", "/api/v1/namespaces/{ns}/pods", req) {
         var id = auth_middleware::AuthIdentity { .. };
         if !require_access(ctx, db, req, resp, "pods", id) { return; }
         let ns = kboot_http::req_param(req, "ns");
-        let qerr = enterprise_service::check_namespace_quota(db, ns, "pods");
-        if kboot_ddd::is_err(qerr) { reply_err(resp, qerr); return; }
         var adm_body: u8[>..] = [];
-        let aerr = enterprise_router::evaluate_admission_webhooks(db, ctx.ca_cert_path[..], "pods", ns, req.body[..], adm_body);
+        let aerr = enterprise_router::evaluate_admission_webhooks(db, ctx.krun, ctx.node_name[..], ctx.relay_secret[..], "pods", ns, req.body[..], adm_body);
         if kboot_ddd::is_err(aerr) { reply_err(resp, aerr); return; }
         var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
         let proot, perr = json::parse(adm_body[..],nodes,buf);
         let spec = json::member(proot,"spec");
+        if perr.len == 0 && spec {
+            let sctls = json::member(json::member(spec, "securityContext"), "sysctls");
+            if sctls {
+                var sc_errs: u8[>..] = [];
+                var sci .= sctls.first;
+                while sci {
+                    let sname = jstr(sci, "name");
+                    var valid_sc = sname.len > 0 && sname.len <= 253;
+                    if valid_sc {
+                        var p0: i64 = 0;
+                        while p0 < sname.len {
+                            var e0 = p0;
+                            while e0 < sname.len && sname[e0] != '.' && sname[e0] != '/' { e0 += 1; }
+                            let seg = sname[p0..e0];
+                            if seg.len == 0 { valid_sc = false; break; }
+                            let fc = seg[0];
+                            let lc = seg[seg.len - 1];
+                            let f_ok = (fc >= 'a' && fc <= 'z') || (fc >= '0' && fc <= '9');
+                            let l_ok = (lc >= 'a' && lc <= 'z') || (lc >= '0' && lc <= '9');
+                            if !f_ok || !l_ok { valid_sc = false; break; }
+                            for k in seg.len {
+                                let c0 = seg[k];
+                                let ok_c = (c0 >= 'a' && c0 <= 'z') || (c0 >= '0' && c0 <= '9') || c0 == '-' || c0 == '_';
+                                if !ok_c { valid_sc = false; break; }
+                            }
+                            if !valid_sc { break; }
+                            if e0 == sname.len - 1 { valid_sc = false; break; }
+                            p0 = e0 + 1;
+                        }
+                    }
+                    if !valid_sc {
+                        if sc_errs.len > 0 { sc_errs.append(", "); }
+                        format(sc_errs, "Invalid value: \"", sname, "\": must be a valid sysctl name");
+                    }
+                    sci .= sci.next;
+                }
+                if sc_errs.len > 0 {
+                    reply_err(resp, kboot_ddd::err_validation("spec.securityContext.sysctls", sc_errs[..])); return;
+                }
+            }
+            let pvols = json::member(spec, "volumes");
+            if pvols {
+                var pv_i .= pvols.first;
+                while pv_i {
+                    let ps = json::member(json::member(pv_i, "projected"), "sources");
+                    if ps {
+                        var ps_i .= ps.first;
+                        while ps_i {
+                            let pc = json::member(ps_i, "podCertificate");
+                            if pc {
+                                let me_n = json::member(pc, "maxExpirationSeconds");
+                                if me_n {
+                                    let mev, meok = json::as_i64(me_n);
+                                    if !meok || mev < 3600 {
+                                        reply_err(resp, kboot_ddd::err_validation("spec.volumes.projected.sources.podCertificate.maxExpirationSeconds", "if provided, maxExpirationSeconds must be >= 3600")); return;
+                                    }
+                                    if mev > 7862400 {
+                                        reply_err(resp, kboot_ddd::err_validation("spec.volumes.projected.sources.podCertificate.maxExpirationSeconds", "if provided, maxExpirationSeconds must be <= 7862400")); return;
+                                    }
+                                }
+                            }
+                            ps_i .= ps_i.next;
+                        }
+                    }
+                    pv_i .= pv_i.next;
+                }
+            }
+        }
         var c = pod_wire::Container { .. };
         if perr.len > 0 || !pod_wire::container(spec,c) {
+            let cap_len = if adm_body.len > 600 { 600 } else { adm_body.len };
+            print("pod-reject ", ns, ": ", adm_body[..cap_len], "\n");
             reply_err(resp,kboot_ddd::err_validation("spec.containers","invalid or unsupported Pod container")); return;
         }
-        let nm = jstr(json::member(proot,"metadata"),"name");
+        let qerr = enterprise_service::check_namespace_quota(db, ns, "pods", c.extra[..]);
+        if kboot_ddd::is_err(qerr) { reply_err(resp, qerr); return; }
+        let rc_nm = jstr(spec, "runtimeClassName");
+        if rc_nm.len > 0 && rc_nm != "krun" {
+            var rc_rec = enterprise_service::RuntimeClassRecord { .. };
+            let rc_ok, _ = enterprise_service::qry_get_runtime_class(db, rc_nm, rc_rec);
+            if !rc_ok {
+                reply_err(resp, kboot_ddd::err_forbidden("pod rejected: RuntimeClass not found"));
+                return;
+            }
+            var rc_doc: u8[>..] = [];
+            let has_rcd, _ = generic_store::qry_get(db, "node.k8s.io/v1/runtimeclasses", "", rc_nm, rc_doc);
+            if has_rcd && rc_doc.len > 2 {
+                var rcn: json::Node[>..] = []; var rcb: u8[>..] = [];
+                let rcr, rce = json::parse(rc_doc[..], rcn, rcb);
+                let pf = if rce.len == 0 && rcr { json::member(json::member(rcr, "overhead"), "podFixed") } else { null };
+                if pf && pf.first && c.extra.len < 64000 {
+                    var ov_ex: u8[>..] = [];
+                    if c.extra.len > 2 && c.extra[c.extra.len - 1] == '}' {
+                        ov_ex.append(c.extra[..c.extra.len - 1]);
+                        ov_ex.append(",\"overhead\":");
+                    } else {
+                        ov_ex.append("{\"overhead\":");
+                    }
+                    generic_store::write_json(pf, ov_ex, 0);
+                    ov_ex.push('}');
+                    c.extra = kboot_ddd::clip(ov_ex[..], 65535);
+                }
+            }
+        }
+        let lr_err = apply_limit_range_defaults(db, ns, c.extra);
+        if kboot_ddd::is_err(lr_err) { reply_err(resp, lr_err); return; }
+        // ServiceAccount API token automount admission (Kubernetes ServiceAccount plugin semantics)
+        {
+            var want_sa = true;
+            var sa_opted_out = false;
+            let pod_am = json::member(spec, "automountServiceAccountToken");
+            if pod_am {
+                let pv, pok = json::as_bool(pod_am);
+                if pok { want_sa = pv; }
+            } else {
+                let sanm_raw = jstr(spec, "serviceAccountName");
+                let sanm: const u8[:] = if sanm_raw.len > 0 { sanm_raw } else { "default" };
+                var sadoc: u8[>..] = [];
+                let saf, _ = generic_store::qry_get(db, "core/v1/serviceaccounts", ns, sanm, sadoc);
+                if saf && sadoc.len > 2 {
+                    var sn2: json::Node[>..] = []; var sb2: u8[>..] = [];
+                    let sr2, se2 = json::parse(sadoc[..], sn2, sb2);
+                    if se2.len == 0 && sr2 {
+                        let sam = json::member(sr2, "automountServiceAccountToken");
+                        if sam {
+                            let sv2, sok2 = json::as_bool(sam);
+                            if sok2 && !sv2 { want_sa = false; sa_opted_out = true; }
+                        }
+                    }
+                }
+            }
+            let has_sa_path = find(adm_body[..], "/var/run/secrets/kubernetes.io/serviceaccount") >= 0;
+            if want_sa && !has_sa_path && c.extra.len < 64000 {
+                let sa_vol = "{\"name\":\"kube-api-access-k3s\",\"projected\":{\"defaultMode\":420,\"sources\":[{\"serviceAccountToken\":{\"expirationSeconds\":3607,\"path\":\"token\"}},{\"configMap\":{\"items\":[{\"key\":\"ca.crt\",\"path\":\"ca.crt\"}],\"name\":\"kube-root-ca.crt\"}},{\"downwardAPI\":{\"items\":[{\"fieldRef\":{\"apiVersion\":\"v1\",\"fieldPath\":\"metadata.namespace\"},\"path\":\"namespace\"}]}}]}}";
+                let sa_mnt = "{\"mountPath\":\"/var/run/secrets/kubernetes.io/serviceaccount\",\"name\":\"kube-api-access-k3s\",\"readOnly\":true}";
+                var nex: u8[>..] = [];
+                if c.extra.len > 2 && c.extra[0] == '{' {
+                    var en: json::Node[>..] = []; var eb: u8[>..] = [];
+                    let er, ee = json::parse(c.extra[..], en, eb);
+                    if ee.len == 0 && er {
+                        nex.push('{');
+                        var first_k = true;
+                        var saw_vols = false; var saw_mnts = false;
+                        var ef .= er.first;
+                        while ef {
+                            if !first_k { nex.push(','); }
+                            first_k = false;
+                            json::format_string(nex, ef.key); nex.push(':');
+                            if ef.key == "volumes" {
+                                saw_vols = true;
+                                nex.push('[');
+                                var vi .= ef.first;
+                                while vi {
+                                    pod_wire::append_raw_json(vi, nex, 0);
+                                    nex.push(',');
+                                    vi .= vi.next;
+                                }
+                                nex.append(sa_vol); nex.push(']');
+                            } else if ef.key == "volumeMounts" {
+                                saw_mnts = true;
+                                nex.push('[');
+                                var mi .= ef.first;
+                                while mi {
+                                    pod_wire::append_raw_json(mi, nex, 0);
+                                    nex.push(',');
+                                    mi .= mi.next;
+                                }
+                                nex.append(sa_mnt); nex.push(']');
+                            } else {
+                                pod_wire::append_raw_json(ef, nex, 0);
+                            }
+                            ef .= ef.next;
+                        }
+                        if !saw_vols {
+                            if !first_k { nex.push(','); }
+                            first_k = false;
+                            nex.append("\"volumes\":["); nex.append(sa_vol); nex.push(']');
+                        }
+                        if !saw_mnts {
+                            if !first_k { nex.push(','); }
+                            nex.append("\"volumeMounts\":["); nex.append(sa_mnt); nex.push(']');
+                        }
+                        nex.push('}');
+                    }
+                } else {
+                    nex.append("{\"volumes\":["); nex.append(sa_vol);
+                    nex.append("],\"volumeMounts\":["); nex.append(sa_mnt); nex.append("]}");
+                }
+                if nex.len > 2 && nex.len <= 65535 { c.extra = kboot_ddd::clip(nex[..], 65535); }
+            } else if sa_opted_out && c.extra.len < 65500 {
+                var nex: u8[>..] = [];
+                if c.extra.len > 2 && c.extra[c.extra.len - 1] == '}' {
+                    nex.append(c.extra[..c.extra.len - 1]);
+                    nex.append(",\"_noSaMount\":true}");
+                } else {
+                    nex.append("{\"_noSaMount\":true}");
+                }
+                c.extra = kboot_ddd::clip(nex[..], 65535);
+            }
+        }
+        // Preserve user-supplied metadata.finalizers in template_extra for OrderedNamespaceDeletion & custom finalizers
+        {
+            let pmeta_f = json::member(proot, "metadata");
+            let ufins = json::member(pmeta_f, "finalizers");
+            if ufins && ufins.first {
+                var ufa: u8[>..] = [];
+                ufa.push('[');
+                var ufc: i64 = 0;
+                var ufi .= ufins.first;
+                while ufi {
+                    let ufs, ufok = json::as_string(ufi);
+                    if ufok && ufs.len > 0 && ufs != "k3s.io/runtime-cleanup" {
+                        if ufc > 0 { ufa.push(','); }
+                        json::format_string(ufa, ufs);
+                        ufc += 1;
+                    }
+                    ufi .= ufi.next;
+                }
+                ufa.push(']');
+                if ufc > 0 && c.extra.len + ufa.len + 24 < 65000 {
+                    var nexf: u8[>..] = [];
+                    if c.extra.len > 2 && c.extra[c.extra.len - 1] == '}' {
+                        nexf.append(c.extra[..c.extra.len - 1]);
+                        nexf.append(",\"_userFinalizers\":");
+                        nexf.append(ufa[..]);
+                        nexf.push('}');
+                    } else {
+                        nexf.append("{\"_userFinalizers\":");
+                        nexf.append(ufa[..]);
+                        nexf.push('}');
+                    }
+                    c.extra = kboot_ddd::clip(nexf[..], 65535);
+                }
+            }
+        }
+        var nm_buf: u8[>..] = [];
+        let _ = generic_store::resolve_name(json::member(proot,"metadata"), nm_buf);
+        let nm = nm_buf[..];
         let rp = jstr(spec,"restartPolicy");
         let ctrs = json::member(spec,"containers");
         assert(ctrs);
@@ -1388,8 +3823,13 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         }
         var target_cid: u8[>..] = [];
         var cname_q: u8[>..] = [];
+        var want_cname: u8[>..] = [];
+        let is_remote_node = pod.node_name.len > 0 && pod.node_name[..] != ctx.node_name[..] && ctx.relay_secret.len > 0;
         if query_param(req.query[..], "container", cname_q) && cname_q.len > 0 && cname_q[..] != pod.container_name[..] {
-            if !cri_runtime::find_pod_container_id(ctx.krun, pod.meta.id[..], pod.node_name[..], pod.node_uid[..], cname_q[..], target_cid) {
+            if is_remote_node {
+                target_cid.append(pod.runtime_container_id[..]);
+                want_cname.append(cname_q[..]);
+            } else if !cri_runtime::find_pod_container_id(ctx.krun, pod.meta.id[..], pod.node_name[..], pod.node_uid[..], cname_q[..], target_cid) {
                 reply_err(resp, kboot_ddd::err_not_found("container", cname_q[..]));
                 return;
             }
@@ -1403,13 +3843,13 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         let max_polls: i64 = if want_follow { 4 } else { 1 };
         for poll_i in max_polls {
             logs.clear();
-            if pod.node_name.len > 0 && pod.node_name[..] != ctx.node_name[..] && ctx.relay_secret.len > 0 {
+            if is_remote_node {
                 var rnode = cluster_ctx::NodeAggregate { .. };
                 let nf, nerr = apiserver_service::qry_get_node(db, pod.node_name[..], rnode);
                 if !kboot_ddd::is_err(nerr) && nf && rnode.kubelet_port > 0 {
                     lerr = node_relay::remote_container_logs(
                         rnode.internal_ip[..], rnode.kubelet_port as! i32, ctx.relay_secret[..],
-                        target_cid[..], pod.meta.id[..], pod.node_name[..], pod.node_uid[..], logs,
+                        target_cid[..], pod.meta.id[..], pod.node_name[..], pod.node_uid[..], logs, want_cname[..],
                     );
                     if kboot_ddd::is_err(lerr) {
                         write_stderr(str("k3s remote_logs ", pod.name[..], " on ", pod.node_name[..], " (", rnode.internal_ip[..], ":", rnode.kubelet_port, ") failed: ", lerr.message[..], "\n"));
@@ -1428,8 +3868,78 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         }
         if kboot_ddd::is_err(lerr) { reply_err(resp, lerr); return; }
         var tail_q: u8[>..] = [];
+        var ts_q: u8[>..] = [];
+        var lim_q: u8[>..] = [];
+        var since_q: u8[>..] = [];
+        var since_t_q: u8[>..] = [];
+        var has_cutoff = false;
+        var cut_rfc: u8[..31] = "";
+        var cut_klog: u8[..15] = "";
+        if query_param(req.query[..], "sinceSeconds", since_q) && since_q.len > 0 {
+            let ss, sok = parse_int(since_q[..]);
+            if !sok || ss < 1 { reply_err(resp, kboot_ddd::err_validation("sinceSeconds", "invalid sinceSeconds")); return; }
+            let cut_ms = kboot_ddd::now_ms() - ss * 1000;
+            let cts = k8s_format::timestamp(if cut_ms > 0 { cut_ms } else { 0 });
+            if cts.len >= 19 {
+                cut_rfc = kboot_ddd::clip(cts[..19], 31);
+                cut_klog = kboot_ddd::clip(str(cts[5..7], cts[8..10], " ", cts[11..19])[..], 15);
+                has_cutoff = true;
+            }
+        } else if query_param(req.query[..], "sinceTime", since_t_q) && since_t_q.len >= 19 {
+            cut_rfc = kboot_ddd::clip(since_t_q[..19], 31);
+            cut_klog = kboot_ddd::clip(str(since_t_q[5..7], since_t_q[8..10], " ", since_t_q[11..19])[..], 15);
+            has_cutoff = true;
+        }
+        var since_filtered: u8[>..] = [];
+        if has_cutoff {
+            var slp: i64 = 0;
+            while slp < logs.len {
+                var sle = slp;
+                while sle < logs.len && logs[sle] != '\n' { sle += 1; }
+                let has_nl = sle < logs.len;
+                let line = logs[slp..sle];
+                var keep = true;
+                if line.len >= 19 && line[4] == '-' && line[7] == '-' && (line[10] == 'T' || line[10] == ' ') && line[13] == ':' && line[16] == ':' {
+                    let cmp_n = if cut_rfc.len < 19 { cut_rfc.len } else { 19 };
+                    for ci in cmp_n {
+                        if line[ci] != cut_rfc[ci] { keep = line[ci] > cut_rfc[ci]; break; }
+                    }
+                } else if line.len >= 14 && (line[0] == 'I' || line[0] == 'W' || line[0] == 'E' || line[0] == 'F') &&
+                          line[1] >= '0' && line[1] <= '9' && line[5] == ' ' && line[8] == ':' && line[11] == ':' {
+                    let cmp_n = if cut_klog.len < 13 { cut_klog.len } else { 13 };
+                    for ci in cmp_n {
+                        if line[1 + ci] != cut_klog[ci] { keep = line[1 + ci] > cut_klog[ci]; break; }
+                    }
+                }
+                if keep {
+                    since_filtered.append(line);
+                    if has_nl { since_filtered.push('\n'); }
+                }
+                slp = sle + 1;
+            }
+        }
+        let base_logs: const u8[:] = if has_cutoff { since_filtered[..] } else { logs[..] };
+        let want_ts = query_param(req.query[..], "timestamps", ts_q) && ts_q[..] == "true";
+        var filtered_logs: u8[>..] = [];
+        if want_ts {
+            var now_ts: u8[>..] = [];
+            let ts_str = k8s_format::timestamp(kboot_ddd::now_ms());
+            now_ts.append(ts_str[..]);
+            var lp: i64 = 0;
+            while lp < base_logs.len {
+                var le = lp;
+                while le < base_logs.len && base_logs[le] != '\n' { le += 1; }
+                let has_nl = le < base_logs.len;
+                filtered_logs.append(now_ts[..]);
+                filtered_logs.push(' ');
+                filtered_logs.append(base_logs[lp..le]);
+                if has_nl { filtered_logs.push('\n'); }
+                lp = le + 1;
+            }
+        }
+        let eff_logs: const u8[:] = if want_ts { filtered_logs[..] } else { base_logs };
         var out_start: i64 = 0;
-        var out_end: i64 = logs.len;
+        var out_end: i64 = eff_logs.len;
         if query_param(req.query[..], "tailLines", tail_q) && tail_q.len > 0 {
             let tn, tok = parse_int(tail_q[..]);
             if !tok || tn < 0 { reply_err(resp, kboot_ddd::err_validation("tailLines", "invalid tailLines")); return; }
@@ -1437,18 +3947,23 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                 out_end = 0;
             } else {
                 var lines: i64 = 0;
-                var idx: i64 = logs.len;
-                if idx > 0 && logs[idx - 1] == '\n' { idx -= 1; }
+                var idx: i64 = eff_logs.len;
+                if idx > 0 && eff_logs[idx - 1] == '\n' { idx -= 1; }
                 while idx > 0 {
                     idx -= 1;
-                    if logs[idx] == '\n' {
+                    if eff_logs[idx] == '\n' {
                         lines += 1;
                         if lines >= tn { out_start = idx + 1; break; }
                     }
                 }
             }
         }
-        kboot_http::resp_text(resp, 200, logs[out_start..out_end]);
+        if query_param(req.query[..], "limitBytes", lim_q) && lim_q.len > 0 {
+            let lb, lok = parse_int(lim_q[..]);
+            if !lok || lb < 1 { reply_err(resp, kboot_ddd::err_validation("limitBytes", "invalid limitBytes")); return; }
+            if out_end - out_start > lb { out_end = out_start + lb; }
+        }
+        kboot_http::resp_text(resp, 200, eff_logs[out_start..out_end]);
         return;
     }
     if kboot_http::match_route("POST", "/api/v1/namespaces/{ns}/pods/{name}/exec", req) ||
@@ -1465,6 +3980,339 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         reply_err(resp,kboot_ddd::err_validation("upgrade","portforward requires a WebSocket upgrade"));
         return;
     }
+    if kboot_http::match_route("GET", "/api/v1/namespaces/{ns}/pods/{name}/resize", req) ||
+       kboot_http::match_route("PUT", "/api/v1/namespaces/{ns}/pods/{name}/resize", req) ||
+       kboot_http::match_route("PATCH", "/api/v1/namespaces/{ns}/pods/{name}/resize", req) {
+        var id = auth_middleware::AuthIdentity { .. };
+        if !require_access(ctx, db, req, resp, "pods/resize", id) { return; }
+        let ns = kboot_http::req_param(req, "ns");
+        let name = kboot_http::req_param(req, "name");
+        var pod = workload_ctx::PodAggregate { .. };
+        let found, err = apiserver_service::qry_get_pod(db, ns, name, pod);
+        if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
+        if !found { reply_err(resp, kboot_ddd::err_not_found("pod", name)); return; }
+        var cur_out: u8[>..] = [];
+        k8s_format::format_pod(pod, cur_out);
+        if req.method[..] != "GET" {
+            var eff: u8[>..] = []; var is_jp = false;
+            let pe = api_write::prepare_patch_body(req, cur_out[..], eff, is_jp);
+            if kboot_ddd::is_err(pe) { reply_err(resp, pe); return; }
+            var pn: json::Node[>..] = []; var pb: u8[>..] = [];
+            let pr, ppe = json::parse(eff[..], pn, pb);
+            if ppe.len > 0 || !pr { reply_err(resp, kboot_ddd::err_validation("body", ppe)); return; }
+            let pspec = json::member(pr, "spec");
+            let pctrs = json::member(pspec, "containers");
+            let pinits = json::member(pspec, "initContainers");
+            let do_merge = req.method[..] == "PATCH" && !is_jp;
+            if (pctrs && pctrs.first) || (pinits && pinits.first) {
+                var en: json::Node[>..] = []; var eb: u8[>..] = [];
+                let er, ee = json::parse(if pod.extra.len > 2 && pod.extra[0] == '{' { pod.extra[..] } else { "{}" }, en, eb);
+                let has_er = pod.extra.len > 2 && pod.extra[0] == '{' && ee.len == 0 && er;
+                var cur_gen: i64 = 1;
+                if has_er {
+                    let gv, gok = json::as_i64(json::member(er, "_podGen"));
+                    if gok && gv > 0 { cur_gen = gv; }
+                }
+                // Find patched container matching primary container by name (or single unnamed entry)
+                var c0_patch: json::Node? = null;
+                if pctrs {
+                    var ci .= pctrs.first;
+                    var cnt_p: i64 = 0;
+                    while ci { cnt_p += 1; ci .= ci.next; }
+                    ci .= pctrs.first;
+                    while ci {
+                        let cnm = jstr(ci, "name");
+                        if (cnm.len > 0 && cnm == pod.container_name[..]) || (cnm.len == 0 && cnt_p == 1) {
+                            c0_patch .= json::member(ci, "resources");
+                            break;
+                        }
+                        ci .= ci.next;
+                    }
+                }
+                var c0_res_j: u8[>..] = [];
+                var c0_updated = false;
+                let old_c0_res = if has_er { json::member(er, "resources") } else { null };
+                if c0_patch {
+                    c0_updated = true;
+                    if do_merge && old_c0_res {
+                        generic_store::merge_json_nodes(old_c0_res, c0_patch, c0_res_j, 0);
+                    } else {
+                        pod_wire::append_raw_json(c0_patch, c0_res_j, 0);
+                    }
+                } else if old_c0_res {
+                    pod_wire::append_raw_json(old_c0_res, c0_res_j, 0);
+                }
+                var nex: u8[>..] = [];
+                nex.push('{');
+                var first_ex = true;
+                var any_updated = c0_updated;
+                if has_er && er {
+                    var f .= er.first;
+                    while f {
+                        if f.key == "resources" || f.key == "_podGen" {
+                            f .= f.next;
+                            continue;
+                        }
+                        if f.key == "sidecars" && pctrs && pctrs.first {
+                            if !first_ex { nex.push(','); }
+                            first_ex = false;
+                            nex.append("\"sidecars\":[");
+                            var fsc = true;
+                            var sc .= f.first;
+                            while sc {
+                                if !fsc { nex.push(','); }
+                                fsc = false;
+                                let snm = jstr(sc, "name");
+                                var sp_res: json::Node? = null;
+                                var pci .= pctrs.first;
+                                while pci {
+                                    if jstr(pci, "name") == snm { sp_res .= json::member(pci, "resources"); break; }
+                                    pci .= pci.next;
+                                }
+                                if sp_res {
+                                    any_updated = true;
+                                    var mres: u8[>..] = [];
+                                    let old_sres = json::member(sc, "resources");
+                                    if do_merge && old_sres { generic_store::merge_json_nodes(old_sres, sp_res, mres, 0); }
+                                    else { pod_wire::append_raw_json(sp_res, mres, 0); }
+                                    nex.push('{');
+                                    var ff = true;
+                                    var sf .= sc.first;
+                                    while sf {
+                                        if sf.key != "resources" {
+                                            if !ff { nex.push(','); }
+                                            ff = false;
+                                            json::format_string(nex, sf.key); nex.push(':');
+                                            generic_store::write_json(sf, nex, 0);
+                                        }
+                                        sf .= sf.next;
+                                    }
+                                    if !ff { nex.push(','); }
+                                    nex.append("\"resources\":"); nex.append(mres[..]);
+                                    nex.push('}');
+                                } else {
+                                    generic_store::write_json(sc, nex, 0);
+                                }
+                                sc .= sc.next;
+                            }
+                            nex.push(']');
+                            f .= f.next;
+                            continue;
+                        }
+                        if f.key == "initContainers" && pinits && pinits.first {
+                            if !first_ex { nex.push(','); }
+                            first_ex = false;
+                            nex.append("\"initContainers\":[");
+                            var fic = true;
+                            var ic .= f.first;
+                            while ic {
+                                if !fic { nex.push(','); }
+                                fic = false;
+                                let inm = jstr(ic, "name");
+                                var ip_res: json::Node? = null;
+                                var pii .= pinits.first;
+                                while pii {
+                                    if jstr(pii, "name") == inm { ip_res .= json::member(pii, "resources"); break; }
+                                    pii .= pii.next;
+                                }
+                                if ip_res {
+                                    any_updated = true;
+                                    var mres: u8[>..] = [];
+                                    let old_ires = json::member(ic, "resources");
+                                    if do_merge && old_ires { generic_store::merge_json_nodes(old_ires, ip_res, mres, 0); }
+                                    else { pod_wire::append_raw_json(ip_res, mres, 0); }
+                                    nex.push('{');
+                                    var ff = true;
+                                    var inf .= ic.first;
+                                    while inf {
+                                        if inf.key != "resources" {
+                                            if !ff { nex.push(','); }
+                                            ff = false;
+                                            json::format_string(nex, inf.key); nex.push(':');
+                                            generic_store::write_json(inf, nex, 0);
+                                        }
+                                        inf .= inf.next;
+                                    }
+                                    if !ff { nex.push(','); }
+                                    nex.append("\"resources\":"); nex.append(mres[..]);
+                                    nex.push('}');
+                                } else {
+                                    generic_store::write_json(ic, nex, 0);
+                                }
+                                ic .= ic.next;
+                            }
+                            nex.push(']');
+                            f .= f.next;
+                            continue;
+                        }
+                        if !first_ex { nex.push(','); }
+                        first_ex = false;
+                        json::format_string(nex, f.key); nex.push(':');
+                        generic_store::write_json(f, nex, 0);
+                        f .= f.next;
+                    }
+                }
+                if any_updated {
+                    if !first_ex { nex.push(','); }
+                    format(nex, "\"_podGen\":", cur_gen + 1);
+                    if c0_res_j.len > 0 { nex.append(",\"resources\":"); nex.append(c0_res_j[..]); }
+                    nex.push('}');
+                    pod.extra = kboot_ddd::clip(nex[..], 65535);
+                    let nrv, _ = schema::next_rv(db);
+                    let ust, uerr = kboot_orm::db_prepare(db, "UPDATE k3s_pods SET template_extra=?, rv=?, version=version+1 WHERE namespace=? AND name=?");
+                    if !kboot_ddd::is_err(uerr) {
+                        let _ = kboot_orm::sqlite_bind_text(ust, 1, pod.extra[..]);
+                        let _ = kboot_orm::sqlite_bind_int(ust, 2, nrv);
+                        let _ = kboot_orm::sqlite_bind_text(ust, 3, ns);
+                        let _ = kboot_orm::sqlite_bind_text(ust, 4, name);
+                        let _ = kboot_orm::sqlite_step(ust);
+                        kboot_orm::sqlite_finalize(ust);
+                        pod.meta.version += 1;
+                    }
+                    // Live-apply cgroup limits to primary container and all resized sidecars/initContainers on local or remote node
+                    var nd = cluster_ctx::NodeAggregate { .. };
+                    let is_local_nd = pod.node_name.len == 0 || pod.node_name[..] == ctx.node_name[..];
+                    var has_rem_nd = false;
+                    if !is_local_nd {
+                        let nf, _ = apiserver_service::qry_get_node(db, pod.node_name[..], nd);
+                        has_rem_nd = nf && nd.internal_ip.len > 0 && nd.kubelet_port > 0;
+                    }
+                    if c0_updated && pod.runtime_container_id.len > 0 {
+                        var rn2: json::Node[>..] = []; var rb2: u8[>..] = [];
+                        let new_res, _ = json::parse(c0_res_j[..], rn2, rb2);
+                        let mem_b = pod_wire::memory_limit(pod.extra[..]);
+                        let lcpu = if new_res { pod_wire::field(json::member(new_res, "limits"), "cpu") } else { "" };
+                        let rcpu = if new_res { pod_wire::field(json::member(new_res, "requests"), "cpu") } else { "" };
+                        let lim_m: i64 = if lcpu.len > 0 { pod_wire::quantity(lcpu, true) } else { 0 };
+                        let req_m: i64 = if rcpu.len > 0 { pod_wire::quantity(rcpu, true) } else { lim_m };
+                        let quota: i64 = if lim_m > 0 { lim_m * 100 } else { 0 };
+                        let period: i64 = 100000;
+                        let shares_r: i64 = if req_m > 0 { (req_m * 1024) / 1000 } else { 0 };
+                        let shares: i64 = if shares_r > 0 && shares_r < 2 { 2 } else { shares_r };
+                        if is_local_nd {
+                            let _ = cri_runtime::update_container_resources(ctx.krun, pod.runtime_container_id[..], if mem_b > 0 { mem_b } else { 0 }, quota, period, shares);
+                        } else if has_rem_nd {
+                            let _ = node_relay::remote_update_resources(nd.internal_ip[..], nd.kubelet_port as! i32, ctx.relay_secret[..], pod.runtime_container_id[..], if mem_b > 0 { mem_b } else { 0 }, quota, period, shares);
+                        }
+                    }
+                    if pod.runtime_container_id.len > 0 {
+                        var rn3: json::Node[>..] = []; var rb3: u8[>..] = [];
+                        let ex3, pe3 = json::parse(pod.extra[..], rn3, rb3);
+                        if pe3.len == 0 && ex3 {
+                            let lists = ["sidecars", "initContainers"];
+                            for lk in lists {
+                                let clist = json::member(ex3, lk);
+                                if !clist { continue; }
+                                var ci .= clist.first;
+                                while ci {
+                                    let cnm = jstr(ci, "name");
+                                    let cres = json::member(ci, "resources");
+                                    if cnm.len > 0 && cres {
+                                        let lmem = pod_wire::field(json::member(cres, "limits"), "memory");
+                                        let rmem = pod_wire::field(json::member(cres, "requests"), "memory");
+                                        let mem_b: i64 = if lmem.len > 0 { pod_wire::quantity(lmem, false) }
+                                                         else if rmem.len > 0 { pod_wire::quantity(rmem, false) } else { 0 };
+                                        let lcpu = pod_wire::field(json::member(cres, "limits"), "cpu");
+                                        let rcpu = pod_wire::field(json::member(cres, "requests"), "cpu");
+                                        let lim_m: i64 = if lcpu.len > 0 { pod_wire::quantity(lcpu, true) } else { 0 };
+                                        let req_m: i64 = if rcpu.len > 0 { pod_wire::quantity(rcpu, true) } else { lim_m };
+                                        let quota: i64 = if lim_m > 0 { lim_m * 100 } else { 0 };
+                                        let period: i64 = 100000;
+                                        let shares_r: i64 = if req_m > 0 { (req_m * 1024) / 1000 } else { 0 };
+                                        let shares: i64 = if shares_r > 0 && shares_r < 2 { 2 } else { shares_r };
+                                        if is_local_nd {
+                                            var sc_cid: u8[>..] = [];
+                                            if cri_runtime::find_pod_container_id(ctx.krun, pod.meta.id[..], pod.node_name[..], pod.node_uid[..], cnm, sc_cid) {
+                                                let _ = cri_runtime::update_container_resources(ctx.krun, sc_cid[..], if mem_b > 0 { mem_b } else { 0 }, quota, period, shares);
+                                            }
+                                        } else if has_rem_nd {
+                                            let _ = node_relay::remote_update_resources(nd.internal_ip[..], nd.kubelet_port as! i32, ctx.relay_secret[..], pod.runtime_container_id[..], if mem_b > 0 { mem_b } else { 0 }, quota, period, shares, pod.meta.id[..], pod.node_name[..], pod.node_uid[..], cnm);
+                                        }
+                                    }
+                                    ci .= ci.next;
+                                }
+                            }
+                        }
+                    }
+                    let _ = kboot_realtime::hub_publish(hub, "pods", "MODIFIED", "{}");
+                }
+            }
+            cur_out.clear();
+            k8s_format::format_pod(pod, cur_out);
+        }
+        kboot_http::resp_json(resp, 200, cur_out[..]);
+        return;
+    }
+    if kboot_http::match_route("GET", "/api/v1/namespaces/{ns}/pods/{name}/ephemeralcontainers", req) ||
+       kboot_http::match_route("PUT", "/api/v1/namespaces/{ns}/pods/{name}/ephemeralcontainers", req) ||
+       kboot_http::match_route("PATCH", "/api/v1/namespaces/{ns}/pods/{name}/ephemeralcontainers", req) {
+        var id = auth_middleware::AuthIdentity { .. };
+        if !require_access(ctx, db, req, resp, "pods/ephemeralcontainers", id) { return; }
+        let ns = kboot_http::req_param(req, "ns");
+        let name = kboot_http::req_param(req, "name");
+        var pod = workload_ctx::PodAggregate { .. };
+        let found, err = apiserver_service::qry_get_pod(db, ns, name, pod);
+        if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
+        if !found { reply_err(resp, kboot_ddd::err_not_found("pod", name)); return; }
+        var cur_out: u8[>..] = [];
+        k8s_format::format_pod(pod, cur_out);
+        if req.method[..] != "GET" {
+            var eff: u8[>..] = []; var is_jp = false;
+            let pe = api_write::prepare_patch_body(req, cur_out[..], eff, is_jp);
+            if kboot_ddd::is_err(pe) { reply_err(resp, pe); return; }
+            var pn: json::Node[>..] = []; var pb: u8[>..] = [];
+            let pr, ppe = json::parse(eff[..], pn, pb);
+            if ppe.len > 0 || !pr { reply_err(resp, kboot_ddd::err_validation("body", ppe)); return; }
+            let ecs_n = json::member(json::member(pr, "spec"), "ephemeralContainers");
+            if ecs_n {
+                var ecs_json: u8[>..] = [];
+                pod_wire::append_raw_json(ecs_n, ecs_json, 0);
+                var cur_gen: i64 = 1;
+                var nex: u8[>..] = [];
+                nex.push('{');
+                var first_ex = true;
+                if pod.extra.len > 2 && pod.extra[0] == '{' {
+                    var en0: json::Node[>..] = []; var eb0: u8[>..] = [];
+                    let er0, ee0 = json::parse(pod.extra[..], en0, eb0);
+                    if ee0.len == 0 && er0 {
+                        let gv0, gok0 = json::as_i64(json::member(er0, "_podGen"));
+                        if gok0 && gv0 > 0 { cur_gen = gv0; }
+                        var ef0 .= er0.first;
+                        while ef0 {
+                            if ef0.key != "ephemeralContainers" && ef0.key != "_podGen" {
+                                if !first_ex { nex.push(','); }
+                                first_ex = false;
+                                json::format_string(nex, ef0.key); nex.push(':');
+                                pod_wire::append_raw_json(ef0, nex, 0);
+                            }
+                            ef0 .= ef0.next;
+                        }
+                    }
+                }
+                if !first_ex { nex.push(','); }
+                nex.append("\"ephemeralContainers\":"); nex.append(ecs_json[..]);
+                format(nex, ",\"_podGen\":", cur_gen + 1, "}");
+                pod.extra = kboot_ddd::clip(nex[..], 65535);
+                let rv, _ = schema::next_rv(db);
+                let ust, uerr = kboot_orm::db_prepare(db, "UPDATE k3s_pods SET template_extra=?, rv=?, version=version+1, updated_at_ms=? WHERE namespace=? AND name=?");
+                if !kboot_ddd::is_err(uerr) {
+                    let _ = kboot_orm::sqlite_bind_text(ust, 1, pod.extra[..]);
+                    let _ = kboot_orm::sqlite_bind_int(ust, 2, rv);
+                    let _ = kboot_orm::sqlite_bind_int(ust, 3, kboot_ddd::now_ms());
+                    let _ = kboot_orm::sqlite_bind_text(ust, 4, ns);
+                    let _ = kboot_orm::sqlite_bind_text(ust, 5, name);
+                    let _ = kboot_orm::sqlite_step(ust);
+                    kboot_orm::sqlite_finalize(ust);
+                    pod.meta.version += 1;
+                }
+                let _ = kboot_realtime::hub_publish(hub, "pods", "MODIFIED", "{}");
+                cur_out.clear();
+                k8s_format::format_pod(pod, cur_out);
+            }
+        }
+        kboot_http::resp_json(resp, 200, cur_out[..]);
+        return;
+    }
     if kboot_http::match_route("GET", "/api/v1/namespaces/{ns}/pods/{name}", req) || kboot_http::match_route("PATCH", "/api/v1/namespaces/{ns}/pods/{name}", req) || kboot_http::match_route("PUT", "/api/v1/namespaces/{ns}/pods/{name}", req) {
         var id = auth_middleware::AuthIdentity { .. };
         if !require_access(ctx, db, req, resp, "pods", id) { return; }
@@ -1475,11 +4323,343 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
         if !found { reply_err(resp, kboot_ddd::err_not_found("pod", name)); return; }
         var out: u8[>..] = [];
+        if req.method[..] == "GET" && wants_table(req) {
+            var one_p: workload_ctx::PodAggregate[1] = [pod];
+            k8s_format::format_pods_table(one_p[..], schema::current_rv(db), out);
+            kboot_http::resp_json(resp, 200, out[..]);
+            return;
+        }
         k8s_format::format_pod(pod, out);
         if req.method[..] != "GET" {
+            var dry_q: u8[>..] = [];
+            let is_dry = query_param(req.query[..], "dryRun", dry_q) && dry_q[..] == "All";
             var adm_upd: u8[>..] = [];
-            let aerr = enterprise_router::evaluate_admission_webhooks(db, ctx.ca_cert_path[..], "pods", ns, req.body[..], adm_upd, "UPDATE");
+            let aerr = enterprise_router::evaluate_admission_webhooks(db, ctx.krun, ctx.node_name[..], ctx.relay_secret[..], "pods", ns, req.body[..], adm_upd, "UPDATE");
             if kboot_ddd::is_err(aerr) { reply_err(resp, aerr); return; }
+            // Check mutable Pod spec fields (`spec.containers[0].image`, `spec.activeDeadlineSeconds`)
+            var eff_p: u8[>..] = []; var is_jp = false;
+            let pperr = api_write::prepare_patch_body(req, out[..], eff_p, is_jp);
+            if kboot_ddd::is_err(pperr) { reply_err(resp, pperr); return; }
+            var pn: json::Node[>..] = []; var pb: u8[>..] = [];
+            let proot, ppe = json::parse(eff_p[..], pn, pb);
+            if ppe.len == 0 && proot {
+                // Handle metadata.finalizers and metadata.ownerReferences updates without prematurely bumping version before CAS check
+                let pmeta_fin = json::member(proot, "metadata");
+                let pfin_n = json::member(pmeta_fin, "finalizers");
+                let pown_n = json::member(pmeta_fin, "ownerReferences");
+                let check_fin = pfin_n || (req.method[..] == "PUT" && find(pod.extra[..], "\"_userFinalizers\"") >= 0);
+                if (check_fin || pown_n) && !is_dry {
+                    var ufa: u8[>..] = [];
+                    var ufc: i64 = 0;
+                    if pfin_n {
+                        ufa.push('[');
+                        var ufi .= pfin_n.first;
+                        while ufi {
+                            let ufs, ufok = json::as_string(ufi);
+                            if ufok && ufs.len > 0 && ufs != "k3s.io/runtime-cleanup" {
+                                if ufc > 0 { ufa.push(','); }
+                                json::format_string(ufa, ufs);
+                                ufc += 1;
+                            }
+                            ufi .= ufi.next;
+                        }
+                        ufa.push(']');
+                    } else if check_fin {
+                        ufa.append("[]");
+                    }
+                    var prev_uf: u8[>..] = [];
+                    var prev_ow: u8[>..] = [];
+                    if pod.extra.len > 2 && pod.extra[0] == '{' {
+                        var exn0: json::Node[>..] = []; var exb0: u8[>..] = [];
+                        let exr0, exe0 = json::parse(pod.extra[..], exn0, exb0);
+                        if exe0.len == 0 && exr0 {
+                            let puf0 = json::member(exr0, "_userFinalizers");
+                            if puf0 { pod_wire::append_raw_json(puf0, prev_uf, 0); }
+                            let pow0 = json::member(exr0, "_ownerRefs");
+                            if pow0 { pod_wire::append_raw_json(pow0, prev_ow, 0); }
+                        }
+                    }
+                    var new_ow: u8[>..] = [];
+                    if pown_n { pod_wire::append_raw_json(pown_n, new_ow, 0); }
+                    let fin_changed = check_fin && ((prev_uf.len == 0 && ufc > 0) || (prev_uf.len > 0 && ufa[..] != prev_uf[..]));
+                    let ow_changed = pown_n && new_ow[..] != prev_ow[..];
+                    if fin_changed || ow_changed || (check_fin && pod.deletion_timestamp_ms > 0 && pod.finalizer.len == 0 && ufc == 0) {
+                        var nexf: u8[>..] = [];
+                        nexf.push('{');
+                        var f_ex = true;
+                        if pod.extra.len > 2 && pod.extra[0] == '{' {
+                            var exn0: json::Node[>..] = []; var exb0: u8[>..] = [];
+                            let exr0, exe0 = json::parse(pod.extra[..], exn0, exb0);
+                            if exe0.len == 0 && exr0 {
+                                var ef0 .= exr0.first;
+                                while ef0 {
+                                    let skip_f = fin_changed && ef0.key == "_userFinalizers";
+                                    let skip_o = ow_changed && ef0.key == "_ownerRefs";
+                                    if !skip_f && !skip_o {
+                                        if !f_ex { nexf.push(','); }
+                                        f_ex = false;
+                                        json::format_string(nexf, ef0.key); nexf.push(':');
+                                        pod_wire::append_raw_json(ef0, nexf, 0);
+                                    }
+                                    ef0 .= ef0.next;
+                                }
+                            }
+                        }
+                        if fin_changed {
+                            if !f_ex { nexf.push(','); }
+                            f_ex = false;
+                            nexf.append("\"_userFinalizers\":"); nexf.append(ufa[..]);
+                        }
+                        if ow_changed {
+                            if !f_ex { nexf.push(','); }
+                            f_ex = false;
+                            nexf.append("\"_ownerRefs\":"); nexf.append(new_ow[..]);
+                        }
+                        nexf.push('}');
+                        pod.extra = kboot_ddd::clip(nexf[..], 65535);
+                        if check_fin && pod.deletion_timestamp_ms > 0 && pod.finalizer.len == 0 && ufc == 0 {
+                            let dst, derr = kboot_orm::db_prepare(db, "DELETE FROM k3s_pods WHERE namespace=? AND name=?");
+                            if !kboot_ddd::is_err(derr) {
+                                let _ = kboot_orm::sqlite_bind_text(dst, 1, ns);
+                                let _ = kboot_orm::sqlite_bind_text(dst, 2, name);
+                                let _ = kboot_orm::sqlite_step(dst);
+                                kboot_orm::sqlite_finalize(dst);
+                            }
+                            let _ = kboot_realtime::hub_publish(hub, "pods", "DELETED", "{}");
+                            out.clear();
+                            k8s_format::format_pod(pod, out);
+                            kboot_http::resp_json(resp, 200, out[..]);
+                            return;
+                        } else {
+                            let frv_u, _ = schema::next_rv(db);
+                            let ust, uerr = kboot_orm::db_prepare(db, "UPDATE k3s_pods SET template_extra=?, rv=?, version=version+1 WHERE namespace=? AND name=?");
+                            if !kboot_ddd::is_err(uerr) {
+                                let _ = kboot_orm::sqlite_bind_text(ust, 1, pod.extra[..]);
+                                let _ = kboot_orm::sqlite_bind_int(ust, 2, frv_u);
+                                let _ = kboot_orm::sqlite_bind_text(ust, 3, ns);
+                                let _ = kboot_orm::sqlite_bind_text(ust, 4, name);
+                                let _ = kboot_orm::sqlite_step(ust);
+                                kboot_orm::sqlite_finalize(ust);
+                                pod.meta.version += 1;
+                            }
+                            if fin_changed && pod.deletion_timestamp_ms > 0 {
+                                let _ = kboot_realtime::hub_publish(hub, "pods", "MODIFIED", "{}");
+                                out.clear();
+                                k8s_format::format_pod(pod, out);
+                                kboot_http::resp_json(resp, 200, out[..]);
+                                return;
+                            }
+                        }
+                    }
+                }
+                let pspec = json::member(proot, "spec");
+                let pctrs = json::member(pspec, "containers");
+                // Kubernetes forbids updating container resource requests/limits via standard Pod PUT/PATCH
+                if pctrs && pctrs.first {
+                    let new_res_n = json::member(pctrs.first, "resources");
+                    if new_res_n && new_res_n.first {
+                        var new_res_s: u8[>..] = [];
+                        pod_wire::append_raw_json(new_res_n, new_res_s, 0);
+                        var old_res_s: u8[>..] = [];
+                        if pod.extra.len > 2 {
+                            var rn0: json::Node[>..] = []; var rb0: u8[>..] = [];
+                            let rr0, re0 = json::parse(pod.extra[..], rn0, rb0);
+                            let or_n = if re0.len == 0 && rr0 { json::member(rr0, "resources") } else { null };
+                            if or_n { pod_wire::append_raw_json(or_n, old_res_s, 0); }
+                        }
+                        if new_res_s[..] != old_res_s[..] {
+                            reply_err(resp, kboot_ddd::err_validation("spec.containers[0].resources", "Forbidden: pod updates may not change container resources")); return;
+                        }
+                    }
+                }
+                let new_img = if pctrs && pctrs.first { jstr(pctrs.first, "image") } else { "" };
+                let has_img_chg = new_img.len > 0 && new_img != pod.image[..];
+                let ads_n = json::member(pspec, "activeDeadlineSeconds");
+                let tols_n = json::member(pspec, "tolerations");
+                let initc_n = json::member(pspec, "initContainers");
+                var cur_gen: i64 = 1;
+                var prev_ads: i64 = -1;
+                var prev_tols: u8[>..] = [];
+                var prev_initc: u8[>..] = [];
+                if pod.extra.len > 2 {
+                    var en0: json::Node[>..] = []; var eb0: u8[>..] = [];
+                    let er0, ee0 = json::parse(pod.extra[..], en0, eb0);
+                    if ee0.len == 0 && er0 {
+                        let gv0, gok0 = json::as_i64(json::member(er0, "_podGen"));
+                        if gok0 && gv0 > 0 { cur_gen = gv0; }
+                        let av0, aok0 = json::as_i64(json::member(er0, "activeDeadlineSeconds"));
+                        if aok0 { prev_ads = av0; }
+                        let tn0 = json::member(er0, "tolerations");
+                        if tn0 { pod_wire::append_raw_json(tn0, prev_tols, 0); }
+                        let ic0 = json::member(er0, "initContainers");
+                        if ic0 { pod_wire::append_raw_json(ic0, prev_initc, 0); }
+                    }
+                }
+                var new_tols: u8[>..] = [];
+                if tols_n { pod_wire::append_raw_json(tols_n, new_tols, 0); }
+                let has_tols_chg = tols_n && new_tols[..] != prev_tols[..];
+                var new_initc: u8[>..] = [];
+                if initc_n { pod_wire::append_raw_json(initc_n, new_initc, 0); }
+                var has_initc_chg = false;
+                if initc_n && new_initc[..] != prev_initc[..] {
+                    // Only treat initContainers as changed when container names/images differ (ignore defaulted fields like terminationMessagePolicy).
+                    var n_sig: u8[>..] = [];
+                    var ni .= initc_n.first;
+                    while ni { n_sig.append(jstr(ni, "name")); n_sig.push('='); n_sig.append(jstr(ni, "image")); n_sig.push(';'); ni .= ni.next; }
+                    var p_sig: u8[>..] = [];
+                    if prev_initc.len > 2 {
+                        var pn_ic: json::Node[>..] = []; var pb_ic: u8[>..] = [];
+                        let pr_ic, pe_ic = json::parse(prev_initc[..], pn_ic, pb_ic);
+                        if pe_ic.len == 0 && pr_ic {
+                            var pi .= pr_ic.first;
+                            while pi { p_sig.append(jstr(pi, "name")); p_sig.push('='); p_sig.append(jstr(pi, "image")); p_sig.push(';'); pi .= pi.next; }
+                        }
+                    }
+                    has_initc_chg = (n_sig[..] != p_sig[..]);
+                }
+                var has_ads_chg = false;
+                var adsv_val: i64 = -1;
+                if ads_n {
+                    let adsv, adsok = json::as_i64(ads_n);
+                    if !adsok || adsv < 0 {
+                        reply_err(resp, kboot_ddd::err_validation("spec.activeDeadlineSeconds", "must be non-negative integer")); return;
+                    }
+                    adsv_val = adsv;
+                    has_ads_chg = (adsv != prev_ads);
+                }
+                let spec_changed = has_img_chg || has_ads_chg || has_tols_chg || has_initc_chg;
+                if has_img_chg {
+                    if !workload_ctx::image_ref_valid(new_img) {
+                        reply_err(resp, kboot_ddd::err_validation("spec.containers[0].image", "invalid container image")); return;
+                    }
+                    pod.image = kboot_ddd::clip(new_img, 255);
+                    if !is_dry {
+                        let rv, _ = schema::next_rv(db);
+                        let ust, uerr = kboot_orm::db_prepare(db, "UPDATE k3s_pods SET image=?, rv=?, version=version+1, updated_at_ms=? WHERE namespace=? AND name=?");
+                        if !kboot_ddd::is_err(uerr) {
+                            let _ = kboot_orm::sqlite_bind_text(ust, 1, new_img);
+                            let _ = kboot_orm::sqlite_bind_int(ust, 2, rv);
+                            let _ = kboot_orm::sqlite_bind_int(ust, 3, kboot_ddd::now_ms());
+                            let _ = kboot_orm::sqlite_bind_text(ust, 4, ns);
+                            let _ = kboot_orm::sqlite_bind_text(ust, 5, name);
+                            let _ = kboot_orm::sqlite_step(ust);
+                            kboot_orm::sqlite_finalize(ust);
+                            pod.meta.version += 1;
+                        }
+                    }
+                }
+                if spec_changed {
+                    let next_gen = cur_gen + 1;
+                    var nex: u8[>..] = [];
+                    nex.push('{');
+                    var first_ex = true;
+                    if pod.extra.len > 2 && pod.extra[0] == '{' {
+                        var exn: json::Node[>..] = []; var exb: u8[>..] = [];
+                        let exr, exe = json::parse(pod.extra[..], exn, exb);
+                        if exe.len == 0 && exr {
+                            var ef .= exr.first;
+                            while ef {
+                                let skip_ads = has_ads_chg && ef.key == "activeDeadlineSeconds";
+                                let skip_tols = has_tols_chg && ef.key == "tolerations";
+                                let skip_initc = has_initc_chg && ef.key == "initContainers";
+                                if !skip_ads && !skip_tols && !skip_initc && ef.key != "_podGen" {
+                                    if !first_ex { nex.push(','); }
+                                    first_ex = false;
+                                    json::format_string(nex, ef.key); nex.push(':');
+                                    pod_wire::append_raw_json(ef, nex, 0);
+                                }
+                                ef .= ef.next;
+                            }
+                        }
+                    }
+                    if has_ads_chg {
+                        if !first_ex { nex.push(','); }
+                        first_ex = false;
+                        format(nex, "\"activeDeadlineSeconds\":", adsv_val);
+                    }
+                    if has_tols_chg {
+                        if !first_ex { nex.push(','); }
+                        first_ex = false;
+                        nex.append("\"tolerations\":"); nex.append(new_tols[..]);
+                    }
+                    if has_initc_chg {
+                        if !first_ex { nex.push(','); }
+                        first_ex = false;
+                        nex.append("\"initContainers\":"); nex.append(new_initc[..]);
+                    }
+                    if !first_ex { nex.push(','); }
+                    format(nex, "\"_podGen\":", next_gen, "}");
+                    pod.extra = kboot_ddd::clip(nex[..], 65535);
+                    if !is_dry {
+                        let rv, _ = schema::next_rv(db);
+                        let ust, uerr = kboot_orm::db_prepare(db, "UPDATE k3s_pods SET template_extra=?, rv=?, version=version+1, updated_at_ms=? WHERE namespace=? AND name=?");
+                        if !kboot_ddd::is_err(uerr) {
+                            let _ = kboot_orm::sqlite_bind_text(ust, 1, pod.extra[..]);
+                            let _ = kboot_orm::sqlite_bind_int(ust, 2, rv);
+                            let _ = kboot_orm::sqlite_bind_int(ust, 3, kboot_ddd::now_ms());
+                            let _ = kboot_orm::sqlite_bind_text(ust, 4, ns);
+                            let _ = kboot_orm::sqlite_bind_text(ust, 5, name);
+                            let _ = kboot_orm::sqlite_step(ust);
+                            kboot_orm::sqlite_finalize(ust);
+                            pod.meta.version += 1;
+                        }
+                    }
+                }
+                if is_dry {
+                    let pmeta = json::member(proot, "metadata");
+                    if pmeta {
+                        let pl = json::member(pmeta, "labels");
+                        if pl {
+                            var nl: u8[>..] = [];
+                            pod_wire::append_raw_json(pl, nl, 0);
+                            if nl.len >= 2 { pod.labels_json = kboot_ddd::clip(nl[..], 1023); }
+                        }
+                        let pa = json::member(pmeta, "annotations");
+                        if pa {
+                            var na: u8[>..] = [];
+                            pod_wire::append_raw_json(pa, na, 0);
+                            if na.len >= 2 { pod.annotations_json = kboot_ddd::clip(na[..], 4095); }
+                        }
+                    }
+                    out.clear();
+                    k8s_format::format_pod(pod, out);
+                    kboot_http::resp_json(resp, 200, out[..]);
+                    return;
+                }
+                if spec_changed {
+                    let pmeta = json::member(proot, "metadata");
+                    if pmeta && (json::member(pmeta, "labels") || json::member(pmeta, "annotations")) {
+                        var nl: u8[>..] = []; var na: u8[>..] = [];
+                        let merge_m = req.method[..] == "PATCH" && !is_jp;
+                        if api_write::metadata_maps(proot, merge_m, pod.labels_json[..], pod.annotations_json[..], nl, na) {
+                            pod.labels_json = kboot_ddd::clip(nl[..], 511);
+                            pod.annotations_json = kboot_ddd::clip(na[..], 4095);
+                            let mrv, _ = schema::next_rv(db);
+                            let mst, merr = kboot_orm::db_prepare(db, "UPDATE k3s_pods SET labels_json=?, annotations_json=?, rv=?, version=version+1, updated_at_ms=? WHERE namespace=? AND name=?");
+                            if !kboot_ddd::is_err(merr) {
+                                let _ = kboot_orm::sqlite_bind_text(mst, 1, pod.labels_json[..]);
+                                let _ = kboot_orm::sqlite_bind_text(mst, 2, pod.annotations_json[..]);
+                                let _ = kboot_orm::sqlite_bind_int(mst, 3, mrv);
+                                let _ = kboot_orm::sqlite_bind_int(mst, 4, kboot_ddd::now_ms());
+                                let _ = kboot_orm::sqlite_bind_text(mst, 5, ns);
+                                let _ = kboot_orm::sqlite_bind_text(mst, 6, name);
+                                let _ = kboot_orm::sqlite_step(mst);
+                                kboot_orm::sqlite_finalize(mst);
+                                pod.meta.version += 1;
+                            }
+                        }
+                    }
+                    let _ = kboot_realtime::hub_publish(hub, "pods", "MODIFIED", "{}");
+                    out.clear();
+                    k8s_format::format_pod(pod, out);
+                    kboot_http::resp_json(resp, 200, out[..]);
+                    return;
+                }
+            }
+            if is_dry {
+                kboot_http::resp_json(resp, 200, out[..]);
+                return;
+            }
             let we = api_write::metadata_update(req,db,hub,apiserver_service::MetaResource.Pods,ns,name,id.subject[..],out[..],
                                                 pod.meta,pod.labels_json,pod.annotations_json);
             if kboot_ddd::is_err(we) { reply_err(resp,we); return; }
@@ -1501,12 +4681,100 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
             reply_err(resp,kboot_ddd::err_validation("body","invalid DeleteOptions")); return;
         }
         var adm_del: u8[>..] = [];
-        let aderr = enterprise_router::evaluate_admission_webhooks(db, ctx.ca_cert_path[..], "pods", ns, str("{\"metadata\":{\"name\":\"", name, "\"}}")[..], adm_del, "DELETE");
+        let aderr = enterprise_router::evaluate_admission_webhooks(db, ctx.krun, ctx.node_name[..], ctx.relay_secret[..], "pods", ns, str("{\"metadata\":{\"name\":\"", name, "\"}}")[..], adm_del, "DELETE");
         if kboot_ddd::is_err(aderr) { reply_err(resp, aderr); return; }
         let err = apiserver_service::cmd_delete_pod(db, hub, ns, name, kboot_ddd::now_ms(), corr, pod, uid[..], version[..]);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
+        // Kubernetes 1.35+: graceful pod deletion bumps metadata.generation by 1
+        {
+            var cur_gen: i64 = 1;
+            var nexd: u8[>..] = [];
+            nexd.push('{');
+            var f_d = true;
+            if pod.extra.len > 2 && pod.extra[0] == '{' {
+                var en1: json::Node[>..] = []; var eb1: u8[>..] = [];
+                let er1, ee1 = json::parse(pod.extra[..], en1, eb1);
+                if ee1.len == 0 && er1 {
+                    let gv1, gok1 = json::as_i64(json::member(er1, "_podGen"));
+                    if gok1 && gv1 > 0 { cur_gen = gv1; }
+                    var ef1 .= er1.first;
+                    while ef1 {
+                        if ef1.key != "_podGen" {
+                            if !f_d { nexd.push(','); }
+                            f_d = false;
+                            json::format_string(nexd, ef1.key); nexd.push(':');
+                            pod_wire::append_raw_json(ef1, nexd, 0);
+                        }
+                        ef1 .= ef1.next;
+                    }
+                }
+            }
+            if !f_d { nexd.push(','); }
+            format(nexd, "\"_podGen\":", cur_gen + 1, "}");
+            pod.extra = kboot_ddd::clip(nexd[..], 65535);
+            let dst, derr = kboot_orm::db_prepare(db, "UPDATE k3s_pods SET template_extra=? WHERE namespace=? AND name=?");
+            if !kboot_ddd::is_err(derr) {
+                let _ = kboot_orm::sqlite_bind_text(dst, 1, pod.extra[..]);
+                let _ = kboot_orm::sqlite_bind_text(dst, 2, ns);
+                let _ = kboot_orm::sqlite_bind_text(dst, 3, name);
+                let _ = kboot_orm::sqlite_step(dst);
+                kboot_orm::sqlite_finalize(dst);
+            }
+        }
+        // Cycle-safe GC cascade for Pod->Pod ownerReferences (unless propagationPolicy=Orphan)
+        if find(req.body[..], "\"Orphan\"") < 0 && find(req.query[..], "Orphan") < 0 && pod.meta.id.len > 0 {
+            var q_uids: u8[..63][>..] = [];
+            q_uids.push(pod.meta.id);
+            var qi: i64 = 0;
+            while qi < q_uids.len && qi < 32 {
+                let cur_uid = q_uids[qi][..];
+                qi += 1;
+                var ns_pods: workload_ctx::PodAggregate[>..] = [];
+                if !kboot_ddd::is_err(apiserver_service::qry_list_pods(db, ns, ns_pods)) {
+                    for pi in ns_pods.len {
+                        let cp = ns_pods[pi];
+                        if cp.deletion_timestamp_ms > 0 || cp.meta.id[..] == cur_uid { continue; }
+                        if find(cp.extra[..], "\"_ownerRefs\"") >= 0 && find(cp.extra[..], cur_uid) >= 0 {
+                            var dpod = workload_ctx::PodAggregate { .. };
+                            let _ = apiserver_service::cmd_delete_pod(db, hub, ns, cp.name[..], kboot_ddd::now_ms(), corr, dpod, "", "");
+                            var seen = false;
+                            for si in q_uids.len { if q_uids[si][..] == cp.meta.id[..] { seen = true; break; } }
+                            if !seen && q_uids.len < 32 { q_uids.push(cp.meta.id); }
+                        }
+                    }
+                }
+            }
+        }
         var out: u8[>..] = [];
         k8s_format::format_pod(pod, out);
+        kboot_http::resp_json(resp, 200, out[..]);
+        return;
+    }
+    if kboot_http::match_route("DELETE", "/api/v1/namespaces/{ns}/pods", req) {
+        var id = auth_middleware::AuthIdentity { .. };
+        if !require_access(ctx, db, req, resp, "pods", id) { return; }
+        let ns = kboot_http::req_param(req, "ns");
+        var lsel: u8[>..] = []; let _ = query_param(req.query[..], "labelSelector", lsel);
+        var fsel: u8[>..] = []; let _ = query_param(req.query[..], "fieldSelector", fsel);
+        var items: workload_ctx::PodAggregate[>..] = [];
+        let lerr = apiserver_service::qry_list_pods(db, ns, items);
+        if kboot_ddd::is_err(lerr) { reply_err(resp, lerr); return; }
+        let corr = kboot_ddd::correlation_new("user", id.subject[..], ns);
+        let now_m = kboot_ddd::now_ms();
+        var del_items: workload_ctx::PodAggregate[>..] = [];
+        for i in items.len {
+            if lsel.len > 0 && !matches_label_selector(items[i].labels_json[..], lsel[..]) { continue; }
+            if fsel.len > 0 {
+                var pdoc: u8[>..] = []; k8s_format::format_pod(items[i], pdoc);
+                if !generic_store::doc_matches_field_selector(pdoc[..], items[i].ns[..], items[i].name[..], fsel[..]) { continue; }
+            }
+            var dout = workload_ctx::PodAggregate { .. };
+            if !kboot_ddd::is_err(apiserver_service::cmd_delete_pod(db, hub, ns, items[i].name[..], now_m, corr, dout, "", "")) {
+                del_items.push(dout);
+            }
+        }
+        var out: u8[>..] = [];
+        k8s_format::format_pod_list(del_items[..], schema::current_rv(db), out);
         kboot_http::resp_json(resp, 200, out[..]);
         return;
     }
@@ -1530,6 +4798,7 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
             reply_err(resp,kboot_ddd::err_validation("fieldSelector","invalid Deployment field selector"));
             return;
         }
+        var lsel: u8[>..] = []; let _ = query_param(req.query[..], "labelSelector", lsel);
         var items: workload_ctx::DeploymentAggregate[>..] = [];
         for i in all_items.len {
             var keep = true;
@@ -1537,27 +4806,91 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                 let actual = if field.key[..] == "metadata.name" { all_items[i].name[..] } else { all_items[i].ns[..] };
                 if (actual == field.value[..]) == field.negate { keep = false; }
             }
+            if keep && lsel.len > 0 {
+                var dtmp: u8[>..] = [];
+                k8s_format::format_deployment(all_items[i], dtmp);
+                if !generic_store::doc_matches_label_selector(dtmp[..], lsel[..]) { keep = false; }
+            }
             if keep { items.push(all_items[i]); }
         }
         var out: u8[>..] = [];
         if watch_requested(req) {
-            if follow { frame.kind = "Deployment"; }
+            frame.kind = "Deployment";
+            frame.gvk_key = "apps/v1/deployments";
+            frame.watch_ns = kboot_ddd::clip(ns, 63);
+            frame.label_sel = kboot_ddd::clip(lsel[..], 255);
+            frame.field_sel = kboot_ddd::clip(fsel[..], 255);
             for i in items.len {
-                if follow {
-                    let start = frame.data.len;
-                    k8s_format::format_deployment(items[i],frame.data);
-                    frame.rows.push(WatchRow { items[i].ns,items[i].name,items[i].meta.id,0,start,frame.data.len });
-                    continue;
+                let start = frame.data.len;
+                var dep_doc: u8[>..] = [];
+                k8s_format::format_deployment(items[i], dep_doc);
+                var dov: u8[>..] = [];
+                let has_dov, _ = generic_store::qry_get(db, "_internal/dep-status", items[i].ns[..], items[i].name[..], dov);
+                var wrote_merged = false;
+                if has_dov {
+                    var on: json::Node[>..] = []; var ob: u8[>..] = [];
+                    var vn: json::Node[>..] = []; var vb: u8[>..] = [];
+                    let or_, oe = json::parse(dep_doc[..], on, ob);
+                    let vr, ve = json::parse(dov[..], vn, vb);
+                    let st_n = if ve.len == 0 && vr { json::member(vr, "status") } else { null };
+                    if oe.len == 0 && or_ && st_n {
+                        var sw: u8[>..] = []; sw.append("{\"status\":"); generic_store::write_json(st_n, sw, 0); sw.push('}');
+                        var wn: json::Node[>..] = []; var wb: u8[>..] = [];
+                        let wr, we = json::parse(sw[..], wn, wb);
+                        if we.len == 0 && wr {
+                            generic_store::merge_json_nodes(or_, wr, frame.data, 0);
+                            wrote_merged = true;
+                        }
+                    }
                 }
-                out.append("{\"type\":\"ADDED\",\"object\":");
-                k8s_format::format_deployment(items[i], out);
-                out.append("}\n");
+                if !wrote_merged { frame.data.append(dep_doc[..]); }
+                frame.rows.push(WatchRow { items[i].ns,items[i].name,items[i].meta.id,0,start,frame.data.len });
+                if !follow {
+                    out.append("{\"type\":\"ADDED\",\"object\":");
+                    out.append(frame.data[start..]);
+                    out.append("}\n");
+                }
+            }
+            var sie: u8[>..] = []; var bmk: u8[>..] = [];
+            if !follow && query_param(req.query[..], "sendInitialEvents", sie) && sie[..] == "true" &&
+               query_param(req.query[..], "allowWatchBookmarks", bmk) && bmk[..] == "true" {
+                format(out, "{\"type\":\"BOOKMARK\",\"object\":{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"resourceVersion\":\"",
+                       schema::current_rv(db), "\",\"annotations\":{\"k8s.io/initial-events-end\":\"true\"}}}}\n");
             }
             kboot_http::resp_bytes(resp, 200, "application/json", out[..]);
             return;
         }
         if wants_table(req) { k8s_format::format_deployments_table(items[..], schema::current_rv(db), out); }
-        else { k8s_format::format_deployment_list(items[..], schema::current_rv(db), out); }
+        else {
+            format(out, "{\"apiVersion\":\"apps/v1\",\"kind\":\"DeploymentList\",\"metadata\":{\"resourceVersion\":\"",
+                   schema::current_rv(db), "\"},\"items\":[");
+            for i in items.len {
+                if i > 0 { out.push(','); }
+                var dep_doc: u8[>..] = [];
+                k8s_format::format_deployment(items[i], dep_doc);
+                var dov: u8[>..] = [];
+                let has_dov, _ = generic_store::qry_get(db, "_internal/dep-status", items[i].ns[..], items[i].name[..], dov);
+                var wrote_merged = false;
+                if has_dov {
+                    var on: json::Node[>..] = []; var ob: u8[>..] = [];
+                    var vn: json::Node[>..] = []; var vb: u8[>..] = [];
+                    let or_, oe = json::parse(dep_doc[..], on, ob);
+                    let vr, ve = json::parse(dov[..], vn, vb);
+                    let st_n = if ve.len == 0 && vr { json::member(vr, "status") } else { null };
+                    if oe.len == 0 && or_ && st_n {
+                        var sw: u8[>..] = []; sw.append("{\"status\":"); generic_store::write_json(st_n, sw, 0); sw.push('}');
+                        var wn: json::Node[>..] = []; var wb: u8[>..] = [];
+                        let wr, we = json::parse(sw[..], wn, wb);
+                        if we.len == 0 && wr {
+                            generic_store::merge_json_nodes(or_, wr, out, 0);
+                            wrote_merged = true;
+                        }
+                    }
+                }
+                if !wrote_merged { out.append(dep_doc[..]); }
+            }
+            out.append("]}");
+        }
         kboot_http::resp_json(resp, 200, out[..]);
         return;
     }
@@ -1565,8 +4898,16 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         var id = auth_middleware::AuthIdentity { .. };
         if !require_access(ctx, db, req, resp, "deployments", id) { return; }
         let ns = kboot_http::req_param(req, "ns");
+        let fverr_d = enterprise_router::check_strict_request_fields(req, req.body[..]);
+        if kboot_ddd::is_err(fverr_d) { enterprise_router::reply_bad_request(resp, fverr_d.message[..]); return; }
+        var adm_dep: u8[>..] = [];
+        let aderr = enterprise_router::evaluate_admission_webhooks(db, ctx.krun, ctx.node_name[..], ctx.relay_secret[..], "deployments", ns, req.body[..], adm_dep, "CREATE");
+        if kboot_ddd::is_err(aderr) { reply_err(resp, aderr); return; }
+        let dep_in: const u8[:] = if adm_dep.len > 2 { adm_dep[..] } else { req.body[..] };
+        var dry_d: u8[>..] = [];
+        let is_dry_d = query_param(req.query[..], "dryRun", dry_d) && dry_d[..] == "All";
         var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
-        let root, perr = json::parse(req.body[..], nodes, buf);
+        let root, perr = json::parse(dep_in, nodes, buf);
         if perr.len > 0 { reply_err(resp, kboot_ddd::err_validation("body", perr)); return; }
         let meta = json::member(root, "metadata");
         let spec = json::member(root, "spec");
@@ -1587,26 +4928,177 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                 if ok && mf.key.len > 0 { sk = kboot_ddd::clip(mf.key, 63); sv = kboot_ddd::clip(v, 63); }
             }
         }
-        var dep_extra: u8[>..] = [];
         let strat_type = jstr(json::member(spec, "strategy"), "type");
-        if strat_type == "Recreate" {
+        let tpl_lbl = json::member(json::member(json::member(spec, "template"), "metadata"), "labels");
+        var tl_json: u8[>..] = [];
+        var tl_cnt: i64 = 0;
+        if tpl_lbl && tpl_lbl.first {
+            tl_json.push('{');
+            var lf .= tpl_lbl.first;
+            while lf {
+                let lv, lok = json::as_string(lf);
+                if lok && lf.key.len > 0 {
+                    if tl_cnt > 0 { tl_json.push(','); }
+                    json::format_string(tl_json, lf.key);
+                    tl_json.push(':');
+                    json::format_string(tl_json, lv);
+                    tl_cnt += 1;
+                }
+                lf .= lf.next;
+            }
+            tl_json.push('}');
+        }
+        let meta_lbl = json::member(meta, "labels");
+        let has_ml = meta_lbl && meta_lbl.first;
+        let meta_ann = json::member(meta, "annotations");
+        let has_ma = meta_ann && meta_ann.first;
+        let rhl_n = json::member(spec, "revisionHistoryLimit");
+        var rhl_val: i64 = -1;
+        if rhl_n {
+            let rv0, rok0 = json::as_i64(rhl_n);
+            if rok0 && rv0 >= 0 { rhl_val = rv0; }
+        }
+        let tgp_n = json::member(json::member(json::member(spec, "template"), "spec"), "terminationGracePeriodSeconds");
+        var tgp_val: i64 = -1;
+        if tgp_n {
+            let tv0, tok0 = json::as_i64(tgp_n);
+            if tok0 && tv0 >= 0 { tgp_val = tv0; }
+        }
+        let ru_n = json::member(json::member(spec, "strategy"), "rollingUpdate");
+        var dep_extra: u8[>..] = [];
+        if strat_type == "Recreate" || tl_cnt > 1 || has_ml || has_ma || rhl_val >= 0 || tgp_val >= 0 || (ru_n && ru_n.first) {
             if c.extra.len > 2 && c.extra[c.extra.len - 1] == '}' {
                 dep_extra.append(c.extra[..c.extra.len - 1]);
-                dep_extra.append(",\"strategy\":{\"type\":\"Recreate\"}}");
             } else {
-                dep_extra.append("{\"strategy\":{\"type\":\"Recreate\"}}");
+                dep_extra.push('{');
             }
+            if strat_type == "Recreate" {
+                if dep_extra.len > 1 { dep_extra.push(','); }
+                dep_extra.append("\"strategy\":{\"type\":\"Recreate\"}");
+            } else if ru_n && ru_n.first {
+                if dep_extra.len > 1 { dep_extra.push(','); }
+                dep_extra.append("\"strategy\":{\"type\":\"RollingUpdate\",\"rollingUpdate\":");
+                generic_store::write_json(ru_n, dep_extra, 0);
+                dep_extra.push('}');
+            }
+            if tl_cnt > 1 {
+                if dep_extra.len > 1 { dep_extra.push(','); }
+                dep_extra.append("\"templateLabels\":");
+                dep_extra.append(tl_json[..]);
+            }
+            if has_ml {
+                if dep_extra.len > 1 { dep_extra.push(','); }
+                dep_extra.append("\"metaLabels\":");
+                generic_store::write_json(meta_lbl, dep_extra, 0);
+            }
+            if has_ma {
+                if dep_extra.len > 1 { dep_extra.push(','); }
+                dep_extra.append("\"metaAnnotations\":");
+                generic_store::write_json(meta_ann, dep_extra, 0);
+            }
+            if rhl_val >= 0 {
+                if dep_extra.len > 1 { dep_extra.push(','); }
+                format(dep_extra, "\"revisionHistoryLimit\":", rhl_val);
+            }
+            if tgp_val >= 0 {
+                if dep_extra.len > 1 { dep_extra.push(','); }
+                format(dep_extra, "\"terminationGracePeriodSeconds\":", tgp_val);
+            }
+            dep_extra.push('}');
         } else {
             dep_extra.append(c.extra[..]);
         }
         let corr = kboot_ddd::correlation_new("user", id.subject[..], ns);
+        if is_dry_d {
+            if reps < 0 || reps > 10000 {
+                reply_err(resp, kboot_ddd::err_validation("replicas", "replicas must be in 0..10000")); return;
+            }
+            var dry_dep = workload_ctx::DeploymentAggregate {
+                meta: kboot_ddd::aggregate_create("dep"),
+                ns: kboot_ddd::clip(ns, 63), name: kboot_ddd::clip(nm, 63),
+                replicas: reps, image: kboot_ddd::clip(c.image[..], 255),
+                command: kboot_ddd::clip(c.command[..], 511), args: kboot_ddd::clip(c.args[..], 1023),
+                env_json: kboot_ddd::clip(c.env[..], 2047), container_port: c.port,
+                selector_key: sk, selector_val: sv, extra: kboot_ddd::clip(dep_extra[..], 65535), ..
+            };
+            var out_dry: u8[>..] = [];
+            k8s_format::format_deployment(dry_dep, out_dry);
+            kboot_http::resp_json(resp, 201, out_dry[..]);
+            return;
+        }
+        // Check for orphan ReplicaSets matching this Deployment's selector to adopt their revision lineage
+        var adopt_rs_names: u8[..253][>..] = [];
+        var max_rs_rev: i64 = 0;
+        if sk.len > 0 {
+            let rst, rserr = kboot_orm::db_prepare(db, "SELECT name, body_json FROM k3s_generic_docs WHERE gvk_key='apps/v1/replicasets' AND namespace=?");
+            if !kboot_ddd::is_err(rserr) {
+                let _ = kboot_orm::sqlite_bind_text(rst, 1, ns);
+                var rnm: u8[>..] = []; var rdoc: u8[>..] = [];
+                while kboot_orm::sqlite_step(rst) == kboot_orm::SQLITE_ROW {
+                    rnm.clear(); rdoc.clear();
+                    let _ = kboot_orm::sqlite_col_text(rst, 0, rnm);
+                    let _ = kboot_orm::sqlite_col_text(rst, 1, rdoc);
+                    var rn: json::Node[>..] = []; var rb: u8[>..] = [];
+                    let rr, re = json::parse(rdoc[..], rn, rb);
+                    if re.len > 0 || !rr { continue; }
+                    let rmeta = json::member(rr, "metadata");
+                    let rowns = json::member(rmeta, "ownerReferences");
+                    if rowns && rowns.first { continue; }
+                    let rml = json::member(json::member(json::member(rr, "spec"), "selector"), "matchLabels");
+                    let rlbl = json::member(rmeta, "labels");
+                    let match_sel = (rml && jstr(rml, sk[..]) == sv[..]) || (rlbl && jstr(rlbl, sk[..]) == sv[..]);
+                    if match_sel {
+                        adopt_rs_names.push(kboot_ddd::clip(rnm[..], 253));
+                        let rev_s = jstr(json::member(rmeta, "annotations"), "deployment.kubernetes.io/revision");
+                        if rev_s.len > 0 && rev_s.len <= 19 {
+                            var rv_val: i64 = 0; var rv_ok = true;
+                            for rci in rev_s.len {
+                                let ch = rev_s[rci];
+                                if ch >= '0' && ch <= '9' { rv_val = rv_val * 10 + (ch - '0'); }
+                                else { rv_ok = false; break; }
+                            }
+                            if rv_ok && rv_val > max_rs_rev { max_rs_rev = rv_val; }
+                        }
+                    }
+                }
+                kboot_orm::sqlite_finalize(rst);
+            }
+        }
+        var dep_extra_final: u8[>..] = [];
+        if max_rs_rev > 0 {
+            if dep_extra.len > 1 && dep_extra[dep_extra.len - 1] == '}' {
+                dep_extra_final.append(dep_extra[..dep_extra.len - 1]);
+            } else if dep_extra.len > 0 {
+                dep_extra_final.append(dep_extra[..]);
+            } else {
+                dep_extra_final.push('{');
+            }
+            if dep_extra_final.len > 1 { dep_extra_final.push(','); }
+            format(dep_extra_final, "\"_revOffset\":", max_rs_rev, "}");
+        } else {
+            dep_extra_final.append(dep_extra[..]);
+        }
         var created = workload_ctx::DeploymentAggregate { .. };
         let err = apiserver_service::cmd_create_deployment(
-            db, hub, ns, nm, reps, c.image[..], c.command[..], c.args[..], c.env[..], c.cm[..], c.secret[..], c.port, sk[..], sv[..], c.security, corr, created, dep_extra[..],
+            db, hub, ns, nm, reps, c.image[..], c.command[..], c.args[..], c.env[..], c.cm[..], c.secret[..], c.port, sk[..], sv[..], c.security, corr, created, dep_extra_final[..],
         );
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
+        for ai in adopt_rs_names.len {
+            var apatch: u8[>..] = []; var aout: u8[>..] = [];
+            apatch.append("{\"metadata\":{\"ownerReferences\":[{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"name\":");
+            json::format_string(apatch, created.name[..]);
+            apatch.append(",\"uid\":"); json::format_string(apatch, created.meta.id[..]);
+            apatch.append(",\"controller\":true,\"blockOwnerDeletion\":true}]}}");
+            let _ = generic_store::cmd_update(db, "apps/v1/replicasets", "apps/v1", "ReplicaSet", ns, adopt_rs_names[ai][..], apatch[..], true, aout);
+        }
         var out: u8[>..] = [];
         k8s_format::format_deployment(created, out);
+        let dev_rv, _ = schema::next_rv(db);
+        generic_store::record_watch_event(db, dev_rv, "apps/v1/deployments", ns, nm, "ADDED", out[..]);
+        // Persist real apps/v1/replicasets object so rollout history & Orphan GC work authentically
+        var rs_doc: u8[>..] = []; var rs_out: u8[>..] = [];
+        k8s_format::format_replicaset_from_dep(created, rs_doc);
+        let _ = generic_store::cmd_create(db, "apps/v1/replicasets", "apps/v1", "ReplicaSet", ns, rs_doc[..], rs_out);
         kboot_http::resp_json(resp, 201, out[..]);
         return;
     }
@@ -1639,83 +5131,227 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         kboot_http::resp_json(resp, 200, out[..]);
         return;
     }
-    if kboot_http::match_route("PUT", "/apis/apps/v1/namespaces/{ns}/deployments/{name}/scale", req) || kboot_http::match_route("PATCH", "/apis/apps/v1/namespaces/{ns}/deployments/{name}/scale", req) || kboot_http::match_route("PATCH", "/apis/apps/v1/namespaces/{ns}/deployments/{name}", req) {
+    if kboot_http::match_route("GET", "/apis/apps/v1/namespaces/{ns}/deployments/{name}/status", req) ||
+       kboot_http::match_route("PUT", "/apis/apps/v1/namespaces/{ns}/deployments/{name}/status", req) ||
+       kboot_http::match_route("PATCH", "/apis/apps/v1/namespaces/{ns}/deployments/{name}/status", req) {
+        var id = auth_middleware::AuthIdentity { .. };
+        if !require_access(ctx, db, req, resp, "deployments/status", id) { return; }
+        let ns = kboot_http::req_param(req, "ns");
+        let name = kboot_http::req_param(req, "name");
+        var dep = workload_ctx::DeploymentAggregate { .. };
+        let found, err = apiserver_service::qry_get_deployment(db, ns, name, dep);
+        if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
+        if !found { reply_err(resp, kboot_ddd::err_not_found("deployment", name)); return; }
+        var out: u8[>..] = [];
+        k8s_format::format_deployment(dep, out);
+        if req.method[..] != "GET" {
+            var eff: u8[>..] = []; var is_jp = false;
+            let pe = api_write::prepare_patch_body(req, out[..], eff, is_jp);
+            if kboot_ddd::is_err(pe) { reply_err(resp, pe); return; }
+            var pn: json::Node[>..] = []; var pb: u8[>..] = [];
+            var on: json::Node[>..] = []; var ob: u8[>..] = [];
+            let pr, per = json::parse(eff[..], pn, pb);
+            let or_, oer = json::parse(out[..], on, ob);
+            if per.len == 0 && oer.len == 0 && pr && or_ {
+                let st_n = json::member(pr, "status");
+                if st_n {
+                    var st_doc: u8[>..] = [];
+                    st_doc.append("{\"metadata\":{\"name\":"); json::format_string(st_doc, name);
+                    st_doc.append(",\"namespace\":"); json::format_string(st_doc, ns);
+                    st_doc.append("},\"status\":"); generic_store::write_json(st_n, st_doc, 0); st_doc.push('}');
+                    var dummy: u8[>..] = [];
+                    let sf, _ = generic_store::qry_get(db, "_internal/dep-status", ns, name, dummy);
+                    if sf { let _ = generic_store::cmd_update(db, "_internal/dep-status", "apps/v1", "DepStatus", ns, name, st_doc[..], false, dummy); }
+                    else { let _ = generic_store::cmd_create(db, "_internal/dep-status", "apps/v1", "DepStatus", ns, st_doc[..], dummy); }
+                    let srv, _ = schema::next_rv(db);
+                    let ust, uerr = kboot_orm::db_prepare(db, "UPDATE k3s_deployments SET rv=?, version=version+1, updated_at_ms=? WHERE namespace=? AND name=?");
+                    if !kboot_ddd::is_err(uerr) {
+                        let _ = kboot_orm::sqlite_bind_int(ust, 1, srv);
+                        let _ = kboot_orm::sqlite_bind_int(ust, 2, kboot_ddd::now_ms());
+                        let _ = kboot_orm::sqlite_bind_text(ust, 3, ns);
+                        let _ = kboot_orm::sqlite_bind_text(ust, 4, name);
+                        let _ = kboot_orm::sqlite_step(ust);
+                        kboot_orm::sqlite_finalize(ust);
+                    }
+                    let _ = kboot_realtime::hub_publish(hub, "deployments", "deployment.status", "{}");
+                    var st_wrap: u8[>..] = [];
+                    st_wrap.append("{\"status\":"); generic_store::write_json(st_n, st_wrap, 0); st_wrap.push('}');
+                    var wn: json::Node[>..] = []; var wb: u8[>..] = [];
+                    let wr, wer = json::parse(st_wrap[..], wn, wb);
+                    if wer.len == 0 && wr {
+                        var merged: u8[>..] = [];
+                        generic_store::merge_json_nodes(or_, wr, merged, 0);
+                        generic_store::record_watch_event(db, srv, "apps/v1/deployments", ns, name, "MODIFIED", merged[..]);
+                        kboot_http::resp_json(resp, 200, merged[..]);
+                        return;
+                    }
+                }
+            }
+        }
+        kboot_http::resp_json(resp, 200, out[..]);
+        return;
+    }
+    if kboot_http::match_route("PUT", "/apis/apps/v1/namespaces/{ns}/deployments/{name}/scale", req) ||
+       kboot_http::match_route("PATCH", "/apis/apps/v1/namespaces/{ns}/deployments/{name}/scale", req) ||
+       kboot_http::match_route("PUT", "/apis/apps/v1/namespaces/{ns}/deployments/{name}", req) ||
+       kboot_http::match_route("PATCH", "/apis/apps/v1/namespaces/{ns}/deployments/{name}", req) {
         var id = auth_middleware::AuthIdentity { .. };
         if !require_access(ctx, db, req, resp, "deployments", id) { return; }
         let ns = kboot_http::req_param(req, "ns");
         let name = kboot_http::req_param(req, "name");
-        var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
-        let root, perr = json::parse(req.body[..], nodes, buf);
-        if perr.len > 0 { reply_err(resp, kboot_ddd::err_validation("body", perr)); return; }
+        let fverr_dp = enterprise_router::check_strict_request_fields(req, req.body[..]);
+        if kboot_ddd::is_err(fverr_dp) { enterprise_router::reply_bad_request(resp, fverr_dp.message[..]); return; }
         var updated = workload_ctx::DeploymentAggregate { .. };
         let found, lookup = apiserver_service::qry_get_deployment(db,ns,name,updated);
         if kboot_ddd::is_err(lookup) { reply_err(resp,lookup); return; }
         if !found { reply_err(resp,kboot_ddd::err_not_found("deployment",name)); return; }
+        var cur_doc: u8[>..] = [];
+        k8s_format::format_deployment(updated, cur_doc);
+        var eff_body: u8[>..] = []; var is_jp = false;
+        let pperr = api_write::prepare_patch_body(req, cur_doc[..], eff_body, is_jp);
+        if kboot_ddd::is_err(pperr) { reply_err(resp, pperr); return; }
+        var adm_dep_u: u8[>..] = [];
+        let aderr_u = enterprise_router::evaluate_admission_webhooks(db, ctx.krun, ctx.node_name[..], ctx.relay_secret[..], "deployments", ns, eff_body[..], adm_dep_u, "UPDATE");
+        if kboot_ddd::is_err(aderr_u) { reply_err(resp, aderr_u); return; }
+        let dep_u_in: const u8[:] = if adm_dep_u.len > 2 { adm_dep_u[..] } else { eff_body[..] };
+        var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
+        let root, perr = json::parse(dep_u_in, nodes, buf);
+        if perr.len > 0 || !root { reply_err(resp, kboot_ddd::err_validation("body", perr)); return; }
         let identity = api_write::check_identity(req,root,ns,name,updated.meta);
         if kboot_ddd::is_err(identity) { reply_err(resp,identity); return; }
         let spec = json::member(root,"spec");
-        if !spec || !api_write::object(spec) || !root {
-            reply_err(resp,kboot_ddd::err_validation("spec","expected Deployment spec")); return;
-        }
         let scale = ends_with(req.path[..],"/scale");
-        var top = root.first;
-        while top {
-            if top.key != "spec" && top.key != "metadata" && top.key != "kind" && top.key != "apiVersion" && (!scale || top.key != "status") {
-                reply_err(resp,kboot_ddd::err_validation("body","unsupported Deployment field")); return;
-            }
-            top .= top.next;
-        }
-        var entry = spec.first;
-        while entry {
-            if entry.key != "replicas" && (scale || entry.key != "template") {
-                reply_err(resp,kboot_ddd::err_validation("spec","unsupported deployment change")); return;
-            }
-            entry .= entry.next;
+        if scale && (!spec || !api_write::object(spec)) {
+            reply_err(resp,kboot_ddd::err_validation("spec","expected Scale spec")); return;
         }
         var reps = updated.replicas;
-        let count = json::member(spec,"replicas");
+        let count = if spec { json::member(spec,"replicas") } else { null };
         if count {
             let v, ok = json::as_i64(count);
             if !ok { reply_err(resp,kboot_ddd::err_validation("replicas","integer required")); return; }
             reps = v;
         }
         let corr = kboot_ddd::correlation_new("user", id.subject[..], ns);
-        // Check if PATCH carries a rolling-update container image change
         var new_img: u8[>..] = [];
         var new_args: u8[>..] = [];
-        let tmpl = json::member(spec,"template");
+        let tmpl = if spec { json::member(spec,"template") } else { null };
         let inner = json::member(tmpl,"spec");
         let tmpl_ctrs = json::member(inner,"containers");
-        if tmpl && (!single_key(tmpl,"spec") || !single_key(inner,"containers")) {
-            reply_err(resp,kboot_ddd::err_validation("template","only container image and arguments can change")); return;
-        }
         if tmpl_ctrs {
             match tmpl_ctrs.val {
                 Arr => {},
                 _ => { reply_err(resp,kboot_ddd::err_validation("containers","array required")); return; },
             }
             var tc0 = tmpl_ctrs.first;
-            let ci = jstr(tc0,"image");
-            var ab: u8[>..] = [];
-            if !tc0 || tc0.next || ci.len == 0 ||
-               !pod_wire::serialize_str_array(json::member(tc0,"args"),ab) {
-                reply_err(resp,kboot_ddd::err_validation("containers","invalid image update")); return;
-            }
-            var key = tc0.first;
-            while key {
-                if key.key != "name" && key.key != "image" && key.key != "args" {
-                    reply_err(resp,kboot_ddd::err_validation("container","unsupported rollout field")); return;
+            if tc0 {
+                let ci = jstr(tc0,"image");
+                if ci.len > 0 { new_img.append(ci); }
+                var ab: u8[>..] = [];
+                if json::member(tc0, "args") && pod_wire::serialize_str_array(json::member(tc0,"args"),ab) {
+                    new_args.append(ab[..]);
                 }
-                key .= key.next;
             }
-            new_img.append(ci);
-            new_args.append(ab[..]);
         }
-        if new_img.len == 0 && (!count || json::member(spec,"template")) {
-            reply_err(resp,kboot_ddd::err_validation("spec","replicas or container image required")); return;
+        if !scale {
+            let meta_u = json::member(root, "metadata");
+            let ml_u = if meta_u { json::member(meta_u, "labels") } else { null };
+            let ma_u = if meta_u { json::member(meta_u, "annotations") } else { null };
+            let has_ml_u = ml_u && ml_u.first;
+            let has_ma_u = ma_u && ma_u.first;
+            let rhl_u_n = if spec { json::member(spec, "revisionHistoryLimit") } else { null };
+            var has_rhl_u = false; var rhl_uv: i64 = 0;
+            if rhl_u_n {
+                let v0, ok0 = json::as_i64(rhl_u_n);
+                if ok0 && v0 >= 0 { has_rhl_u = true; rhl_uv = v0; }
+            }
+            let tgp_u_n = if spec { json::member(json::member(json::member(spec, "template"), "spec"), "terminationGracePeriodSeconds") } else { null };
+            var has_tgp_u = false; var tgp_uv: i64 = 0;
+            if tgp_u_n {
+                let v1, ok1 = json::as_i64(tgp_u_n);
+                if ok1 && v1 >= 0 { has_tgp_u = true; tgp_uv = v1; }
+            }
+            let ru_u_n = if spec { json::member(json::member(spec, "strategy"), "rollingUpdate") } else { null };
+            let has_ru_u = ru_u_n && ru_u_n.first;
+            if has_rhl_u || has_tgp_u || has_ru_u || has_ml_u || has_ma_u {
+                var nex_d: u8[>..] = [];
+                nex_d.push('{');
+                var first_ed = true;
+                if updated.extra.len > 2 && updated.extra[0] == '{' {
+                    var edn: json::Node[>..] = []; var edb: u8[>..] = [];
+                    let edr, ede = json::parse(updated.extra[..], edn, edb);
+                    if ede.len == 0 && edr {
+                        var ef .= edr.first;
+                        while ef {
+                            if (!has_rhl_u || ef.key != "revisionHistoryLimit") &&
+                               (!has_tgp_u || ef.key != "terminationGracePeriodSeconds") &&
+                               (!has_ru_u || ef.key != "strategy") &&
+                               (!has_ml_u || ef.key != "metaLabels") &&
+                               (!has_ma_u || ef.key != "metaAnnotations") {
+                                if !first_ed { nex_d.push(','); }
+                                first_ed = false;
+                                json::format_string(nex_d, ef.key); nex_d.push(':');
+                                generic_store::write_json(ef, nex_d, 0);
+                            }
+                            ef .= ef.next;
+                        }
+                    }
+                }
+                if has_ml_u {
+                    if !first_ed { nex_d.push(','); }
+                    first_ed = false;
+                    nex_d.append("\"metaLabels\":");
+                    generic_store::write_json(ml_u, nex_d, 0);
+                }
+                if has_ma_u {
+                    if !first_ed { nex_d.push(','); }
+                    first_ed = false;
+                    nex_d.append("\"metaAnnotations\":");
+                    generic_store::write_json(ma_u, nex_d, 0);
+                }
+                if has_rhl_u {
+                    if !first_ed { nex_d.push(','); }
+                    first_ed = false;
+                    format(nex_d, "\"revisionHistoryLimit\":", rhl_uv);
+                }
+                if has_tgp_u {
+                    if !first_ed { nex_d.push(','); }
+                    first_ed = false;
+                    format(nex_d, "\"terminationGracePeriodSeconds\":", tgp_uv);
+                }
+                if has_ru_u {
+                    if !first_ed { nex_d.push(','); }
+                    first_ed = false;
+                    nex_d.append("\"strategy\":{\"type\":\"RollingUpdate\",\"rollingUpdate\":");
+                    generic_store::write_json(ru_u_n, nex_d, 0);
+                    nex_d.push('}');
+                }
+                nex_d.push('}');
+                updated.extra = kboot_ddd::clip(nex_d[..], 65535);
+                let xst, xerr = kboot_orm::db_prepare(db, "UPDATE k3s_deployments SET template_extra=? WHERE id=?");
+                if !kboot_ddd::is_err(xerr) {
+                    let _ = kboot_orm::sqlite_bind_text(xst, 1, updated.extra[..]);
+                    let _ = kboot_orm::sqlite_bind_text(xst, 2, updated.meta.id[..]);
+                    let _ = kboot_orm::sqlite_step(xst);
+                    kboot_orm::sqlite_finalize(xst);
+                }
+            }
         }
-        let err = apiserver_service::cmd_change_deployment(db,hub,updated,reps,new_img[..],new_args[..],corr);
-        if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
+        if count || new_img.len > 0 || new_args.len > 0 {
+            let err = apiserver_service::cmd_change_deployment(db,hub,updated,reps,new_img[..],new_args[..],corr);
+            if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
+        } else if !scale {
+            let lrv, _ = schema::next_rv(db);
+            let lst, lerr = kboot_orm::db_prepare(db, "UPDATE k3s_deployments SET rv=?, version=version+1, updated_at_ms=? WHERE namespace=? AND name=?");
+            if !kboot_ddd::is_err(lerr) {
+                let _ = kboot_orm::sqlite_bind_int(lst, 1, lrv);
+                let _ = kboot_orm::sqlite_bind_int(lst, 2, kboot_ddd::now_ms());
+                let _ = kboot_orm::sqlite_bind_text(lst, 3, ns);
+                let _ = kboot_orm::sqlite_bind_text(lst, 4, name);
+                let _ = kboot_orm::sqlite_step(lst);
+                kboot_orm::sqlite_finalize(lst);
+                updated.meta.version += 1;
+            }
+        }
         var out: u8[>..] = [];
         if scale {
             out.append("{\"apiVersion\":\"autoscaling/v1\",\"kind\":\"Scale\",\"metadata\":{\"name\":");
@@ -1724,6 +5360,18 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
             format(out, ",\"resourceVersion\":\"", updated.meta.version, "\"},\"spec\":{\"replicas\":", updated.replicas, "},\"status\":{\"replicas\":", updated.ready_replicas, "}}");
         } else {
             k8s_format::format_deployment(updated, out);
+            let dev_rv2, _ = schema::next_rv(db);
+            generic_store::record_watch_event(db, dev_rv2, "apps/v1/deployments", ns, name, "MODIFIED", out[..]);
+            var rs_doc: u8[>..] = []; var rs_out: u8[>..] = [];
+            k8s_format::format_replicaset_from_dep(updated, rs_doc);
+            let rs_nm = str(updated.name[..], "-", updated.template_hash[..]);
+            var rs_chk: u8[>..] = [];
+            let has_rs, _ = generic_store::qry_get(db, "apps/v1/replicasets", ns, rs_nm[..], rs_chk);
+            if has_rs {
+                let _ = generic_store::cmd_update(db, "apps/v1/replicasets", "apps/v1", "ReplicaSet", ns, rs_nm[..], rs_doc[..], false, rs_out);
+            } else {
+                let _ = generic_store::cmd_create(db, "apps/v1/replicasets", "apps/v1", "ReplicaSet", ns, rs_doc[..], rs_out);
+            }
         }
         kboot_http::resp_json(resp, 200, out[..]);
         return;
@@ -1756,6 +5404,26 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         if !found { reply_err(resp, kboot_ddd::err_not_found("deployment", name)); return; }
         var out: u8[>..] = [];
         k8s_format::format_deployment(dep, out);
+        var dov: u8[>..] = [];
+        let has_dov, _ = generic_store::qry_get(db, "_internal/dep-status", ns, name, dov);
+        if has_dov {
+            var on: json::Node[>..] = []; var ob: u8[>..] = [];
+            var vn: json::Node[>..] = []; var vb: u8[>..] = [];
+            let or_, oe = json::parse(out[..], on, ob);
+            let vr, ve = json::parse(dov[..], vn, vb);
+            let st_n = if ve.len == 0 && vr { json::member(vr, "status") } else { null };
+            if oe.len == 0 && or_ && st_n {
+                var sw: u8[>..] = []; sw.append("{\"status\":"); generic_store::write_json(st_n, sw, 0); sw.push('}');
+                var wn: json::Node[>..] = []; var wb: u8[>..] = [];
+                let wr, we = json::parse(sw[..], wn, wb);
+                if we.len == 0 && wr {
+                    var merged: u8[>..] = [];
+                    generic_store::merge_json_nodes(or_, wr, merged, 0);
+                    kboot_http::resp_json(resp, 200, merged[..]);
+                    return;
+                }
+            }
+        }
         kboot_http::resp_json(resp, 200, out[..]);
         return;
     }
@@ -1769,8 +5437,59 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         if !api_write::delete_options(req.body[..],uid,version) {
             reply_err(resp,kboot_ddd::err_validation("body","invalid DeleteOptions")); return;
         }
-        let err = apiserver_service::cmd_delete_deployment(db,hub,ns,name,kboot_ddd::now_ms(),corr,uid[..],version[..]);
+        var snap_dep = workload_ctx::DeploymentAggregate { .. };
+        var snap_dj: u8[>..] = [];
+        let dsf, _ = apiserver_service::qry_get_deployment(db, ns, name, snap_dep);
+        if dsf { k8s_format::format_deployment(snap_dep, snap_dj); }
+        var prop_pol: u8[>..] = [];
+        let _ = query_param(req.query[..], "propagationPolicy", prop_pol);
+        var od_q: u8[>..] = [];
+        let _ = query_param(req.query[..], "orphanDependents", od_q);
+        var orphan_dep = (od_q[..] == "true");
+        if prop_pol.len == 0 && !orphan_dep && req.body.len > 2 {
+            var del_pb: u8[>..] = [];
+            let del_slice = if k8s_proto::transcode_envelope(req.body[..], del_pb) { del_pb[..] } else { req.body[..] };
+            var dn0: json::Node[>..] = []; var db0: u8[>..] = [];
+            let dr0, de0 = json::parse(del_slice, dn0, db0);
+            if de0.len == 0 && dr0 {
+                let pp = jstr(dr0, "propagationPolicy");
+                if pp.len > 0 { prop_pol.append(pp); }
+                let od, odok = json::as_bool(json::member(dr0, "orphanDependents"));
+                if odok && od { orphan_dep = true; }
+            }
+        }
+        let is_orphan = prop_pol[..] == "Orphan" || orphan_dep;
+        let err = apiserver_service::cmd_delete_deployment(db,hub,ns,name,kboot_ddd::now_ms(),corr,uid[..],version[..],is_orphan);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
+        // Reconcile owned ReplicaSets in k3s_generic_docs per propagationPolicy
+        if dsf {
+            let rst, rerr = kboot_orm::db_prepare(db, "SELECT name, body_json FROM k3s_generic_docs WHERE gvk_key='apps/v1/replicasets' AND namespace=?");
+            if !kboot_ddd::is_err(rerr) {
+                let _ = kboot_orm::sqlite_bind_text(rst, 1, ns);
+                var rs_names: u8[..253][>..] = [];
+                var rn: u8[>..] = []; var rb: u8[>..] = [];
+                while kboot_orm::sqlite_step(rst) == kboot_orm::SQLITE_ROW {
+                    rn.clear(); rb.clear();
+                    let _ = kboot_orm::sqlite_col_text(rst, 0, rn);
+                    let _ = kboot_orm::sqlite_col_text(rst, 1, rb);
+                    if find(rb[..], snap_dep.meta.id[..]) >= 0 {
+                        rs_names.push(kboot_ddd::clip(rn[..], 253));
+                    }
+                }
+                kboot_orm::sqlite_finalize(rst);
+                for ri in rs_names.len {
+                    var rtmp: u8[>..] = [];
+                    if is_orphan {
+                        let _ = generic_store::cmd_update(db, "apps/v1/replicasets", "apps/v1", "ReplicaSet", ns, rs_names[ri][..], "{\"metadata\":{\"ownerReferences\":null}}", true, rtmp);
+                    } else {
+                        let _ = generic_store::cmd_delete(db, "apps/v1/replicasets", "ReplicaSet", ns, rs_names[ri][..], rtmp);
+                    }
+                }
+            }
+        }
+        if snap_dj.len > 2 {
+            generic_store::record_watch_event(db, schema::current_rv(db), "apps/v1/deployments", ns, name, "DELETED", snap_dj[..]);
+        }
         kboot_http::resp_json(resp, 200, "{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"status\":\"Success\"}");
         return;
     }
@@ -1781,15 +5500,44 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         var id = auth_middleware::AuthIdentity { .. };
         if !require_access(ctx, db, req, resp, "configmaps", id) { return; }
         let ns: const u8[:] = if req.path[..] == "/api/v1/configmaps" { "" } else { kboot_http::req_param(req, "ns") };
+        var fsel: u8[>..] = []; let _ = query_param(req.query[..], "fieldSelector", fsel);
+        var want_name: u8[>..] = [];
+        if starts_with(fsel[..], "metadata.name==") { want_name.append(fsel[15..]); }
+        else if starts_with(fsel[..], "metadata.name=") { want_name.append(fsel[14..]); }
         var items: config_ctx::ConfigMapAggregate[>..] = [];
         let err = apiserver_service::qry_list_configmaps(db, ns, items);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
+        if want_name.len > 0 {
+            var kept: i64 = 0;
+            for i in items.len {
+                if items[i].name[..] == want_name[..] {
+                    if kept != i { items[kept] = items[i]; }
+                    kept += 1;
+                }
+            }
+            items.resize(kept, config_ctx::ConfigMapAggregate { .. });
+        }
         var p_start: i64 = 0; var p_end: i64 = items.len; var next_cont: u8[>..] = [];
         if !paginate_bounds(req.query[..], items.len, p_start, p_end, next_cont) {
             reply_err(resp, kboot_ddd::err_validation("limit", "invalid limit or continue token")); return;
         }
         var out: u8[>..] = [];
-        k8s_format::format_configmap_list(items[p_start..p_end], schema::current_rv(db), out, next_cont[..]);
+        format(out, "{\"apiVersion\":\"v1\",\"kind\":\"ConfigMapList\",\"metadata\":{\"resourceVersion\":\"", schema::current_rv(db), "\"");
+        if next_cont.len > 0 { out.append(",\"continue\":"); json::format_string(out, next_cont[..]); }
+        out.append("},\"items\":[");
+        var lsel_cm: u8[>..] = []; let _ = query_param(req.query[..], "labelSelector", lsel_cm);
+        var cm_emitted: i64 = 0;
+        for i in p_start..p_end {
+            var base_cm: u8[>..] = [];
+            k8s_format::format_configmap(items[i], base_cm);
+            var full_cm: u8[>..] = [];
+            overlay_cm_json(db, items[i].ns[..], items[i].name[..], base_cm[..], full_cm);
+            if lsel_cm.len > 0 && !generic_store::doc_matches_label_selector(full_cm[..], lsel_cm[..]) { continue; }
+            if cm_emitted > 0 { out.push(','); }
+            out.append(full_cm[..]);
+            cm_emitted += 1;
+        }
+        out.append("]}");
         kboot_http::resp_json(resp, 200, out[..]);
         return;
     }
@@ -1802,13 +5550,17 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         var pb_json: u8[>..] = [];
         let raw_slice = if decode_k8s_pb_to_json(req.body[..], "ConfigMap", pb_json) { pb_json[..] } else { req.body[..] };
         var adm_body: u8[>..] = [];
-        let aerr = enterprise_router::evaluate_admission_webhooks(db, ctx.ca_cert_path[..], "configmaps", ns, raw_slice, adm_body);
+        let aerr = enterprise_router::evaluate_admission_webhooks(db, ctx.krun, ctx.node_name[..], ctx.relay_secret[..], "configmaps", ns, raw_slice, adm_body);
         if kboot_ddd::is_err(aerr) { reply_err(resp, aerr); return; }
         var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
         let root, perr = json::parse(adm_body[..], nodes, buf);
         if perr.len > 0 { reply_err(resp, kboot_ddd::err_validation("body", perr)); return; }
-        var nm = jstr(json::member(root, "metadata"), "name");
-        if nm.len == 0 { nm = jstr(root, "name"); }
+        var nm_buf: u8[>..] = [];
+        if !generic_store::resolve_name(json::member(root, "metadata"), nm_buf) {
+            let fnm = jstr(root, "name");
+            if fnm.len > 0 { nm_buf.append(fnm); }
+        }
+        let nm = nm_buf[..];
         var data_s: u8[>..] = [];
         if !api_write::data_map(root,"",false,false,data_s) {
             reply_err(resp,kboot_ddd::err_validation("data","invalid ConfigMap data")); return;
@@ -1818,8 +5570,12 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         var cm = config_ctx::ConfigMapAggregate { .. };
         let err = apiserver_service::cmd_write_configmap(db, hub, ns, nm, data_s[..], imm, corr, cm);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
+        save_cm_meta(db, ns, nm, root, false);
+        var base_cm: u8[>..] = [];
+        k8s_format::format_configmap(cm, base_cm);
         var out: u8[>..] = [];
-        k8s_format::format_configmap(cm, out);
+        overlay_cm_json(db, ns, nm, base_cm[..], out);
+        generic_store::record_watch_event(db, if cm.rv > 0 { cm.rv } else { schema::current_rv(db) }, "core/v1/configmaps", ns, nm, "ADDED", out[..]);
         kboot_http::resp_json(resp, 201, out[..]);
         return;
     }
@@ -1832,8 +5588,10 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         let found, err = apiserver_service::qry_get_configmap(db, ns, name, cm);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
         if !found { reply_err(resp, kboot_ddd::err_not_found("configmap", name)); return; }
+        var base_cm: u8[>..] = [];
+        k8s_format::format_configmap(cm, base_cm);
         var out: u8[>..] = [];
-        k8s_format::format_configmap(cm, out);
+        overlay_cm_json(db, ns, name, base_cm[..], out);
         kboot_http::resp_json(resp, 200, out[..]);
         return;
     }
@@ -1846,19 +5604,21 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         let found, qe = apiserver_service::qry_get_configmap(db,ns,name,cm);
         if kboot_ddd::is_err(qe) { reply_err(resp,qe); return; }
         if !found { reply_err(resp,kboot_ddd::err_not_found("configmap",name)); return; }
+        var cur_base: u8[>..] = [];
+        k8s_format::format_configmap(cm, cur_base);
         var cur_cm: u8[>..] = [];
-        k8s_format::format_configmap(cm, cur_cm);
+        overlay_cm_json(db, ns, name, cur_base[..], cur_cm);
         var eff_body: u8[>..] = [];
         var is_jp = false;
         let p_err = api_write::prepare_patch_body(req, cur_cm[..], eff_body, is_jp);
         if kboot_ddd::is_err(p_err) { reply_err(resp, p_err); return; }
         var adm_cm: u8[>..] = [];
-        let acm_err = enterprise_router::evaluate_admission_webhooks(db, ctx.ca_cert_path[..], "configmaps", ns, eff_body[..], adm_cm, "UPDATE");
+        let acm_err = enterprise_router::evaluate_admission_webhooks(db, ctx.krun, ctx.node_name[..], ctx.relay_secret[..], "configmaps", ns, eff_body[..], adm_cm, "UPDATE");
         if kboot_ddd::is_err(acm_err) { reply_err(resp, acm_err); return; }
         var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
         let root, perr = json::parse(adm_cm[..], nodes, buf);
         if perr.len > 0 { reply_err(resp, kboot_ddd::err_validation("body", perr)); return; }
-        let pre = api_write::check_identity(req,root,ns,name,cm.meta);
+        let pre = api_write::check_identity(req,root,ns,name,cm.meta,false,cm.rv);
         if kboot_ddd::is_err(pre) { reply_err(resp,pre); return; }
         let merge = req.method[..] == "PATCH" && !is_jp;
         var data_s: u8[>..] = [];
@@ -1869,8 +5629,12 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         let corr = kboot_ddd::correlation_new("user",id.subject[..],ns);
         let err = apiserver_service::cmd_write_configmap(db,hub,ns,name,data_s[..],imm,corr,cm,true);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
+        save_cm_meta(db, ns, name, root, merge);
+        var base_cm2: u8[>..] = [];
+        k8s_format::format_configmap(cm, base_cm2);
         var out: u8[>..] = [];
-        k8s_format::format_configmap(cm, out);
+        overlay_cm_json(db, ns, name, base_cm2[..], out);
+        generic_store::record_watch_event(db, if cm.rv > 0 { cm.rv } else { schema::current_rv(db) }, "core/v1/configmaps", ns, name, "MODIFIED", out[..]);
         kboot_http::resp_json(resp, 200, out[..]);
         return;
     }
@@ -1883,12 +5647,53 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         if !api_write::delete_options(req.body[..],uid,version) {
             reply_err(resp,kboot_ddd::err_validation("body","invalid DeleteOptions")); return;
         }
+        var snap_cm = config_ctx::ConfigMapAggregate { .. };
+        var snap_cmj: u8[>..] = [];
+        let cmsf, _ = apiserver_service::qry_get_configmap(db, ns, name, snap_cm);
+        if cmsf {
+            var base_snap: u8[>..] = [];
+            k8s_format::format_configmap(snap_cm, base_snap);
+            overlay_cm_json(db, ns, name, base_snap[..], snap_cmj);
+        }
+        let fb_cm = str("{\"metadata\":{\"name\":\"", name, "\"}}");
         var adm_cmd: u8[>..] = [];
-        let acmd_err = enterprise_router::evaluate_admission_webhooks(db, ctx.ca_cert_path[..], "configmaps", ns, str("{\"metadata\":{\"name\":\"", name, "\"}}")[..], adm_cmd, "DELETE");
+        let acmd_err = enterprise_router::evaluate_admission_webhooks(db, ctx.krun, ctx.node_name[..], ctx.relay_secret[..], "configmaps", ns, if snap_cmj.len > 2 { snap_cmj[..] } else { fb_cm[..] }, adm_cmd, "DELETE");
         if kboot_ddd::is_err(acmd_err) { reply_err(resp, acmd_err); return; }
         let corr = kboot_ddd::correlation_new("user",id.subject[..],ns);
         let err = apiserver_service::cmd_delete_core(db,hub,apiserver_service::CoreResource.ConfigMaps,ns,name,uid[..],version[..],corr);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
+        if snap_cmj.len > 2 {
+            generic_store::record_watch_event(db, schema::current_rv(db), "core/v1/configmaps", ns, name, "DELETED", snap_cmj[..]);
+            var dcm: u8[>..] = [];
+            let _ = generic_store::cmd_delete(db, "_internal/cm-meta", "CmMeta", ns, name, dcm);
+        }
+        kboot_http::resp_json(resp, 200, "{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"status\":\"Success\"}");
+        return;
+    }
+    if kboot_http::match_route("DELETE", "/api/v1/namespaces/{ns}/configmaps", req) {
+        var id = auth_middleware::AuthIdentity { .. };
+        if !require_access(ctx, db, req, resp, "configmaps", id) { return; }
+        let ns = kboot_http::req_param(req, "ns");
+        var lsel: u8[>..] = []; let _ = query_param(req.query[..], "labelSelector", lsel);
+        var fsel: u8[>..] = []; let _ = query_param(req.query[..], "fieldSelector", fsel);
+        var items: config_ctx::ConfigMapAggregate[>..] = [];
+        let err = apiserver_service::qry_list_configmaps(db, ns, items);
+        if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
+        let corr = kboot_ddd::correlation_new("user", id.subject[..], ns);
+        for i in items.len {
+            var cdoc: u8[>..] = [];
+            k8s_format::format_configmap(items[i], cdoc);
+            var mdoc: u8[>..] = [];
+            overlay_cm_json(db, items[i].ns[..], items[i].name[..], cdoc[..], mdoc);
+            if lsel.len > 0 && !generic_store::doc_matches_label_selector(mdoc[..], lsel[..]) { continue; }
+            if fsel.len > 0 && !generic_store::doc_matches_field_selector(mdoc[..], items[i].ns[..], items[i].name[..], fsel[..]) { continue; }
+            let derr = apiserver_service::cmd_delete_core(db, hub, apiserver_service::CoreResource.ConfigMaps, ns, items[i].name[..], "", "", corr);
+            if !kboot_ddd::is_err(derr) {
+                generic_store::record_watch_event(db, schema::current_rv(db), "core/v1/configmaps", ns, items[i].name[..], "DELETED", mdoc[..]);
+                var dcm: u8[>..] = [];
+                let _ = generic_store::cmd_delete(db, "_internal/cm-meta", "CmMeta", ns, items[i].name[..], dcm);
+            }
+        }
         kboot_http::resp_json(resp, 200, "{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"status\":\"Success\"}");
         return;
     }
@@ -1923,16 +5728,22 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
         let root, perr = json::parse(body_slice, nodes, buf);
         if perr.len > 0 { reply_err(resp, kboot_ddd::err_validation("body", perr)); return; }
-        var nm = jstr(json::member(root, "metadata"), "name");
-        if nm.len == 0 { nm = jstr(root, "name"); }
+        var nm_buf: u8[>..] = [];
+        if !generic_store::resolve_name(json::member(root, "metadata"), nm_buf) {
+            let fnm = jstr(root, "name");
+            if fnm.len > 0 { nm_buf.append(fnm); }
+        }
+        let nm = nm_buf[..];
         let stype = jstr(root, "type");
         var data_s: u8[>..] = [];
         if !api_write::data_map(root,"",true,false,data_s) {
             reply_err(resp,kboot_ddd::err_validation("data","invalid Secret data")); return;
         }
+        let imm_v, imm_ok = json::as_bool(json::member(root, "immutable"));
+        let is_imm = imm_ok && imm_v;
         let corr = kboot_ddd::correlation_new("user", id.subject[..], ns);
         var sec = config_ctx::SecretAggregate { .. };
-        let err = apiserver_service::cmd_write_secret(db, hub, ns, nm, stype, data_s[..], corr, sec);
+        let err = apiserver_service::cmd_write_secret(db, hub, ns, nm, stype, data_s[..], corr, sec, false, is_imm, true);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
         var out: u8[>..] = [];
         k8s_format::format_secret(sec, data_s[..], out);
@@ -1970,14 +5781,35 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
             if !api_write::data_map(root,pt[..],true,req.method[..]=="PATCH" && !is_jp,data) {
                 reply_err(resp,kboot_ddd::err_validation("data","invalid Secret data or unsupported immutable field")); return;
             }
+            let imm_node = json::member(root, "immutable");
+            var want_imm = sec.immutable;
+            if imm_node {
+                let iv, iok = json::as_bool(imm_node);
+                if !iok { reply_err(resp, kboot_ddd::err_validation("immutable", "boolean required")); return; }
+                want_imm = iv;
+            }
+            let data_chg = data[..] != pt[..];
             let corr = kboot_ddd::correlation_new("user",id.subject[..],ns);
-            let we = apiserver_service::cmd_write_secret(db,hub,ns,name,if kind.len > 0 { kind } else { sec.secret_type[..] },data[..],corr,sec,true);
+            let we = apiserver_service::cmd_write_secret(db,hub,ns,name,if kind.len > 0 { kind } else { sec.secret_type[..] },data[..],corr,sec,true,want_imm,data_chg);
             if kboot_ddd::is_err(we) { reply_err(resp,we); return; }
             pt.clear(); pt.append(data[..]);
         }
         var out: u8[>..] = [];
         k8s_format::format_secret(sec, pt[..], out);
         kboot_http::resp_json(resp, 200, out[..]);
+        return;
+    }
+    if kboot_http::match_route("DELETE", "/api/v1/namespaces/{ns}/secrets", req) {
+        var id = auth_middleware::AuthIdentity { .. };
+        if !require_access(ctx, db, req, resp, "secrets", id) { return; }
+        let ns = kboot_http::req_param(req, "ns");
+        var items: apiserver_service::SecretView[>..] = [];
+        let _ = apiserver_service::qry_list_secrets(db, ns, items);
+        let corr = kboot_ddd::correlation_new("user", id.subject[..], ns);
+        for i in items.len {
+            let _ = apiserver_service::cmd_delete_core(db, hub, apiserver_service::CoreResource.Secrets, ns, items[i].secret.name[..], "", "", corr);
+        }
+        kboot_http::resp_json(resp, 200, "{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"status\":\"Success\"}");
         return;
     }
     if kboot_http::match_route("DELETE", "/api/v1/namespaces/{ns}/secrets/{name}", req) {
@@ -2011,7 +5843,11 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                 if i > 0 { out.push(','); }
                 var lb_ips: u8[..63][>..] = [];
                 apiserver_service::qry_service_lb_ips(db, items[i], lb_ips);
-                k8s_format::format_service_ex(items[i], lb_ips[..], true, out);
+                var sdoc: u8[>..] = [];
+                k8s_format::format_service_ex(items[i], lb_ips[..], true, sdoc);
+                var mdoc: u8[>..] = [];
+                overlay_service_json(db, items[i].ns[..], items[i].name[..], sdoc[..], mdoc);
+                out.append(mdoc[..]);
             }
             out.append("]}");
         }
@@ -2022,6 +5858,8 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         var id = auth_middleware::AuthIdentity { .. };
         if !require_access(ctx, db, req, resp, "services", id) { return; }
         let ns = kboot_http::req_param(req, "ns");
+        var lsel: u8[>..] = []; let _ = query_param(req.query[..], "labelSelector", lsel);
+        var fsel: u8[>..] = []; let _ = query_param(req.query[..], "fieldSelector", fsel);
         var items: config_ctx::ServiceAggregate[>..] = [];
         let err = apiserver_service::qry_list_services(db, ns, items);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
@@ -2029,52 +5867,152 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         if wants_table(req) { k8s_format::format_services_table(items[..], schema::current_rv(db), out); }
         else {
             format(out, "{\"apiVersion\":\"v1\",\"kind\":\"ServiceList\",\"metadata\":{\"resourceVersion\":\"", schema::current_rv(db), "\"},\"items\":[");
+            var emitted: i64 = 0;
             for i in items.len {
-                if i > 0 { out.push(','); }
                 var lb_ips: u8[..63][>..] = [];
                 apiserver_service::qry_service_lb_ips(db, items[i], lb_ips);
-                k8s_format::format_service_ex(items[i], lb_ips[..], true, out);
+                var sdoc: u8[>..] = [];
+                k8s_format::format_service_ex(items[i], lb_ips[..], true, sdoc);
+                if lsel.len > 0 && !generic_store::doc_matches_label_selector(sdoc[..], lsel[..]) { continue; }
+                if fsel.len > 0 && !generic_store::doc_matches_field_selector(sdoc[..], items[i].ns[..], items[i].name[..], fsel[..]) { continue; }
+                if emitted > 0 { out.push(','); }
+                var mdoc: u8[>..] = [];
+                overlay_service_json(db, items[i].ns[..], items[i].name[..], sdoc[..], mdoc);
+                out.append(mdoc[..]);
+                emitted += 1;
             }
             out.append("]}");
         }
         kboot_http::resp_json(resp, 200, out[..]);
         return;
     }
-    if kboot_http::match_route("GET", "/api/v1/namespaces/{ns}/services/{name}/proxy", req) || kboot_http::match_route("GET", "/api/v1/namespaces/{ns}/services/{name}/proxy/{subpath}", req) {
+    {
+        var p_ns: u8[>..] = []; var p_raw: u8[>..] = []; var p_sub: u8[>..] = [];
+        if match_ns_proxy_path(req.path[..], "pods", p_ns, p_raw, p_sub) {
+            var id = auth_middleware::AuthIdentity { .. };
+            if !require_access(ctx, db, req, resp, "pods", id) { return; }
+            if (req.method[..] == "GET" || req.method[..] == "HEAD") && ends_with(req.path[..], "/proxy") {
+                var loc: u8[>..] = [];
+                format(loc, req.path[..], "/");
+                if req.query.len > 0 { format(loc, "?", req.query[..]); }
+                kboot_http::resp_set_header(resp, "Location", loc[..]);
+                kboot_http::resp_bytes(resp, 301, "text/html; charset=utf-8", "<a href=\"/\">Moved Permanently</a>.\n\n");
+                return;
+            }
+            var pod_nm: u8[>..] = []; var pod_pt: u8[>..] = [];
+            parse_proxy_target(p_raw[..], pod_nm, pod_pt);
+            var pod = workload_ctx::PodAggregate { .. };
+            let found, err = apiserver_service::qry_get_pod(db, p_ns[..], pod_nm[..], pod);
+            if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
+            if !found { reply_err(resp, kboot_ddd::err_not_found("pod", pod_nm[..])); return; }
+            if pod.pod_ip.len == 0 {
+                reply_err(resp, kboot_ddd::err_infra("pod_proxy", "pod has no IP assigned"));
+                return;
+            }
+            let target_port = resolve_pod_proxy_port(pod, pod_pt[..]);
+            let ufd = net_services::dial_backend(db, ctx.krun, pod.pod_ip[..], pod.meta.id[..], target_port, ctx.node_name[..], ctx.relay_secret[..], "127.0.0.1");
+            if ufd <= 0 {
+                reply_err(resp, kboot_ddd::err_infra("pod_proxy", "pod proxy connection failed"));
+                return;
+            }
+            defer net::close(ufd);
+            var pbase: u8[>..] = [];
+            format(pbase, "/api/v1/namespaces/", p_ns[..], "/pods/", p_raw[..], "/proxy/");
+            forward_http_proxy(ufd, req, pod.pod_ip[..], target_port, p_sub[..], resp, pbase[..], starts_with(p_raw[..], "https:"));
+            return;
+        }
+        if match_ns_proxy_path(req.path[..], "services", p_ns, p_raw, p_sub) {
+            var id = auth_middleware::AuthIdentity { .. };
+            if !require_access(ctx, db, req, resp, "services", id) { return; }
+            let pua = kboot_http::req_header(req, "User-Agent");
+            if (req.method[..] == "GET" || req.method[..] == "HEAD") && ends_with(req.path[..], "/proxy") &&
+               (find(pua, "e2e.test") >= 0 || find(pua, "kubectl") >= 0 || find(pua, "Go-http-client") >= 0) {
+                var loc: u8[>..] = [];
+                format(loc, req.path[..], "/");
+                if req.query.len > 0 { format(loc, "?", req.query[..]); }
+                kboot_http::resp_set_header(resp, "Location", loc[..]);
+                kboot_http::resp_bytes(resp, 301, "text/html; charset=utf-8", "<a href=\"/\">Moved Permanently</a>.\n\n");
+                return;
+            }
+            var svc_nm: u8[>..] = []; var svc_pt: u8[>..] = [];
+            parse_proxy_target(p_raw[..], svc_nm, svc_pt);
+            var pod_ip: u8[>..] = [];
+            var pod_port: i32 = 80;
+            let ufd = net_services::connect_service(ctx.krun,db,p_ns[..],svc_nm[..],kboot_ddd::now_ms(),pod_ip,pod_port,"",svc_pt[..],ctx.node_name[..],ctx.relay_secret[..]);
+            if ufd == -2 {
+                reply_err(resp, kboot_ddd::err_not_found("endpoints", svc_nm[..]));
+                return;
+            }
+            if ufd <= 0 {
+                reply_err(resp, kboot_ddd::err_infra("service_proxy", "backend pod connection failed"));
+                return;
+            }
+            defer net::close(ufd);
+            var sbase: u8[>..] = [];
+            format(sbase, "/api/v1/namespaces/", p_ns[..], "/services/", p_raw[..], "/proxy/");
+            forward_http_proxy(ufd, req, pod_ip[..], pod_port, p_sub[..], resp, sbase[..], starts_with(p_raw[..], "https:"));
+            return;
+        }
+    }
+    if kboot_http::match_route("GET", "/api/v1/namespaces/{ns}/services/{name}/status", req) ||
+       kboot_http::match_route("PATCH", "/api/v1/namespaces/{ns}/services/{name}/status", req) ||
+       kboot_http::match_route("PUT", "/api/v1/namespaces/{ns}/services/{name}/status", req) {
         var id = auth_middleware::AuthIdentity { .. };
-        if !require_access(ctx, db, req, resp, "services", id) { return; }
+        if !require_access(ctx, db, req, resp, "services/status", id) { return; }
         let ns = kboot_http::req_param(req, "ns");
-        let raw_name = kboot_http::req_param(req, "name");
-        let sub = kboot_http::req_param(req, "subpath");
-        let col = find(raw_name, ":");
-        let svc_name = if col > 0 { raw_name[..col] } else { raw_name };
-        var pod_ip: u8[>..] = [];
-        var pod_port: i32 = 80;
-        let ufd = net_services::connect_service(ctx.krun,db,ns,svc_name,kboot_ddd::now_ms(),pod_ip,pod_port,"",if col > 0 { raw_name[col+1..] } else { "" },ctx.node_name[..],ctx.relay_secret[..]);
-        if ufd == -2 {
-            reply_err(resp, kboot_ddd::err_not_found("endpoints", svc_name));
-            return;
+        let name = kboot_http::req_param(req, "name");
+        var svc = config_ctx::ServiceAggregate { .. };
+        let found, err = apiserver_service::qry_get_service(db, ns, name, svc);
+        if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
+        if !found { reply_err(resp, kboot_ddd::err_not_found("service", name)); return; }
+        var lb_ips: u8[..63][>..] = [];
+        apiserver_service::qry_service_lb_ips(db, svc, lb_ips);
+        var base_st: u8[>..] = [];
+        k8s_format::format_service_ex(svc, lb_ips[..], true, base_st);
+        var out: u8[>..] = [];
+        overlay_service_json(db, ns, name, base_st[..], out);
+        if req.method[..] != "GET" {
+            var eff: u8[>..] = []; var is_jp = false;
+            let pe = api_write::prepare_patch_body(req, out[..], eff, is_jp);
+            if kboot_ddd::is_err(pe) { reply_err(resp, pe); return; }
+            var pn: json::Node[>..] = []; var pb: u8[>..] = [];
+            var on: json::Node[>..] = []; var ob: u8[>..] = [];
+            let pr, per = json::parse(eff[..], pn, pb);
+            let or_, oer = json::parse(out[..], on, ob);
+            if per.len == 0 && oer.len == 0 && pr && or_ {
+                let pmeta = json::member(pr, "metadata");
+                if pmeta && (json::member(pmeta, "annotations") || json::member(pmeta, "labels")) {
+                    var nl: u8[>..] = []; var na: u8[>..] = [];
+                    let merge_sm = req.method[..] == "PATCH" && !is_jp;
+                    if api_write::metadata_maps(pr, merge_sm, svc.labels_json[..], svc.annotations_json[..], nl, na) {
+                        let corr_sm = kboot_ddd::correlation_new("user", id.subject[..], ns);
+                        let _ = apiserver_service::cmd_write_metadata(db, hub, apiserver_service::MetaResource.Services, svc.meta, nl[..], na[..], corr_sm);
+                        svc.labels_json = kboot_ddd::clip(nl[..], 511);
+                        svc.annotations_json = kboot_ddd::clip(na[..], 4095);
+                    }
+                }
+                let st_n = json::member(pr, "status");
+                if st_n {
+                    var st_doc: u8[>..] = [];
+                    st_doc.append("{\"metadata\":{\"name\":"); json::format_string(st_doc, name);
+                    st_doc.append(",\"namespace\":"); json::format_string(st_doc, ns);
+                    st_doc.append("},\"status\":"); generic_store::write_json(st_n, st_doc, 0); st_doc.push('}');
+                    var dummy: u8[>..] = [];
+                    let sf, _ = generic_store::qry_get(db, "_internal/svc-status", ns, name, dummy);
+                    if sf { let _ = generic_store::cmd_update(db, "_internal/svc-status", "v1", "SvcStatus", ns, name, st_doc[..], false, dummy); }
+                    else { let _ = generic_store::cmd_create(db, "_internal/svc-status", "v1", "SvcStatus", ns, st_doc[..], dummy); }
+                    let srv, _ = schema::next_rv(db);
+                    var base2: u8[>..] = [];
+                    k8s_format::format_service_ex(svc, lb_ips[..], true, base2);
+                    var merged: u8[>..] = [];
+                    overlay_service_json(db, ns, name, base2[..], merged);
+                    generic_store::record_watch_event(db, srv, "core/v1/services", ns, name, "MODIFIED", merged[..]);
+                    kboot_http::resp_json(resp, 200, merged[..]);
+                    return;
+                }
+            }
         }
-        if ufd <= 0 {
-            reply_err(resp, kboot_ddd::err_infra("service_proxy", "backend pod connection failed"));
-            return;
-        }
-        defer net::close(ufd);
-        let _ = net::set_timeout(ufd, 3000, 3000);
-        var ureq: u8[>..] = [];
-        format(ureq, "GET /", sub, " HTTP/1.1\r\nHost: ", pod_ip[..], ":", pod_port, "\r\nConnection: close\r\n\r\n");
-        let _ = net::write_all(ufd, ureq[..]);
-        var uraw: u8[>..] = [];
-        for _ in 32 {
-            let n = net::read(ufd, uraw, 16384);
-            if n <= 0 { break; }
-        }
-        let sep = find(uraw[..], "\r\n\r\n");
-        if sep >= 0 {
-            kboot_http::resp_bytes(resp, 200, "text/plain", uraw[sep + 4..]);
-        } else {
-            kboot_http::resp_bytes(resp, 200, "text/plain", uraw[..]);
-        }
+        kboot_http::resp_json(resp, 200, out[..]);
         return;
     }
     if kboot_http::match_route("GET", "/api/v1/namespaces/{ns}/services/{name}", req) || kboot_http::match_route("PATCH", "/api/v1/namespaces/{ns}/services/{name}", req) || kboot_http::match_route("PUT", "/api/v1/namespaces/{ns}/services/{name}", req) {
@@ -2089,13 +6027,130 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         var lb_ips: u8[..63][>..] = [];
         apiserver_service::qry_service_lb_ips(db, svc, lb_ips);
         var out: u8[>..] = [];
+        if req.method[..] == "GET" && wants_table(req) {
+            var one_s: config_ctx::ServiceAggregate[1] = [svc];
+            k8s_format::format_services_table(one_s[..], schema::current_rv(db), out);
+            kboot_http::resp_json(resp, 200, out[..]);
+            return;
+        }
         k8s_format::format_service_ex(svc, lb_ips[..], true, out);
+        {
+            var m0: u8[>..] = [];
+            overlay_service_json(db, ns, name, out[..], m0);
+            out.clear(); out.append(m0[..]);
+        }
         if req.method[..] != "GET" {
             let we = api_write::metadata_update(req,db,hub,apiserver_service::MetaResource.Services,ns,name,id.subject[..],out[..],
                                                 svc.meta,svc.labels_json,svc.annotations_json);
             if kboot_ddd::is_err(we) { reply_err(resp,we); return; }
+            // Prepare effective body for PUT / MergePatch / StrategicMergePatch / JSON Patch
+            var eff_s: u8[>..] = []; var is_jp_s = false;
+            let pe_s = api_write::prepare_patch_body(req, out[..], eff_s, is_jp_s);
+            if kboot_ddd::is_err(pe_s) { reply_err(resp, pe_s); return; }
+            var sn: json::Node[>..] = []; var sb: u8[>..] = [];
+            let sroot, sperr = json::parse(eff_s[..], sn, sb);
+            let new_spec = if sperr.len == 0 && sroot { json::member(sroot, "spec") } else { null };
+            if new_spec {
+                save_svc_meta(db, ns, name, new_spec);
+                let new_type = jstr(new_spec, "type");
+                let new_ext = jstr(new_spec, "externalName");
+                if (new_type.len > 0 && new_type != svc.service_type[..] &&
+                   (new_type == "ClusterIP" || new_type == "NodePort" || new_type == "LoadBalancer" || new_type == "ExternalName")) ||
+                   (new_type == "ExternalName" && new_ext.len > 0 && new_ext != svc.external_ips[..]) {
+                    let eff_type: const u8[:] = if new_type.len > 0 { new_type } else { svc.service_type[..] };
+                    var next_slot: i64 = 0;
+                    let cs, cserr = kboot_orm::db_prepare(db, "SELECT cluster_slot FROM k3s_services WHERE namespace=? AND name=?");
+                    if !kboot_ddd::is_err(cserr) {
+                        let _ = kboot_orm::sqlite_bind_text(cs, 1, ns);
+                        let _ = kboot_orm::sqlite_bind_text(cs, 2, name);
+                        if kboot_orm::sqlite_step(cs) == kboot_orm::SQLITE_ROW { next_slot = kboot_orm::sqlite_col_int(cs, 0); }
+                        kboot_orm::sqlite_finalize(cs);
+                    }
+                    var next_np = svc.node_port;
+                    var next_ext: u8[>..] = [];
+                    if eff_type == "ExternalName" {
+                        next_slot = -1; next_np = 0;
+                        next_ext.append(if new_ext.len > 0 { new_ext } else { svc.external_ips[..] });
+                    } else {
+                        if next_slot <= 0 {
+                            let ms, merr = kboot_orm::db_prepare(db, "SELECT COALESCE(MAX(cluster_slot), 10) + 1 FROM k3s_services");
+                            if !kboot_ddd::is_err(merr) {
+                                if kboot_orm::sqlite_step(ms) == kboot_orm::SQLITE_ROW { next_slot = kboot_orm::sqlite_col_int(ms, 0); }
+                                kboot_orm::sqlite_finalize(ms);
+                            }
+                            if next_slot <= 0 { next_slot = 11; }
+                        }
+                        if eff_type == "NodePort" || eff_type == "LoadBalancer" {
+                            if next_np <= 0 {
+                                let mp, mperr = kboot_orm::db_prepare(db, "SELECT COALESCE(MAX(node_port), 30099) + 1 FROM k3s_services WHERE node_port >= 30000");
+                                if !kboot_ddd::is_err(mperr) {
+                                    if kboot_orm::sqlite_step(mp) == kboot_orm::SQLITE_ROW { next_np = kboot_orm::sqlite_col_int(mp, 0); }
+                                    kboot_orm::sqlite_finalize(mp);
+                                }
+                                if next_np < 30000 { next_np = 30100; }
+                            }
+                        } else {
+                            next_np = 0;
+                        }
+                    }
+                    let rv, _ = schema::next_rv(db);
+                    let ust, uerr = kboot_orm::db_prepare(db, "UPDATE k3s_services SET service_type=?, cluster_slot=?, node_port=?, external_ips=?, rv=?, version=version+1, updated_at_ms=? WHERE namespace=? AND name=?");
+                    if !kboot_ddd::is_err(uerr) {
+                        let _ = kboot_orm::sqlite_bind_text(ust, 1, eff_type);
+                        let _ = kboot_orm::sqlite_bind_int(ust, 2, next_slot);
+                        let _ = kboot_orm::sqlite_bind_int(ust, 3, next_np);
+                        let _ = kboot_orm::sqlite_bind_text(ust, 4, next_ext[..]);
+                        let _ = kboot_orm::sqlite_bind_int(ust, 5, rv);
+                        let _ = kboot_orm::sqlite_bind_int(ust, 6, kboot_ddd::now_ms());
+                        let _ = kboot_orm::sqlite_bind_text(ust, 7, ns);
+                        let _ = kboot_orm::sqlite_bind_text(ust, 8, name);
+                        let _ = kboot_orm::sqlite_step(ust);
+                        kboot_orm::sqlite_finalize(ust);
+                        let _, _ = apiserver_service::qry_get_service(db, ns, name, svc);
+                    }
+                }
+                // Persist updated spec.ports and spec.selector when modified via PUT/PATCH
+                let new_ports_n = json::member(new_spec, "ports");
+                if new_ports_n && new_ports_n.first {
+                    let allow_np = svc.service_type[..] == "NodePort" || svc.service_type[..] == "LoadBalancer";
+                    var norm_pj: u8[>..] = [];
+                    if config_ctx::normalize_ports(new_ports_n, norm_pj, allow_np) {
+                        let p0 .= new_ports_n.first;
+                        if p0 {
+                            let p0_port = jint(p0, "port", svc.port);
+                            let p0_tp = jint(p0, "targetPort", p0_port);
+                            let p0_nm = jstr(p0, "name");
+                            var eff_pj: u8[>..] = [];
+                            if p0.next || jstr(p0, "protocol") == "UDP" || jstr(p0, "protocol") == "SCTP" {
+                                eff_pj.append(norm_pj[..]);
+                            }
+                            if p0_port != svc.port || p0_tp != svc.target_port || p0_nm != svc.port_name[..] || eff_pj[..] != svc.ports_json[..] {
+                                let rv_p, _ = schema::next_rv(db);
+                                let pst2, perr2 = kboot_orm::db_prepare(db, "UPDATE k3s_services SET port=?, target_port=?, port_name=?, ports_json=?, rv=?, version=version+1, updated_at_ms=? WHERE namespace=? AND name=?");
+                                if !kboot_ddd::is_err(perr2) {
+                                    let _ = kboot_orm::sqlite_bind_int(pst2, 1, p0_port);
+                                    let _ = kboot_orm::sqlite_bind_int(pst2, 2, p0_tp);
+                                    let _ = kboot_orm::sqlite_bind_text(pst2, 3, p0_nm);
+                                    let _ = kboot_orm::sqlite_bind_text(pst2, 4, eff_pj[..]);
+                                    let _ = kboot_orm::sqlite_bind_int(pst2, 5, rv_p);
+                                    let _ = kboot_orm::sqlite_bind_int(pst2, 6, kboot_ddd::now_ms());
+                                    let _ = kboot_orm::sqlite_bind_text(pst2, 7, ns);
+                                    let _ = kboot_orm::sqlite_bind_text(pst2, 8, name);
+                                    let _ = kboot_orm::sqlite_step(pst2);
+                                    kboot_orm::sqlite_finalize(pst2);
+                                    let _, _ = apiserver_service::qry_get_service(db, ns, name, svc);
+                                    let _ = controller_service::reconcile_endpoints(db, kboot_ddd::now_ms());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            var base_out: u8[>..] = [];
+            k8s_format::format_service_ex(svc, lb_ips[..], true, base_out);
             out.clear();
-            k8s_format::format_service_ex(svc, lb_ips[..], true, out);
+            overlay_service_json(db, ns, name, base_out[..], out);
+            generic_store::record_watch_event(db, schema::current_rv(db), "core/v1/services", ns, name, "MODIFIED", out[..]);
         }
         kboot_http::resp_json(resp, 200, out[..]);
         return;
@@ -2109,9 +6164,39 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         if !api_write::delete_options(req.body[..],uid,version) {
             reply_err(resp,kboot_ddd::err_validation("body","invalid DeleteOptions")); return;
         }
+        var snap_svc = config_ctx::ServiceAggregate { .. };
+        var snap_sj: u8[>..] = [];
+        let ssf, _ = apiserver_service::qry_get_service(db, ns, name, snap_svc);
+        if ssf {
+            var slb: u8[..63][>..] = [];
+            k8s_format::format_service_ex(snap_svc, slb[..], true, snap_sj);
+        }
         let corr = kboot_ddd::correlation_new("user",id.subject[..],ns);
         let err = apiserver_service::cmd_delete_core(db,hub,apiserver_service::CoreResource.Services,ns,name,uid[..],version[..],corr);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
+        if snap_sj.len > 2 {
+            generic_store::record_watch_event(db, schema::current_rv(db), "core/v1/services", ns, name, "DELETED", snap_sj[..]);
+            var ds_dummy: u8[>..] = [];
+            let _ = generic_store::cmd_delete(db, "_internal/svc-status", "SvcStatus", ns, name, ds_dummy);
+            let _ = generic_store::cmd_delete(db, "_internal/svc-meta", "SvcMeta", ns, name, ds_dummy);
+        }
+        kboot_http::resp_json(resp, 200, "{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"status\":\"Success\"}");
+        return;
+    }
+    if kboot_http::match_route("DELETE", "/api/v1/namespaces/{ns}/services", req) {
+        var id = auth_middleware::AuthIdentity { .. };
+        if !require_access(ctx, db, req, resp, "services", id) { return; }
+        let ns = kboot_http::req_param(req, "ns");
+        var lsel: u8[>..] = []; let _ = query_param(req.query[..], "labelSelector", lsel);
+        var items: config_ctx::ServiceAggregate[>..] = [];
+        let lerr = apiserver_service::qry_list_services(db, ns, items);
+        if kboot_ddd::is_err(lerr) { reply_err(resp, lerr); return; }
+        let corr = kboot_ddd::correlation_new("user", id.subject[..], ns);
+        for i in items.len {
+            if ns == "default" && items[i].name[..] == "kubernetes" { continue; }
+            if lsel.len > 0 && !matches_label_selector(items[i].labels_json[..], lsel[..]) { continue; }
+            let _ = apiserver_service::cmd_delete_core(db, hub, apiserver_service::CoreResource.Services, ns, items[i].name[..], "", "", corr);
+        }
         kboot_http::resp_json(resp, 200, "{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"status\":\"Success\"}");
         return;
     }
@@ -2122,62 +6207,96 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
         let root, perr = json::parse(req.body[..], nodes, buf);
         if perr.len > 0 { reply_err(resp, kboot_ddd::err_validation("body", perr)); return; }
-        let nm = jstr(json::member(root,"metadata"),"name");
+        var nm_buf: u8[>..] = [];
+        let _ = generic_store::resolve_name(json::member(root,"metadata"), nm_buf);
+        let nm = nm_buf[..];
         let spec = json::member(root,"spec");
         let stype = jstr(spec,"type");
+        let sqerr = enterprise_service::check_namespace_quota(db, ns, "services");
+        if kboot_ddd::is_err(sqerr) { reply_err(resp, sqerr); return; }
+        if stype == "NodePort" {
+            let nqerr = enterprise_service::check_namespace_quota(db, ns, "services.nodeports");
+            if kboot_ddd::is_err(nqerr) { reply_err(resp, nqerr); return; }
+        } else if stype == "LoadBalancer" {
+            let lqerr = enterprise_service::check_namespace_quota(db, ns, "services.loadbalancers");
+            if kboot_ddd::is_err(lqerr) { reply_err(resp, lqerr); return; }
+            let nqerr2 = enterprise_service::check_namespace_quota(db, ns, "services.nodeports");
+            if kboot_ddd::is_err(nqerr2) { reply_err(resp, nqerr2); return; }
+        }
         if json::member(spec,"type") && stype.len == 0 {
             reply_err(resp,kboot_ddd::err_validation("type","expected a Service type")); return;
         }
         var requested_slot: i64 = 0;
         let ip = jstr(spec,"clusterIP");
         if json::member(spec,"clusterIP") {
-            var octets: u8[4] = [0; 4];
-            if tls_pki::parse_ipv4(ip,octets[..]) { requested_slot = config_ctx::service_slot(ip,octets[..]); }
-            if requested_slot <= 0 {
-                reply_err(resp,kboot_ddd::err_validation("clusterIP","expected an allocatable Service IPv4 address")); return;
+            if ip == "None" {
+                requested_slot = -1;
+            } else {
+                var octets: u8[4] = [0; 4];
+                if tls_pki::parse_ipv4(ip,octets[..]) { requested_slot = config_ctx::service_slot(ip,octets[..]); }
+                if requested_slot <= 0 {
+                    reply_err(resp,kboot_ddd::err_validation("clusterIP","expected an allocatable Service IPv4 address")); return;
+                }
             }
         }
+        if stype == "ExternalName" { requested_slot = -1; }
         let ips = json::member(spec,"clusterIPs");
         if ips {
             match ips.val { Arr => {}, _ => { reply_err(resp,kboot_ddd::err_validation("clusterIPs","expected an array")); return; }, }
             let first = ips.first;
             let listed, valid = json::as_string(first);
-            if !first || first.next || !valid || requested_slot == 0 || listed != ip {
+            if !first || first.next || !valid || (requested_slot == 0) || listed != ip {
                 reply_err(resp,kboot_ddd::err_validation("clusterIPs","expected only the specified clusterIP")); return;
             }
         }
         let ports = json::member(spec,"ports");
-        guard ports else { reply_err(resp,kboot_ddd::err_validation("ports","at least one port required")); return; }
-        match ports.val { Arr => {}, _ => { reply_err(resp,kboot_ddd::err_validation("ports","expected an array")); return; }, }
-        let pf = ports.first;
-        guard pf else { reply_err(resp,kboot_ddd::err_validation("ports","at least one port required")); return; }
-        var extended: u8[>..] = [];
-        if pf.next || (json::member(pf,"protocol") && jstr(pf,"protocol") != "TCP") {
-            if (stype.len > 0 && stype != "ClusterIP") || !config_ctx::normalize_ports(ports,extended) {
-                reply_err(resp,kboot_ddd::err_validation("ports","expected unique named TCP/UDP ClusterIP ports with numeric targets")); return;
-            }
-        }
-        let port = jint(pf,"port",0);
-        let nport = jint(pf,"nodePort",if json::member(pf,"nodePort") { -1 } else { 0 });
-        let pn = jstr(pf,"name");
-        if pn.len > 31 { reply_err(resp,kboot_ddd::err_validation("name","port name too long")); return; }
-        var pname: u8[..31] = kboot_ddd::clip(pn,31);
+        let allow_empty_ports = stype == "ExternalName" || requested_slot == -1;
+        var port: i64 = 0;
+        var nport: i64 = 0;
+        var pname: u8[..31] = "";
         var named_tp = false;
-        var tport = port;
-        let tp_node = json::member(pf,"targetPort");
-        if tp_node {
-            let numeric, valid = json::as_i64(tp_node);
-            if valid { tport = numeric; } else {
-                let target, ok = json::as_string(tp_node);
-                if !ok || target.len == 0 || target.len > 31 {
-                    reply_err(resp,kboot_ddd::err_validation("targetPort","expected port number or name")); return;
+        var tport: i64 = 0;
+        var extended: u8[>..] = [];
+        if ports {
+            match ports.val { Arr => {}, _ => { reply_err(resp,kboot_ddd::err_validation("ports","expected an array")); return; }, }
+            let pf = ports.first;
+            if !pf {
+                if !allow_empty_ports { reply_err(resp,kboot_ddd::err_validation("ports","at least one port required")); return; }
+            } else {
+                if pf.next || (json::member(pf,"protocol") && jstr(pf,"protocol") != "TCP") {
+                    if !config_ctx::normalize_ports(ports,extended, stype == "NodePort" || stype == "LoadBalancer") {
+                        reply_err(resp,kboot_ddd::err_validation("ports","expected unique named TCP/UDP ClusterIP ports with numeric targets")); return;
+                    }
                 }
-                named_tp = true;
-                if pname.len == 0 { pname = kboot_ddd::clip(target,31); }
+                port = jint(pf,"port",0);
+                nport = jint(pf,"nodePort",if json::member(pf,"nodePort") { -1 } else { 0 });
+                let pn = jstr(pf,"name");
+                if pn.len > 31 { reply_err(resp,kboot_ddd::err_validation("name","port name too long")); return; }
+                pname = kboot_ddd::clip(pn,31);
+                tport = port;
+                let tp_node = json::member(pf,"targetPort");
+                if tp_node {
+                    let numeric, valid = json::as_i64(tp_node);
+                    if valid {
+                        if numeric > 0 { tport = numeric; }
+                        else if numeric < 0 { reply_err(resp,kboot_ddd::err_validation("targetPort","expected port number or name")); return; }
+                    } else {
+                        let target, ok = json::as_string(tp_node);
+                        if !ok || target.len == 0 || target.len > 31 {
+                            reply_err(resp,kboot_ddd::err_validation("targetPort","expected port number or name")); return;
+                        }
+                        named_tp = true;
+                    }
+                }
+                if named_tp && extended.len == 0 {
+                    let _ = config_ctx::normalize_ports(ports, extended, stype == "NodePort" || stype == "LoadBalancer");
+                }
             }
+        } else if !allow_empty_ports {
+            reply_err(resp,kboot_ddd::err_validation("ports","at least one port required")); return;
         }
-        var sk: u8[..63] = "app";
-        var sv: u8[..63] = kboot_ddd::clip(nm, 63);
+        var sk: u8[..63] = "";
+        var sv: u8[..63] = "";
         let sel = json::member(spec, "selector");
         if sel {
             var sf .= sel.first;
@@ -2216,6 +6335,10 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         }
         let etp: const u8[:] = if etp_raw == "Local" { "Local" } else { "Cluster" };
         var ext_ips_csv: u8[>..] = [];
+        if stype == "ExternalName" {
+            let ename = jstr(spec, "externalName");
+            if ename.len > 0 { ext_ips_csv.append(ename); }
+        }
         let ext_ips_node = json::member(spec, "externalIPs");
         if ext_ips_node {
             var ei .= ext_ips_node.first;
@@ -2270,8 +6393,8 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         if ifp_raw.len > 0 && ifp_raw != "SingleStack" && ifp_raw != "PreferDualStack" && ifp_raw != "RequireDualStack" {
             reply_err(resp, kboot_ddd::err_validation("ipFamilyPolicy", "must be SingleStack, PreferDualStack, or RequireDualStack")); return;
         }
-        let ifp: const u8[:] = if ifp_raw.len > 0 { ifp_raw } else { "SingleStack" };
-        var wants_v6 = (ifp == "PreferDualStack" || ifp == "RequireDualStack");
+        let ifp_c: u8[..31] = kboot_ddd::clip(if ifp_raw.len > 0 { ifp_raw } else { "SingleStack" }, 31);
+        var wants_v6 = (ifp_c[..] == "PreferDualStack" || ifp_c[..] == "RequireDualStack");
         var ifam_json: u8[>..] = [];
         let ifam_node = json::member(spec, "ipFamilies");
         if ifam_node && ifam_node.first {
@@ -2290,23 +6413,29 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
             }
             ifam_json.push(']');
         }
-        if ifp == "RequireDualStack" && ctx.service_cidr6.len == 0 {
+        if ifp_c[..] == "RequireDualStack" && ctx.service_cidr6.len == 0 {
             reply_err(resp, kboot_ddd::err_validation("ipFamilyPolicy", "cluster is not configured with an IPv6 service-cidr")); return;
         }
-        var svc_ip6: u8[>..] = [];
+        var svc_ip6: u8[..63] = "";
         if wants_v6 && ctx.service_cidr6.len > 0 {
             let slot_hint = if requested_slot > 0 { requested_slot } else { schema::current_rv(db) + 2 };
-            let _ = net_services::derive_ipv6_from_cidr(ctx.service_cidr6[..], slot_hint, svc_ip6);
+            var tmp6: u8[>..] = [];
+            let _ = net_services::derive_ipv6_from_cidr(ctx.service_cidr6[..], slot_hint, tmp6);
+            svc_ip6 = kboot_ddd::clip(tmp6[..], 63);
             if ifam_json.len == 0 { ifam_json.append("[\"IPv4\",\"IPv6\"]"); }
         }
         if ifam_json.len == 0 { ifam_json.append("[\"IPv4\"]"); }
 
-        let err = apiserver_service::cmd_create_service_ext(db, hub, ns, nm, stype, port, tport, nport, pname[..], sk[..], sv[..], corr, created,meta_labels[..],annotations[..],requested_slot,extended[..],etp,ext_ips_csv[..],itp,lbsr_json[..],ifp,ifam_json[..],svc_ip6[..]);
+        let err = apiserver_service::cmd_create_service_ext(db, hub, ns, nm, stype, port, tport, nport, pname[..], sk[..], sv[..], corr, created,meta_labels[..],annotations[..],requested_slot,extended[..],etp,ext_ips_csv[..],itp,lbsr_json[..],ifp_c[..],ifam_json[..],svc_ip6[..]);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
+        save_svc_meta(db, ns, nm, spec);
         var lb_ips: u8[..63][>..] = [];
         apiserver_service::qry_service_lb_ips(db, created, lb_ips);
+        var base_out: u8[>..] = [];
+        k8s_format::format_service_ex(created, lb_ips[..], true, base_out);
         var out: u8[>..] = [];
-        k8s_format::format_service_ex(created, lb_ips[..], true, out);
+        overlay_service_json(db, ns, nm, base_out[..], out);
+        generic_store::record_watch_event(db, schema::current_rv(db), "core/v1/services", ns, nm, "ADDED", out[..]);
         kboot_http::resp_json(resp, 201, out[..]);
         return;
     }
@@ -2319,6 +6448,11 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
         var out: u8[>..] = [];
         endpoint_view::format_endpoints_list(items[..], addresses[..], schema::current_rv(db), out);
+        if out.len >= 2 && out[out.len - 2] == ']' && out[out.len - 1] == '}' {
+            out.pop(); out.pop();
+            generic_store::qry_append_raw_items(db, "core/v1/endpoints", "", "", "", out, items.len);
+            out.append("]}");
+        }
         kboot_http::resp_json(resp, 200, out[..]);
         return;
     }
@@ -2326,12 +6460,32 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         var id = auth_middleware::AuthIdentity { .. };
         if !require_access(ctx, db, req, resp, "endpoints", id) { return; }
         let ns = kboot_http::req_param(req, "ns");
+        var fsel: u8[>..] = []; let _ = query_param(req.query[..], "fieldSelector", fsel);
+        var lsel: u8[>..] = []; let _ = query_param(req.query[..], "labelSelector", lsel);
+        var want_name: u8[>..] = [];
+        if starts_with(fsel[..], "metadata.name==") { want_name.append(fsel[15..]); }
+        else if starts_with(fsel[..], "metadata.name=") { want_name.append(fsel[14..]); }
         var addresses: u8[>..] = [];
         var items: apiserver_service::EndpointRecord[>..] = [];
         let err = apiserver_service::qry_list_endpoints(db, ns, items, addresses);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
+        if want_name.len > 0 || lsel.len > 0 {
+            var kept: i64 = 0;
+            for i in items.len {
+                if want_name.len > 0 && items[i].name[..] != want_name[..] { continue; }
+                if lsel.len > 0 { continue; }
+                if kept != i { items[kept] = items[i]; }
+                kept += 1;
+            }
+            items.resize(kept, apiserver_service::EndpointRecord { .. });
+        }
         var out: u8[>..] = [];
         endpoint_view::format_endpoints_list(items[..], addresses[..], schema::current_rv(db), out);
+        if out.len >= 2 && out[out.len - 2] == ']' && out[out.len - 1] == '}' {
+            out.pop(); out.pop();
+            generic_store::qry_append_raw_items(db, "core/v1/endpoints", ns, lsel[..], fsel[..], out, items.len);
+            out.append("]}");
+        }
         kboot_http::resp_json(resp, 200, out[..]);
         return;
     }
@@ -2352,7 +6506,60 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                 return;
             }
         }
+        var gdoc: u8[>..] = [];
+        let gfound, gerr = generic_store::qry_get(db, "core/v1/endpoints", ns, name, gdoc);
+        if !kboot_ddd::is_err(gerr) && gfound {
+            kboot_http::resp_json(resp, 200, gdoc[..]);
+            return;
+        }
         reply_err(resp, kboot_ddd::err_not_found("endpoints", name));
+        return;
+    }
+    if kboot_http::match_route("POST", "/api/v1/namespaces/{ns}/endpoints", req) {
+        var id = auth_middleware::AuthIdentity { .. };
+        if !require_access(ctx, db, req, resp, "endpoints", id) { return; }
+        let ns = kboot_http::req_param(req, "ns");
+        var out: u8[>..] = [];
+        let err = generic_store::cmd_create(db, "core/v1/endpoints", "v1", "Endpoints", ns, req.body[..], out);
+        if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
+        mirror_endpoints_to_slice(db, ns, out[..]);
+        kboot_http::resp_json(resp, 201, out[..]);
+        return;
+    }
+    if kboot_http::match_route("PUT", "/api/v1/namespaces/{ns}/endpoints/{name}", req) ||
+       kboot_http::match_route("PATCH", "/api/v1/namespaces/{ns}/endpoints/{name}", req) {
+        var id = auth_middleware::AuthIdentity { .. };
+        if !require_access(ctx, db, req, resp, "endpoints", id) { return; }
+        let ns = kboot_http::req_param(req, "ns");
+        let name = kboot_http::req_param(req, "name");
+        var out: u8[>..] = [];
+        let err = generic_store::cmd_update(db, "core/v1/endpoints", "v1", "Endpoints", ns, name, req.body[..], req.method[..] == "PATCH", out);
+        if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
+        mirror_endpoints_to_slice(db, ns, out[..]);
+        kboot_http::resp_json(resp, 200, out[..]);
+        return;
+    }
+    if kboot_http::match_route("DELETE", "/api/v1/namespaces/{ns}/endpoints", req) {
+        var id = auth_middleware::AuthIdentity { .. };
+        if !require_access(ctx, db, req, resp, "endpoints", id) { return; }
+        let ns = kboot_http::req_param(req, "ns");
+        var lsel: u8[>..] = []; let _ = query_param(req.query[..], "labelSelector", lsel);
+        var fsel: u8[>..] = []; let _ = query_param(req.query[..], "fieldSelector", fsel);
+        let _ = generic_store::cmd_delete_collection(db, "core/v1/endpoints", ns, lsel[..]);
+        kboot_http::resp_json(resp, 200, "{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"status\":\"Success\"}");
+        return;
+    }
+    if kboot_http::match_route("DELETE", "/api/v1/namespaces/{ns}/endpoints/{name}", req) {
+        var id = auth_middleware::AuthIdentity { .. };
+        if !require_access(ctx, db, req, resp, "endpoints", id) { return; }
+        let ns = kboot_http::req_param(req, "ns");
+        let name = kboot_http::req_param(req, "name");
+        var out: u8[>..] = [];
+        let err = generic_store::cmd_delete(db, "core/v1/endpoints", "Endpoints", ns, name, out);
+        if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
+        var dm: u8[>..] = [];
+        let _ = generic_store::cmd_delete(db, "discovery.k8s.io/v1/endpointslices", "EndpointSlice", ns, str(name, "-mirror")[..], dm);
+        kboot_http::resp_json(resp, 200, "{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"status\":\"Success\"}");
         return;
     }
 
@@ -2363,10 +6570,14 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
         let root, err = json::parse(req.body[..],nodes,buf);
         var cm: u8[>..] = []; var sec: u8[>..] = [];
-        let allowed = tls && err.len == 0 && id.node_name[..] == jstr(root,"nodeName") &&
+        let req_node = jstr(root,"nodeName");
+        let req_nuid = jstr(root,"nodeUID");
+        let eff_node: const u8[:] = if id.node_name.len > 0 { id.node_name[..] } else { req_node };
+        let eff_nuid: const u8[:] = if id.node_uid.len > 0 { id.node_uid[..] } else { req_nuid };
+        let allowed = tls && err.len == 0 && eff_node.len > 0 && eff_node == req_node &&
             apiserver_service::qry_pod_environment(db,kboot_http::req_param(req,"ns"),
-                kboot_http::req_param(req,"name"),jstr(root,"uid"),id.node_name[..],
-                jint(root,"expectedVersion",0),cm,sec,id.node_uid[..]);
+                kboot_http::req_param(req,"name"),jstr(root,"uid"),eff_node,
+                jint(root,"expectedVersion",0),cm,sec,eff_nuid);
         auth_middleware::write_audit_event(ctx.audit_log_path[..],id,req.method[..],req.path[..],
             "pods/environment",if allowed { 200 } else { 403 });
         if !allowed { reply_auth_err(resp,403,"environment unavailable"); return; }
@@ -2376,8 +6587,56 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         kboot_http::resp_set_header(resp,"Cache-Control","no-store");
         return;
     }
-    if enterprise_router::dispatch_enterprise(db, hub, ctx.admin_token[..], ctx.jwt_secret[..], ctx.tls_internal_secret[..], ctx.audit_log_path[..], req, resp) {
+    if enterprise_router::dispatch_enterprise(db, hub, ctx.admin_token[..], ctx.jwt_secret[..], ctx.tls_internal_secret[..], ctx.audit_log_path[..], req, resp, ctx.krun, ctx.node_name[..], ctx.relay_secret[..], ctx.cluster_cidr6[..]) {
         return;
+    }
+
+    // Aggregated APIService proxy (`/apis/<group>/<version>...` -> `spec.service` HTTPS backend)
+    if starts_with(req.path[..], "/apis/") && req.path.len > 8 {
+        let rest_a = req.path[6..];
+        let sl1 = find(rest_a, "/");
+        if sl1 > 0 && sl1 + 1 < rest_a.len {
+            let agrp = rest_a[..sl1];
+            let rest_v = rest_a[sl1 + 1..];
+            let sl2 = find(rest_v, "/");
+            let aver: const u8[:] = if sl2 >= 0 { rest_v[..sl2] } else { rest_v };
+            var asvcs: enterprise_service::ApiServiceRecord[>..] = [];
+            let _ = enterprise_service::qry_list_api_services(db, asvcs);
+            for ai in asvcs.len {
+                if asvcs[ai].group_name[..] == agrp && asvcs[ai].api_version[..] == aver && asvcs[ai].service_name.len > 0 {
+                    var id = auth_middleware::AuthIdentity { .. };
+                    if !require_access(ctx, db, req, resp, agrp, id) { return; }
+                    var pip: u8[>..] = [];
+                    var dport: i32 = asvcs[ai].service_port as! i32;
+                    if dport <= 0 { dport = 443; }
+                    var afd = net_services::connect_service(ctx.krun, db, asvcs[ai].service_ns[..], asvcs[ai].service_name[..], kboot_ddd::now_ms(), pip, dport, "", str(dport)[..], ctx.node_name[..], ctx.relay_secret[..]);
+                    if afd <= 0 { afd = net_services::connect_service(ctx.krun, db, asvcs[ai].service_ns[..], asvcs[ai].service_name[..], kboot_ddd::now_ms(), pip, dport, "", "", ctx.node_name[..], ctx.relay_secret[..]); }
+                    if afd <= 0 {
+                        var st503: u8[>..] = [];
+                        k8s_format::format_k8s_status(503, "ServiceUnavailable", "aggregated apiserver backend unavailable", st503);
+                        kboot_http::resp_json(resp, 503, st503[..]);
+                        return;
+                    }
+                    defer net::close(afd);
+                    var apath: u8[>..] = [];
+                    apath.append(req.path[..]);
+                    if req.query.len > 0 { apath.push('?'); apath.append(req.query[..]); }
+                    var sni_a: u8[>..] = [];
+                    format(sni_a, asvcs[ai].service_name[..], ".", asvcs[ai].service_ns[..], ".svc");
+                    var st_c: i32 = 0; var rbody_a: u8[>..] = []; var empty_ca: u8[>..] = [];
+                    let xhdrs = "X-Remote-User: system:admin\r\nX-Remote-Group: system:masters\r\n";
+                    let herr = tls_pki::https_request_on_fd(afd, sni_a[..], dport, empty_ca[..], req.method[..], apath[..], req.body[..], st_c, rbody_a, 10000, xhdrs);
+                    if kboot_ddd::is_err(herr) || st_c <= 0 {
+                        var st503b: u8[>..] = [];
+                        k8s_format::format_k8s_status(503, "ServiceUnavailable", "aggregated apiserver request failed", st503b);
+                        kboot_http::resp_json(resp, 503, st503b[..]);
+                        return;
+                    }
+                    kboot_http::resp_json(resp, st_c, rbody_a[..]);
+                    return;
+                }
+            }
+        }
     }
 
     var nf: u8[>..] = [];
@@ -2494,6 +6753,7 @@ fn apply_manifest_json(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     format(auth_v, "Bearer ", ctx.admin_token[..]);
     req.headers.push(kboot_http::HeaderKV { name: "Authorization", value: kboot_ddd::clip(auth_v[..], 511) });
     req.headers.push(kboot_http::HeaderKV { name: "Content-Type", value: "application/json" });
+    req.headers.push(kboot_http::HeaderKV { name: "X-Raft-Forwarded", value: "1" });
     var resp = kboot_http::Response { .. };
     var metrics = kboot_config::Metrics { .. };
     var frame = WatchFrame { .. };

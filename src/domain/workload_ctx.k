@@ -29,7 +29,7 @@ struct PodSecurityPosture {
 
 @kboot_ddd::Policy("pod", "pod_security_admission")
 fn spec_pod_security(ns_level: const u8[:], posture: const PodSecurityPosture&) -> kboot_ddd::SpecResult {
-    if posture.privileged {
+    if posture.privileged && ns_level != "privileged" {
         return kboot_ddd::spec_fail("knix does not support privileged containers");
     }
     if posture.uid < -1 || posture.uid > 2147483647 || posture.gid < -1 || posture.gid > 2147483647 ||
@@ -94,10 +94,10 @@ struct PodAggregate {
     meta: kboot_ddd::AggregateMeta = kboot_ddd::AggregateMeta { .. },
     annotations_json: u8[..4095] = "{}",
     ns: u8[..63] = "default",
-    name: u8[..63] = "",
+    name: u8[..253] = "",
     image: u8[..255] = "",
-    command: u8[..255] = "",
-    args: u8[..511] = "",
+    command: u8[..4095] = "",
+    args: u8[..8191] = "",
     env_json: u8[..1023] = "{}",
     labels_json: u8[..511] = "{}",
     configmap_ref: u8[..63] = "",
@@ -121,7 +121,7 @@ struct PodAggregate {
     template_hash: u8[..31] = "",
     liveness_cmd: u8[..255] = "",
     backoff_until_ms: i64 = 0,
-    extra: u8[..4095] = "",
+    extra: u8[..65535] = "",
     pod_ip6: u8[..63] = "",
     owner_name: u8[..63] = "",
     ready: i64 = 1,
@@ -139,7 +139,7 @@ fn pod_create(ns: const cluster_ctx::NamespaceAggregate&, name: const u8[:],
     if !ns_spec.satisfied {
         return PodAggregate { .. }, kboot_ddd::err_invariant("namespace_not_active", ns_spec.reason[..]);
     }
-    let lbl, err = cluster_ctx::dns_label_parse(name);
+    let lbl, err = cluster_ctx::dns_subdomain_parse(name);
     if kboot_ddd::is_err(err) { return PodAggregate { .. }, err; }
     if !image_ref_valid(image) {
         return PodAggregate { .. }, kboot_ddd::err_validation("image", "invalid container image reference");
@@ -155,15 +155,18 @@ fn pod_create(ns: const cluster_ctx::NamespaceAggregate&, name: const u8[:],
     if !psa.satisfied {
         return PodAggregate { .. }, kboot_ddd::err_forbidden(psa.reason[..]);
     }
-    let meta = kboot_ddd::aggregate_create("pod");
+    var meta = kboot_ddd::aggregate_create("pod");
+    var raw_u: u8[>..] = [];
+    kboot_ddd::uuid_v4(raw_u);
+    meta.id = kboot_ddd::clip(raw_u[..], 63);
     let pod = PodAggregate {
         security: posture,
         meta: meta,
         ns: ns.name,
         name: lbl.raw,
         image: kboot_ddd::clip(image, 255),
-        command: kboot_ddd::clip(command, 255),
-        args: kboot_ddd::clip(args, 511),
+        command: kboot_ddd::clip(command, 4095),
+        args: kboot_ddd::clip(args, 8191),
         env_json: kboot_ddd::clip(if env_json.len > 0 { env_json } else { "{}" }, 1023),
         labels_json: kboot_ddd::clip(if labels_json.len > 0 { labels_json } else { "{}" }, 511),
         configmap_ref: kboot_ddd::clip(configmap_ref, 63),
@@ -280,12 +283,22 @@ fn pod_observe(pod: PodAggregate&, phase: const u8[:], cid: const u8[:], ip: con
         return kboot_ddd::err_concurrency("different container instance");
     }
     let address = phase == "Running" && code == 0 && ip.len > 0 && pod.pod_ip.len == 0;
+    var restarted = false;
     if address {
         pod.pod_ip = kboot_ddd::clip(ip,63);
     } else if terminal {
         pod.exit_code = code;
-        pod.phase = kboot_ddd::clip(phase,31);
         pod.message = kboot_ddd::clip(msg,255);
+        let should_restart = pod.restart_policy[..] == "Always" || (pod.restart_policy[..] == "OnFailure" && code != 0);
+        if should_restart {
+            pod.restart_count += 1;
+            pod.phase = "Scheduled";
+            pod.runtime_container_id = "";
+            pod.pod_ip = "";
+            restarted = true;
+        } else {
+            pod.phase = kboot_ddd::clip(phase,31);
+        }
     } else {
         return kboot_ddd::err_validation("phase","inconsistent Pod observation");
     }
@@ -294,11 +307,11 @@ fn pod_observe(pod: PodAggregate&, phase: const u8[:], cid: const u8[:], ip: con
     payload.append("{\"container_id\":");
     json::format_string(payload,cid);
     payload.append(",\"phase\":");
-    json::format_string(payload,phase);
+    json::format_string(payload,pod.phase[..]);
     payload.append(",\"podIP\":");
     json::format_string(payload,pod.pod_ip[..]);
     format(payload,",\"exitCode\":",code,"}");
-    let _ = kboot_ddd::collector_record(events,if address { "workload.pod.address" } else { "workload.pod.exited" },
+    let _ = kboot_ddd::collector_record(events,if address { "workload.pod.address" } else if restarted { "workload.pod.restarted" } else { "workload.pod.exited" },
         "Pod",pod.meta,corr,payload[..]);
     return kboot_ddd::ok_err();
 }
@@ -360,11 +373,11 @@ struct DeploymentAggregate {
     security: PodSecurityPosture = PodSecurityPosture { .. },
     meta: kboot_ddd::AggregateMeta = kboot_ddd::AggregateMeta { .. },
     ns: u8[..63] = "default",
-    name: u8[..63] = "",
+    name: u8[..253] = "",
     replicas: i64 = 1,
     image: u8[..255] = "",
-    command: u8[..255] = "",
-    args: u8[..511] = "",
+    command: u8[..4095] = "",
+    args: u8[..8191] = "",
     env_json: u8[..1023] = "{}",
     configmap_ref: u8[..63] = "",
     secret_ref: u8[..63] = "",
@@ -375,7 +388,7 @@ struct DeploymentAggregate {
     observed_generation: i64 = 0,
     ready_replicas: i64 = 0,
     template_hash: u8[..31] = "v1",
-    extra: u8[..4095] = "",
+    extra: u8[..65535] = "",
 }
 
 fn deployment_create(ns: const cluster_ctx::NamespaceAggregate&, name: const u8[:],
@@ -388,10 +401,10 @@ fn deployment_create(ns: const cluster_ctx::NamespaceAggregate&, name: const u8[
     if !ns_spec.satisfied {
         return DeploymentAggregate { .. }, kboot_ddd::err_invariant("namespace_not_active", ns_spec.reason[..]);
     }
-    let lbl, err = cluster_ctx::dns_label_parse(name);
+    let lbl, err = cluster_ctx::dns_subdomain_parse(name);
     if kboot_ddd::is_err(err) { return DeploymentAggregate { .. }, err; }
-    if replicas < 0 || replicas > 1024 {
-        return DeploymentAggregate { .. }, kboot_ddd::err_validation("replicas", "replicas must be in 0..1024");
+    if replicas < 0 || replicas > 10000 {
+        return DeploymentAggregate { .. }, kboot_ddd::err_validation("replicas", "replicas must be in 0..10000");
     }
     if !image_ref_valid(image) {
         return DeploymentAggregate { .. }, kboot_ddd::err_validation("image", "invalid container image reference");
@@ -405,8 +418,8 @@ fn deployment_create(ns: const cluster_ctx::NamespaceAggregate&, name: const u8[
         name: lbl.raw,
         replicas: replicas,
         image: kboot_ddd::clip(image, 255),
-        command: kboot_ddd::clip(command, 255),
-        args: kboot_ddd::clip(args, 511),
+        command: kboot_ddd::clip(command, 4095),
+        args: kboot_ddd::clip(args, 8191),
         env_json: kboot_ddd::clip(if env_json.len > 0 { env_json } else { "{}" }, 1023),
         configmap_ref: kboot_ddd::clip(configmap_ref, 63),
         secret_ref: kboot_ddd::clip(secret_ref, 63),
@@ -431,13 +444,13 @@ fn deployment_create(ns: const cluster_ctx::NamespaceAggregate&, name: const u8[
 
 fn deployment_change(dep: DeploymentAggregate&, replicas: i64, image: const u8[:], args: const u8[:],
                      events: kboot_ddd::EventCollector&, corr: const kboot_ddd::CorrelationContext&) -> kboot_ddd::DomainError {
-    if replicas < 0 || replicas > 1024 {
-        return kboot_ddd::err_validation("replicas","replicas must be in 0..1024");
+    if replicas < 0 || replicas > 10000 {
+        return kboot_ddd::err_validation("replicas","replicas must be in 0..10000");
     }
-    if (image.len > 0 && !image_ref_valid(image)) || args.len > 511 {
+    if (image.len > 0 && !image_ref_valid(image)) || args.len > 4095 {
         return kboot_ddd::err_validation("template","invalid image or arguments");
     }
-    let rollout = image.len > 0;
+    let rollout = (image.len > 0 && image != dep.image[..]) || (args.len > 0 && args != dep.args[..]);
     dep.replicas = replicas;
     dep.generation += 1;
     if rollout {

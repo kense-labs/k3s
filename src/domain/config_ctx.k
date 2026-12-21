@@ -32,9 +32,10 @@ struct ServiceCreatedEvent { ns: u8[..63] = "", name: u8[..63] = "", cluster_ip:
 struct ConfigMapAggregate {
     meta: kboot_ddd::AggregateMeta = kboot_ddd::AggregateMeta { .. },
     ns: u8[..63] = "default",
-    name: u8[..63] = "",
+    name: u8[..253] = "",
     data_json: u8[..2047] = "{}",
     immutable: bool = false,
+    rv: i64 = 0,
 }
 
 fn configmap_create(ns: const cluster_ctx::NamespaceAggregate&, name: const u8[:],
@@ -45,7 +46,7 @@ fn configmap_create(ns: const cluster_ctx::NamespaceAggregate&, name: const u8[:
     if !ns_spec.satisfied {
         return ConfigMapAggregate { .. }, kboot_ddd::err_invariant("namespace_not_active", ns_spec.reason[..]);
     }
-    let lbl, err = cluster_ctx::dns_label_parse(name);
+    let lbl, err = cluster_ctx::dns_subdomain_parse(name);
     if kboot_ddd::is_err(err) { return ConfigMapAggregate { .. }, err; }
     let body = if data_json.len > 0 { data_json } else { "{}" };
     if body.len > 2047 || body[0] != '{' {
@@ -70,10 +71,10 @@ fn configmap_create(ns: const cluster_ctx::NamespaceAggregate&, name: const u8[:
 fn configmap_update(cm: ConfigMapAggregate&, data_json: const u8[:], immutable: bool,
                     events: kboot_ddd::EventCollector&,
                     corr: const kboot_ddd::CorrelationContext&) -> kboot_ddd::DomainError {
-    if cm.immutable {
+    let body = if data_json.len > 0 { data_json } else { "{}" };
+    if cm.immutable && (!immutable || body != cm.data_json[..]) {
         return kboot_ddd::err_invariant("configmap_immutable", "cannot modify an immutable ConfigMap");
     }
-    let body = if data_json.len > 0 { data_json } else { "{}" };
     if body.len > 2047 || body[0] != '{' {
         return kboot_ddd::err_validation("data", "ConfigMap data must be a JSON object <= 2047 bytes");
     }
@@ -96,10 +97,11 @@ fn configmap_update(cm: ConfigMapAggregate&, data_json: const u8[:], immutable: 
 struct SecretAggregate {
     meta: kboot_ddd::AggregateMeta = kboot_ddd::AggregateMeta { .. },
     ns: u8[..63] = "default",
-    name: u8[..63] = "",
+    name: u8[..253] = "",
     secret_type: u8[..63] = "Opaque",
-    encrypted_blob: u8[..4095] = "",
+    encrypted_blob: u8[..16383] = "",
     key_id: u8[..31] = "k1",
+    immutable: bool = false,
 }
 
 fn secret_type_valid(t: const u8[:]) -> bool {
@@ -109,21 +111,24 @@ fn secret_type_valid(t: const u8[:]) -> bool {
 fn secret_write(ns: const cluster_ctx::NamespaceAggregate&, name: const u8[:],
                 secret_type: const u8[:], envelope: const u8[:], key_id: const u8[:], encrypted: bool,
                 events: kboot_ddd::EventCollector&, corr: const kboot_ddd::CorrelationContext&,
-                sec: SecretAggregate&) -> kboot_ddd::DomainError {
+                sec: SecretAggregate&, immutable: bool = false, data_changed: bool = true) -> kboot_ddd::DomainError {
     let active = cluster_ctx::spec_namespace_active(ns);
     if !active.satisfied { return kboot_ddd::err_invariant("namespace_not_active",active.reason[..]); }
-    let lbl, err = cluster_ctx::dns_label_parse(name);
+    let lbl, err = cluster_ctx::dns_subdomain_parse(name);
     if kboot_ddd::is_err(err) { return err; }
     let kind = if secret_type.len > 0 { secret_type } else { "Opaque" };
     if !secret_type_valid(kind) { return kboot_ddd::err_validation("type","unsupported Secret type"); }
     let prefix = if encrypted { "k3s:enc:v1:" } else { "k3s:plain:v1:" };
-    let limit: i64 = if encrypted { 4095 } else { 1813 };
+    let limit: i64 = 16383;
     if !starts_with(envelope,prefix) || envelope.len > limit {
         return kboot_ddd::err_invariant("secret_envelope","invalid Secret envelope");
     }
     if sec.meta.id.len > 0 {
         if sec.ns[..] != ns.name[..] || sec.name[..] != name || sec.secret_type[..] != kind {
             return kboot_ddd::err_validation("type","Secret identity and type are immutable");
+        }
+        if sec.immutable && (!immutable || data_changed) {
+            return kboot_ddd::err_validation("immutable","field is immutable when `immutable` is set");
         }
         kboot_ddd::aggregate_touch(sec.meta);
     } else {
@@ -132,8 +137,9 @@ fn secret_write(ns: const cluster_ctx::NamespaceAggregate&, name: const u8[:],
         sec.name = lbl.raw;
         sec.secret_type = kboot_ddd::clip(kind,63);
     }
-    sec.encrypted_blob = kboot_ddd::clip(envelope,4095);
+    sec.encrypted_blob = kboot_ddd::clip(envelope,16383);
     sec.key_id = kboot_ddd::clip(key_id,31);
+    sec.immutable = immutable;
     // Domain event intentionally omits secret data (zero secret leakage in outbox!)
     var payload: u8[>..] = [];
     payload.append("{\"namespace\":"); json::format_string(payload, sec.ns[..]);
@@ -175,29 +181,59 @@ struct ServiceAggregate {
 
 // Extended ClusterIP ports use numeric targets. Keep the original scalar
 // representation for legacy single TCP Services and host listeners.
-fn normalize_ports(arr: json::Node?, out: u8[>..]&) -> bool {
+fn normalize_ports(arr: json::Node?, out: u8[>..]&, allow_node_port: bool = false) -> bool {
     if !arr || !arr.first { return false; }
     match arr.val { Arr => {}, _ => { return false; }, }
-    var cur = arr.first;
+    var cur .= arr.first;
+    guard cur else { return false; }
+    let multi = if cur.next { true } else { false };
     out.push('[');
     while cur {
         let name, named = json::as_string(json::member(cur,"name"));
-        if !named || name.len > 31 || !cluster_ctx::dns_label_valid(name) || json::member(cur,"nodePort") { return false; }
+        if multi && (!named || name.len == 0 || name.len > 31 || !cluster_ctx::dns_label_valid(name)) { return false; }
+        if !multi && named && name.len > 0 && (name.len > 31 || !cluster_ctx::dns_label_valid(name)) { return false; }
+        let np_node = json::member(cur,"nodePort");
+        var np_val: i64 = 0;
+        if np_node {
+            let npv, npok = json::as_i64(np_node);
+            if !npok || npv < 0 || npv > 65535 { return false; }
+            if npv > 0 && !allow_node_port { return false; }
+            np_val = npv;
+        }
         let port, ok = json::as_i64(json::member(cur,"port"));
+        if !ok || port < 1 || port > 65535 { return false; }
         let target = json::member(cur,"targetPort");
-        let tp, valid = json::as_i64(target);
-        if !ok || port < 1 || port > 65535 || (target && (!valid || tp < 1 || tp > 65535)) { return false; }
+        var tp: i64 = port;
+        var tp_str: u8[..31] = "";
+        if target {
+            let tpv, valid = json::as_i64(target);
+            if valid {
+                if tpv < 0 || tpv > 65535 { return false; }
+                if tpv > 0 { tp = tpv; }
+            } else {
+                let tps, sok = json::as_string(target);
+                if !sok || tps.len == 0 || tps.len > 31 { return false; }
+                tp_str = kboot_ddd::clip(tps, 31);
+            }
+        }
         let proto, _ = json::as_string(json::member(cur,"protocol"));
-        if json::member(cur,"protocol") && proto != "TCP" && proto != "UDP" { return false; }
+        if json::member(cur,"protocol") && proto != "TCP" && proto != "UDP" && proto != "SCTP" { return false; }
+        let eff_proto: const u8[:] = if proto == "UDP" { "UDP" } else if proto == "SCTP" { "SCTP" } else { "TCP" };
         var prev = arr.first;
         while prev && prev != cur {
             let other, _ = json::as_string(json::member(prev,"name"));
             let number, _ = json::as_i64(json::member(prev,"port"));
             let protocol, _ = json::as_string(json::member(prev,"protocol"));
-            if other == name || (number == port && (protocol == "UDP") == (proto == "UDP")) { return false; }
+            let p_eff: const u8[:] = if protocol == "UDP" { "UDP" } else if protocol == "SCTP" { "SCTP" } else { "TCP" };
+            if (name.len > 0 && other == name) || (number == port && p_eff == eff_proto) { return false; }
             prev .= prev.next;
         }
-        format(out,"{\"name\":\"",name,"\",\"protocol\":\"",if proto == "UDP" { "UDP" } else { "TCP" },"\",\"port\":",port,",\"targetPort\":",if target { tp } else { port },"}");
+        out.push('{');
+        if name.len > 0 { format(out,"\"name\":\"",name,"\","); }
+        format(out,"\"protocol\":\"",eff_proto,"\",\"port\":",port,",\"targetPort\":");
+        if tp_str.len > 0 { json::format_string(out, tp_str[..]); } else { format(out, tp); }
+        if np_val > 0 { format(out,",\"nodePort\":",np_val); }
+        out.push('}');
         if out.len >= 2047 { return false; }
         cur .= cur.next;
         if cur { out.push(','); }
@@ -249,14 +285,23 @@ fn service_create(ns: const cluster_ctx::NamespaceAggregate&, name: const u8[:],
     let lbl, err = cluster_ctx::dns_label_parse(name);
     if kboot_ddd::is_err(err) { return ServiceAggregate { .. }, err; }
     let st = if service_type.len > 0 { service_type } else { "ClusterIP" };
-    if st != "ClusterIP" && st != "NodePort" && st != "LoadBalancer" {
-        return ServiceAggregate { .. }, kboot_ddd::err_validation("type", "must be ClusterIP, NodePort, or LoadBalancer");
+    if st != "ClusterIP" && st != "NodePort" && st != "LoadBalancer" && st != "ExternalName" {
+        return ServiceAggregate { .. }, kboot_ddd::err_validation("type", "must be ClusterIP, NodePort, LoadBalancer, or ExternalName");
     }
-    if port < 1 || port > 65535 || target_port < 1 || target_port > 65535 {
+    let headless = slot == -1;
+    let allow_zero_ports = st == "ExternalName" || headless;
+    let eff_tp = if target_port == 0 && port > 0 { port } else { target_port };
+    if allow_zero_ports && port == 0 && eff_tp == 0 {
+        // Headless and ExternalName services may omit ports.
+    } else if port < 1 || port > 65535 || eff_tp < 1 || eff_tp > 65535 {
         return ServiceAggregate { .. }, kboot_ddd::err_validation("port", "port and targetPort must be 1..65535");
     }
     var cluster_ip: u8[>..] = [];
-    if slot <= 0 || !cluster_ip_for_slot(slot,cluster_ip) {
+    if st == "ExternalName" {
+        cluster_ip.append("");
+    } else if headless {
+        cluster_ip.append("None");
+    } else if slot <= 0 || !cluster_ip_for_slot(slot,cluster_ip) {
         return ServiceAggregate { .. }, kboot_ddd::err_infra("ipam_exhausted","no available Service address");
     }
     let svc = ServiceAggregate {
@@ -266,7 +311,7 @@ fn service_create(ns: const cluster_ctx::NamespaceAggregate&, name: const u8[:],
         service_type: kboot_ddd::clip(st, 31),
         cluster_ip: cluster_ip[..],
         port: port,
-        target_port: target_port,
+        target_port: eff_tp,
         selector_key: kboot_ddd::clip(if selector_key.len > 0 { selector_key } else { "app" }, 63),
         selector_val: kboot_ddd::clip(if selector_val.len > 0 { selector_val } else { name }, 63),
     };

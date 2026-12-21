@@ -38,6 +38,40 @@ fn dns_label_parse(s: const u8[:]) -> DnsLabel, kboot_ddd::DomainError {
     return DnsLabel { raw: kboot_ddd::clip(s, 63) }, kboot_ddd::ok_err();
 }
 
+@kboot_ddd::ValueObject("DnsSubdomain")
+struct DnsSubdomain {
+    raw: u8[..253] = "",
+}
+
+fn dns_subdomain_valid(s: const u8[:]) -> bool {
+    if s.len == 0 || s.len > 253 { return false; }
+    var pos: i64 = 0;
+    while pos < s.len {
+        var dot = pos;
+        while dot < s.len && s[dot] != '.' { dot += 1; }
+        let seg = s[pos..dot];
+        if seg.len == 0 { return false; }
+        let first = seg[0];
+        let last = seg[seg.len - 1];
+        let f_ok = (first >= 'a' && first <= 'z') || (first >= '0' && first <= '9');
+        let l_ok = (last >= 'a' && last <= 'z') || (last >= '0' && last <= '9');
+        if !f_ok || !l_ok { return false; }
+        for c in seg {
+            if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') { return false; }
+        }
+        if dot == s.len { return true; }
+        pos = dot + 1;
+    }
+    return false;
+}
+
+fn dns_subdomain_parse(s: const u8[:]) -> DnsSubdomain, kboot_ddd::DomainError {
+    if !dns_subdomain_valid(s) {
+        return DnsSubdomain { .. }, kboot_ddd::err_validation("name", "must be a valid RFC 1123 lowercase DNS subdomain (1..253 chars, [a-z0-9-.])");
+    }
+    return DnsSubdomain { raw: kboot_ddd::clip(s, 253) }, kboot_ddd::ok_err();
+}
+
 @kboot_ddd::ValueObject("PodSecurityLevel")
 struct PodSecurityLevel {
     level: u8[..15] = "baseline",
@@ -142,7 +176,7 @@ struct NodeAggregate {
     name: u8[..63] = "",
     internal_ip: u8[..63] = "127.0.0.1",
     runtime_version: u8[..63] = "",
-    kubelet_version: u8[..31] = "v1.37.9+k3s1",
+    kubelet_version: u8[..31] = "v1.37.3+k3s1",
     os_image: u8[..63] = "k3s-krun",
     arch: u8[..31] = "unknown",
     ready: bool = false,
@@ -173,7 +207,7 @@ fn node_register(name: const u8[:], ip: const u8[:], runtime_ver: const u8[:],
         name: lbl.raw,
         internal_ip: kboot_ddd::clip(ip, 63),
         runtime_version: kboot_ddd::clip(runtime_ver, 63),
-        kubelet_version: "v1.37.9+k3s1",
+        kubelet_version: "v1.37.3+k3s1",
         os_image: "k3s-krun",
         arch: kboot_ddd::clip(if arch.len > 0 { arch } else { "unknown" }, 31),
         ready: runtime_ready,

@@ -374,10 +374,21 @@ struct CronJobAggregate {
 }
 
 fn cron_atom_matches(field: const u8[:], value: i64) -> bool {
-    if field == "*" { return true; }
-    if starts_with(field, "*/") {
-        let step, ok = parse_int(field[2..]);
-        return ok && step > 0 && (value % step) == 0;
+    if field == "*" || field == "?" { return true; }
+    let sl = find(field, "/");
+    if sl > 0 {
+        let step, sok = parse_int(field[sl + 1..]);
+        if !sok || step <= 0 { return false; }
+        let base = field[..sl];
+        if base == "*" || base == "?" { return (value % step) == 0; }
+        let dash = find(base, "-");
+        if dash > 0 {
+            let lo, ok1 = parse_int(base[..dash]);
+            let hi, ok2 = parse_int(base[dash + 1..]);
+            return ok1 && ok2 && value >= lo && value <= hi && ((value - lo) % step) == 0;
+        }
+        let lo, ok1 = parse_int(base);
+        return ok1 && value >= lo && ((value - lo) % step) == 0;
     }
     let dash = find(field, "-");
     if dash > 0 {
@@ -455,7 +466,7 @@ struct PvcAggregate {
     labels_json: u8[..511] = "{}",
     annotations_json: u8[..4095] = "{}",
     ns: u8[..63] = "default",
-    name: u8[..63] = "",
+    name: u8[..253] = "",
     storage_class: u8[..63] = "local-path",
     access_mode: u8[..31] = "ReadWriteOnce",
     capacity_mb: i64 = 1024,
@@ -489,7 +500,7 @@ struct IngressAggregate {
     labels_json: u8[..511] = "{}",
     annotations_json: u8[..4095] = "{}",
     ns: u8[..63] = "default",
-    name: u8[..63] = "",
+    name: u8[..253] = "",
     host: u8[..127] = "",
     path_prefix: u8[..127] = "/",
     service_name: u8[..63] = "",
