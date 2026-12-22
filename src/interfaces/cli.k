@@ -1,4 +1,4 @@
-// Interfaces Layer: Enterprise K3s Declarative CLI powered by Cordis CLI (`cordis_cli`)
+// Interfaces Layer: Enterprise K3s Declarative CLI powered by KCLI (`kcli`)
 // Idiomatic K CLI architecture: typed Command & Flag schema, nested subcommands,
 // CLI commands (server, agent, token, secrets-encrypt, etcd-snapshot, certificate,
 // kubectl, check-config, kubeconfig, doctor, version, kact), native WebSocket `kubectl exec`,
@@ -18,7 +18,7 @@ import kboot_config;
 import kboot_http;
 import kboot_orm;
 import kboot_realtime;
-import cordis_cli;
+import kcli;
 import crypto_tls;
 import src.domain.workload_ctx;
 import src.infrastructure.schema;
@@ -163,98 +163,115 @@ let F_ETCD_S3_SKIP_SSL: i64 = 81;
 let F_FORCE: i64            = 82;
 let F_SKIP: i64             = 83;
 
-let CLI_FLAGS: const cordis_cli::Flag[84] = [
-    cordis_cli::Flag { name: "data-dir", short: 'd', kind: cordis_cli::TEXT, value_name: "DIR", default_value: "./k3s-data", has_default: true, inherit: true, summary: "Cluster state directory (DB, TLS PKI, local-path storage)" },
-    cordis_cli::Flag { name: "db", kind: cordis_cli::TEXT, value_name: "PATH", inherit: true, summary: "Explicit SQLite WAL database path (defaults to <data-dir>/state.db)" },
-    cordis_cli::Flag { name: "container-runtime-endpoint", kind: cordis_cli::TEXT, value_name: "PATH", inherit: true, summary: "Connect to an existing krun CRI v1 Unix socket (krun only)" },
-    cordis_cli::Flag { name: "token", short: 't', kind: cordis_cli::TEXT, value_name: "TOKEN", inherit: true, repeatable: true, summary: "Cluster admin or agent join bearer token" },
-    cordis_cli::Flag { name: "node", short: 'n', kind: cordis_cli::TEXT, value_name: "NAME", inherit: true, summary: "Node name registered in cluster" },
-    cordis_cli::Flag { command: CMD_SERVER, name: "https-listen-port", kind: cordis_cli::INTEGER, value_name: "PORT", default_value: "6443", has_default: true, summary: "Native Pure-K TLS 1.3 + mTLS HTTPS API port" },
-    cordis_cli::Flag { command: CMD_SERVER, name: "port", short: 'p', kind: cordis_cli::INTEGER, value_name: "PORT", default_value: "0", has_default: true, summary: "Internal loopback HTTP port (defaults to disabled when TLS is active)" },
-    cordis_cli::Flag { command: CMD_SERVER, name: "bind-address", kind: cordis_cli::TEXT, value_name: "IP", default_value: "127.0.0.1", has_default: true, summary: "Bind address for API server and service proxies" },
-    cordis_cli::Flag { command: CMD_SERVER, name: "enc-key", kind: cordis_cli::TEXT, value_name: "KEY", summary: "Secret encryption-at-rest master key (>=16 bytes)" },
-    cordis_cli::Flag { command: CMD_SERVER, name: "enc-key-id", kind: cordis_cli::TEXT, value_name: "ID", default_value: "k1", has_default: true, summary: "Active Secret encryption key ID" },
-    cordis_cli::Flag { name: "tls-san", kind: cordis_cli::TEXT, value_name: "SAN", inherit: true, repeatable: true, summary: "Extra X.509 SAN entry (e.g. DNS:k3s.local,IP:10.0.0.5)" },
-    cordis_cli::Flag { command: CMD_SERVER, name: "dns-port", kind: cordis_cli::INTEGER, value_name: "PORT", default_value: "0", has_default: true, summary: "Enable built-in RFC 1035 UDP+TCP DNS server on this port" },
-    cordis_cli::Flag { command: CMD_SERVER, name: "ingress-port", kind: cordis_cli::INTEGER, value_name: "PORT", default_value: "0", has_default: true, summary: "Enable built-in L7 HTTP Ingress reverse proxy on this port" },
-    cordis_cli::Flag { command: CMD_SERVER, name: "audit-log", kind: cordis_cli::TEXT, value_name: "PATH", summary: "Append-only Kubernetes Audit Event JSONL log file" },
-    cordis_cli::Flag { name: "tick-ms", kind: cordis_cli::INTEGER, value_name: "MS", default_value: "500", has_default: true, inherit: true, summary: "Reconciliation / agent sync interval in milliseconds" },
-    cordis_cli::Flag { command: CMD_SERVER, name: "disable-tls", summary: "Disable native TLS listener (plaintext loopback HTTP only)" },
-    cordis_cli::Flag { name: "server", short: 's', kind: cordis_cli::TEXT, value_name: "URL", inherit: true, repeatable: true, summary: "K3s API server URL (e.g. https://127.0.0.1:6443)" },
-    cordis_cli::Flag { name: "ca-cert", kind: cordis_cli::TEXT, value_name: "PATH", inherit: true, summary: "Cluster CA certificate path for verifying server TLS" },
-    cordis_cli::Flag { command: CMD_KUBECONFIG, name: "mtls", summary: "Emit mTLS client-certificate kubeconfig instead of bearer token" },
-    cordis_cli::Flag { command: CMD_TOKEN_CREATE, name: "role", kind: cordis_cli::TEXT, value_name: "ROLE", default_value: "system:nodes", has_default: true, summary: "RBAC role granted by join token" },
-    cordis_cli::Flag { command: CMD_TOKEN_CREATE, name: "ttl", kind: cordis_cli::TEXT, value_name: "DUR", summary: "Join token TTL duration (e.g. 0, 20s, 5m, 24h)" },
-    cordis_cli::Flag { command: CMD_TOKEN_CREATE, name: "description", kind: cordis_cli::TEXT, value_name: "DESC", summary: "Human-readable description for bootstrap token" },
-    cordis_cli::Flag { command: CMD_TOKEN_ROTATE, name: "new-token", kind: cordis_cli::TEXT, value_name: "TOKEN", summary: "New server/agent token value" },
-    cordis_cli::Flag { name: "name", kind: cordis_cli::TEXT, value_name: "NAME", inherit: true, summary: "Snapshot name/prefix or path for etcd-snapshot" },
-    cordis_cli::Flag { name: "etcd-snapshot-dir", kind: cordis_cli::TEXT, value_name: "DIR", inherit: true, summary: "Directory to store/read etcd snapshots" },
-    cordis_cli::Flag { command: CMD_SNAPSHOT_PRUNE, name: "snapshot-retention", kind: cordis_cli::INTEGER, value_name: "N", default_value: "5", has_default: true, summary: "Number of snapshots to retain when pruning" },
-    cordis_cli::Flag { command: CMD_CERT_ROTATE_CA, name: "path", kind: cordis_cli::TEXT, value_name: "DIR", summary: "Directory containing custom server-ca.crt & server-ca.key" },
-    cordis_cli::Flag { command: CMD_SERVER, name: "write-kubeconfig", short: 'o', kind: cordis_cli::TEXT, value_name: "PATH", summary: "Write kubeconfig file on server startup" },
-    cordis_cli::Flag { inherit: true, name: "node-ip", kind: cordis_cli::TEXT, value_name: "IP", repeatable: true, summary: "IPv4 address to advertise for this node" },
-    cordis_cli::Flag { command: CMD_SERVER, name: "node-external-ip", kind: cordis_cli::TEXT, value_name: "IP", repeatable: true, summary: "External IPv4 address to advertise for this node" },
-    cordis_cli::Flag { command: CMD_SERVER, name: "node-label", kind: cordis_cli::TEXT, value_name: "K=V", repeatable: true, summary: "Register node with label key=value (comma-separated allowed)" },
-    cordis_cli::Flag { command: CMD_SERVER, name: "node-taint", kind: cordis_cli::TEXT, value_name: "SPEC", repeatable: true, summary: "Register node with taint key=value:Effect" },
-    cordis_cli::Flag { command: CMD_SERVER, name: "with-node-id", summary: "Append persistent random 8-hex suffix to node name" },
-    cordis_cli::Flag { command: CMD_SERVER, name: "config", short: 'c', kind: cordis_cli::TEXT, value_name: "FILE", summary: "Load server configuration from YAML file" },
-    cordis_cli::Flag { command: CMD_SERVER, name: "cluster-reset", summary: "Reset cluster datastore from snapshot and exit" },
-    cordis_cli::Flag { command: CMD_SERVER, name: "cluster-reset-restore-path", kind: cordis_cli::TEXT, value_name: "PATH", summary: "Snapshot file path to restore during --cluster-reset" },
-    cordis_cli::Flag { command: CMD_SERVER, name: "supervisor-port", kind: cordis_cli::INTEGER, value_name: "PORT", default_value: "0", has_default: true, summary: "Optional separate supervisor TLS port for agent join/control-plane traffic" },
-    cordis_cli::Flag { inherit: true, name: "snapshot-compress", summary: "Compress etcd-snapshot output with pure-K RFC 1952 gzip" },
-    cordis_cli::Flag { inherit: true, name: "s3", summary: "Enable S3-compatible remote snapshot storage (AWS SigV4)" },
-    cordis_cli::Flag { inherit: true, name: "s3-endpoint", kind: cordis_cli::TEXT, value_name: "URL", summary: "S3 endpoint host[:port] or http(s):// URL" },
-    cordis_cli::Flag { inherit: true, name: "s3-bucket", kind: cordis_cli::TEXT, value_name: "BUCKET", summary: "S3 bucket name for snapshots" },
-    cordis_cli::Flag { inherit: true, name: "s3-region", kind: cordis_cli::TEXT, value_name: "REGION", default_value: "us-east-1", has_default: true, summary: "S3 region for AWS SigV4 signing" },
-    cordis_cli::Flag { inherit: true, name: "s3-access-key", kind: cordis_cli::TEXT, value_name: "KEY", summary: "S3 access key ID" },
-    cordis_cli::Flag { inherit: true, name: "s3-secret-key", kind: cordis_cli::TEXT, value_name: "SECRET", summary: "S3 secret access key" },
-    cordis_cli::Flag { inherit: true, name: "s3-folder", kind: cordis_cli::TEXT, value_name: "FOLDER", summary: "S3 key prefix folder for snapshots" },
-    cordis_cli::Flag { inherit: true, name: "s3-insecure", summary: "Use plaintext HTTP for S3 endpoint" },
-    cordis_cli::Flag { command: CMD_SERVER, name: "write-kubeconfig-mode", kind: cordis_cli::TEXT, value_name: "MODE", summary: "Octal file mode for kubeconfig (e.g. 0644)" },
-    cordis_cli::Flag { inherit: true, name: "private-registry", kind: cordis_cli::TEXT, value_name: "PATH", summary: "Private registry / mirror YAML config path (registries.yaml)" },
-    cordis_cli::Flag { command: CMD_SERVER, name: "disable-etcd", summary: "Run server without registering as an embedded datastore member" },
-    cordis_cli::Flag { command: CMD_SERVER, name: "cluster-init", repeatable: true, summary: "Initialize HA control-plane cluster datastore" },
-    cordis_cli::Flag { command: CMD_SERVER, name: "disable-agent", summary: "Run server without local kubelet/agent node registration" },
-    cordis_cli::Flag { command: CMD_SERVER, name: "disable-apiserver", summary: "Run datastore-only server without serving Kubernetes workload APIs" },
-    cordis_cli::Flag { command: CMD_SERVER, name: "disable-controller-manager", summary: "Disable kube-controller-manager reconciliation on this server" },
-    cordis_cli::Flag { command: CMD_SERVER, name: "disable-scheduler", summary: "Disable kube-scheduler on this server" },
-    cordis_cli::Flag { command: CMD_SERVER, name: "disable", kind: cordis_cli::TEXT, value_name: "LIST", repeatable: true, summary: "Comma-separated built-in components/manifests to disable (e.g. traefik,servicelb)" },
-    cordis_cli::Flag { command: CMD_SERVER, name: "cluster-cidr", kind: cordis_cli::TEXT, value_name: "CIDRS", summary: "IPv4/IPv6 Pod cluster CIDR(s) (comma-separated for dual-stack)" },
-    cordis_cli::Flag { command: CMD_SERVER, name: "service-cidr", kind: cordis_cli::TEXT, value_name: "CIDRS", summary: "IPv4/IPv6 Service cluster CIDR(s) (comma-separated for dual-stack)" },
-    cordis_cli::Flag { name: "kubelet-port", kind: cordis_cli::INTEGER, value_name: "PORT", default_value: "0", has_default: true, inherit: true, summary: "Cross-node kubelet/relay TCP port (0 = auto ephemeral)" },
-    cordis_cli::Flag { name: "pod-cidr", kind: cordis_cli::TEXT, value_name: "CIDR", inherit: true, summary: "Explicit per-node Pod IPv4 CIDR (e.g. 10.88.2.0/24)" },
-    cordis_cli::Flag { command: CMD_SERVER, name: "datastore-endpoint", kind: cordis_cli::TEXT, value_name: "URL", repeatable: true, summary: "External datastore URL (postgres://... or sqlite://...)" },
-    cordis_cli::Flag { inherit: true, name: "etcd-s3", repeatable: true, summary: "Enable S3-compatible remote snapshot storage (alias for --s3)" },
-    cordis_cli::Flag { inherit: true, name: "etcd-s3-endpoint", kind: cordis_cli::TEXT, value_name: "URL", repeatable: true, summary: "S3 endpoint host[:port] or http(s):// URL" },
-    cordis_cli::Flag { inherit: true, name: "etcd-s3-bucket", kind: cordis_cli::TEXT, value_name: "BUCKET", repeatable: true, summary: "S3 bucket name for snapshots" },
-    cordis_cli::Flag { inherit: true, name: "etcd-s3-region", kind: cordis_cli::TEXT, value_name: "REGION", repeatable: true, summary: "S3 region for AWS SigV4 signing" },
-    cordis_cli::Flag { inherit: true, name: "etcd-s3-access-key", kind: cordis_cli::TEXT, value_name: "KEY", repeatable: true, summary: "S3 access key ID" },
-    cordis_cli::Flag { inherit: true, name: "etcd-s3-secret-key", kind: cordis_cli::TEXT, value_name: "SECRET", repeatable: true, summary: "S3 secret access key" },
-    cordis_cli::Flag { inherit: true, name: "etcd-s3-folder", kind: cordis_cli::TEXT, value_name: "FOLDER", repeatable: true, summary: "S3 key prefix folder for snapshots" },
-    cordis_cli::Flag { inherit: true, name: "etcd-s3-insecure", repeatable: true, summary: "Use plaintext HTTP for S3 endpoint" },
-    cordis_cli::Flag { command: CMD_SERVER, name: "secrets-encryption", repeatable: true, summary: "Enable Secret encryption-at-rest" },
-    cordis_cli::Flag { inherit: true, name: "node-name", kind: cordis_cli::TEXT, value_name: "NAME", repeatable: true, summary: "Node name (alias for --node)" },
-    cordis_cli::Flag { command: CMD_SERVER, name: "agent-token", kind: cordis_cli::TEXT, value_name: "TOKEN", repeatable: true, summary: "Shared secret used to join agents to the cluster" },
-    cordis_cli::Flag { inherit: true, name: "debug", repeatable: true, summary: "Enable debug logging" },
-    cordis_cli::Flag { inherit: true, name: "protect-kernel-defaults", repeatable: true, summary: "Kernel tuning behavior for CIS hardening" },
-    cordis_cli::Flag { command: CMD_SERVER, name: "flannel-backend", kind: cordis_cli::TEXT, value_name: "BACKEND", repeatable: true, summary: "Flannel networking backend" },
-    cordis_cli::Flag { command: CMD_SERVER, name: "kube-apiserver-arg", kind: cordis_cli::TEXT, value_name: "ARG", repeatable: true, summary: "Customized flag for kube-apiserver" },
-    cordis_cli::Flag { command: CMD_SERVER, name: "kube-controller-manager-arg", kind: cordis_cli::TEXT, value_name: "ARG", repeatable: true, summary: "Customized flag for kube-controller-manager" },
-    cordis_cli::Flag { inherit: true, name: "kubelet-arg", kind: cordis_cli::TEXT, value_name: "ARG", repeatable: true, summary: "Customized flag for kubelet" },
-    cordis_cli::Flag { inherit: true, name: "etcd-snapshot-compress", summary: "Compress etcd snapshots with gzip" },
-    cordis_cli::Flag { inherit: true, name: "etcd-snapshot-retention", kind: cordis_cli::INTEGER, value_name: "N", default_value: "5", has_default: true, summary: "Number of snapshots to retain" },
-    cordis_cli::Flag { inherit: true, name: "etcd-snapshot-schedule-cron", kind: cordis_cli::TEXT, value_name: "CRON", summary: "Snapshot interval time in cron spec" },
-    cordis_cli::Flag { inherit: true, name: "etcd-snapshot-name", kind: cordis_cli::TEXT, value_name: "NAME", summary: "Set the base name of etcd snapshots" },
-    cordis_cli::Flag { inherit: true, name: "etcd-s3-skip-ssl-verify", repeatable: true, summary: "Skip TLS certificate verification for S3 endpoint" },
-    cordis_cli::Flag { command: CMD_SECRETS_REENCRYPT, name: "force", short: 'f', summary: "Force secrets reencryption" },
-    cordis_cli::Flag { command: CMD_SECRETS_REENCRYPT, name: "skip", summary: "Skip secret reencryption stage check" },
+let CLI_FLAGS: const kcli::FlagSpec[84] = [
+    kcli::FlagSpec { name: "data-dir", short: 'd', kind: kcli::KIND_TEXT, value_name: "DIR", default_value: "./k3s-data", has_default: true, inherit: true, summary: "Cluster state directory (DB, TLS PKI, local-path storage)" },
+    kcli::FlagSpec { name: "db", kind: kcli::KIND_TEXT, value_name: "PATH", inherit: true, summary: "Explicit SQLite WAL database path (defaults to <data-dir>/state.db)" },
+    kcli::FlagSpec { name: "container-runtime-endpoint", kind: kcli::KIND_TEXT, value_name: "PATH", inherit: true, summary: "Connect to an existing krun CRI v1 Unix socket (krun only)" },
+    kcli::FlagSpec { name: "token", short: 't', kind: kcli::KIND_TEXT, value_name: "TOKEN", inherit: true, repeatable: true, summary: "Cluster admin or agent join bearer token" },
+    kcli::FlagSpec { name: "node", short: 'n', kind: kcli::KIND_TEXT, value_name: "NAME", inherit: true, summary: "Node name registered in cluster" },
+    kcli::FlagSpec { command: CMD_SERVER, name: "https-listen-port", kind: kcli::KIND_INTEGER, value_name: "PORT", default_value: "6443", has_default: true, summary: "Native Pure-K TLS 1.3 + mTLS HTTPS API port" },
+    kcli::FlagSpec { command: CMD_SERVER, name: "port", short: 'p', kind: kcli::KIND_INTEGER, value_name: "PORT", default_value: "0", has_default: true, summary: "Internal loopback HTTP port (defaults to disabled when TLS is active)" },
+    kcli::FlagSpec { command: CMD_SERVER, name: "bind-address", kind: kcli::KIND_TEXT, value_name: "IP", default_value: "127.0.0.1", has_default: true, summary: "Bind address for API server and service proxies" },
+    kcli::FlagSpec { command: CMD_SERVER, name: "enc-key", kind: kcli::KIND_TEXT, value_name: "KEY", summary: "Secret encryption-at-rest master key (>=16 bytes)" },
+    kcli::FlagSpec { command: CMD_SERVER, name: "enc-key-id", kind: kcli::KIND_TEXT, value_name: "ID", default_value: "k1", has_default: true, summary: "Active Secret encryption key ID" },
+    kcli::FlagSpec { name: "tls-san", kind: kcli::KIND_TEXT, value_name: "SAN", inherit: true, repeatable: true, summary: "Extra X.509 SAN entry (e.g. DNS:k3s.local,IP:10.0.0.5)" },
+    kcli::FlagSpec { command: CMD_SERVER, name: "dns-port", kind: kcli::KIND_INTEGER, value_name: "PORT", default_value: "0", has_default: true, summary: "Enable built-in RFC 1035 UDP+TCP DNS server on this port" },
+    kcli::FlagSpec { command: CMD_SERVER, name: "ingress-port", kind: kcli::KIND_INTEGER, value_name: "PORT", default_value: "0", has_default: true, summary: "Enable built-in L7 HTTP Ingress reverse proxy on this port" },
+    kcli::FlagSpec { command: CMD_SERVER, name: "audit-log", kind: kcli::KIND_TEXT, value_name: "PATH", summary: "Append-only Kubernetes Audit Event JSONL log file" },
+    kcli::FlagSpec { name: "tick-ms", kind: kcli::KIND_INTEGER, value_name: "MS", default_value: "500", has_default: true, inherit: true, summary: "Reconciliation / agent sync interval in milliseconds" },
+    kcli::FlagSpec { command: CMD_SERVER, name: "disable-tls", summary: "Disable native TLS listener (plaintext loopback HTTP only)" },
+    kcli::FlagSpec { name: "server", short: 's', kind: kcli::KIND_TEXT, value_name: "URL", inherit: true, repeatable: true, summary: "K3s API server URL (e.g. https://127.0.0.1:6443)" },
+    kcli::FlagSpec { name: "ca-cert", kind: kcli::KIND_TEXT, value_name: "PATH", inherit: true, summary: "Cluster CA certificate path for verifying server TLS" },
+    kcli::FlagSpec { command: CMD_KUBECONFIG, name: "mtls", summary: "Emit mTLS client-certificate kubeconfig instead of bearer token" },
+    kcli::FlagSpec { command: CMD_TOKEN_CREATE, name: "role", kind: kcli::KIND_TEXT, value_name: "ROLE", default_value: "system:nodes", has_default: true, summary: "RBAC role granted by join token" },
+    kcli::FlagSpec { command: CMD_TOKEN_CREATE, name: "ttl", kind: kcli::KIND_TEXT, value_name: "DUR", summary: "Join token TTL duration (e.g. 0, 20s, 5m, 24h)" },
+    kcli::FlagSpec { command: CMD_TOKEN_CREATE, name: "description", kind: kcli::KIND_TEXT, value_name: "DESC", summary: "Human-readable description for bootstrap token" },
+    kcli::FlagSpec { command: CMD_TOKEN_ROTATE, name: "new-token", kind: kcli::KIND_TEXT, value_name: "TOKEN", summary: "New server/agent token value" },
+    kcli::FlagSpec { name: "name", kind: kcli::KIND_TEXT, value_name: "NAME", inherit: true, summary: "Snapshot name/prefix or path for etcd-snapshot" },
+    kcli::FlagSpec { name: "etcd-snapshot-dir", kind: kcli::KIND_TEXT, value_name: "DIR", inherit: true, summary: "Directory to store/read etcd snapshots" },
+    kcli::FlagSpec { command: CMD_SNAPSHOT_PRUNE, name: "snapshot-retention", kind: kcli::KIND_INTEGER, value_name: "N", default_value: "5", has_default: true, summary: "Number of snapshots to retain when pruning" },
+    kcli::FlagSpec { command: CMD_CERT_ROTATE_CA, name: "path", kind: kcli::KIND_TEXT, value_name: "DIR", summary: "Directory containing custom server-ca.crt & server-ca.key" },
+    kcli::FlagSpec { command: CMD_SERVER, name: "write-kubeconfig", short: 'o', kind: kcli::KIND_TEXT, value_name: "PATH", summary: "Write kubeconfig file on server startup" },
+    kcli::FlagSpec { inherit: true, name: "node-ip", kind: kcli::KIND_TEXT, value_name: "IP", repeatable: true, summary: "IPv4 address to advertise for this node" },
+    kcli::FlagSpec { command: CMD_SERVER, name: "node-external-ip", kind: kcli::KIND_TEXT, value_name: "IP", repeatable: true, summary: "External IPv4 address to advertise for this node" },
+    kcli::FlagSpec { command: CMD_SERVER, name: "node-label", kind: kcli::KIND_TEXT, value_name: "K=V", repeatable: true, summary: "Register node with label key=value (comma-separated allowed)" },
+    kcli::FlagSpec { command: CMD_SERVER, name: "node-taint", kind: kcli::KIND_TEXT, value_name: "SPEC", repeatable: true, summary: "Register node with taint key=value:Effect" },
+    kcli::FlagSpec { command: CMD_SERVER, name: "with-node-id", summary: "Append persistent random 8-hex suffix to node name" },
+    kcli::FlagSpec { command: CMD_SERVER, name: "config", short: 'c', kind: kcli::KIND_TEXT, value_name: "FILE", summary: "Load server configuration from YAML file" },
+    kcli::FlagSpec { command: CMD_SERVER, name: "cluster-reset", summary: "Reset cluster datastore from snapshot and exit" },
+    kcli::FlagSpec { command: CMD_SERVER, name: "cluster-reset-restore-path", kind: kcli::KIND_TEXT, value_name: "PATH", summary: "Snapshot file path to restore during --cluster-reset" },
+    kcli::FlagSpec { command: CMD_SERVER, name: "supervisor-port", kind: kcli::KIND_INTEGER, value_name: "PORT", default_value: "0", has_default: true, summary: "Optional separate supervisor TLS port for agent join/control-plane traffic" },
+    kcli::FlagSpec { inherit: true, name: "snapshot-compress", summary: "Compress etcd-snapshot output with pure-K RFC 1952 gzip" },
+    kcli::FlagSpec { inherit: true, name: "s3", summary: "Enable S3-compatible remote snapshot storage (AWS SigV4)" },
+    kcli::FlagSpec { inherit: true, name: "s3-endpoint", kind: kcli::KIND_TEXT, value_name: "URL", summary: "S3 endpoint host[:port] or http(s):// URL" },
+    kcli::FlagSpec { inherit: true, name: "s3-bucket", kind: kcli::KIND_TEXT, value_name: "BUCKET", summary: "S3 bucket name for snapshots" },
+    kcli::FlagSpec { inherit: true, name: "s3-region", kind: kcli::KIND_TEXT, value_name: "REGION", default_value: "us-east-1", has_default: true, summary: "S3 region for AWS SigV4 signing" },
+    kcli::FlagSpec { inherit: true, name: "s3-access-key", kind: kcli::KIND_TEXT, value_name: "KEY", summary: "S3 access key ID" },
+    kcli::FlagSpec { inherit: true, name: "s3-secret-key", kind: kcli::KIND_TEXT, value_name: "SECRET", summary: "S3 secret access key" },
+    kcli::FlagSpec { inherit: true, name: "s3-folder", kind: kcli::KIND_TEXT, value_name: "FOLDER", summary: "S3 key prefix folder for snapshots" },
+    kcli::FlagSpec { inherit: true, name: "s3-insecure", summary: "Use plaintext HTTP for S3 endpoint" },
+    kcli::FlagSpec { command: CMD_SERVER, name: "write-kubeconfig-mode", kind: kcli::KIND_TEXT, value_name: "MODE", summary: "Octal file mode for kubeconfig (e.g. 0644)" },
+    kcli::FlagSpec { inherit: true, name: "private-registry", kind: kcli::KIND_TEXT, value_name: "PATH", summary: "Private registry / mirror YAML config path (registries.yaml)" },
+    kcli::FlagSpec { command: CMD_SERVER, name: "disable-etcd", summary: "Run server without registering as an embedded datastore member" },
+    kcli::FlagSpec { command: CMD_SERVER, name: "cluster-init", repeatable: true, summary: "Initialize HA control-plane cluster datastore" },
+    kcli::FlagSpec { command: CMD_SERVER, name: "disable-agent", summary: "Run server without local kubelet/agent node registration" },
+    kcli::FlagSpec { command: CMD_SERVER, name: "disable-apiserver", summary: "Run datastore-only server without serving Kubernetes workload APIs" },
+    kcli::FlagSpec { command: CMD_SERVER, name: "disable-controller-manager", summary: "Disable kube-controller-manager reconciliation on this server" },
+    kcli::FlagSpec { command: CMD_SERVER, name: "disable-scheduler", summary: "Disable kube-scheduler on this server" },
+    kcli::FlagSpec { command: CMD_SERVER, name: "disable", kind: kcli::KIND_TEXT, value_name: "LIST", repeatable: true, summary: "Comma-separated built-in components/manifests to disable (e.g. traefik,servicelb)" },
+    kcli::FlagSpec { command: CMD_SERVER, name: "cluster-cidr", kind: kcli::KIND_TEXT, value_name: "CIDRS", summary: "IPv4/IPv6 Pod cluster CIDR(s) (comma-separated for dual-stack)" },
+    kcli::FlagSpec { command: CMD_SERVER, name: "service-cidr", kind: kcli::KIND_TEXT, value_name: "CIDRS", summary: "IPv4/IPv6 Service cluster CIDR(s) (comma-separated for dual-stack)" },
+    kcli::FlagSpec { name: "kubelet-port", kind: kcli::KIND_INTEGER, value_name: "PORT", default_value: "0", has_default: true, inherit: true, summary: "Cross-node kubelet/relay TCP port (0 = auto ephemeral)" },
+    kcli::FlagSpec { name: "pod-cidr", kind: kcli::KIND_TEXT, value_name: "CIDR", inherit: true, summary: "Explicit per-node Pod IPv4 CIDR (e.g. 10.88.2.0/24)" },
+    kcli::FlagSpec { command: CMD_SERVER, name: "datastore-endpoint", kind: kcli::KIND_TEXT, value_name: "URL", repeatable: true, summary: "External datastore URL (postgres://... or sqlite://...)" },
+    kcli::FlagSpec { inherit: true, name: "etcd-s3", repeatable: true, summary: "Enable S3-compatible remote snapshot storage (alias for --s3)" },
+    kcli::FlagSpec { inherit: true, name: "etcd-s3-endpoint", kind: kcli::KIND_TEXT, value_name: "URL", repeatable: true, summary: "S3 endpoint host[:port] or http(s):// URL" },
+    kcli::FlagSpec { inherit: true, name: "etcd-s3-bucket", kind: kcli::KIND_TEXT, value_name: "BUCKET", repeatable: true, summary: "S3 bucket name for snapshots" },
+    kcli::FlagSpec { inherit: true, name: "etcd-s3-region", kind: kcli::KIND_TEXT, value_name: "REGION", repeatable: true, summary: "S3 region for AWS SigV4 signing" },
+    kcli::FlagSpec { inherit: true, name: "etcd-s3-access-key", kind: kcli::KIND_TEXT, value_name: "KEY", repeatable: true, summary: "S3 access key ID" },
+    kcli::FlagSpec { inherit: true, name: "etcd-s3-secret-key", kind: kcli::KIND_TEXT, value_name: "SECRET", repeatable: true, summary: "S3 secret access key" },
+    kcli::FlagSpec { inherit: true, name: "etcd-s3-folder", kind: kcli::KIND_TEXT, value_name: "FOLDER", repeatable: true, summary: "S3 key prefix folder for snapshots" },
+    kcli::FlagSpec { inherit: true, name: "etcd-s3-insecure", repeatable: true, summary: "Use plaintext HTTP for S3 endpoint" },
+    kcli::FlagSpec { command: CMD_SERVER, name: "secrets-encryption", repeatable: true, summary: "Enable Secret encryption-at-rest" },
+    kcli::FlagSpec { inherit: true, name: "node-name", kind: kcli::KIND_TEXT, value_name: "NAME", repeatable: true, summary: "Node name (alias for --node)" },
+    kcli::FlagSpec { command: CMD_SERVER, name: "agent-token", kind: kcli::KIND_TEXT, value_name: "TOKEN", repeatable: true, summary: "Shared secret used to join agents to the cluster" },
+    kcli::FlagSpec { inherit: true, name: "debug", repeatable: true, summary: "Enable debug logging" },
+    kcli::FlagSpec { inherit: true, name: "protect-kernel-defaults", repeatable: true, summary: "Kernel tuning behavior for CIS hardening" },
+    kcli::FlagSpec { command: CMD_SERVER, name: "flannel-backend", kind: kcli::KIND_TEXT, value_name: "BACKEND", repeatable: true, summary: "Flannel networking backend" },
+    kcli::FlagSpec { command: CMD_SERVER, name: "kube-apiserver-arg", kind: kcli::KIND_TEXT, value_name: "ARG", repeatable: true, summary: "Customized flag for kube-apiserver" },
+    kcli::FlagSpec { command: CMD_SERVER, name: "kube-controller-manager-arg", kind: kcli::KIND_TEXT, value_name: "ARG", repeatable: true, summary: "Customized flag for kube-controller-manager" },
+    kcli::FlagSpec { inherit: true, name: "kubelet-arg", kind: kcli::KIND_TEXT, value_name: "ARG", repeatable: true, summary: "Customized flag for kubelet" },
+    kcli::FlagSpec { inherit: true, name: "etcd-snapshot-compress", summary: "Compress etcd snapshots with gzip" },
+    kcli::FlagSpec { inherit: true, name: "etcd-snapshot-retention", kind: kcli::KIND_INTEGER, value_name: "N", default_value: "5", has_default: true, summary: "Number of snapshots to retain" },
+    kcli::FlagSpec { inherit: true, name: "etcd-snapshot-schedule-cron", kind: kcli::KIND_TEXT, value_name: "CRON", summary: "Snapshot interval time in cron spec" },
+    kcli::FlagSpec { inherit: true, name: "etcd-snapshot-name", kind: kcli::KIND_TEXT, value_name: "NAME", summary: "Set the base name of etcd snapshots" },
+    kcli::FlagSpec { inherit: true, name: "etcd-s3-skip-ssl-verify", repeatable: true, summary: "Skip TLS certificate verification for S3 endpoint" },
+    kcli::FlagSpec { command: CMD_SECRETS_REENCRYPT, name: "force", short: 'f', summary: "Force secrets reencryption" },
+    kcli::FlagSpec { command: CMD_SECRETS_REENCRYPT, name: "skip", summary: "Skip secret reencryption stage check" },
 ];
 
-fn resolve_db_path(app: cordis_cli::App&, inv: cordis_cli::Invocation&, out: u8[>..]&) {
-    let explicit = kboot_ddd::clip(cordis_cli::get(app, inv, F_DB), 255);
-    let d = kboot_ddd::clip(cordis_cli::get(app, inv, F_DATA_DIR), 255);
+fn cli_get(app: const kcli::AppSpec&, inv: const kcli::Invocation&, fid: i64) -> const u8[:] {
+    let _ = app.commands.len;
+    return kcli::resolved_text(inv, fid);
+}
+
+fn cli_get_bool(app: const kcli::AppSpec&, inv: const kcli::Invocation&, fid: i64) -> bool {
+    let _ = app.commands.len;
+    return kcli::resolved_active(inv, fid);
+}
+
+fn cli_get_int(app: const kcli::AppSpec&, inv: const kcli::Invocation&, fid: i64) -> i64, bool {
+    let _ = app.commands.len;
+    var out: i64 = 0;
+    if kcli::strict_parse_i64(kcli::resolved_text(inv, fid), out) { return out, true; }
+    return 0, false;
+}
+
+fn resolve_db_path(app: kcli::AppSpec&, inv: kcli::Invocation&, out: u8[>..]&) {
+    let explicit = kboot_ddd::clip(cli_get(app, inv, F_DB), 255);
+    let d = kboot_ddd::clip(cli_get(app, inv, F_DATA_DIR), 255);
     if explicit.len > 0 { out.append(explicit[..]); return; }
-    if cordis_cli::count(inv, F_DATA_DIR) == 0 {
+    if kcli::resolved_count(inv, F_DATA_DIR) == 0 {
         var ed: u8[>..] = [];
         if env("K3S_DATA_DIR", ed) && ed.len > 0 {
             format(out, ed[..], "/state.db");
@@ -727,12 +744,12 @@ fn rfind(hay: const u8[:], needle: const u8[:]) -> i64 {
     return -1;
 }
 
-fn cmd_doctor(app: cordis_cli::App&, inv: cordis_cli::Invocation&, check_config_mode: bool) -> i64 {
+fn cmd_doctor(app: kcli::AppSpec&, inv: kcli::Invocation&, check_config_mode: bool) -> i64 {
     if check_config_mode { print("Verifying k3s Pure-K Enterprise GA configuration..."); }
     else { print("k3s doctor — ", VERSION); }
-    let sock = cordis_cli::get(app, inv, F_RUNTIME_ENDPOINT);
+    let sock = cli_get(app, inv, F_RUNTIME_ENDPOINT);
     var path: u8[>..] = [];
-    if !runtime_host::endpoint(cordis_cli::get(app,inv,F_DATA_DIR),sock,path) {
+    if !runtime_host::endpoint(cli_get(app,inv,F_DATA_DIR),sock,path) {
         print("  [FAIL] cannot resolve runtime endpoint");
         if check_config_mode { print("STATUS: fail"); }
         return 1;
@@ -778,11 +795,11 @@ fn cmd_doctor(app: cordis_cli::App&, inv: cordis_cli::Invocation&, check_config_
     return 0;
 }
 
-fn cmd_kubeconfig(app: cordis_cli::App&, inv: cordis_cli::Invocation&) -> i64 {
-    let data_dir = cordis_cli::get(app, inv, F_DATA_DIR);
-    let srv_in = cordis_cli::get(app, inv, F_SERVER_URL);
-    let tok_in = cordis_cli::get(app, inv, F_TOKEN);
-    let use_mtls = cordis_cli::get_bool(app, inv, F_MTLS);
+fn cmd_kubeconfig(app: kcli::AppSpec&, inv: kcli::Invocation&) -> i64 {
+    let data_dir = cli_get(app, inv, F_DATA_DIR);
+    let srv_in = cli_get(app, inv, F_SERVER_URL);
+    let tok_in = cli_get(app, inv, F_TOKEN);
+    let use_mtls = cli_get_bool(app, inv, F_MTLS);
     let srv: const u8[:] = if srv_in.len > 0 { srv_in } else { "https://127.0.0.1:6443" };
     var tok_buf: u8[>..] = [];
     if tok_in.len > 0 {
@@ -887,16 +904,16 @@ fn backup_server_tls_tree(src_stls: const u8[:], dst_stls: const u8[:]) {
     }
 }
 
-fn cmd_certificate(app: cordis_cli::App&, inv: cordis_cli::Invocation&, mode: i32) -> i64 {
+fn cmd_certificate(app: kcli::AppSpec&, inv: kcli::Invocation&, mode: i32) -> i64 {
     // mode: 0=status, 1=rotate, 2=check, 3=rotate-ca
     var dd_buf: u8[>..] = [];
-    if cordis_cli::count(inv, F_DATA_DIR) == 0 && file_exists("/var/lib/rancher/k3s/tls/server-ca.crt") {
+    if kcli::resolved_count(inv, F_DATA_DIR) == 0 && file_exists("/var/lib/rancher/k3s/tls/server-ca.crt") {
         dd_buf.append("/var/lib/rancher/k3s");
     } else {
-        dd_buf.append(cordis_cli::get(app, inv, F_DATA_DIR));
+        dd_buf.append(cli_get(app, inv, F_DATA_DIR));
     }
     let data_dir = dd_buf[..];
-    let extra_san = cordis_cli::get(app, inv, F_TLS_SAN);
+    let extra_san = cli_get(app, inv, F_TLS_SAN);
     let tls_dir = str(data_dir, "/tls");
     if mode == 2 {
         var out: u8[>..] = [];
@@ -920,7 +937,7 @@ fn cmd_certificate(app: cordis_cli::App&, inv: cordis_cli::Invocation&, mode: i3
         if replace && file_exists(str(tls_dir[..], "/server-ca.crt")[..]) {
             let _ = read_file(str(tls_dir[..], "/server-ca.crt")[..], old_ca_pem);
         }
-        let raw_source = if replace { cordis_cli::get(app,inv,F_CERT_CA_PATH) } else { tls_dir[..] };
+        let raw_source = if replace { cli_get(app,inv,F_CERT_CA_PATH) } else { tls_dir[..] };
         var src_buf: u8[>..] = [];
         if replace && raw_source.len > 0 && !file_exists(str(raw_source, "/server-ca.crt")[..]) &&
            file_exists(str(raw_source, "/tls/server-ca.crt")[..]) {
@@ -985,32 +1002,32 @@ fn initialize_store(db: const kboot_orm::Db&) -> bool {
     return false;
 }
 
-fn cmd_token_create(app: cordis_cli::App&, inv: cordis_cli::Invocation&) -> i64 {
+fn cmd_token_create(app: kcli::AppSpec&, inv: kcli::Invocation&) -> i64 {
     var db_path: u8[>..] = [];
     resolve_db_path(app, inv, db_path);
     var db, eopen = kboot_orm::db_open_sqlite(db_path[..]);
     if kboot_ddd::is_err(eopen) { write_stderr(str("fatal: ", eopen.message[..], "\n")); return 1; }
     defer kboot_orm::db_close(db);
     if !initialize_store(db) { return 1; }
-    let role = cordis_cli::get(app, inv, F_ROLE);
-    let desc = cordis_cli::get(app, inv, F_DESCRIPTION);
-    let ttl_str = cordis_cli::get(app, inv, F_TTL);
+    let role = cli_get(app, inv, F_ROLE);
+    let desc = cli_get(app, inv, F_DESCRIPTION);
+    let ttl_str = cli_get(app, inv, F_TTL);
     var ttl: i64 = 86400;
     if ttl_str.len > 0 {
         var ok_d = false;
         ttl = parse_duration_sec(ttl_str, ok_d);
         if !ok_d { write_stderr(str("k3s token create: invalid --ttl duration: ", ttl_str, "\n")); return 1; }
     }
-    let custom_tok: const u8[:] = if inv.positionals.len > 0 { inv.positionals[0] } else { "" };
+    let custom_tok: const u8[:] = if inv.positionals.len > 0 { kcli::positional_text(inv, 0) } else { "" };
     let allow_unbound = ttl_str.len > 0 || desc.len > 0 || custom_tok.len > 0;
     var raw: u8[>..] = [];
-    let err = enterprise_service::cmd_create_join_token(db, custom_tok, role, desc, ttl, cordis_cli::get(app,inv,F_NODE), raw, allow_unbound);
+    let err = enterprise_service::cmd_create_join_token(db, custom_tok, role, desc, ttl, cli_get(app,inv,F_NODE), raw, allow_unbound);
     if kboot_ddd::is_err(err) { write_stderr(str("fatal: ", err.message[..], "\n")); return 1; }
     write_stdout(str(raw[..], "\n"));
     return 0;
 }
 
-fn cmd_token_list(app: cordis_cli::App&, inv: cordis_cli::Invocation&) -> i64 {
+fn cmd_token_list(app: kcli::AppSpec&, inv: kcli::Invocation&) -> i64 {
     var db_path: u8[>..] = [];
     resolve_db_path(app, inv, db_path);
     var db, eopen = kboot_orm::db_open_sqlite(db_path[..]);
@@ -1041,14 +1058,14 @@ fn cmd_token_list(app: cordis_cli::App&, inv: cordis_cli::Invocation&) -> i64 {
     return 0;
 }
 
-fn cmd_token_delete(app: cordis_cli::App&, inv: cordis_cli::Invocation&) -> i64 {
+fn cmd_token_delete(app: kcli::AppSpec&, inv: kcli::Invocation&) -> i64 {
     var db_path: u8[>..] = [];
     resolve_db_path(app, inv, db_path);
     var db, eopen = kboot_orm::db_open_sqlite(db_path[..]);
     if kboot_ddd::is_err(eopen) { write_stderr(str("fatal: ", eopen.message[..], "\n")); return 1; }
     defer kboot_orm::db_close(db);
     if !initialize_store(db) { return 1; }
-    let tid = inv.positionals[0];
+    let tid = kcli::positional_text(inv, 0);
     var del_id: u8[>..] = [];
     let err = enterprise_service::cmd_delete_join_token(db, tid, del_id);
     if kboot_ddd::is_err(err) { write_stderr(str("fatal: ", err.message[..], "\n")); return 1; }
@@ -1075,16 +1092,16 @@ fn resolve_credential(path: const u8[:], configured: const u8[:], out: u8[>..]&)
     return save_credential(path,out[..]);
 }
 
-fn cmd_token_rotate(app: cordis_cli::App&, inv: cordis_cli::Invocation&) -> i64 {
+fn cmd_token_rotate(app: kcli::AppSpec&, inv: kcli::Invocation&) -> i64 {
     var dd_buf: u8[>..] = [];
-    let dd_cli = cordis_cli::get(app, inv, F_DATA_DIR);
+    let dd_cli = cli_get(app, inv, F_DATA_DIR);
     var dd_env: u8[>..] = [];
-    if cordis_cli::count(inv, F_DATA_DIR) > 0 { dd_buf.append(dd_cli); }
+    if kcli::resolved_count(inv, F_DATA_DIR) > 0 { dd_buf.append(dd_cli); }
     else if env("K3S_DATA_DIR", dd_env) && dd_env.len > 0 { dd_buf.append(dd_env[..]); }
     else if !file_exists(str(dd_cli, "/state.db")[..]) && file_exists("/var/lib/rancher/k3s/state.db") { dd_buf.append("/var/lib/rancher/k3s"); }
     else { dd_buf.append(dd_cli); }
     let data_dir = dd_buf[..];
-    let new_tok_in = cordis_cli::get(app, inv, F_NEW_TOKEN);
+    let new_tok_in = cli_get(app, inv, F_NEW_TOKEN);
     var new_tok: u8[>..] = [];
     if new_tok_in.len > 0 {
         new_tok.append(new_tok_in);
@@ -1191,18 +1208,18 @@ fn local_hostname_or_default(out: u8[>..]&) {
     }
 }
 
-fn cmd_secrets_encrypt(app: cordis_cli::App&, inv: cordis_cli::Invocation&, mode: i32) -> i64 {
+fn cmd_secrets_encrypt(app: kcli::AppSpec&, inv: kcli::Invocation&, mode: i32) -> i64 {
     // mode: 0=status, 1=enable, 2=disable, 3=prepare, 4=rotate, 5=reencrypt, 6=rotate-keys
     var db_path: u8[>..] = [];
     resolve_db_path(app, inv, db_path);
     var data_dir: u8[>..] = [];
-    let dd_cli = cordis_cli::get(app, inv, F_DATA_DIR);
+    let dd_cli = cli_get(app, inv, F_DATA_DIR);
     var dd_env: u8[>..] = [];
-    if cordis_cli::count(inv, F_DATA_DIR) > 0 { data_dir.append(dd_cli); }
+    if kcli::resolved_count(inv, F_DATA_DIR) > 0 { data_dir.append(dd_cli); }
     else if env("K3S_DATA_DIR", dd_env) && dd_env.len > 0 { data_dir.append(dd_env[..]); }
     else if !file_exists(str(dd_cli, "/state.db")[..]) && file_exists("/var/lib/rancher/k3s/state.db") { data_dir.append("/var/lib/rancher/k3s"); }
     else { data_dir.append(dd_cli); }
-    let sys_enc_mode = cordis_cli::count(inv, F_DATA_DIR) == 0 && file_exists("/etc/rancher/k3s/config.yaml");
+    let sys_enc_mode = kcli::resolved_count(inv, F_DATA_DIR) == 0 && file_exists("/etc/rancher/k3s/config.yaml");
 
     var db, eopen = kboot_orm::db_open_sqlite(db_path[..]);
     if kboot_ddd::is_err(eopen) { write_stderr(str("fatal: ", eopen.message[..], "\n")); return 1; }
@@ -1445,16 +1462,16 @@ fn is_safe_snap_filename(nm: const u8[:]) -> bool {
     return find(nm, "..") < 0;
 }
 
-fn resolve_snap_dir(app: cordis_cli::App&, inv: cordis_cli::Invocation&, out: u8[>..]&) {
-    let explicit = kboot_ddd::clip(cordis_cli::get(app, inv, F_SNAP_DIR), 255);
-    let data_dir = kboot_ddd::clip(cordis_cli::get(app, inv, F_DATA_DIR), 255);
+fn resolve_snap_dir(app: kcli::AppSpec&, inv: kcli::Invocation&, out: u8[>..]&) {
+    let explicit = kboot_ddd::clip(cli_get(app, inv, F_SNAP_DIR), 255);
+    let data_dir = kboot_ddd::clip(cli_get(app, inv, F_DATA_DIR), 255);
     if explicit.len > 0 {
         var e = explicit[..];
         while e.len > 1 && e[e.len - 1] == '/' { e = e[..e.len - 1]; }
         out.append(e);
         return;
     }
-    if cordis_cli::count(inv, F_DATA_DIR) == 0 && file_exists("/etc/rancher/k3s/config.yaml") {
+    if kcli::resolved_count(inv, F_DATA_DIR) == 0 && file_exists("/etc/rancher/k3s/config.yaml") {
         out.append("/var/lib/rancher/k3s/server/db/snapshots");
         return;
     }
@@ -1479,22 +1496,22 @@ fn list_snap_files(dir: const u8[:], prefix: const u8[:], names: u8[..127][>..]&
     }
 }
 
-fn build_s3_config(app: cordis_cli::App&, inv: cordis_cli::Invocation&) -> snapshot_io::S3Config {
-    let ep_a = cordis_cli::get(app, inv, F_S3_ENDPOINT);
-    let ep_b = cordis_cli::get(app, inv, F_ETCD_S3_EP);
-    let bk_a = cordis_cli::get(app, inv, F_S3_BUCKET);
-    let bk_b = cordis_cli::get(app, inv, F_ETCD_S3_BUCKET);
-    let rg_a = cordis_cli::get(app, inv, F_S3_REGION);
-    let rg_b = cordis_cli::get(app, inv, F_ETCD_S3_REGION);
-    let ak_a = cordis_cli::get(app, inv, F_S3_ACCESS_KEY);
-    let ak_b = cordis_cli::get(app, inv, F_ETCD_S3_AK);
-    let sk_a = cordis_cli::get(app, inv, F_S3_SECRET_KEY);
-    let sk_b = cordis_cli::get(app, inv, F_ETCD_S3_SK);
-    let fd_a = cordis_cli::get(app, inv, F_S3_FOLDER);
-    let fd_b = cordis_cli::get(app, inv, F_ETCD_S3_FOLDER);
+fn build_s3_config(app: kcli::AppSpec&, inv: kcli::Invocation&) -> snapshot_io::S3Config {
+    let ep_a = cli_get(app, inv, F_S3_ENDPOINT);
+    let ep_b = cli_get(app, inv, F_ETCD_S3_EP);
+    let bk_a = cli_get(app, inv, F_S3_BUCKET);
+    let bk_b = cli_get(app, inv, F_ETCD_S3_BUCKET);
+    let rg_a = cli_get(app, inv, F_S3_REGION);
+    let rg_b = cli_get(app, inv, F_ETCD_S3_REGION);
+    let ak_a = cli_get(app, inv, F_S3_ACCESS_KEY);
+    let ak_b = cli_get(app, inv, F_ETCD_S3_AK);
+    let sk_a = cli_get(app, inv, F_S3_SECRET_KEY);
+    let sk_b = cli_get(app, inv, F_ETCD_S3_SK);
+    let fd_a = cli_get(app, inv, F_S3_FOLDER);
+    let fd_b = cli_get(app, inv, F_ETCD_S3_FOLDER);
     let ep = if ep_a.len > 0 { ep_a } else { ep_b };
     let bk = if bk_a.len > 0 { bk_a } else { bk_b };
-    let enabled = cordis_cli::get_bool(app, inv, F_S3) || cordis_cli::get_bool(app, inv, F_ETCD_S3) || (ep.len > 0 && bk.len > 0);
+    let enabled = cli_get_bool(app, inv, F_S3) || cli_get_bool(app, inv, F_ETCD_S3) || (ep.len > 0 && bk.len > 0);
     return snapshot_io::S3Config {
         enabled: enabled,
         endpoint: kboot_ddd::clip(ep, 255),
@@ -1503,8 +1520,8 @@ fn build_s3_config(app: cordis_cli::App&, inv: cordis_cli::Invocation&) -> snaps
         access_key: kboot_ddd::clip(if ak_a.len > 0 { ak_a } else { ak_b }, 127),
         secret_key: kboot_ddd::clip(if sk_a.len > 0 { sk_a } else { sk_b }, 127),
         folder: kboot_ddd::clip(if fd_a.len > 0 { fd_a } else { fd_b }, 127),
-        insecure: cordis_cli::get_bool(app, inv, F_S3_INSECURE) || cordis_cli::get_bool(app, inv, F_ETCD_S3_INSEC),
-        ca_cert_path: kboot_ddd::clip(cordis_cli::get(app, inv, F_CA_CERT), 255),
+        insecure: cli_get_bool(app, inv, F_S3_INSECURE) || cli_get_bool(app, inv, F_ETCD_S3_INSEC),
+        ca_cert_path: kboot_ddd::clip(cli_get(app, inv, F_CA_CERT), 255),
     };
 }
 
@@ -1552,7 +1569,7 @@ fn parse_octal_mode(s: const u8[:], fallback: i32) -> i32 {
     return if v == 0 || v > 511 { fallback } else { v };
 }
 
-fn cmd_snapshot(app: cordis_cli::App&, inv: cordis_cli::Invocation&, mode: i32) -> i64 {
+fn cmd_snapshot(app: kcli::AppSpec&, inv: kcli::Invocation&, mode: i32) -> i64 {
     // mode: 0=save, 1=restore, 2=ls, 3=delete, 4=prune
     var db_path: u8[>..] = [];
     resolve_db_path(app, inv, db_path);
@@ -1560,7 +1577,7 @@ fn cmd_snapshot(app: cordis_cli::App&, inv: cordis_cli::Invocation&, mode: i32) 
     resolve_snap_dir(app, inv, snap_dir);
     let _ = tls_pki::mkdir_p(snap_dir[..]);
     let s3 = build_s3_config(app, inv);
-    let compress = cordis_cli::get_bool(app, inv, F_SNAP_COMPRESS) || cordis_cli::get_bool(app, inv, F_ETCD_SNAP_COMP);
+    let compress = cli_get_bool(app, inv, F_SNAP_COMPRESS) || cli_get_bool(app, inv, F_ETCD_SNAP_COMP);
 
     if mode == 2 {
         // `ls`
@@ -1584,7 +1601,7 @@ fn cmd_snapshot(app: cordis_cli::App&, inv: cordis_cli::Invocation&, mode: i32) 
     }
     if mode == 3 {
         // `delete <name>`
-        let target: const u8[:] = if inv.positionals.len > 0 { inv.positionals[0] } else { cordis_cli::get(app, inv, F_SNAP_NAME) };
+        let target: const u8[:] = if inv.positionals.len > 0 { kcli::positional_text(inv, 0) } else { cli_get(app, inv, F_SNAP_NAME) };
         if !is_safe_snap_filename(target) {
             write_stderr("k3s etcd-snapshot delete: invalid snapshot name (path traversal rejected)\n");
             return 1;
@@ -1609,8 +1626,8 @@ fn cmd_snapshot(app: cordis_cli::App&, inv: cordis_cli::Invocation&, mode: i32) 
     }
     if mode == 4 {
         // `prune`
-        let prefix = cordis_cli::get(app, inv, F_SNAP_NAME);
-        let ret, _ = cordis_cli::get_int(app, inv, F_SNAP_RETENTION);
+        let prefix = cli_get(app, inv, F_SNAP_NAME);
+        let ret, _ = cli_get_int(app, inv, F_SNAP_RETENTION);
         let keep = if ret > 0 { ret } else { 5 };
         if s3.enabled {
             var keys: u8[..255][>..] = []; var sizes: i64[>..] = [];
@@ -1641,7 +1658,7 @@ fn cmd_snapshot(app: cordis_cli::App&, inv: cordis_cli::Invocation&, mode: i32) 
         return 0;
     }
 
-    let snap_in = cordis_cli::get(app, inv, F_SNAP_NAME);
+    let snap_in = cli_get(app, inv, F_SNAP_NAME);
     var snap_path: u8[>..] = [];
     if mode == 1 {
         if snap_in.len > 0 { snap_path.append(snap_in); }
@@ -1692,13 +1709,13 @@ fn cmd_snapshot(app: cordis_cli::App&, inv: cordis_cli::Invocation&, mode: i32) 
     return 0;
 }
 
-fn cmd_agent(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::Invocation&) -> i64 {
+fn cmd_agent(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocation&) -> i64 {
     var cfg_yaml: u8[>..] = [];
     if file_exists("/etc/rancher/k3s/config.yaml") {
         let _ = tls_pki::read_file_text("/etc/rancher/k3s/config.yaml", cfg_yaml);
     }
     var srv_buf: u8[>..] = [];
-    let srv_cli = cordis_cli::get(app, inv, F_SERVER_URL);
+    let srv_cli = cli_get(app, inv, F_SERVER_URL);
     var srv_env: u8[>..] = [];
     var y_srv: u8[>..] = [];
     if srv_cli.len > 0 { srv_buf.append(srv_cli); }
@@ -1707,7 +1724,7 @@ fn cmd_agent(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::In
     let srv = srv_buf[..];
 
     var tok_raw: u8[>..] = [];
-    let tok_cli = cordis_cli::get(app, inv, F_TOKEN);
+    let tok_cli = cli_get(app, inv, F_TOKEN);
     var tok_env: u8[>..] = [];
     var y_tok: u8[>..] = [];
     if tok_cli.len > 0 { tok_raw.append(tok_cli); }
@@ -1718,16 +1735,16 @@ fn cmd_agent(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::In
     let tok = tok_buf[..];
 
     var agent_dd_buf: u8[>..] = [];
-    let dd_cli = cordis_cli::get(app, inv, F_DATA_DIR);
+    let dd_cli = cli_get(app, inv, F_DATA_DIR);
     var dd_env: u8[>..] = [];
-    if cordis_cli::count(inv, F_DATA_DIR) > 0 { agent_dd_buf.append(dd_cli); }
+    if kcli::resolved_count(inv, F_DATA_DIR) > 0 { agent_dd_buf.append(dd_cli); }
     else if env("K3S_DATA_DIR", dd_env) && dd_env.len > 0 { agent_dd_buf.append(dd_env[..]); }
     else if file_exists("/etc/rancher/k3s/config.yaml") { agent_dd_buf.append("/var/lib/rancher/k3s"); }
     else { agent_dd_buf.append(dd_cli); }
     let agent_dd = agent_dd_buf[..];
 
     var ca_buf: u8[>..] = [];
-    let ca_cli = cordis_cli::get(app, inv, F_CA_CERT);
+    let ca_cli = cli_get(app, inv, F_CA_CERT);
     if ca_cli.len > 0 { ca_buf.append(ca_cli); }
     else if srv.len > 0 && tok.len > 0 {
         let fetched_ca = str(agent_dd, "/tls/server-ca.crt");
@@ -1739,8 +1756,8 @@ fn cmd_agent(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::In
     let ca = ca_buf[..];
 
     var nd_buf: u8[>..] = [];
-    let node_arg = cordis_cli::get(app, inv, F_NODE);
-    let node_nm_arg = cordis_cli::get(app, inv, F_NODE_NAME);
+    let node_arg = cli_get(app, inv, F_NODE);
+    let node_nm_arg = cli_get(app, inv, F_NODE_NAME);
     var y_nd: u8[>..] = [];
     var hn_raw: u8[>..] = [];
     if node_arg.len > 0 { nd_buf.append(node_arg); }
@@ -1750,24 +1767,24 @@ fn cmd_agent(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::In
         nd_buf.append(trim(hn_raw[..]));
     } else { nd_buf.append("k3s-agent-1"); }
     let nd = nd_buf[..];
-    let sock = cordis_cli::get(app, inv, F_RUNTIME_ENDPOINT);
-    let tick, _ = cordis_cli::get_int(app, inv, F_TICK_MS);
+    let sock = cli_get(app, inv, F_RUNTIME_ENDPOINT);
+    let tick, _ = cli_get_int(app, inv, F_TICK_MS);
     if srv.len == 0 || tok.len == 0 || ca.len == 0 {
         write_stderr("k3s agent: --server, --token, and --ca-cert are required\n");
-        return cordis_cli::USAGE_ERROR;
+        return kcli::EXIT_USAGE;
     }
     var host: u8[>..] = [];
     var port: i32 = 6443;
     if !cluster_ctx::dns_label_valid(nd) || tok.len > 127 || ca.len > 255 {
         write_stderr("k3s agent: invalid node or credential length\n");
-        return cordis_cli::USAGE_ERROR;
+        return kcli::EXIT_USAGE;
     }
     if !agent_service::parse_https_url(srv, host, port) || host.len > 127 {
         write_stderr("k3s agent: invalid --server URL\n");
-        return cordis_cli::USAGE_ERROR;
+        return kcli::EXIT_USAGE;
     }
     var ip_src: u8[>..] = [];
-    let ip_cli = cordis_cli::get(app, inv, F_NODE_IP);
+    let ip_cli = cli_get(app, inv, F_NODE_IP);
     var y_ip: u8[>..] = [];
     if ip_cli.len > 0 { ip_src.append(ip_cli); }
     else if cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "node-ip", y_ip) && y_ip.len > 0 { ip_src.append(y_ip[..]); }
@@ -1787,7 +1804,7 @@ fn cmd_agent(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::In
         if !tls_pki::parse_ipv4(ip4_buf[..],octets[..]) ||
            (ip6_buf.len > 0 && !net_services::parse_ipv6_bytes(ip6_buf[..], ip6_b[..])) {
             write_stderr("Invalid --node-ip\n");
-            return cordis_cli::USAGE_ERROR;
+            return kcli::EXIT_USAGE;
         }
     } else {
         var ip_tool: u8[>..] = [];
@@ -1797,10 +1814,10 @@ fn cmd_agent(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::In
         }
         if ip4_buf.len == 0 { ip4_buf.append("127.0.0.1"); }
     }
-    let req_kport_i64, _ = cordis_cli::get_int(app, inv, F_KUBELET_PORT);
+    let req_kport_i64, _ = cli_get_int(app, inv, F_KUBELET_PORT);
     var req_kport: i32 = if req_kport_i64 > 0 && req_kport_i64 <= 65535 { req_kport_i64 as! i32 } else { 0 };
     var pod_cidr_buf: u8[>..] = [];
-    let pc_arg = cordis_cli::get(app, inv, F_POD_CIDR);
+    let pc_arg = cli_get(app, inv, F_POD_CIDR);
     if pc_arg.len > 0 { pod_cidr_buf.append(pc_arg); }
 
     // Pre-register with server before spawning managed krun to obtain disjoint per-node podCIDR + relaySecret
@@ -1835,7 +1852,7 @@ fn cmd_agent(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::In
     tls_pki::install_signals();
     var rt = cri_runtime::RuntimeClient { .. };
     var preg_buf: u8[>..] = [];
-    let preg_arg = cordis_cli::get(app, inv, F_PRIV_REG);
+    let preg_arg = cli_get(app, inv, F_PRIV_REG);
     var y_preg: u8[>..] = [];
     if preg_arg.len > 0 { preg_buf.append(preg_arg); }
     else if cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "private-registry", y_preg) && y_preg.len > 0 { preg_buf.append(y_preg[..]); }
@@ -1922,13 +1939,13 @@ fn cmd_agent(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::In
 // Native Pure-K WebSocket `kubectl exec` (`v5.channel.k8s.io`)
 // ---------------------------------------------------------------------------
 
-fn is_ws_exec_upgrade(req: const kboot_http::Request&) -> bool {
+fn is_ws_exec_upgrade(req: const kboot_http::RequestSync&) -> bool {
     let upg = kboot_http::req_header(req, "Upgrade");
     if !net_services::ci_eq(upg, "websocket") && !net_services::ci_eq(upg, "SPDY/3.1") { return false; }
     return ends_with(req.path[..], "/exec") && starts_with(req.path[..], "/api/v1/namespaces/");
 }
 
-fn is_ws_log_upgrade(req: const kboot_http::Request&) -> bool {
+fn is_ws_log_upgrade(req: const kboot_http::RequestSync&) -> bool {
     let upg = kboot_http::req_header(req, "Upgrade");
     if !net_services::ci_eq(upg, "websocket") { return false; }
     return ends_with(req.path[..], "/log") && starts_with(req.path[..], "/api/v1/namespaces/");
@@ -2116,7 +2133,7 @@ thread_fn ws_exec_worker_thread(ch: channel::ByteChannel, rt: cri_runtime::Runti
 }
 
 fn prepare_ws_exec(sctx: const k8s_router::ServerCtx&, db: const kboot_orm::Db&,
-                   req: kboot_http::Request&, resp: kboot_http::Response&,
+                   req: kboot_http::RequestSync&, resp: kboot_http::ResponseSync&,
                    ws_hdr_out: u8[>..]&, plan_out: WsExecPlan&) -> bool {
     ws_hdr_out.clear();
     plan_out = WsExecPlan { .. };
@@ -2216,7 +2233,7 @@ fn prepare_ws_exec(sctx: const k8s_router::ServerCtx&, db: const kboot_orm::Db&,
     return true;
 }
 
-fn is_ws_portforward_upgrade(req: const kboot_http::Request&) -> bool {
+fn is_ws_portforward_upgrade(req: const kboot_http::RequestSync&) -> bool {
     let upg = kboot_http::req_header(req, "Upgrade");
     if !net_services::ci_eq(upg, "websocket") { return false; }
     return ends_with(req.path[..], "/portforward") && starts_with(req.path[..], "/api/v1/namespaces/");
@@ -2424,7 +2441,7 @@ fn pump_ws_spdy_step(sctx: const k8s_router::ServerCtx&, db: const kboot_orm::Db
 }
 
 fn prepare_ws_portforward(sctx: const k8s_router::ServerCtx&, db: const kboot_orm::Db&,
-                          req: kboot_http::Request&, resp: kboot_http::Response&,
+                          req: kboot_http::RequestSync&, resp: kboot_http::ResponseSync&,
                           ws_hdr_out: u8[>..]&, init_frames_out: u8[>..]&, plan_out: WsPfPlan&) -> i64 {
     ws_hdr_out.clear();
     init_frames_out.clear();
@@ -2644,7 +2661,7 @@ async fn send_tls_chunked(fd: i64, ch: crypto_tls::Channel&, data: const u8[:]) 
     return true;
 }
 
-fn is_log_follow_req(req: const kboot_http::Request&) -> bool {
+fn is_log_follow_req(req: const kboot_http::RequestSync&) -> bool {
     return req.method[..] == "GET" && starts_with(req.path[..], "/api/v1/namespaces/") &&
            ends_with(req.path[..], "/log") && find(req.query[..], "follow=true") >= 0;
 }
@@ -2700,7 +2717,7 @@ struct LogFollowPlan {
 }
 
 fn prepare_log_follow(sctx: const k8s_router::ServerCtx&, db: const kboot_orm::Db&,
-                      req: kboot_http::Request&, resp: kboot_http::Response&,
+                      req: kboot_http::RequestSync&, resp: kboot_http::ResponseSync&,
                       plan_out: LogFollowPlan&) -> bool {
     plan_out = LogFollowPlan { .. };
     if !kboot_http::match_route("GET", "/api/v1/namespaces/{ns}/pods/{name}/log", req) {
@@ -2819,7 +2836,7 @@ async fn handle_tls_connection(fd: i64, sctx: k8s_router::ServerCtx, db: kboot_o
     var metrics = kboot_config::Metrics { .. };
     var rbuf: u8[>..] = [];
     var wbuf: u8[>..] = [];
-    var req = kboot_http::Request { .. };
+    var req = kboot_http::RequestSync { .. };
 
     while !is_cancelled() {
         var want_close = false;
@@ -2832,7 +2849,7 @@ async fn handle_tls_connection(fd: i64, sctx: k8s_router::ServerCtx, db: kboot_o
             parsed = net_services::try_parse_http_request(rbuf, req, cli_cn[..], cli_org[..], sctx.tls_internal_secret[..], want_close);
         }
         if parsed < 0 { break; }
-        var resp = kboot_http::Response { .. };
+        var resp = kboot_http::ResponseSync { .. };
         if is_ws_exec_upgrade(req) {
             var ws_hdr: u8[>..] = [];
             var plan = WsExecPlan { .. };
@@ -3086,7 +3103,7 @@ async fn handle_plain_http_connection(fd: i64, sctx: k8s_router::ServerCtx, db: 
     var metrics = kboot_config::Metrics { .. };
     var rbuf: u8[>..] = [];
     var wbuf: u8[>..] = [];
-    var req = kboot_http::Request { .. };
+    var req = kboot_http::RequestSync { .. };
 
     while !is_cancelled() {
         var want_close = false;
@@ -3098,7 +3115,7 @@ async fn handle_plain_http_connection(fd: i64, sctx: k8s_router::ServerCtx, db: 
             parsed = net_services::try_parse_http_request(rbuf, req, "", "", "", want_close);
         }
         if parsed < 0 { break; }
-        var resp = kboot_http::Response { .. };
+        var resp = kboot_http::ResponseSync { .. };
         if is_ws_exec_upgrade(req) {
             var ws_hdr: u8[>..] = [];
             var plan = WsExecPlan { .. };
@@ -3503,14 +3520,14 @@ fn detect_node_ip6(ip: const u8[:], address: u8[>..]&) -> bool {
     return false;
 }
 
-fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::Invocation&) -> i64 {
+fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocation&) -> i64 {
     tls_pki::install_signals();
     var cfg = kboot_config::Config { .. };
     let _ = kboot_config::config_load_dotenv_file(cfg, ".env", false);
 
     // Optional YAML config file (`--config /path/to/config.yaml`, or default `/etc/rancher/k3s/config.yaml`)
-    let cfg_file = cordis_cli::get(app, inv, F_CONFIG_FILE);
-    let sys_node_mode = cordis_cli::count(inv, F_DATA_DIR) == 0 && file_exists("/etc/rancher/k3s/config.yaml");
+    let cfg_file = cli_get(app, inv, F_CONFIG_FILE);
+    let sys_node_mode = kcli::resolved_count(inv, F_DATA_DIR) == 0 && file_exists("/etc/rancher/k3s/config.yaml");
     var cfg_yaml: u8[>..] = [];
     if cfg_file.len > 0 {
         let _ = tls_pki::read_file_text(cfg_file, cfg_yaml);
@@ -3519,10 +3536,10 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
     }
 
     var data_dir_buf: u8[>..] = [];
-    let dd_cli = cordis_cli::get(app, inv, F_DATA_DIR);
+    let dd_cli = cli_get(app, inv, F_DATA_DIR);
     var dd_env: u8[>..] = [];
     var y_dd: u8[>..] = [];
-    if cordis_cli::count(inv, F_DATA_DIR) > 0 {
+    if kcli::resolved_count(inv, F_DATA_DIR) > 0 {
         data_dir_buf.append(dd_cli);
     } else if cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "data-dir", y_dd) && y_dd.len > 0 {
         data_dir_buf.append(y_dd[..]);
@@ -3541,13 +3558,13 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
     let _ = tls_pki::mkdir_p(storage_dir[..]);
 
     var db_path: u8[>..] = [];
-    let explicit_db = cordis_cli::get(app, inv, F_DB);
+    let explicit_db = cli_get(app, inv, F_DB);
     if explicit_db.len > 0 { db_path.append(explicit_db); }
     else { format(db_path, data_dir, "/state.db"); }
 
     // `--cluster-reset --cluster-reset-restore-path=<snap>`: restore snapshot (local, .gz, or S3) and exit!
-    if cordis_cli::get_bool(app, inv, F_CLUSTER_RESET) {
-        let rpath = cordis_cli::get(app, inv, F_RESET_RESTORE);
+    if cli_get_bool(app, inv, F_CLUSTER_RESET) {
+        let rpath = cli_get(app, inv, F_RESET_RESTORE);
         if rpath.len == 0 {
             write_stderr("k3s server --cluster-reset: --cluster-reset-restore-path is required\n");
             return 1;
@@ -3593,14 +3610,14 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
         return 0;
     }
 
-    let https_p_i64, _ = cordis_cli::get_int(app, inv, F_HTTPS_PORT);
+    let https_p_i64, _ = cli_get_int(app, inv, F_HTTPS_PORT);
     var https_port = https_p_i64 as! i32;
     var y_hp: u8[>..] = [];
     if https_port == 6443 && cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "https-listen-port", y_hp) {
         let yp, okp = parse_int(y_hp[..]);
         if okp && yp > 0 && yp <= 65535 { https_port = yp as! i32; }
     }
-    let sup_p_i64, _ = cordis_cli::get_int(app, inv, F_SUPERVISOR_PORT);
+    let sup_p_i64, _ = cli_get_int(app, inv, F_SUPERVISOR_PORT);
     var supervisor_port = sup_p_i64 as! i32;
     var y_sp: u8[>..] = [];
     if supervisor_port == 0 && cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "supervisor-port", y_sp) {
@@ -3609,28 +3626,28 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
     }
     if supervisor_port < 0 || supervisor_port > 65535 {
         write_stderr("Invalid --supervisor-port\n");
-        return cordis_cli::USAGE_ERROR;
+        return kcli::EXIT_USAGE;
     }
-    let http_p_i64, _ = cordis_cli::get_int(app, inv, F_HTTP_PORT);
-    let disable_tls = cordis_cli::get_bool(app, inv, F_DISABLE_TLS);
+    let http_p_i64, _ = cli_get_int(app, inv, F_HTTP_PORT);
+    let disable_tls = cli_get_bool(app, inv, F_DISABLE_TLS);
     let http_port = if http_p_i64 > 0 { http_p_i64 as! i32 }
                     else if disable_tls { https_port }
                     else { 0 };
     var bind_addr_buf: u8[>..] = [];
-    if cordis_cli::count(inv, F_BIND_ADDR) == 0 && sys_node_mode {
+    if kcli::resolved_count(inv, F_BIND_ADDR) == 0 && sys_node_mode {
         bind_addr_buf.append("0.0.0.0");
     } else {
-        bind_addr_buf.append(cordis_cli::get(app, inv, F_BIND_ADDR));
+        bind_addr_buf.append(cli_get(app, inv, F_BIND_ADDR));
     }
     let bind_addr = bind_addr_buf[..];
 
-    let cli_ip = cordis_cli::get(app, inv, F_NODE_IP);
+    let cli_ip = cli_get(app, inv, F_NODE_IP);
     var configured_ip: u8[>..] = [];
     if cli_ip.len > 0 { configured_ip.append(cli_ip); }
     else if cfg_yaml.len > 0 { let _ = read_yaml_key(cfg_yaml[..], "node-ip", configured_ip); }
     var ip_tool: u8[>..] = [];
     if configured_ip.len == 0 && file_exists("/proc/net/route") && find_on_path("ip",ip_tool) {
-        if !detect_node_ip(ip_tool[..],configured_ip) && cordis_cli::count(inv,F_BIND_ADDR) == 0 {
+        if !detect_node_ip(ip_tool[..],configured_ip) && kcli::resolved_count(inv,F_BIND_ADDR) == 0 {
             write_stderr("k3s: cannot detect node IPv4 address, specify --node-ip for an isolated node\n");
             return 1;
         }
@@ -3653,31 +3670,31 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
     if !tls_pki::parse_ipv4(node_ip4[..],octets[..]) ||
        (node_ip6.len > 0 && !net_services::parse_ipv6_bytes(node_ip6[..], ip6_b[..])) {
         write_stderr("Invalid --node-ip\n");
-        return cordis_cli::USAGE_ERROR;
+        return kcli::EXIT_USAGE;
     }
 
     // Parse split-server & dual-stack CIDR flags (CLI or YAML `--config`)
-    var disable_agent = cordis_cli::get_bool(app, inv, F_DISABLE_AGENT);
+    var disable_agent = cli_get_bool(app, inv, F_DISABLE_AGENT);
     var y_da: u8[>..] = [];
     if !disable_agent && cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "disable-agent", y_da) && y_da[..] == "true" { disable_agent = true; }
-    var disable_apisrv = cordis_cli::get_bool(app, inv, F_DISABLE_APISRV);
+    var disable_apisrv = cli_get_bool(app, inv, F_DISABLE_APISRV);
     var y_dap: u8[>..] = [];
     if !disable_apisrv && cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "disable-apiserver", y_dap) && y_dap[..] == "true" { disable_apisrv = true; }
-    var disable_cm = cordis_cli::get_bool(app, inv, F_DISABLE_CM);
+    var disable_cm = cli_get_bool(app, inv, F_DISABLE_CM);
     var y_dcm: u8[>..] = [];
     if !disable_cm && cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "disable-controller-manager", y_dcm) && y_dcm[..] == "true" { disable_cm = true; }
-    var disable_sched = cordis_cli::get_bool(app, inv, F_DISABLE_SCHED);
+    var disable_sched = cli_get_bool(app, inv, F_DISABLE_SCHED);
     var y_dsc: u8[>..] = [];
     if !disable_sched && cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "disable-scheduler", y_dsc) && y_dsc[..] == "true" { disable_sched = true; }
     if disable_apisrv { disable_cm = true; disable_sched = true; }
     var dis_comp: u8[>..] = [];
-    let dc_arg = cordis_cli::get(app, inv, F_DISABLE_COMP);
+    let dc_arg = cli_get(app, inv, F_DISABLE_COMP);
     var y_dc: u8[>..] = [];
     if dc_arg.len > 0 { dis_comp.append(dc_arg); }
     else if cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "disable", y_dc) && y_dc.len > 0 { dis_comp.append(y_dc[..]); }
 
     var cluster_cidr_raw: u8[>..] = [];
-    let cc_arg = cordis_cli::get(app, inv, F_CLUSTER_CIDR);
+    let cc_arg = cli_get(app, inv, F_CLUSTER_CIDR);
     var y_cc: u8[>..] = [];
     if cc_arg.len > 0 { cluster_cidr_raw.append(cc_arg); }
     else if cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "cluster-cidr", y_cc) && y_cc.len > 0 { cluster_cidr_raw.append(y_cc[..]); }
@@ -3693,7 +3710,7 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
                 var probe6: u8[>..] = [];
                 if !net_services::derive_ipv6_from_cidr(part, 1, probe6) {
                     write_stderr("Invalid --cluster-cidr\n");
-                    return cordis_cli::USAGE_ERROR;
+                    return kcli::EXIT_USAGE;
                 }
                 cluster_cidr6.clear();
                 cluster_cidr6.append(part);
@@ -3711,7 +3728,7 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
     }
 
     var service_cidr_raw: u8[>..] = [];
-    let sc_arg = cordis_cli::get(app, inv, F_SERVICE_CIDR);
+    let sc_arg = cli_get(app, inv, F_SERVICE_CIDR);
     var y_sc: u8[>..] = [];
     if sc_arg.len > 0 { service_cidr_raw.append(sc_arg); }
     else if cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "service-cidr", y_sc) && y_sc.len > 0 { service_cidr_raw.append(y_sc[..]); }
@@ -3726,7 +3743,7 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
                 var probe6: u8[>..] = [];
                 if !net_services::derive_ipv6_from_cidr(part, 1, probe6) {
                     write_stderr("Invalid --service-cidr\n");
-                    return cordis_cli::USAGE_ERROR;
+                    return kcli::EXIT_USAGE;
                 }
                 service_cidr6.clear();
                 service_cidr6.append(part);
@@ -3737,8 +3754,8 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
 
     // Base node name (deferred `--with-node-id` file write until after exclusive runtime_host::acquire!)
     var node_buf: u8[>..] = [];
-    let node_arg = cordis_cli::get(app, inv, F_NODE);
-    let node_nm_arg = cordis_cli::get(app, inv, F_NODE_NAME);
+    let node_arg = cli_get(app, inv, F_NODE);
+    let node_nm_arg = cli_get(app, inv, F_NODE_NAME);
     var y_nd: u8[>..] = [];
     var hn_raw: u8[>..] = [];
     if node_arg.len > 0 { node_buf.append(node_arg); }
@@ -3747,29 +3764,29 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
     else if sys_node_mode && file_exists("/proc/sys/kernel/hostname") && read_file("/proc/sys/kernel/hostname", hn_raw) && trim(hn_raw[..]).len > 0 {
         node_buf.append(trim(hn_raw[..]));
     } else { node_buf.append("k3s-node-1"); }
-    var with_nid = cordis_cli::get_bool(app, inv, F_WITH_NODE_ID);
+    var with_nid = cli_get_bool(app, inv, F_WITH_NODE_ID);
     var y_nid: u8[>..] = [];
     if !with_nid && cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "with-node-id", y_nid) && y_nid[..] == "true" {
         with_nid = true;
     }
 
     // Multi-server shared-nothing Raft HA bootstrap (`--cluster-init` or `--server <leader-url>`)
-    var disable_etcd = cordis_cli::get_bool(app, inv, F_DISABLE_ETCD);
+    var disable_etcd = cli_get_bool(app, inv, F_DISABLE_ETCD);
     var y_de: u8[>..] = [];
     if !disable_etcd && cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "disable-etcd", y_de) && y_de[..] == "true" {
         disable_etcd = true;
     }
-    var cluster_init = cordis_cli::get_bool(app, inv, F_CLUSTER_INIT);
+    var cluster_init = cli_get_bool(app, inv, F_CLUSTER_INIT);
     var y_ci: u8[>..] = [];
     if !cluster_init && cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "cluster-init", y_ci) && y_ci[..] == "true" {
         cluster_init = true;
     }
-    let ds_pre = cordis_cli::get(app, inv, F_DATASTORE_EP);
-    if !cluster_init && starts_with(ds_pre, "t4://") && cordis_cli::get(app, inv, F_SERVER_URL).len == 0 {
+    let ds_pre = cli_get(app, inv, F_DATASTORE_EP);
+    if !cluster_init && starts_with(ds_pre, "t4://") && cli_get(app, inv, F_SERVER_URL).len == 0 {
         cluster_init = true;
     }
     var join_srv_buf: u8[>..] = [];
-    let js_cli = cordis_cli::get(app, inv, F_SERVER_URL);
+    let js_cli = cli_get(app, inv, F_SERVER_URL);
     var js_env: u8[>..] = [];
     var y_js: u8[>..] = [];
     if js_cli.len > 0 { join_srv_buf.append(js_cli); }
@@ -3777,13 +3794,13 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
     else if env("K3S_URL", js_env) && js_env.len > 0 { join_srv_buf.append(trim(js_env[..])); }
 
     var join_ca_buf: u8[>..] = [];
-    let jca_cli = cordis_cli::get(app, inv, F_CA_CERT);
+    let jca_cli = cli_get(app, inv, F_CA_CERT);
     var y_jca: u8[>..] = [];
     if jca_cli.len > 0 { join_ca_buf.append(jca_cli); }
     else if cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "ca-cert", y_jca) && y_jca.len > 0 { join_ca_buf.append(y_jca[..]); }
     else if file_exists(str(tls_dir[..], "/server-ca.crt")[..]) { join_ca_buf.append(str(tls_dir[..], "/server-ca.crt")[..]); }
 
-    let tok_cli_pre = cordis_cli::get(app, inv, F_TOKEN);
+    let tok_cli_pre = cli_get(app, inv, F_TOKEN);
     var tok_env_pre: u8[>..] = [];
     var y_tok_pre: u8[>..] = [];
     var raw_tok_pre: u8[>..] = [];
@@ -3804,7 +3821,7 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
     }
 
     var pod_cidr_buf: u8[>..] = [];
-    let pc_cli = cordis_cli::get(app, inv, F_POD_CIDR);
+    let pc_cli = cli_get(app, inv, F_POD_CIDR);
     if pc_cli.len > 0 { pod_cidr_buf.append(pc_cli); }
     let pod_cidr_file = str(data_dir, "/node-pod-cidr");
     if pod_cidr_buf.len == 0 && file_exists(pod_cidr_file[..]) {
@@ -3874,19 +3891,19 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
         }
     }
 
-    let runtime_sock = cordis_cli::get(app, inv, F_RUNTIME_ENDPOINT);
-    var dns_p, _ = cordis_cli::get_int(app, inv, F_DNS_PORT);
+    let runtime_sock = cli_get(app, inv, F_RUNTIME_ENDPOINT);
+    var dns_p, _ = cli_get_int(app, inv, F_DNS_PORT);
     if dns_p < 0 || dns_p > 65535 {
         write_stderr("Invalid --dns-port\n");
-        return cordis_cli::USAGE_ERROR;
+        return kcli::EXIT_USAGE;
     }
-    let dns_explicit = cordis_cli::count(inv, F_DNS_PORT) > 0;
+    let dns_explicit = kcli::resolved_count(inv, F_DNS_PORT) > 0;
     if dns_p == 0 && (sys_node_mode || bind_addr == "0.0.0.0") { dns_p = 10053; }
     // Acquire exclusive ownership before writing credentials or node identity (skipped when `--disable-agent`).
     var rt = cri_runtime::RuntimeClient { .. };
     let api_p: i64 = if !disable_tls && https_port > 0 { https_port } else { 0 };
     var preg_buf: u8[>..] = [];
-    let preg_arg = cordis_cli::get(app, inv, F_PRIV_REG);
+    let preg_arg = cli_get(app, inv, F_PRIV_REG);
     var y_preg: u8[>..] = [];
     if preg_arg.len > 0 { preg_buf.append(preg_arg); }
     else if cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "private-registry", y_preg) && y_preg.len > 0 { preg_buf.append(y_preg[..]); }
@@ -3943,9 +3960,9 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
         };
         let _ = raft_cluster::save_meta(data_dir, init_m);
     }
-    let enc_in = cordis_cli::get(app, inv, F_ENC_KEY);
-    let enc_kid = cordis_cli::get(app, inv, F_ENC_KEY_ID);
-    let extra_san_cli = cordis_cli::get(app, inv, F_TLS_SAN);
+    let enc_in = cli_get(app, inv, F_ENC_KEY);
+    let enc_kid = cli_get(app, inv, F_ENC_KEY_ID);
+    let extra_san_cli = cli_get(app, inv, F_TLS_SAN);
     var eff_san_buf: u8[>..] = [];
     if extra_san_cli.len > 0 { eff_san_buf.append(extra_san_cli); }
     var y_san: u8[>..] = [];
@@ -3971,14 +3988,14 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
         format(eff_san_buf, "DNS:", node_name);
     }
     let extra_san = eff_san_buf[..];
-    var ing_p, _ = cordis_cli::get_int(app, inv, F_INGRESS_PORT);
-    if cordis_cli::count(inv, F_INGRESS_PORT) == 0 && sys_node_mode { ing_p = 80; }
-    let audit_log = cordis_cli::get(app, inv, F_AUDIT_LOG);
-    let tick_i64, _ = cordis_cli::get_int(app, inv, F_TICK_MS);
+    var ing_p, _ = cli_get_int(app, inv, F_INGRESS_PORT);
+    if kcli::resolved_count(inv, F_INGRESS_PORT) == 0 && sys_node_mode { ing_p = 80; }
+    let audit_log = cli_get(app, inv, F_AUDIT_LOG);
+    let tick_i64, _ = cli_get_int(app, inv, F_TICK_MS);
     let tick_ms = if tick_i64 >= 100 { tick_i64 as! i32 } else { 500 };
 
     var ds_ep: u8[>..] = [];
-    let ds_arg = cordis_cli::get(app, inv, F_DATASTORE_EP);
+    let ds_arg = cli_get(app, inv, F_DATASTORE_EP);
     var ds_env: u8[>..] = [];
     var y_ds: u8[>..] = [];
     if ds_arg.len > 0 { ds_ep.append(ds_arg); }
@@ -4163,7 +4180,7 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
             auth_middleware::render_kubeconfig(srv_url[..], tok_buf[..], ca_b64[..], kc_yaml);
         }
         var kc_mode_s: u8[>..] = [];
-        let kcm_cli = cordis_cli::get(app, inv, F_WRITE_KC_MODE);
+        let kcm_cli = cli_get(app, inv, F_WRITE_KC_MODE);
         var y_kcm: u8[>..] = [];
         if kcm_cli.len > 0 { kc_mode_s.append(kcm_cli); }
         else if cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "write-kubeconfig-mode", y_kcm) && y_kcm.len > 0 { kc_mode_s.append(y_kcm[..]); }
@@ -4172,7 +4189,7 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
         let _ = tls_pki::write_file_text(def_kc[..], kc_yaml[..]);
         let _ = chmod(def_kc[..], kc_mode);
         var wkc_buf: u8[>..] = [];
-        let wkc_cli = cordis_cli::get(app, inv, F_WRITE_KUBECONFIG);
+        let wkc_cli = cli_get(app, inv, F_WRITE_KUBECONFIG);
         var y_wkc: u8[>..] = [];
         if wkc_cli.len > 0 { wkc_buf.append(wkc_cli); }
         else if cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "write-kubeconfig", y_wkc) && y_wkc.len > 0 { wkc_buf.append(y_wkc[..]); }
@@ -4278,7 +4295,7 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
     var relay_fd: i64 = 0;
     var local_kport: i32 = 0;
     var relay_pool = node_relay::RelayPool { .. };
-    let req_kport_srv, _ = cordis_cli::get_int(app, inv, F_KUBELET_PORT);
+    let req_kport_srv, _ = cli_get_int(app, inv, F_KUBELET_PORT);
     let eff_kport_srv: i32 = if req_kport_srv > 0 && req_kport_srv <= 65535 { req_kport_srv as! i32 } else { 0 };
     if !disable_agent && rt.socket_path.len > 0 {
         relay_fd = net::listen_tcp(bind_addr, eff_kport_srv);
@@ -4319,7 +4336,7 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
     // Register or remove embedded datastore member record for `/db/info` (`docker/etcd` parity)
     let startup_leader = raft_cluster::is_leader_or_standalone(data_dir);
     if sys_node_mode {
-        var se_cfg = cordis_cli::get_bool(app, inv, F_SECRETS_ENC);
+        var se_cfg = cli_get_bool(app, inv, F_SECRETS_ENC);
         var y_se: u8[>..] = [];
         if !se_cfg && cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "secrets-encryption", y_se) && y_se[..] == "true" {
             se_cfg = true;
@@ -4365,7 +4382,7 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
 
         // Apply optional `--node-label`, `--node-taint`, `--node-external-ip`, dual-stack IPv6 & role labels
         var nlbl_in: u8[>..] = [];
-        let nl_cli = cordis_cli::get(app, inv, F_NODE_LABEL);
+        let nl_cli = cli_get(app, inv, F_NODE_LABEL);
         var y_nl: u8[>..] = [];
         if nl_cli.len > 0 { nlbl_in.append(nl_cli); }
         else if cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "node-label", y_nl) && y_nl.len > 0 { nlbl_in.append(y_nl[..]); }
@@ -4381,7 +4398,7 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
         if nlbl_in.len > 0 { format_node_labels_json(nlbl_in[..], nlbl_json); }
 
         var ntnt_in: u8[>..] = [];
-        let nt_cli = cordis_cli::get(app, inv, F_NODE_TAINT);
+        let nt_cli = cli_get(app, inv, F_NODE_TAINT);
         var y_nt: u8[>..] = [];
         if nt_cli.len > 0 { ntnt_in.append(nt_cli); }
         else if cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "node-taint", y_nt) && y_nt.len > 0 { ntnt_in.append(y_nt[..]); }
@@ -4389,7 +4406,7 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
         if ntnt_in.len > 0 { format_node_taints_json(ntnt_in[..], ntnt_json); }
 
         var ext_ip_buf: u8[>..] = [];
-        let ext_ip_cli = cordis_cli::get(app, inv, F_NODE_EXT_IP);
+        let ext_ip_cli = cli_get(app, inv, F_NODE_EXT_IP);
         var y_eip: u8[>..] = [];
         if ext_ip_cli.len > 0 { ext_ip_buf.append(ext_ip_cli); }
         else if cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "node-external-ip", y_eip) && y_eip.len > 0 { ext_ip_buf.append(y_eip[..]); }
@@ -4536,7 +4553,7 @@ fn cmd_server(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::I
     return 0;
 }
 
-fn dispatch_cli(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli::Invocation&) -> i64 {
+fn dispatch_cli(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocation&) -> i64 {
     let cmd = inv.command;
     if cmd == CMD_VERSION { print("k3s ", VERSION); return 0; }
     if cmd == CMD_DOCTOR { return cmd_doctor(app, inv, false); }
@@ -4568,41 +4585,43 @@ fn dispatch_cli(runtime: const u8[:][:], app: cordis_cli::App&, inv: cordis_cli:
 
 fn main_cli(runtime: const u8[:][:]) -> i64 {
     let commands = [
-        cordis_cli::Command { name: "k3s", summary: "Enterprise K-language Kubernetes (KBoot 4-Layer DDD + Native TLS 1.3 + krun Runtime).", require_subcommand: true },
-        cordis_cli::Command { name: "server", summary: "Run the K3s control-plane server with native TLS 1.3/mTLS, DNS, Ingress, L4 Proxy & krun Kubelet." },
-        cordis_cli::Command { name: "agent", summary: "Run a K3s worker node agent joining a server over verified HTTPS." },
-        cordis_cli::Command { name: "kubeconfig", summary: "Print TLS-verified kubeconfig (Bearer token or mTLS client cert)." },
-        cordis_cli::Command { name: "token", summary: "Manage cluster bootstrap & join tokens.", require_subcommand: true },
-        cordis_cli::Command { name: "create", parent: CMD_TOKEN, max_args: 1, arguments: "[TOKEN]", summary: "Create a SHA-256 hashed cluster bootstrap token." },
-        cordis_cli::Command { name: "list", parent: CMD_TOKEN, summary: "List active bootstrap join tokens." },
-        cordis_cli::Command { name: "delete", parent: CMD_TOKEN, min_args: 1, max_args: 1, arguments: "<TOKEN-ID>", summary: "Delete a bootstrap join token." },
-        cordis_cli::Command { name: "rotate", parent: CMD_TOKEN, summary: "Rotate the cluster server/agent token." },
-        cordis_cli::Command { name: "certificate", summary: "Manage Cluster X.509v3 PKI certificates.", require_subcommand: true },
-        cordis_cli::Command { name: "status", parent: CMD_CERT, summary: "Inspect serving API server X.509 certificate details." },
-        cordis_cli::Command { name: "check", parent: CMD_CERT, summary: "Verify cluster CA, API server, and admin client certificates." },
-        cordis_cli::Command { name: "rotate", parent: CMD_CERT, summary: "Rotate API server & admin mTLS leaf certificates under Cluster CA." },
-        cordis_cli::Command { name: "rotate-ca", parent: CMD_CERT, summary: "Rotate Cluster Root CA (custom --path or generated) and re-sign leaves." },
-        cordis_cli::Command { name: "secrets-encrypt", summary: "Manage Secret encryption-at-rest keys and rotation lifecycle.", require_subcommand: true },
-        cordis_cli::Command { name: "status", parent: CMD_SECRETS, summary: "Show Secret encryption status, rotation stage, and active keys." },
-        cordis_cli::Command { name: "enable", parent: CMD_SECRETS, summary: "Enable Secret encryption-at-rest and re-encrypt plaintext secrets." },
-        cordis_cli::Command { name: "disable", parent: CMD_SECRETS, summary: "Disable Secret encryption-at-rest and decrypt stored secrets." },
-        cordis_cli::Command { name: "prepare", parent: CMD_SECRETS, summary: "Stage a new encryption key for zero-downtime key rotation." },
-        cordis_cli::Command { name: "rotate", parent: CMD_SECRETS, summary: "Rotate primary Secret encryption key." },
-        cordis_cli::Command { name: "reencrypt", parent: CMD_SECRETS, summary: "Re-encrypt all Secrets under primary key and drop old key." },
-        cordis_cli::Command { name: "rotate-keys", parent: CMD_SECRETS, summary: "One-shot key rotation: generate new key and re-encrypt all Secrets." },
-        cordis_cli::Command { name: "etcd-snapshot", summary: "Online atomic cluster datastore snapshots & disaster recovery.", require_subcommand: true },
-        cordis_cli::Command { name: "save", parent: CMD_SNAPSHOT, summary: "Create a crash-consistent online SQLite snapshot." },
-        cordis_cli::Command { name: "ls", parent: CMD_SNAPSHOT, summary: "List available cluster datastore snapshots." },
-        cordis_cli::Command { name: "delete", parent: CMD_SNAPSHOT, max_args: 1, arguments: "<SNAPSHOT>", summary: "Delete a named cluster datastore snapshot." },
-        cordis_cli::Command { name: "prune", parent: CMD_SNAPSHOT, summary: "Prune older snapshots keeping --snapshot-retention newest." },
-        cordis_cli::Command { name: "restore", parent: CMD_SNAPSHOT, summary: "Restore cluster datastore from a snapshot file." },
-        cordis_cli::Command { name: "doctor", summary: "Verify krun container runtime socket and SQLite WAL readiness." },
-        cordis_cli::Command { name: "check-config", summary: "Run K3s system and runtime readiness check (STATUS: pass)." },
-        cordis_cli::Command { name: "version", summary: "Print K3s version and architecture info." },
-        cordis_cli::Command { name: "kubectl", summary: "Run kubectl pre-configured against this K3s cluster." },
-        cordis_cli::Command { name: "kact", summary: "Run the bundled independent kact CLI (kact.kcl dev loop & Actions runner)." },
+        kcli::CommandSpec { name: "k3s", summary: "Enterprise K-language Kubernetes (KBoot 4-Layer DDD + Native TLS 1.3 + krun Runtime).", require_subcommand: true },
+        kcli::CommandSpec { name: "server", summary: "Run the K3s control-plane server with native TLS 1.3/mTLS, DNS, Ingress, L4 Proxy & krun Kubelet." },
+        kcli::CommandSpec { name: "agent", summary: "Run a K3s worker node agent joining a server over verified HTTPS." },
+        kcli::CommandSpec { name: "kubeconfig", summary: "Print TLS-verified kubeconfig (Bearer token or mTLS client cert)." },
+        kcli::CommandSpec { name: "token", summary: "Manage cluster bootstrap & join tokens.", require_subcommand: true },
+        kcli::CommandSpec { name: "create", parent: CMD_TOKEN, max_args: 1, arguments: "[TOKEN]", summary: "Create a SHA-256 hashed cluster bootstrap token." },
+        kcli::CommandSpec { name: "list", parent: CMD_TOKEN, summary: "List active bootstrap join tokens." },
+        kcli::CommandSpec { name: "delete", parent: CMD_TOKEN, min_args: 1, max_args: 1, arguments: "<TOKEN-ID>", summary: "Delete a bootstrap join token." },
+        kcli::CommandSpec { name: "rotate", parent: CMD_TOKEN, summary: "Rotate the cluster server/agent token." },
+        kcli::CommandSpec { name: "certificate", summary: "Manage Cluster X.509v3 PKI certificates.", require_subcommand: true },
+        kcli::CommandSpec { name: "status", parent: CMD_CERT, summary: "Inspect serving API server X.509 certificate details." },
+        kcli::CommandSpec { name: "check", parent: CMD_CERT, summary: "Verify cluster CA, API server, and admin client certificates." },
+        kcli::CommandSpec { name: "rotate", parent: CMD_CERT, summary: "Rotate API server & admin mTLS leaf certificates under Cluster CA." },
+        kcli::CommandSpec { name: "rotate-ca", parent: CMD_CERT, summary: "Rotate Cluster Root CA (custom --path or generated) and re-sign leaves." },
+        kcli::CommandSpec { name: "secrets-encrypt", summary: "Manage Secret encryption-at-rest keys and rotation lifecycle.", require_subcommand: true },
+        kcli::CommandSpec { name: "status", parent: CMD_SECRETS, summary: "Show Secret encryption status, rotation stage, and active keys." },
+        kcli::CommandSpec { name: "enable", parent: CMD_SECRETS, summary: "Enable Secret encryption-at-rest and re-encrypt plaintext secrets." },
+        kcli::CommandSpec { name: "disable", parent: CMD_SECRETS, summary: "Disable Secret encryption-at-rest and decrypt stored secrets." },
+        kcli::CommandSpec { name: "prepare", parent: CMD_SECRETS, summary: "Stage a new encryption key for zero-downtime key rotation." },
+        kcli::CommandSpec { name: "rotate", parent: CMD_SECRETS, summary: "Rotate primary Secret encryption key." },
+        kcli::CommandSpec { name: "reencrypt", parent: CMD_SECRETS, summary: "Re-encrypt all Secrets under primary key and drop old key." },
+        kcli::CommandSpec { name: "rotate-keys", parent: CMD_SECRETS, summary: "One-shot key rotation: generate new key and re-encrypt all Secrets." },
+        kcli::CommandSpec { name: "etcd-snapshot", summary: "Online atomic cluster datastore snapshots & disaster recovery.", require_subcommand: true },
+        kcli::CommandSpec { name: "save", parent: CMD_SNAPSHOT, summary: "Create a crash-consistent online SQLite snapshot." },
+        kcli::CommandSpec { name: "ls", parent: CMD_SNAPSHOT, summary: "List available cluster datastore snapshots." },
+        kcli::CommandSpec { name: "delete", parent: CMD_SNAPSHOT, max_args: 1, arguments: "<SNAPSHOT>", summary: "Delete a named cluster datastore snapshot." },
+        kcli::CommandSpec { name: "prune", parent: CMD_SNAPSHOT, summary: "Prune older snapshots keeping --snapshot-retention newest." },
+        kcli::CommandSpec { name: "restore", parent: CMD_SNAPSHOT, summary: "Restore cluster datastore from a snapshot file." },
+        kcli::CommandSpec { name: "doctor", summary: "Verify krun container runtime socket and SQLite WAL readiness." },
+        kcli::CommandSpec { name: "check-config", summary: "Run K3s system and runtime readiness check (STATUS: pass)." },
+        kcli::CommandSpec { name: "version", summary: "Print K3s version and architecture info." },
+        kcli::CommandSpec { name: "kubectl", summary: "Run kubectl pre-configured against this K3s cluster." },
+        kcli::CommandSpec { name: "kact", summary: "Run the bundled independent kact CLI (kact.kcl dev loop & Actions runner)." },
     ];
-    var app = cordis_cli::App { commands: commands[..], flags: CLI_FLAGS[..], version: VERSION };
+    var app = kcli::AppSpec { version: kcli::clip_str(VERSION, 63), .. };
+    for c in commands { app.commands.push(c); }
+    for f in CLI_FLAGS { app.flags.push(f); }
     let argv = args();
     if argv.len >= 1 {
         let base0 = path_basename(argv[0]);
@@ -4622,7 +4641,7 @@ fn main_cli(runtime: const u8[:][:]) -> i64 {
     if argv.len >= 2 && argv[1] == "ctr" {
         return cmd_ctr(argv[2..]);
     }
-    // Normalize Go-style `--bool-flag=true`/`--bool-flag=false` for cordis_cli boolean flags.
+    // Normalize Go-style `--bool-flag=true`/`--bool-flag=false` for kcli boolean flags.
     var norm_args: const u8[:][>..] = [];
     for i in 1..argv.len {
         let a = argv[i];
@@ -4630,21 +4649,27 @@ fn main_cli(runtime: const u8[:][:]) -> i64 {
             let base = a[..a.len - 5];
             var is_bool = false;
             for f in CLI_FLAGS {
-                if f.kind == cordis_cli::SWITCH && f.name == base[2..] { is_bool = true; break; }
+                if f.kind == kcli::KIND_SWITCH && f.name[..] == base[2..] { is_bool = true; break; }
             }
             if is_bool { norm_args.push(base); continue; }
         } else if starts_with(a, "--") && ends_with(a, "=false") {
             let base = a[..a.len - 6];
             var is_bool = false;
             for f in CLI_FLAGS {
-                if f.kind == cordis_cli::SWITCH && f.name == base[2..] { is_bool = true; break; }
+                if f.kind == kcli::KIND_SWITCH && f.name[..] == base[2..] { is_bool = true; break; }
             }
             if is_bool { continue; }
         }
         norm_args.push(a);
     }
-    var inv = cordis_cli::Invocation {};
-    if !cordis_cli::parse(app, norm_args[..], inv) { return cordis_cli::report(app, inv); }
-    if inv.action != cordis_cli::EXECUTE { return cordis_cli::render_action(app, inv); }
+    var ctx = kcli::Context { .. };
+    kcli::ctx_init_stdio(ctx);
+    var inv = kcli::Invocation { .. };
+    let empty_cfg: kcli::ConfigEntry[0] = [];
+    var ok = kcli::parse_argv(app, norm_args[..], inv);
+    if ok { ok = kcli::resolve_and_check(app, ctx, empty_cfg[..], inv); }
+    if !ok || inv.action != kcli::ACTION_EXECUTE {
+        return kcli::handle_builtin_or_error(app, ctx, inv, ok);
+    }
     return dispatch_cli(runtime, app, inv);
 }

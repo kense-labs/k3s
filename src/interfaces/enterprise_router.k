@@ -106,19 +106,19 @@ fn jint(node: json::Node?, key: const u8[:], defv: i64) -> i64 {
     return if ok { v } else { defv };
 }
 
-fn reply_err(resp: kboot_http::Response&, err: kboot_ddd::DomainError) {
+fn reply_err(resp: kboot_http::ResponseSync&, err: kboot_ddd::DomainError) {
     var out: u8[>..] = [];
     let code = k8s_format::format_domain_status(err, out);
     kboot_http::resp_json(resp, code, out[..]);
 }
 
-fn reply_bad_request(resp: kboot_http::Response&, msg: const u8[:]) {
+fn reply_bad_request(resp: kboot_http::ResponseSync&, msg: const u8[:]) {
     var out: u8[>..] = [];
     k8s_format::format_k8s_status(400, "BadRequest", msg, out);
     kboot_http::resp_json(resp, 400, out[..]);
 }
 
-fn reply_auth(resp: kboot_http::Response&, code: i32, msg: const u8[:]) {
+fn reply_auth(resp: kboot_http::ResponseSync&, code: i32, msg: const u8[:]) {
     var out: u8[>..] = [];
     k8s_format::format_k8s_status(code, if code == 401 { "Unauthorized" } else { "Forbidden" }, msg, out);
     kboot_http::resp_json(resp, code, out[..]);
@@ -133,7 +133,7 @@ fn extract_api_group_from_path(path: const u8[:]) -> const u8[:] {
     return "";
 }
 
-fn check_auth(db: const kboot_orm::Db&, req: const kboot_http::Request&, resp: kboot_http::Response&,
+fn check_auth(db: const kboot_orm::Db&, req: const kboot_http::RequestSync&, resp: kboot_http::ResponseSync&,
               admin_tok: const u8[:], jwt_sec: const u8[:], tls_sec: const u8[:],
               audit_log: const u8[:], resource: const u8[:], req_ns: const u8[:],
               id_out: auth_middleware::AuthIdentity&) -> bool {
@@ -171,7 +171,7 @@ fn check_auth(db: const kboot_orm::Db&, req: const kboot_http::Request&, resp: k
 }
 
 fn check_worker(id: const auth_middleware::AuthIdentity&, node: const u8[:],
-                req: const kboot_http::Request&, resource: const u8[:], audit: const u8[:]) -> bool {
+                req: const kboot_http::RequestSync&, resource: const u8[:], audit: const u8[:]) -> bool {
     if id.role[..] != "system:nodes" { return true; }
     let allowed = node.len > 0 && (node == id.node_name[..] || (id.node_name.len == 0 && id.node_uid.len == 0 && resource == "nodes" && req.method[..] == "POST"));
     auth_middleware::write_audit_event(audit,id,req.method[..],req.path[..],resource,if allowed { 200 } else { 403 });
@@ -1232,7 +1232,7 @@ fn extract_csv_array(arr: json::Node?, out: u8[>..]&) {
     }
 }
 
-fn wants_table(req: const kboot_http::Request&) -> bool {
+fn wants_table(req: const kboot_http::RequestSync&) -> bool {
     return find(kboot_http::req_header(req, "Accept"), "as=Table") >= 0;
 }
 
@@ -1301,7 +1301,7 @@ fn refresh_dep_rs_status(db: const kboot_orm::Db&, doc_json: const u8[:], out_do
 fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                        admin_tok: const u8[:], jwt_sec: const u8[:], tls_sec: const u8[:],
                        audit_log: const u8[:],
-                       req: kboot_http::Request&, resp: kboot_http::Response&,
+                       req: kboot_http::RequestSync&, resp: kboot_http::ResponseSync&,
                        rt: const cri_runtime::RuntimeClient&, local_node: const u8[:], relay_secret: const u8[:],
                        cluster_cidr6: const u8[:] = "") -> bool {
     // 0. ServiceAccount OIDC Issuer Discovery (`/.well-known/openid-configuration` & `/openid/v1/jwks`)
@@ -4730,7 +4730,7 @@ recursive fn check_schema_strict(obj: json::Node?, schema_n: json::Node?, path_p
     return ok;
 }
 
-fn check_strict_request_fields(req: const kboot_http::Request&, body: const u8[:]) -> kboot_ddd::DomainError {
+fn check_strict_request_fields(req: const kboot_http::RequestSync&, body: const u8[:]) -> kboot_ddd::DomainError {
     var fv: u8[>..] = [];
     let has_fv = er_query_param(req.query[..], "fieldValidation", fv);
     if !has_fv || fv[..] != "Strict" { return kboot_ddd::ok_err(); }
@@ -4782,7 +4782,7 @@ fn check_strict_request_fields(req: const kboot_http::Request&, body: const u8[:
     return kboot_ddd::ok_err();
 }
 
-fn check_cr_field_validation(db: const kboot_orm::Db&, req: const kboot_http::Request&, body: const u8[:], crd: const enterprise_ctx::CrdAggregate&) -> kboot_ddd::DomainError {
+fn check_cr_field_validation(db: const kboot_orm::Db&, req: const kboot_http::RequestSync&, body: const u8[:], crd: const enterprise_ctx::CrdAggregate&) -> kboot_ddd::DomainError {
     var fv: u8[>..] = [];
     let has_fv = er_query_param(req.query[..], "fieldValidation", fv);
     if !has_fv || fv[..] != "Strict" { return kboot_ddd::ok_err(); }
@@ -5133,7 +5133,7 @@ fn refresh_resource_quota_used(db: const kboot_orm::Db&, ns: const u8[:], doc_js
 }
 
 fn handle_builtin_generic(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
-                          req: kboot_http::Request&, resp: kboot_http::Response&,
+                          req: kboot_http::RequestSync&, resp: kboot_http::ResponseSync&,
                           admin_tok: const u8[:], jwt_sec: const u8[:], tls_sec: const u8[:],
                           audit_log: const u8[:]) -> bool {
     var gvk: u8[>..] = []; var api_v: u8[>..] = []; var kind: u8[>..] = [];

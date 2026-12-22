@@ -183,7 +183,7 @@ fn reconcile_deployments(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&
         if is_recreate && (stale_indices.len > 0 || term_stale > 0) {
             if dep.ready_replicas != ready_cnt || dep.observed_generation != dep.generation {
                 let drv, _ = schema::next_rv(db);
-                let stmt, perr = kboot_orm::db_prepare(db, "UPDATE k3s_deployments SET ready_replicas = ?, observed_generation = ?, rv = ?, version = version + 1, updated_at_ms = ? WHERE id = ?");
+                let stmt, perr = kboot_orm::db_prepare(db, "UPDATE k3s_deployments SET ready_replicas = ?, observed_generation = ?, rv = ?, updated_at_ms = ? WHERE id = ?");
                 if !kboot_ddd::is_err(perr) {
                     let _ = kboot_orm::sqlite_bind_int(stmt, 1, ready_cnt);
                     let _ = kboot_orm::sqlite_bind_int(stmt, 2, dep.generation);
@@ -337,7 +337,7 @@ fn reconcile_deployments(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&
         // Update Deployment observed_generation and ready_replicas if changed
         if dep.ready_replicas != ready_cnt || dep.observed_generation != dep.generation {
             let drv, _ = schema::next_rv(db);
-            let stmt, perr = kboot_orm::db_prepare(db, "UPDATE k3s_deployments SET ready_replicas = ?, observed_generation = ?, rv = ?, version = version + 1, updated_at_ms = ? WHERE id = ?");
+            let stmt, perr = kboot_orm::db_prepare(db, "UPDATE k3s_deployments SET ready_replicas = ?, observed_generation = ?, rv = ?, updated_at_ms = ? WHERE id = ?");
             if !kboot_ddd::is_err(perr) {
                 let _ = kboot_orm::sqlite_bind_int(stmt, 1, ready_cnt);
                 let _ = kboot_orm::sqlite_bind_int(stmt, 2, dep.generation);

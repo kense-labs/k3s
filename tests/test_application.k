@@ -176,7 +176,7 @@ fn main() {
     let previous_rv = schema::current_rv(db);
     let previous_events = kboot_orm::outbox_count_status(db,"pending");
     assert(!kboot_ddd::is_err(kboot_orm::db_exec(db, """
-        CREATE TRIGGER refuse_cleanup BEFORE DELETE ON k3s_secrets BEGIN
+        CREATE TRIGGER refuse_cleanup BEFORE UPDATE ON k3s_pods BEGIN
             SELECT RAISE(ABORT, 'injected cleanup failure');
         END;
     """)));

@@ -214,7 +214,7 @@ fn election_timeout_for(node_name: const u8[:]) -> i64 {
     return 1600 + ((h % 10) as i64) * 100;
 }
 
-fn verify_raft_bearer(req: const kboot_http::Request&, expected_secret: const u8[:]) -> bool {
+fn verify_raft_bearer(req: const kboot_http::RequestSync&, expected_secret: const u8[:]) -> bool {
     if expected_secret.len == 0 { return false; }
     let ah = kboot_http::req_header(req, "Authorization");
     if !starts_with(ah, "Bearer ") { return false; }
@@ -578,7 +578,7 @@ fn replicate_to_quorum(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_
 
 // Handle `/_k3s/raft/*` RPC endpoints. Returns true if handled.
 fn handle_raft_rpc(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path: const u8[:],
-                   req: const kboot_http::Request&, resp: kboot_http::Response&) -> bool {
+                   req: const kboot_http::RequestSync&, resp: kboot_http::ResponseSync&) -> bool {
     if !starts_with(req.path[..], "/_k3s/raft/") { return false; }
     var m = RaftMeta { .. };
     if !load_meta(data_dir, m) || !m.enabled {
@@ -1283,7 +1283,7 @@ thread_fn raft_forward_thread(ch: channel::ByteChannel, lhost: u8[], lport: i32,
 // Returns: 0 = not forwarded, 1 = immediate error written to resp, 2 = spawned OS thread (caller awaits `ch`).
 fn start_forward_mutation(data_dir: const u8[:], ca_cert_path: const u8[:],
                           tls_internal_secret: const u8[:],
-                          req: const kboot_http::Request&, resp: kboot_http::Response&,
+                          req: const kboot_http::RequestSync&, resp: kboot_http::ResponseSync&,
                           ch: channel::ByteChannel, tid_out: i64&) -> i32 {
     tid_out = 0;
     if data_dir.len == 0 || req.method[..] == "GET" || req.method[..] == "HEAD" || req.method[..] == "OPTIONS" { return 0; }
@@ -1320,7 +1320,7 @@ fn start_forward_mutation(data_dir: const u8[:], ca_cert_path: const u8[:],
     return 2;
 }
 
-fn finish_forward_mutation(got: bool, packed: const u8[:], resp: kboot_http::Response&) {
+fn finish_forward_mutation(got: bool, packed: const u8[:], resp: kboot_http::ResponseSync&) {
     let nl = if got { find(packed, "\n") } else { -1 };
     let code, ok = parse_int(if nl > 0 { packed[..nl] } else { "" });
     let body: const u8[:] = if nl > 0 { packed[nl + 1..] } else { "{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"status\":\"Failure\",\"message\":\"raft forward failed\",\"code\":503}" };

@@ -70,7 +70,7 @@ fn col_str(stmt: u64, col: i32, out: u8[>..]&) {
 // Namespace Commands & Queries
 // ---------------------------------------------------------------------------
 
-@kboot_ddd::QueryHandler("GetNamespace")
+@kboot_ddd::QueryHandlerSync("GetNamespace")
 fn qry_get_namespace(db: const kboot_orm::Db&, name: const u8[:],
                      out: cluster_ctx::NamespaceAggregate&) -> bool, kboot_ddd::DomainError {
     let stmt, err = kboot_orm::db_prepare(db, "SELECT id, name, phase, psa_enforce, version, created_at_ms, updated_at_ms FROM k3s_namespaces WHERE name = ?");
@@ -98,7 +98,7 @@ fn qry_get_namespace(db: const kboot_orm::Db&, name: const u8[:],
     return true, kboot_ddd::ok_err();
 }
 
-@kboot_ddd::QueryHandler("ListNamespaces")
+@kboot_ddd::QueryHandlerSync("ListNamespaces")
 fn qry_list_namespaces(db: const kboot_orm::Db&, out: cluster_ctx::NamespaceAggregate[>..]&) -> kboot_ddd::DomainError {
     let stmt, err = kboot_orm::db_prepare(db, "SELECT id, name, phase, psa_enforce, version, created_at_ms, updated_at_ms FROM k3s_namespaces ORDER BY name ASC");
     if kboot_ddd::is_err(err) { return err; }
@@ -121,7 +121,7 @@ fn qry_list_namespaces(db: const kboot_orm::Db&, out: cluster_ctx::NamespaceAggr
     return kboot_ddd::ok_err();
 }
 
-@kboot_ddd::CommandHandler("CreateNamespace")
+@kboot_ddd::CommandHandlerSync("CreateNamespace")
 fn cmd_create_namespace(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                         name: const u8[:], psa_enforce: const u8[:],
                         corr: const kboot_ddd::CorrelationContext&,
@@ -291,7 +291,7 @@ fn purge_empty_namespace(db: const kboot_orm::Db&, name: const u8[:]) -> kboot_d
     return clear_scope(db,"k3s_namespaces WHERE name = ?1 AND phase = 'Terminating' AND NOT EXISTS (SELECT 1 FROM k3s_pods WHERE namespace = ?1)",name,"");
 }
 
-@kboot_ddd::CommandHandler("DeleteNamespace")
+@kboot_ddd::CommandHandlerSync("DeleteNamespace")
 fn cmd_delete_namespace(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                         name: const u8[:], corr: const kboot_ddd::CorrelationContext&,
                         uid: const u8[:], version: const u8[:]) -> kboot_ddd::DomainError {
@@ -424,7 +424,7 @@ fn allocate_node_pod_cidr(db: const kboot_orm::Db&, out: u8[>..]&, pfx: const u8
     format(out, eff_pfx, chosen, ".0/24");
 }
 
-@kboot_ddd::QueryHandler("GetNode")
+@kboot_ddd::QueryHandlerSync("GetNode")
 fn qry_get_node(db: const kboot_orm::Db&, name: const u8[:],
                 out: cluster_ctx::NodeAggregate&) -> bool, kboot_ddd::DomainError {
     let stmt, err = kboot_orm::db_prepare(db, "SELECT id, name, internal_ip, runtime_version, kubelet_version, os_image, arch, ready, schedulable, capacity_pods, lease_expires_at_ms, version, created_at_ms, updated_at_ms, labels_json, taints_json, external_ip, internal_ip6, pod_cidr, kubelet_port FROM k3s_nodes WHERE name = ?");
@@ -439,7 +439,7 @@ fn qry_get_node(db: const kboot_orm::Db&, name: const u8[:],
     return true, kboot_ddd::ok_err();
 }
 
-@kboot_ddd::QueryHandler("ListNodes")
+@kboot_ddd::QueryHandlerSync("ListNodes")
 fn qry_list_nodes(db: const kboot_orm::Db&, out: cluster_ctx::NodeAggregate[>..]&) -> kboot_ddd::DomainError {
     let stmt, err = kboot_orm::db_prepare(db, "SELECT id, name, internal_ip, runtime_version, kubelet_version, os_image, arch, ready, schedulable, capacity_pods, lease_expires_at_ms, version, created_at_ms, updated_at_ms, labels_json, taints_json, external_ip, internal_ip6, pod_cidr, kubelet_port FROM k3s_nodes ORDER BY name ASC");
     if kboot_ddd::is_err(err) { return err; }
@@ -484,7 +484,7 @@ fn check_worker_grant(db: const kboot_orm::Db&, grant: const u8[:], node: const 
     return rc == kboot_orm::SQLITE_ROW;
 }
 
-@kboot_ddd::CommandHandler("RegisterOrRenewNode")
+@kboot_ddd::CommandHandlerSync("RegisterOrRenewNode")
 fn cmd_register_or_renew_node(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                               name: const u8[:], ip: const u8[:], runtime_ver: const u8[:],
                               arch: const u8[:], lease_ttl_ms: i64, now_ms: i64,
@@ -684,7 +684,7 @@ fn hydrate_pod(stmt: u64) -> workload_ctx::PodAggregate {
 
 let POD_SELECT_COLS: const u8[:] = "SELECT id, namespace, name, image, command, args, env_json, labels_json, configmap_ref, secret_ref, container_port, host_port, restart_policy, phase, node_name, runtime_container_id, pod_ip, owner_uid, finalizer, deletion_timestamp_ms, restart_count, exit_code, message, version, created_at_ms, updated_at_ms, pvc_name, mount_path, template_hash, liveness_cmd, backoff_until_ms, annotations_json, node_uid, run_uid, run_gid, non_root, deny_escalation, read_only_root, container_name, template_extra, pod_ip6, CASE WHEN owner_uid='' THEN '' ELSE COALESCE((SELECT name FROM k3s_deployments WHERE id=k3s_pods.owner_uid),(SELECT name FROM k3s_daemonsets WHERE id=k3s_pods.owner_uid),(SELECT name FROM k3s_statefulsets WHERE id=k3s_pods.owner_uid),(SELECT name FROM k3s_jobs WHERE id=k3s_pods.owner_uid),(SELECT CASE WHEN gvk_key='v1/replicationcontrollers' THEN 'rc:'||name WHEN gvk_key='apps/v1/replicasets' THEN 'rs:'||name ELSE name END FROM k3s_generic_docs WHERE id=k3s_pods.owner_uid LIMIT 1),'') END, ready FROM k3s_pods";
 
-@kboot_ddd::QueryHandler("GetPod")
+@kboot_ddd::QueryHandlerSync("GetPod")
 fn qry_get_pod(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:],
                out: workload_ctx::PodAggregate&) -> bool, kboot_ddd::DomainError {
     let sql = str(POD_SELECT_COLS, " WHERE namespace = ? AND name = ?");
@@ -701,7 +701,7 @@ fn qry_get_pod(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:],
     return true, kboot_ddd::ok_err();
 }
 
-@kboot_ddd::QueryHandler("ListPods")
+@kboot_ddd::QueryHandlerSync("ListPods")
 fn qry_list_pods(db: const kboot_orm::Db&, ns: const u8[:],
                  out: workload_ctx::PodAggregate[>..]&, node_uid: const u8[:] = "") -> kboot_ddd::DomainError {
     let sql: u8[>..] = if node_uid.len > 0 {
@@ -787,7 +787,7 @@ fn read_pod_inventory(stmt: u64, out: workload_ctx::PodAggregate[>..]&) -> kboot
     return kboot_ddd::ok_err();
 }
 
-@kboot_ddd::CommandHandler("CreatePodExt")
+@kboot_ddd::CommandHandlerSync("CreatePodExt")
 fn cmd_create_pod_ext(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                       ns_name: const u8[:], name: const u8[:], image: const u8[:],
                       command: const u8[:], args: const u8[:], env_json: const u8[:],
@@ -911,7 +911,7 @@ fn cmd_create_pod_ext(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     return kboot_ddd::ok_err();
 }
 
-@kboot_ddd::CommandHandler("CreatePod")
+@kboot_ddd::CommandHandlerSync("CreatePod")
 fn cmd_create_pod(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                   ns_name: const u8[:], name: const u8[:], image: const u8[:],
                   command: const u8[:], args: const u8[:], env_json: const u8[:],
@@ -950,7 +950,7 @@ fn refresh_deployment_ready(db: const kboot_orm::Db&, pod: const workload_ctx::P
     return kboot_ddd::ok_err();
 }
 
-@kboot_ddd::CommandHandler("UpdatePodStatus")
+@kboot_ddd::CommandHandlerSync("UpdatePodStatus")
 fn cmd_update_pod_status(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                          ns: const u8[:], name: const u8[:], phase: const u8[:],
                          container_id: const u8[:], pod_ip: const u8[:],
@@ -1024,7 +1024,7 @@ fn cmd_set_pod_ip6(db: const kboot_orm::Db&, pod_uid: const u8[:], ip6: const u8
 }
 
 // Remote worker `k3s agent` finalizer completion & Pod purge after container removal!
-@kboot_ddd::CommandHandler("FinalizePod")
+@kboot_ddd::CommandHandlerSync("FinalizePod")
 fn cmd_finalize_pod(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                     ns: const u8[:], name: const u8[:],
                     uid: const u8[:], node: const u8[:], version: i64,
@@ -1080,7 +1080,7 @@ fn cmd_finalize_pod(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
 }
 
 // Marks Pod Terminating (preserving finalizer until Kubelet removes the krun container!).
-@kboot_ddd::CommandHandler("DeletePod")
+@kboot_ddd::CommandHandlerSync("DeletePod")
 fn cmd_delete_pod(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                   ns: const u8[:], name: const u8[:], now_ms: i64,
                   corr: const kboot_ddd::CorrelationContext&,
@@ -1194,7 +1194,7 @@ fn hydrate_deployment(stmt: u64) -> workload_ctx::DeploymentAggregate {
 
 let DEP_SELECT_COLS: const u8[:] = "SELECT id, namespace, name, replicas, image, command, args, env_json, configmap_ref, secret_ref, container_port, selector_key, selector_val, generation, observed_generation, ready_replicas, version, created_at_ms, updated_at_ms, template_hash, run_uid, run_gid, non_root, deny_escalation, read_only_root, template_extra FROM k3s_deployments";
 
-@kboot_ddd::QueryHandler("GetDeployment")
+@kboot_ddd::QueryHandlerSync("GetDeployment")
 fn qry_get_deployment(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:],
                       out: workload_ctx::DeploymentAggregate&) -> bool, kboot_ddd::DomainError {
     let sql = str(DEP_SELECT_COLS, " WHERE namespace = ? AND name = ?");
@@ -1211,7 +1211,7 @@ fn qry_get_deployment(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[
     return true, kboot_ddd::ok_err();
 }
 
-@kboot_ddd::QueryHandler("ListDeployments")
+@kboot_ddd::QueryHandlerSync("ListDeployments")
 fn qry_list_deployments(db: const kboot_orm::Db&, ns: const u8[:],
                         out: workload_ctx::DeploymentAggregate[>..]&) -> kboot_ddd::DomainError {
     let sql: u8[>..] = if ns.len > 0 {
@@ -1234,7 +1234,7 @@ fn qry_list_deployments(db: const kboot_orm::Db&, ns: const u8[:],
     return kboot_ddd::ok_err();
 }
 
-@kboot_ddd::CommandHandler("CreateDeployment")
+@kboot_ddd::CommandHandlerSync("CreateDeployment")
 fn cmd_create_deployment(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                          ns_name: const u8[:], name: const u8[:], replicas: i64,
                          image: const u8[:], command: const u8[:], args: const u8[:],
@@ -1380,7 +1380,7 @@ fn cmd_rollback_deployment(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHu
     return cmd_change_deployment(db, hub, dep_out, dep_out.replicas, img[..], args[..], corr);
 }
 
-@kboot_ddd::CommandHandler("ChangeDeployment")
+@kboot_ddd::CommandHandlerSync("ChangeDeployment")
 fn cmd_change_deployment(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                          dep: workload_ctx::DeploymentAggregate&, replicas: i64, image: const u8[:],
                          args: const u8[:], corr: const kboot_ddd::CorrelationContext&) -> kboot_ddd::DomainError {
@@ -1420,7 +1420,7 @@ fn cmd_change_deployment(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&
     return kboot_ddd::ok_err();
 }
 
-@kboot_ddd::CommandHandler("DeleteDeployment")
+@kboot_ddd::CommandHandlerSync("DeleteDeployment")
 fn cmd_delete_deployment(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                          ns: const u8[:], name: const u8[:], now_ms: i64,
                          corr: const kboot_ddd::CorrelationContext&, uid: const u8[:],
@@ -1466,7 +1466,7 @@ fn cmd_delete_deployment(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&
 // ConfigMap, Secret (Encrypted-at-Rest), Service, and Endpoints
 // ---------------------------------------------------------------------------
 
-@kboot_ddd::QueryHandler("GetConfigMap")
+@kboot_ddd::QueryHandlerSync("GetConfigMap")
 fn qry_get_configmap(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:],
                      out: config_ctx::ConfigMapAggregate&) -> bool, kboot_ddd::DomainError {
     let stmt, err = kboot_orm::db_prepare(db, "SELECT id, data_json, immutable, version, created_at_ms, updated_at_ms, rv FROM k3s_configmaps WHERE namespace = ? AND name = ?");
@@ -1492,7 +1492,7 @@ fn qry_get_configmap(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:
     return true,kboot_ddd::ok_err();
 }
 
-@kboot_ddd::QueryHandler("ListConfigMaps")
+@kboot_ddd::QueryHandlerSync("ListConfigMaps")
 fn qry_list_configmaps(db: const kboot_orm::Db&, ns: const u8[:],
                        out: config_ctx::ConfigMapAggregate[>..]&) -> kboot_ddd::DomainError {
     let sql = if ns.len > 0 {
@@ -1530,7 +1530,7 @@ fn qry_list_configmaps(db: const kboot_orm::Db&, ns: const u8[:],
     return kboot_ddd::ok_err();
 }
 
-@kboot_ddd::CommandHandler("WriteConfigMap")
+@kboot_ddd::CommandHandlerSync("WriteConfigMap")
 fn cmd_write_configmap(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                         ns_name: const u8[:], name: const u8[:],
                         data_json: const u8[:], immutable: bool,
@@ -1610,7 +1610,7 @@ fn cmd_write_configmap(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     return kboot_ddd::ok_err();
 }
 
-@kboot_ddd::CommandHandler("WriteSecret")
+@kboot_ddd::CommandHandlerSync("WriteSecret")
 fn cmd_write_secret(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                     ns_name: const u8[:], name: const u8[:], secret_type: const u8[:],
                     body: const u8[:], corr: const kboot_ddd::CorrelationContext&,
@@ -1714,7 +1714,7 @@ fn secret_row(stmt: u64, meta_out: config_ctx::SecretAggregate&, plaintext_out: 
     return kboot_ddd::ok_err();
 }
 
-@kboot_ddd::QueryHandler("GetSecretDecrypted")
+@kboot_ddd::QueryHandlerSync("GetSecretDecrypted")
 fn qry_get_secret_decrypted(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:],
                             meta_out: config_ctx::SecretAggregate&, plaintext_out: u8[>..]&) -> bool, kboot_ddd::DomainError {
     let sql = str(SECRET_SELECT,"WHERE s.namespace=? AND s.name=?");
@@ -1894,7 +1894,7 @@ struct SecretView {
     data: u8[..16383] = "",
 }
 
-@kboot_ddd::QueryHandler("ListSecrets")
+@kboot_ddd::QueryHandlerSync("ListSecrets")
 fn qry_list_secrets(db: const kboot_orm::Db&, ns: const u8[:], out: SecretView[>..]&) -> kboot_ddd::DomainError {
     let sql = str(SECRET_SELECT,if ns.len > 0 { "WHERE s.namespace=? ORDER BY s.name" } else { "ORDER BY s.namespace,s.name" });
     let stmt, err = kboot_orm::db_prepare(db,sql[..]);
@@ -2052,7 +2052,7 @@ fn qry_service_lb_ips(db: const kboot_orm::Db&, svc: const config_ctx::ServiceAg
     }
 }
 
-@kboot_ddd::QueryHandler("ListServices")
+@kboot_ddd::QueryHandlerSync("ListServices")
 fn qry_list_services(db: const kboot_orm::Db&, ns: const u8[:],
                      out: config_ctx::ServiceAggregate[>..]&) -> kboot_ddd::DomainError {
     let sql = if ns.len > 0 {
@@ -2078,7 +2078,7 @@ fn qry_list_services(db: const kboot_orm::Db&, ns: const u8[:],
     return kboot_ddd::ok_err();
 }
 
-@kboot_ddd::QueryHandler("GetService")
+@kboot_ddd::QueryHandlerSync("GetService")
 fn qry_get_service(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:],
                    out: config_ctx::ServiceAggregate&) -> bool, kboot_ddd::DomainError {
     let stmt, err = kboot_orm::db_prepare(db,"SELECT id, namespace, name, service_type, cluster_slot, port, target_port, node_port, port_name, selector_key, selector_val, version, created_at_ms, updated_at_ms, labels_json, annotations_json, ports_json, external_traffic_policy, external_ips, internal_traffic_policy, lb_source_ranges_json, ip_family_policy, ip_families_json, cluster_ip6 FROM k3s_services WHERE namespace=? AND name=?");
@@ -2094,7 +2094,7 @@ fn qry_get_service(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:],
     return !kboot_ddd::is_err(read_err),read_err;
 }
 
-@kboot_ddd::CommandHandler("CreateServiceExt")
+@kboot_ddd::CommandHandlerSync("CreateServiceExt")
 fn cmd_create_service_ext(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                           ns_name: const u8[:], name: const u8[:], service_type: const u8[:],
                           port: i64, target_port: i64, node_port_in: i64, port_name: const u8[:],
@@ -2202,7 +2202,7 @@ fn cmd_create_service_ext(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub
     return kboot_ddd::ok_err();
 }
 
-@kboot_ddd::CommandHandler("CreateService")
+@kboot_ddd::CommandHandlerSync("CreateService")
 fn cmd_create_service(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                       ns_name: const u8[:], name: const u8[:], service_type: const u8[:],
                       port: i64, target_port: i64, sel_key: const u8[:], sel_val: const u8[:],
@@ -2338,7 +2338,7 @@ struct EndpointRecord {
     address_end: i64 = 0,
 }
 
-@kboot_ddd::QueryHandler("ListEndpoints")
+@kboot_ddd::QueryHandlerSync("ListEndpoints")
 fn qry_list_endpoints(db: const kboot_orm::Db&, ns: const u8[:],
                       out: EndpointRecord[>..]&, addresses: u8[>..]&) -> kboot_ddd::DomainError {
     let sql = if ns.len > 0 {

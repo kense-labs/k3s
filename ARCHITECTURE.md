@@ -4,7 +4,7 @@
 
 [Vector diagram](docs/k3s-architecture.svg) · [中文架构图](docs/k3s-architecture.zh-CN.svg)
 
-K3s is implemented in **100% pure K** (the server and agent have no OpenSSL dependency) following strict **KBoot 4-Layer Domain-Driven Design (DDD)** — including pure-K RFC 8446 TLS 1.3 + mTLS, ECDSA P-256 X.509v3 PKI (`vendor/k-crypto-tls/`), RFC 1035 DNS over UDP and TCP, L7 HTTP Ingress (`net_services.k`), and atomic SQLite online snapshots via pure SQL `VACUUM INTO`.
+K3s is implemented in **100% pure K** (the server and agent have no OpenSSL dependency) following strict **KBoot 4-Layer Domain-Driven Design (DDD)** — including pure-K RFC 8446 TLS 1.3 + mTLS, ECDSA P-256 X.509v3 PKI (`kense-labs/k-crypto-tls`), RFC 1035 DNS over UDP and TCP, L7 HTTP Ingress (`net_services.k`), and atomic SQLite online snapshots via pure SQL `VACUUM INTO`.
 
 ---
 
@@ -14,11 +14,11 @@ The dependency graph below describes the source layers. The package audit runs s
 
 ```mermaid
 flowchart TD
-    IF["Interfaces Layer (src/interfaces/)<br/>cli.k (cordis_cli), k8s_router.k, enterprise_router.k,<br/>auth_middleware.k, k8s_format.k"]
+    IF["Interfaces Layer (src/interfaces/)<br/>cli.k (kcli), k8s_router.k, enterprise_router.k,<br/>auth_middleware.k, k8s_format.k"]
     APP["Application Layer (src/application/)<br/>apiserver_service.k, enterprise_service.k, controller_service.k,<br/>scheduler_service.k, kubelet_service.k, agent_service.k"]
     INF["Infrastructure Layer (src/infrastructure/)<br/>schema.k (SQLite WAL), secret_cipher.k, cri_runtime.k,<br/>tls_pki.k (X.509v3 PKI, TLS client, VACUUM INTO), net_services.k (HTTP/1.1, DNS over UDP and TCP, L7 Ingress)"]
     DOM["Domain Layer (src/domain/) — ZERO I/O<br/>cluster_ctx.k, workload_ctx.k, config_ctx.k, runtime_ctx.k, enterprise_ctx.k"]
-    CRYPTO["Pure-K Cryptography (vendor/k-crypto-tls/)<br/>RFC 8446 TLS 1.3 + mTLS, X25519, ECDSA P-256, ChaCha20-Poly1305, SHA-256, X.509v3"]
+    CRYPTO["Pure-K Cryptography (kense-labs/k-crypto-tls)<br/>RFC 8446 TLS 1.3 + mTLS, X25519, ECDSA P-256, ChaCha20-Poly1305, SHA-256, X.509v3"]
 
     IF --> APP
     IF --> DOM
@@ -38,8 +38,8 @@ flowchart TD
 | **Domain** | `src/domain/*.k` | Pure aggregates, value objects, `@kboot_ddd::Invariant` / `@Policy` / `@DomainEvent` rules. **Zero I/O, zero SQL, zero HTTP, zero `os`/FFI.** |
 | **Infrastructure** | `src/infrastructure/*.k` | SQLite WAL schema & monotonic `k3s_seq` (`schema.k`), Secret envelope encryption with HMAC authentication (`secret_cipher.k`), krun CRI v1 client (`cri_runtime.k`), pure-K ECDSA P-256 X.509v3 PKI + TLS 1.3 HTTPS client + `VACUUM INTO` online snapshots (`tls_pki.k`), and pure-K HTTP/1.1 + RFC 1035 DNS over UDP and TCP + L7 Ingress (`net_services.k`). |
 | **Application** | `src/application/*.k` | CQRS command/query handlers (`apiserver_service.k`, `enterprise_service.k`), lease-fenced controller-manager (`controller_service.k`), least-loaded scheduler (`scheduler_service.k`), local kubelet (`kubelet_service.k`), remote multi-node worker daemon (`agent_service.k`). |
-| **Interfaces** | `src/interfaces/*.k` | Declarative `cordis_cli` command/flag tree (`cli.k`) + structured-concurrency `task_scope` server loop, `kubectl`-compatible REST routers (`k8s_router.k`, `enterprise_router.k`), mTLS + Bearer + JoinToken + SA JWT + Dynamic RBAC + Audit JSONL (`auth_middleware.k`), K8s JSON & Server-Side `Table` serializers (`k8s_format.k`). |
-| **Pure-K Crypto** | `vendor/k-crypto-tls/` | 100% pure-K MIT-licensed RFC 8446 TLS 1.3 server/client (`TLS_CHACHA20_POLY1305_SHA256`, X25519, ECDSA P-256, optional mTLS) and ASN.1 DER X.509v3 parser/verifier — zero C, zero OpenSSL. |
+| **Interfaces** | `src/interfaces/*.k` | Declarative `kcli` command/flag tree (`cli.k`) + structured-concurrency `task_scope` server loop, `kubectl`-compatible REST routers (`k8s_router.k`, `enterprise_router.k`), mTLS + Bearer + JoinToken + SA JWT + Dynamic RBAC + Audit JSONL (`auth_middleware.k`), K8s JSON & Server-Side `Table` serializers (`k8s_format.k`). |
+| **Pure-K Crypto** | `kense-labs/k-crypto-tls` | 100% pure-K MIT-licensed RFC 8446 TLS 1.3 server/client (`TLS_CHACHA20_POLY1305_SHA256`, X25519, ECDSA P-256, optional mTLS) and ASN.1 DER X.509v3 parser/verifier — zero C, zero OpenSSL. |
 
 ---
 
