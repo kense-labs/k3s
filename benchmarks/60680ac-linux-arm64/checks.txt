@@ -1,0 +1,30 @@
+PASS both TLS listeners after idle and 128 concurrent mTLS requests in two bursts
+PASS offline legacy rebuild, original preserved and old data key absent
+PASS external KEK, isolated DB and snapshot, wrong key, online rotation and restore
+PASS watch lifecycle, scope, timeout, bookmark, stale cursor and kubectl wait 1
+PASS rollback on missing revision and 12 watchers converged in 0.060s
+PASS krun-only server, agent, duplicate identity, live endpoint change and recovery
+PASS managed server, independent agent gateway, node UID binding, replacement and revocation, cordon, local and worker envFrom, lost and truncated start receipts, exclusive ownership, external endpoint and crash recovery
+PASS static IP and mixed TCP/UDP Service, Endpoints and restart persistence
+PASS StorageClass projection failure rolls back document, event and revision before retry
+PASS atomic revision, outbox, rollout, scale, cascade, finalizers and UID reuse
+PASS 128 concurrent DNS queries in 8 batches, TCP/UDP IDs, questions, addresses and NXDOMAIN
+PASS 64 PVCs with nested files, root symlink deferred and retried
+PASS PVC listing, in-use conflict, rollback, restart, replacement, nested reclaim and namespace cleanup
+PASS guest root listing
+PASS Deployment readiness follows Pod start and termination without another tick
+PASS Deployment resources, protocol-specific container ports, read-only ConfigMap in krun guest
+PASS enterprise + multi-node Raft HA + cross-node relay + S3/gzip + YAML auto-deploy + M20-M25 contracts
+  [OK] Zero pods, containers and sandboxes
+  [OK] Zero pods, containers and sandboxes
+  [OK] Zero pods, containers and sandboxes
+=== ALL 3 ENTERPRISE GA K3S + KRUN + KUBECTL E2E RUNS PASSED ===
+test result: ok. 5 passed; 0 failed; 0 skipped; 0 filtered out (125773 ms)
+PASS offline legacy rebuild, original preserved and old data key absent
+PASS external KEK, isolated DB and snapshot, wrong key, online rotation and restore
+Error: Invariant WrappedKeys is violated.
+reason: 1346 distinct states, every action enabled, checks hold: NoPlaintextPersisted TamperAlwaysRejected WrongKeyRejected DecryptMatchesPlaintext WrappedOnly ExternalRequired
+reason: 9938 distinct states, every action enabled, checks hold: NoPlaintextPersisted TamperAlwaysRejected WrongKeyRejected DecryptMatchesPlaintext WrappedOnly ExternalRequired
+reason: Invariant WrappedOnly is violated.
+escape hatches: 0
+=== ALL 10 TLA+ SPECS (38/38 INVARIANTS) VERIFIED WITH 0 ESCAPE HATCHES ===

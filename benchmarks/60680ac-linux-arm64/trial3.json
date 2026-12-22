@@ -1,0 +1,204 @@
+{
+  "host": {
+    "os": "Linux-7.2.12-orbstack-00394-gbecdd6130068-aarch64-with-glibc2.43",
+    "arch": "aarch64",
+    "cpus": 12,
+    "ram_gb": 15.7
+  },
+  "k3s_k": {
+    "label": "k3s-k",
+    "binary_bytes": 8921144,
+    "cold_start_trials_ms": [
+      38.6,
+      47.1,
+      54.0
+    ],
+    "cold_start_median_ms": 47.1,
+    "idle_mem": {
+      "procs": 1,
+      "threads": 21,
+      "rss_mb": 48.43,
+      "hwm_mb": 48.43,
+      "pss_mb": 45.93
+    },
+    "read_fresh_tls_1t": {
+      "n": 200,
+      "qps": 430.9,
+      "p50_ms": 2.21,
+      "p95_ms": 3.03,
+      "p99_ms": 3.18
+    },
+    "read_keepalive_1t": {
+      "n": 500,
+      "qps": 21325.7,
+      "p50_ms": 0.03,
+      "p95_ms": 0.12,
+      "p99_ms": 0.19
+    },
+    "read_concurrent_8t": {
+      "max_ms": 9.92,
+      "n": 800,
+      "qps": 22005.4,
+      "p50_ms": 0.22,
+      "p95_ms": 0.56,
+      "p99_ms": 2.94
+    },
+    "read_concurrent_32t": {
+      "max_ms": 33.93,
+      "n": 3200,
+      "qps": 16906.6,
+      "p50_ms": 1.19,
+      "p95_ms": 4.38,
+      "p99_ms": 11.08
+    },
+    "read_tls_resumption_1t": {
+      "attempts": 0,
+      "offered": 0,
+      "resumed": 0,
+      "resumed_p50_ms": null,
+      "resumed_qps": null
+    },
+    "cm_create_100": {
+      "n": 100,
+      "qps": 9640.7,
+      "p50_ms": 0.07,
+      "p95_ms": 0.1,
+      "p99_ms": 0.29
+    },
+    "cm_get_100": {
+      "n": 100,
+      "qps": 31156.3,
+      "p50_ms": 0.03,
+      "p95_ms": 0.05,
+      "p99_ms": 0.1
+    },
+    "cm_list_50": {
+      "n": 50,
+      "qps": 3804.1,
+      "p50_ms": 0.26,
+      "p95_ms": 0.31,
+      "p99_ms": 0.38
+    },
+    "secret_create_50": {
+      "n": 50,
+      "qps": 15344.3,
+      "p50_ms": 0.06,
+      "p95_ms": 0.08,
+      "p99_ms": 0.16
+    },
+    "secret_get_50": {
+      "n": 50,
+      "qps": 29403.9,
+      "p50_ms": 0.03,
+      "p95_ms": 0.05,
+      "p99_ms": 0.11
+    },
+    "post_load_mem": {
+      "procs": 1,
+      "threads": 35,
+      "rss_mb": 87.08,
+      "hwm_mb": 87.08,
+      "pss_mb": 84.58
+    },
+    "data_dir_bytes": 6102570,
+    "sha256": "0dc81ad4f658c18adb25b623e80db8201e304f7ec64da72784741e97c8bb2f21"
+  },
+  "k3s_go": {
+    "label": "k3s-go",
+    "binary_bytes": 73728162,
+    "cold_start_trials_ms": [
+      946.9,
+      1095.7,
+      1173.6
+    ],
+    "cold_start_median_ms": 1095.7,
+    "idle_mem": {
+      "procs": 1,
+      "threads": 21,
+      "rss_mb": 345.99,
+      "hwm_mb": 346.41,
+      "pss_mb": 345.97
+    },
+    "read_fresh_tls_1t": {
+      "n": 200,
+      "qps": 382.3,
+      "p50_ms": 1.05,
+      "p95_ms": 1.91,
+      "p99_ms": 92.29
+    },
+    "read_keepalive_1t": {
+      "n": 500,
+      "qps": 2434.7,
+      "p50_ms": 0.35,
+      "p95_ms": 0.69,
+      "p99_ms": 0.89
+    },
+    "read_concurrent_8t": {
+      "max_ms": 105.14,
+      "n": 800,
+      "qps": 1990.0,
+      "p50_ms": 2.57,
+      "p95_ms": 4.89,
+      "p99_ms": 41.91
+    },
+    "read_concurrent_32t": {
+      "max_ms": 130.18,
+      "n": 3200,
+      "qps": 1597.7,
+      "p50_ms": 15.65,
+      "p95_ms": 53.86,
+      "p99_ms": 102.02
+    },
+    "read_tls_resumption_1t": {
+      "attempts": 200,
+      "offered": 200,
+      "resumed": 200,
+      "resumed_p50_ms": 0.78,
+      "resumed_qps": 1066.3
+    },
+    "cm_create_100": {
+      "n": 100,
+      "qps": 1159.7,
+      "p50_ms": 0.65,
+      "p95_ms": 1.71,
+      "p99_ms": 2.67
+    },
+    "cm_get_100": {
+      "n": 100,
+      "qps": 2350.2,
+      "p50_ms": 0.38,
+      "p95_ms": 0.71,
+      "p99_ms": 0.95
+    },
+    "cm_list_50": {
+      "n": 50,
+      "qps": 1125.8,
+      "p50_ms": 0.82,
+      "p95_ms": 1.49,
+      "p99_ms": 1.69
+    },
+    "secret_create_50": {
+      "n": 50,
+      "qps": 1308.4,
+      "p50_ms": 0.67,
+      "p95_ms": 1.47,
+      "p99_ms": 2.51
+    },
+    "secret_get_50": {
+      "n": 50,
+      "qps": 2702.8,
+      "p50_ms": 0.33,
+      "p95_ms": 0.6,
+      "p99_ms": 0.71
+    },
+    "post_load_mem": {
+      "procs": 1,
+      "threads": 52,
+      "rss_mb": 407.94,
+      "hwm_mb": 409.08,
+      "pss_mb": 407.92
+    },
+    "data_dir_bytes": 3191437921,
+    "sha256": "01b36617b995c4f796072a711c52eb82631cb7340e0de07884b80ff6125118f0"
+  }
+}

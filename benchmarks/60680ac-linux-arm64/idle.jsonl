@@ -1,0 +1,2 @@
+{"sha256": "0dc81ad4f658c18adb25b623e80db8201e304f7ec64da72784741e97c8bb2f21", "disable_thp": false, "kib": {"Rss": 50600, "Pss": 48060, "Anonymous": 44488, "AnonHugePages": 40960}, "threads": 21}
+{"sha256": "0dc81ad4f658c18adb25b623e80db8201e304f7ec64da72784741e97c8bb2f21", "disable_thp": true, "kib": {"Rss": 13612, "Pss": 11052, "Anonymous": 7480, "AnonHugePages": 0}, "threads": 21}
