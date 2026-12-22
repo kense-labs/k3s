@@ -3187,7 +3187,8 @@ thread_fn accept_https_thread(https_fd: i64, sup_fd: i64, ch: channel::Channel<i
                 if channel::try_send<i64>(ch, sfd) != 1 { net::close(sfd); }
             }
         }
-        if !got { sleep_ms(1); }
+        // Readiness wakes either listener immediately. Bound the wait for AcceptStop.
+        if !got && net::poll_multi(https_fd, 1, 0, sup_fd, 100) < 0 { sleep_ms(10); }
     }
 }
 
@@ -3231,9 +3232,8 @@ async fn tls_worker_task_mt(ch: channel::Channel<i64>, sctx: k8s_router::ServerC
                             srv_der: const u8[:], srv_key: const u8[:], ca_der: const u8[:],
                             extra_chain_der: const u8[:], prev_ca_der: const u8[:]) {
     while !is_cancelled() {
-        let fd, r = channel::try_recv<i64>(ch);
-        if r < 0 { break; }
-        if r == 0 { let _ = await delay_ms(1); continue; }
+        let fd, ok = await channel::recv_async<i64>(ch);
+        if !ok { break; }
         await handle_tls_connection(fd, sctx, db, srv_der, srv_key, ca_der, extra_chain_der, prev_ca_der);
     }
 }
@@ -4520,14 +4520,13 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
         thread_wait(reconcile_thread);
     };
     var tls_threads: i64[16] = [0; 16];
-    for ti in 16 {
+    for ti in (if https_fd > 0 { 16 } else { 0 }) {
         tls_threads[ti] = thread_spawn(tls_os_worker_thread, tls_ch, sctx, db_path[..],
                                        srv_der[..], srv_key[..], ca_der[..], extra_chain_der[..], prev_ca_der[..]);
     }
-    let accept_tid = thread_spawn(accept_https_thread, https_fd, sup_fd, tls_ch);
+    let accept_tid = if https_fd > 0 { thread_spawn(accept_https_thread, https_fd, sup_fd, tls_ch) } else { 0 };
     defer {
-        qput(AcceptStop { stop: true });
-        if accept_tid > 0 { thread_wait(accept_tid); }
+        if accept_tid > 0 { qput(AcceptStop { stop: true }); thread_wait(accept_tid); }
         channel::close(tls_ch);
         for ti in 16 {
             if tls_threads[ti] > 0 { thread_wait(tls_threads[ti]); }
