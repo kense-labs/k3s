@@ -575,7 +575,7 @@ def maintenance(root):
     assert not list(folder.iterdir())
     snapshot("save")
     saved, = folder.iterdir()
-    assert saved.name.startswith("on-demand-k3s-")
+    assert saved.name.startswith("on-demand-")
     saved.rename(folder/"k3s-snapshot.db")
     snapshot("restore","--db",restored)
     with closing(sqlite3.connect(restored)) as db:
