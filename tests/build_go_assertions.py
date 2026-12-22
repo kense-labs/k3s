@@ -15,7 +15,7 @@ REV = "77c474604bef328a4fd421fd5161c9ab3acedf32"
 GROUPS = {
     "basics": ("basics", [(45, 53)]),
     "skew": ("skew", [(78, 85)]),
-    "validate": ("validatecluster", [(167, 177)]),
+    "validate": ("validatecluster", [(167, 177), (179, 197)]),
     "before": ("upgrade", [(86, 93), (168, 178), (180, 193)]),
     "after": ("upgrade", [(243, 247), (313, 320), (321, 326)]),
 }

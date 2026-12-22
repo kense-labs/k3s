@@ -1,4 +1,6 @@
 """Exercise unmodified Go assertions on two K nodes through an isolated krun."""
+from contextlib import closing
+import sqlite3
 import hashlib
 import json
 import os
@@ -25,7 +27,17 @@ def run(root, binary, agent, group, runner, reports, original_uid):
         until(lambda: kube.exists() and serving(root, port), "API", server)
         token = subprocess.check_output([binary, "token", "create", "--node", "worker",
                                          "--data-dir", root, "--ttl=10m"], text=True).strip()
-        with process([agent, "agent", *common, "--server", f"https://127.0.0.1:{port}",
+        # Ready can persist across rollback. Require a renewed lease from
+        # the new process with its CRI connection established.
+        def lease():
+            with closing(sqlite3.connect(f"file:{root}/state.db?mode=ro", uri=True)) as db:
+                row = db.execute("SELECT lease_expires_at_ms FROM k3s_nodes WHERE name='worker' "
+                                 "AND ready=1 AND runtime_version LIKE 'krun://%' "
+                                 "AND runtime_version != 'krun://agent-offline'").fetchone()
+                return row[0] if row else 0
+
+        previous_lease = lease()
+        with process([agent, "agent", *common, "--data-dir", root/"agent-store", "--server", f"https://127.0.0.1:{port}",
                       "--token", token, "--ca-cert", root/"tls/server-ca.crt", "--node", "worker",
                       "--tick-ms", "250"]) as worker:
             api = Api(port, root/"tls")
@@ -34,7 +46,7 @@ def run(root, binary, agent, group, runner, reports, original_uid):
                 return {n["metadata"]["name"] for n in nodes if any(
                     c["type"] == "Ready" and c["status"] == "True"
                     for c in n["status"]["conditions"])} == {"control", "worker"}
-            until(ready, "both nodes Ready", worker)
+            until(lambda: lease() > previous_lease and ready(), "both nodes Ready with fresh worker lease", worker)
             if group == "rollback":
                 # Old K did not expose the declared container name. Confirm it
                 # can still open the new store and serve the same Pod.
@@ -51,7 +63,7 @@ def run(root, binary, agent, group, runner, reports, original_uid):
             suite, = json.loads(report.read_text())
             selected = [s for s in suite["SpecReports"] if s["LeafNodeType"] == "It"
                         and s["ContainerHierarchyTexts"] == [group]]
-            expected = {"validate": 1, "skew": 1, "basics": 2, "before": 3, "after": 3}[group]
+            expected = {"validate": 2, "skew": 1, "basics": 2, "before": 3, "after": 3}[group]
             if (suite["SuiteConfig"]["DryRun"] or not suite["SuiteSucceeded"] or len(selected) != expected
                     or any(s["State"] != "passed" or s["NumAttempts"] != 1 or s["RunTime"] <= 0
                            for s in selected)):
@@ -70,7 +82,6 @@ def run(root, binary, agent, group, runner, reports, original_uid):
                                     "delete", kind, name, "--timeout=20s"], check=True, timeout=30)
                 if group in ("validate", "after"):
                     delete("ds", "test-daemonset", "default")
-                if group == "after":
                     delete("pod", "dnsutils", "default")
                 if group != "validate":
                     delete("pod", "volume-test", "kube-system")
