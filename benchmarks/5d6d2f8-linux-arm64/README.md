@@ -32,7 +32,7 @@ GLIBC_TUNABLES=glibc.malloc.hugetlb=0 python3 -B tests/idle_memory.py build/k3s
 
 ## 同机基准
 
-依次执行旧版、候选版三轮、候选版指定 glibc 参数三轮。使用 `bash tests/bench_isolated.sh <K二进制> /usr/local/bin/k3s`。后三轮在启动脚本前设置 `GLIBC_TUNABLES=glibc.malloc.hugetlb=0`，作用范围包括测试客户端及两端进程。每项均为 K / Go，默认基准文件只保存最近一次默认配置输出。
+依次执行旧版、候选版三轮、候选版指定 glibc 参数三轮。使用 `bash tests/bench_isolated.sh <K二进制> /usr/local/bin/k3s`。后三轮在启动脚本前设置 `GLIBC_TUNABLES=glibc.malloc.hugetlb=0`，作用范围包括测试客户端及两端进程。每项均为 K / Go，本批最后一轮默认配置输出保存于 trial3.json。
 
 |原始数据|RSS MiB|新连接 QPS|P50 ms|8 并发 QPS|P99 ms|32 并发 QPS|P99 ms|
 |---|---:|---:|---:|---:|---:|---:|---:|
