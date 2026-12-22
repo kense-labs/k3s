@@ -48,6 +48,17 @@ def verify(api, sock, names):
     assert reply.status == 200 and reply.read()==b"raw-proxy"
 
 
+def server_resources(pid):
+    """Sample the control plane separately from the sandbox processes."""
+    proc = Path("/proc") / str(pid)
+    if not Path("/proc/self/status").exists():
+        return {}
+    status = dict(line.split(":", 1) for line in (proc/"status").read_text().splitlines())
+    return dict(server_rss_kib=int(status["VmRSS"].split()[0]),
+                server_threads=int(status["Threads"]),
+                server_fds=sum(1 for _ in (proc/"fd").iterdir()))
+
+
 def run(root, replicas, duration, pause):
     tag = prepare_image(root)
     state = root/"krun"
@@ -67,7 +78,7 @@ def run(root, replicas, duration, pause):
             verify(api,sock,names)
             steady = time.monotonic()
             print(json.dumps(dict(replicas=replicas,ready_s=round(steady-start,3),
-                                  sha256=hashlib.sha256(BIN.read_bytes()).hexdigest())),flush=True)
+                                  sha256=hashlib.sha256(BIN.read_bytes()).hexdigest(), **server_resources(server.pid))),flush=True)
             rounds = 0
             peak = 0
             worst = 0
@@ -86,7 +97,7 @@ def run(root, replicas, duration, pause):
                     peak = max(peak,wal.stat().st_size)
                 if time.monotonic() >= report:
                     print(json.dumps(dict(cycles=rounds,seconds=int(time.monotonic()-steady),
-                                          worst_s=round(worst,3),peak_wal=peak)),flush=True)
+                                          worst_s=round(worst,3),peak_wal=peak, **server_resources(server.pid))),flush=True)
                     report = time.monotonic()+60
                 # Release the HTTP connection before the server idle timeout.
                 api.conn.close()
