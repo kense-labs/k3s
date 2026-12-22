@@ -101,8 +101,12 @@ def configmap_wire(api, collection):
         api.call(collection+"/wire", status=(404,))
     payload = pb_field(1, meta) + pb_field(2, data) + b"\x20\x01" + unknown
     for wire in (protobuf(b"Secret",payload), protobuf(b"ConfigMap",header+b"\x20\x02"),
-                 protobuf(b"ConfigMap",payload+b"\x20\x00"), protobuf(b"ConfigMap",header+pb_field(3,data))):
+                 protobuf(b"ConfigMap",payload+b"\x20\x00"), protobuf(b"ConfigMap",header+pb_field(3,data+pb_field(2,b"duplicate")))):
         api.call(collection,"POST",wire,(422,))
+        api.call(collection+"/wire", status=(404,))
+    binary = api.call(collection,"POST",protobuf(b"ConfigMap",header+pb_field(3,data)),(201,))
+    assert binary["data"]["msg"] == "A"*140
+    api.call(collection+"/wire","DELETE")
     created = api.call(collection, "POST", protobuf(b"ConfigMap", payload), (201,))
     target = collection+"/wire"
     assert created["immutable"] and created["data"] == {"msg":"A"*140}
@@ -112,9 +116,14 @@ def configmap_wire(api, collection):
     secrets = collection.rsplit("/",1)[0]+"/secrets"
     pair = pb_field(1,b"key") + pb_field(2,b"original")
     raw = header + pb_field(2,pair) + pb_field(3,b"Opaque")
-    for tail in (b"\x28\x01",pb_field(3,b"Opaque"),pb_field(4,b"\x0a\x02x")):
+    for tail in (b"\x28\x02",pb_field(3,b"Opaque"),pb_field(4,b"\x0a\x02x")):
         api.call(secrets,"POST",protobuf(b"Secret",raw+tail),(422,))
         api.call(secrets+"/wire",status=(404,))
+    locked = api.call(secrets,"POST",protobuf(b"Secret",raw+b"\x28\x01"),(201,))
+    assert locked["immutable"] is True
+    api.call(secrets+"/wire","PATCH",{"stringData":{"key":"changed"}},(422,))
+    assert api.call(secrets+"/wire") == locked
+    api.call(secrets+"/wire","DELETE")
     override = pb_field(1,b"key") + pb_field(2,b"replacement")
     other = pb_field(1,b"other") + pb_field(2,b"\x01\t\n")
     raw += pb_field(2,other) + pb_field(4,override)

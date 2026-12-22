@@ -2288,6 +2288,7 @@ recursive fn decode_single_val(buf: const u8[:], val_pos: i64, wt: u32, f: const
         let v, np, ok = read_varint_u64(buf, val_pos, buf.len);
         if !ok { return val_pos, false; }
         if f.kind == K_BOOL {
+            if v > 1 { return val_pos, false; }
             out.append(if v != 0 { "true" } else { "false" });
         } else if f.kind == K_UINT {
             format(out, v);
@@ -2496,7 +2497,7 @@ fn tag_seen(seen: const u32[:], cnt: i64, t: u32) -> bool {
 
 recursive fn decode_msg_fields(buf: const u8[:], mid: i32, out: u8[>..]&, first: bool&, depth: i32) -> bool {
     if depth > 24 { return false; }
-    var seen_multi: u32[64] = [0; 64];
+    var seen_fields: u32[64] = [0; 64];
     var seen_cnt: i64 = 0;
     var p: i64 = 0;
     while p < buf.len {
@@ -2509,6 +2510,11 @@ recursive fn decode_msg_fields(buf: const u8[:], mid: i32, out: u8[>..]&, first:
             p = np;
             continue;
         }
+        if !f.rep && !is_map_kind(f.kind) {
+            if seen_cnt >= 64 || tag_seen(seen_fields[..], seen_cnt, tag) { return false; }
+            seen_fields[seen_cnt] = tag;
+            seen_cnt += 1;
+        }
         if f.kind == K_INLINE {
             if wt != krun_cri::PB_WIRE_BYTES { return false; }
             let st, ln, np, bok = krun_cri::pb_read_bytes_range(buf, next, buf.len);
@@ -2518,13 +2524,14 @@ recursive fn decode_msg_fields(buf: const u8[:], mid: i32, out: u8[>..]&, first:
             continue;
         }
         if f.rep || is_map_kind(f.kind) {
-            if tag_seen(seen_multi[..], seen_cnt, tag) {
+            if tag_seen(seen_fields[..], seen_cnt, tag) {
                 let np, sok = krun_cri::pb_skip_field(buf, next, buf.len, wt, 1);
                 if !sok { return false; }
                 p = np;
                 continue;
             }
-            if seen_cnt < 64 { seen_multi[seen_cnt] = tag; seen_cnt += 1; }
+            if seen_cnt >= 64 { return false; }
+            seen_fields[seen_cnt] = tag; seen_cnt += 1;
             if !first { out.push(','); }
             first = false;
             json::format_string(out, f.name);
