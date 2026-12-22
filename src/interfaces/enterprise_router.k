@@ -7127,25 +7127,9 @@ fn handle_builtin_generic(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub
         }
         let create_in: const u8[:] = if post_body.len > 0 { post_body[..] } else { req.body[..] };
         var out: u8[>..] = [];
-        let err = generic_store::cmd_create(db, gvk[..], api_v[..], kind[..], ns[..], create_in, out);
+        let err = enterprise_service::cmd_create_document(db,gvk[..],api_v[..],kind[..],ns[..],create_in,out);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return true; }
-        if gvk[..] == "node.k8s.io/v1/runtimeclasses" {
-            var rn: json::Node[>..] = []; var rb: u8[>..] = [];
-            let rr, rpe = json::parse(out[..], rn, rb);
-            if rpe.len == 0 && rr {
-                var rc_item = enterprise_service::RuntimeClassRecord { .. };
-                let _ = enterprise_service::cmd_upsert_runtime_class(db, jstr(json::member(rr, "metadata"), "name"), jstr(rr, "handler"), rc_item);
-            }
-        } else if gvk[..] == "storage.k8s.io/v1/storageclasses" {
-            var sn: json::Node[>..] = []; var sb: u8[>..] = [];
-            let sr, spe = json::parse(out[..], sn, sb);
-            if spe.len == 0 && sr {
-                let sm = json::member(sr, "metadata");
-                let is_def = jstr(json::member(sm, "annotations"), "storageclass.kubernetes.io/is-default-class") == "true";
-                var sc_item = enterprise_service::StorageClassRecord { .. };
-                let _ = enterprise_service::cmd_upsert_storage_class(db, jstr(sm, "name"), jstr(sr, "provisioner"), jstr(sr, "reclaimPolicy"), jstr(sr, "volumeBindingMode"), is_def, sc_item);
-            }
-        } else if gvk[..] == "v1/resourcequotas" && ns.len > 0 {
+        if gvk[..] == "v1/resourcequotas" && ns.len > 0 {
             var live_rq: u8[>..] = [];
             refresh_resource_quota_used(db, ns[..], out[..], live_rq);
             kboot_http::resp_json(resp, 201, live_rq[..]);

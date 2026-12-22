@@ -533,19 +533,31 @@ fn cmd_create(db: const kboot_orm::Db&, gvk_key: const u8[:], api_ver: const u8[
     if !normalize_doc(raw_body, api_ver, kind, ns, nm[..], meta.id[..], rv, 1, meta.created_at_ms, out_doc) {
         return kboot_ddd::err_validation("body", "failed normalizing document");
     }
-    let stmt, err = kboot_orm::db_prepare(db, "INSERT INTO k3s_generic_docs (id, gvk_key, namespace, name, body_json, rv, version, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)");
+    // Admission can race namespace termination. Check again in the INSERT
+    // snapshot and publish ADDED only when a row was actually created.
+    let stmt, err = kboot_orm::db_prepare(db, "INSERT INTO k3s_generic_docs (id, gvk_key, namespace, name, body_json, rv, version, created_at_ms, updated_at_ms) SELECT ?, ?, ?, ?, ?, ?, 1, ?, ? WHERE ?3='' OR EXISTS (SELECT 1 FROM k3s_namespaces WHERE name=?3 AND phase='Active')");
     if kboot_ddd::is_err(err) { return err; }
     defer kboot_orm::sqlite_finalize(stmt);
-    let _ = kboot_orm::sqlite_bind_text(stmt, 1, meta.id[..]);
-    let _ = kboot_orm::sqlite_bind_text(stmt, 2, gvk_key);
-    let _ = kboot_orm::sqlite_bind_text(stmt, 3, ns);
-    let _ = kboot_orm::sqlite_bind_text(stmt, 4, nm[..]);
-    let _ = kboot_orm::sqlite_bind_text(stmt, 5, out_doc[..]);
-    let _ = kboot_orm::sqlite_bind_int(stmt, 6, rv);
-    let _ = kboot_orm::sqlite_bind_int(stmt, 7, meta.created_at_ms);
-    let _ = kboot_orm::sqlite_bind_int(stmt, 8, meta.updated_at_ms);
-    if kboot_orm::sqlite_step(stmt) != kboot_orm::SQLITE_DONE {
-        return kboot_ddd::err_conflict("resource_exists", nm[..]);
+    if kboot_orm::sqlite_bind_text(stmt, 1, meta.id[..]) != 0 ||
+       kboot_orm::sqlite_bind_text(stmt, 2, gvk_key) != 0 ||
+       kboot_orm::sqlite_bind_text(stmt, 3, ns) != 0 ||
+       kboot_orm::sqlite_bind_text(stmt, 4, nm[..]) != 0 ||
+       kboot_orm::sqlite_bind_text(stmt, 5, out_doc[..]) != 0 ||
+       kboot_orm::sqlite_bind_int(stmt, 6, rv) != 0 ||
+       kboot_orm::sqlite_bind_int(stmt, 7, meta.created_at_ms) != 0 ||
+       kboot_orm::sqlite_bind_int(stmt, 8, meta.updated_at_ms) != 0 {
+        return kboot_ddd::err_infra("generic_bind","failed binding document");
+    }
+    let rc = kboot_orm::sqlite_step(stmt);
+    if rc != kboot_orm::SQLITE_DONE {
+        // SQLite extended constraint codes retain SQLITE_CONSTRAINT (19)
+        // in the low byte. An I/O failure must never look like a duplicate.
+        if (rc & 255) == 19 { return kboot_ddd::err_conflict("resource_exists",nm[..]); }
+        return kboot_ddd::err_infra("document_insert","failed writing document");
+    }
+    if kboot_orm::sqlite_changes(db.handle) != 1 {
+        out_doc.clear();
+        return kboot_ddd::err_not_found("namespace",ns);
     }
     record_watch_event(db, rv, gvk_key, ns, nm[..], "ADDED", out_doc[..]);
     return kboot_ddd::ok_err();

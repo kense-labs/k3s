@@ -10,6 +10,7 @@ NamespaceCleanup — TLC passed both sizes (97, 653 distinct states)
 Error: Invariant NameReserved is violated.
 Error: Invariant NoOrphan is violated.
 Error: Invariant NoStaleObjects is violated.
+Stale document insert — Error: Invariant NoStaleObjects is violated.
 
 SecretRotation — TLC passed both sizes (651, 2475 distinct states)
 Error: Invariant Readable is violated.

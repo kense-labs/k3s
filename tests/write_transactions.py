@@ -443,6 +443,21 @@ def mixed_ports(args,root,port):
     print('PASS static IP and mixed TCP/UDP Service, Endpoints and restart persistence')
 
 
+def projected_create(api, db):
+    path = "/apis/storage.k8s.io/v1/storageclasses"
+    name = "rollback-projection"
+    body = {"metadata":{"name":name},"provisioner":"rancher.io/local-path"}
+    with reject(db,"INSERT ON k3s_storage_classes","ABORT"):
+        api.call(path,"POST",body,(500,))
+    api.call(path+"/"+name,status=(404,))
+    for table in ("k3s_generic_docs","k3s_watch_events","k3s_storage_classes"):
+        assert db.execute(f"SELECT count(*) FROM {table} WHERE name=?",(name,)).fetchone() == (0,), table
+    api.call(path,"POST",body,(201,))
+    assert api.call(path+"/"+name)["metadata"]["name"] == name
+    api.call(path+"/"+name,"DELETE")
+    print("PASS StorageClass projection failure rolls back document, event and revision before retry")
+
+
 def main(root):
     args = command(root)
     port = int(args[args.index("--https-listen-port")+1])
@@ -453,6 +468,7 @@ def main(root):
         until(lambda: (root/"kubeconfig.yaml").exists() and serving(root,port),"transaction API",server)
         api = Api(port,root/"tls")
         with closing(api.conn), closing(sqlite3.connect(root/"state.db",timeout=5)) as db:
+            projected_create(api,db)
             static_service_ips(api,db)
             address_capacity(api,db)
             check(api,db)

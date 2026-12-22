@@ -157,11 +157,12 @@ def check(root):
                      f"UPDATE k3s_namespaces SET phase='Terminating',version=version+1 WHERE name='{space}'")
             print("  [OK] concurrent ConfigMap update and eleven namespace terminations win over stale writes")
             # Lease & StorageClass write faults + DNS PTR service lookup fault
-            with inject("step|INSERT INTO k3s_leases"):
+            # coordination.k8s.io/v1 now stores Leases through the generic API.
+            with fault("step|INSERT INTO k3s_generic_docs"):
                 api.call("/apis/coordination.k8s.io/v1/namespaces/default/leases", "POST",
                          {"metadata": {"name": "l-fail"}, "spec": {"holderIdentity": "h"}}, (500,))
             assert api.call("/apis/coordination.k8s.io/v1/namespaces/default/leases")["items"] == []
-            with inject("step|INSERT INTO k3s_storage_classes"):
+            with fault("step|INSERT INTO k3s_storage_classes"):
                 api.call("/apis/storage.k8s.io/v1/storageclasses", "POST",
                          {"metadata": {"name": "sc-fail"}, "provisioner": "rancher.io/local-path"}, (500,))
             assert all(x["metadata"]["name"] != "sc-fail" for x in api.call("/apis/storage.k8s.io/v1/storageclasses")["items"])
@@ -261,8 +262,17 @@ def check(root):
                 with inject(load_query):
                     api.call("/k3s/reconcile","POST")
                 assert [p["metadata"]["name"] for p in api.call(pods)["items"]] == ["protected"]
-                pinned = pods+"/pinned-"+started["spec"]["nodeName"]
-                wait_for(api,pinned,"Running")
+                # DaemonSet names carry a generated suffix. Require exactly
+                # one owned Pod and check the actual node independently.
+                api.call("/k3s/reconcile","POST")
+                owner = api.call(daemonsets+"/pinned")["metadata"]["uid"]
+                (child,) = [p for p in api.call(pods)["items"]
+                            if p["metadata"]["name"].startswith("pinned-")]
+                (ref,) = child["metadata"]["ownerReferences"]
+                assert ref["uid"] == owner and ref["kind"] == "DaemonSet" and ref["name"] == "pinned"
+                pinned = pods+"/"+child["metadata"]["name"]
+                running = wait_for(api,pinned,"Running")
+                assert running["spec"]["nodeName"] == started["spec"]["nodeName"]
                 assert count(endpoint) == 4
                 api.call(daemonsets+"/pinned","DELETE")
                 wait_for(api,pinned,None)
@@ -324,11 +334,16 @@ def check(root):
             assert count(endpoint)==0
             # Verify pod_observe / pod_mark_running validation on a real Scheduled pod,
             # and pod_schedule guards against damaged Pending rows.
-            api.create(pods,"staged",spec={"containers":[{"name":"main","image":tag,
+            api.create(pods,"staged",spec={"restartPolicy":"Never","containers":[{"name":"main","image":tag,
                 "command":["/bin/hello"],"envFrom":[{"configMapRef":{"name":"missing-cm"}}]}]})
             api.call("/k3s/reconcile","POST")
             staged = api.call(pods+"/staged")
-            assert staged["status"]["phase"] == "Scheduled"
+            # The API maps internal Scheduled to Kubernetes Pending.
+            with closing(sqlite3.connect(root/"state.db")) as db:
+                phase, node_name = db.execute("SELECT phase,node_name FROM k3s_pods WHERE id=?",
+                                              (staged["metadata"]["uid"],)).fetchone()
+                assert phase == "Scheduled" and node_name == staged["spec"]["nodeName"]
+            assert staged["status"]["phase"] == "Pending"
             node_obj = api.call("/api/v1/nodes")["items"][0]
             base_st = {"uid": staged["metadata"]["uid"],
                        "expectedVersion": int(staged["metadata"]["resourceVersion"]),

@@ -3421,6 +3421,39 @@ fn cmd_delete_runtime_class(db: const kboot_orm::Db&, name: const u8[:]) -> kboo
     return kboot_ddd::ok_err();
 }
 
+// Commit the API document, its revision and any typed projection together.
+fn cmd_create_document(db: const kboot_orm::Db&, gvk: const u8[:], api_ver: const u8[:],
+                       kind: const u8[:], ns: const u8[:], body: const u8[:],
+                       out: u8[>..]&) -> kboot_ddd::DomainError {
+    let begin_err = kboot_orm::db_begin(db);
+    if kboot_ddd::is_err(begin_err) { return begin_err; }
+    var committed = false;
+    defer { if !committed { let _ = kboot_orm::db_rollback(db); out.clear(); } }
+    let err = generic_store::cmd_create(db,gvk,api_ver,kind,ns,body,out);
+    if kboot_ddd::is_err(err) { return err; }
+    if gvk == "node.k8s.io/v1/runtimeclasses" || gvk == "storage.k8s.io/v1/storageclasses" {
+        var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
+        let root, perr = json::parse(out[..],nodes,buf);
+        if perr.len > 0 || !root { return kboot_ddd::err_infra("document_parse","invalid stored document"); }
+        let meta = json::member(root,"metadata");
+        let name = generic_store::jstr(meta,"name");
+        if gvk == "node.k8s.io/v1/runtimeclasses" {
+            var rc = RuntimeClassRecord { .. };
+            let re = cmd_upsert_runtime_class(db,name,generic_store::jstr(root,"handler"),rc);
+            if kboot_ddd::is_err(re) { return re; }
+        } else {
+            var sc = StorageClassRecord { .. };
+            let is_def = generic_store::jstr(json::member(meta,"annotations"),"storageclass.kubernetes.io/is-default-class") == "true";
+            let se = cmd_upsert_storage_class(db,name,generic_store::jstr(root,"provisioner"),
+                generic_store::jstr(root,"reclaimPolicy"),generic_store::jstr(root,"volumeBindingMode"),is_def,sc);
+            if kboot_ddd::is_err(se) { return se; }
+        }
+    }
+    let ce = kboot_orm::db_commit(db);
+    committed = !kboot_ddd::is_err(ce);
+    return ce;
+}
+
 fn cmd_upsert_storage_class(db: const kboot_orm::Db&, name: const u8[:], provisioner: const u8[:],
                             reclaim: const u8[:], bind_mode: const u8[:], is_def: bool,
                             out: StorageClassRecord&) -> kboot_ddd::DomainError {

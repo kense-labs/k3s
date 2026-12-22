@@ -48,6 +48,10 @@ for invariant in NameReserved NoOrphan NoStaleObjects; do
     grep "Invariant $invariant is violated" "$invariant.log" || { cat "$invariant.log"; exit 1; }
 done
 
+sed '/^InsertDocument ==/,/^Next ==/s/phase = "Active"/TRUE/' source >NamespaceCleanup.tla
+if check_namespace stale_insert; then echo "Missed stale namespace insert"; exit 1; fi
+grep "Invariant NoStaleObjects is violated" stale_insert.log || { cat stale_insert.log; exit 1; }
+
 cp SecretRotation.tla rotation
 check_rotation() {
     run_tlc -config SecretRotation.cfg SecretRotation.tla >"$1.log" 2>&1
