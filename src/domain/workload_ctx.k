@@ -485,3 +485,14 @@ fn deployment_reconcile_delta(desired: i64, active_non_terminating: i64) -> i64
     if desired < 0 { return -active_non_terminating; }
     return desired - active_non_terminating;
 }
+
+
+// Compare distances only after an object cursor has been resolved to a
+// global event revision. Invalid negative input cannot be a live cursor.
+fn watch_history_expired(cursor: i64, current: i64) -> bool
+    ensures expired: result == (cursor < 0 || (current > 10000 && cursor < current - 10000))
+{
+    if cursor < 0 { return true; }
+    if current <= 10000 { return false; }
+    return cursor < current - 10000;
+}

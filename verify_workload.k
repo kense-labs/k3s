@@ -5,6 +5,9 @@ import specs.deployment_reconcile;
 import src.domain.workload_ctx;
 
 fn main() {
+    assert(!workload_ctx::watch_history_expired(1, 10001));
+    assert(workload_ctx::watch_history_expired(1, 10002));
+    assert(!workload_ctx::watch_history_expired(9223372036854775807, 9223372036854775807));
     state_space::check_collisions();
     deployment_reconcile::check_model();
     assert(workload_ctx::deployment_reconcile_delta(3, 1) == 2);

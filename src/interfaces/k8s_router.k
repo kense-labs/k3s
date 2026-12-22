@@ -799,12 +799,6 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
             kboot_http::resp_json(resp,410,expired[..]);
             return false;
         }
-        if want_stream && first.gvk_key.len > 0 && requested + 10000 < rv {
-            var expired: u8[>..] = [];
-            k8s_format::format_k8s_status(410,"Expired","watch history unavailable, list again",expired);
-            kboot_http::resp_json(resp,410,expired[..]);
-            return false;
-        }
         // Clear resp.body for follow watches (only Pod snapshot watches carry catch-up MODIFIED events).
         if want_stream {
             if first.kind[..] != "Pod" && first.kind[..] != "PartialObjectMetadata" { resp.body.clear(); }
@@ -816,7 +810,11 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                    first.gvk_key[..] == "apps/v1/deployments" {
                     let needle = str("\"resourceVersion\":\"", requested, "\"");
                     let is_dep = first.gvk_key[..] == "apps/v1/deployments";
-                    let sql_m: const u8[:] = if first.watch_ns.len > 0 {
+                    let exact_name = starts_with(first.field_sel[..], "metadata.name=") &&
+                                     find(first.field_sel[..], ",") < 0;
+                    let sql_m: const u8[:] = if is_dep && first.watch_ns.len > 0 && exact_name {
+                        "SELECT MIN(rv) FROM k3s_watch_events WHERE gvk_key=? AND namespace=? AND json_extract(obj_json,'$.metadata.resourceVersion')=? AND name=?"
+                    } else if first.watch_ns.len > 0 {
                         if is_dep { "SELECT MIN(rv) FROM k3s_watch_events WHERE gvk_key=? AND namespace=? AND instr(obj_json, ?)>0" }
                         else { "SELECT MAX(rv) FROM k3s_watch_events WHERE gvk_key=? AND namespace=? AND instr(obj_json, ?)>0" }
                     } else {
@@ -828,7 +826,12 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                         let _ = kboot_orm::sqlite_bind_text(mst, 1, first.gvk_key[..]);
                         if first.watch_ns.len > 0 {
                             let _ = kboot_orm::sqlite_bind_text(mst, 2, first.watch_ns[..]);
-                            let _ = kboot_orm::sqlite_bind_text(mst, 3, needle[..]);
+                            if is_dep && exact_name {
+                                let _ = kboot_orm::sqlite_bind_text(mst, 3, cursor[..]);
+                                let _ = kboot_orm::sqlite_bind_text(mst, 4, first.field_sel[14..]);
+                            } else {
+                                let _ = kboot_orm::sqlite_bind_text(mst, 3, needle[..]);
+                            }
                         } else {
                             let _ = kboot_orm::sqlite_bind_text(mst, 2, needle[..]);
                         }
@@ -840,6 +843,14 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                     }
                 }
             }
+        }
+        // Deployment objects and Services use local versions. Only an
+        // event retained for the requested scope can advance that cursor.
+        if want_stream && first.gvk_key.len > 0 && workload_ctx::watch_history_expired(start_rv, rv) {
+            var expired: u8[>..] = [];
+            k8s_format::format_k8s_status(410,"Expired","watch history unavailable, list again",expired);
+            kboot_http::resp_json(resp,410,expired[..]);
+            return false;
         }
     }
     if want_stream {
