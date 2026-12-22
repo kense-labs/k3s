@@ -1,5 +1,7 @@
 # K3s (Pure-K Edition)
 
+> [OrbStack candidate 11cadd6 results](benchmarks/11cadd6-orbstack/README.md) (2026-12-22) — ARM64 idle RSS was 13.31 MiB. Fresh TLS reached 169.0 QPS. Eight clients reached 5223.9 QPS with 14.12 ms P99. The translated amd64 control plane scheduled an ARM64 Pod, but its local knix probe failed. The historical 462/462 result predates this candidate.
+
 **English** | [简体中文](README.zh-CN.md) · [Releases](https://github.com/kense-labs/k3s/releases/latest) · [Release Actions](https://github.com/kense-labs/k3s/actions/workflows/release.yml) · [Conformance Report](benchmarks/conformance-v1.37.10-linux-arm64.json)
 
 [![Release](https://img.shields.io/badge/release-v1.37.10-0A7E3A.svg)](https://github.com/kense-labs/k3s/releases/tag/v1.37.10)

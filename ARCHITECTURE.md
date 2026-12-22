@@ -1,5 +1,7 @@
 # K3s control plane and runtime architecture
 
+> [OrbStack candidate 11cadd6 results](benchmarks/11cadd6-orbstack/README.md) (2026-12-22) — ARM64 idle RSS was 13.31 MiB. Fresh TLS reached 169.0 QPS. Eight clients reached 5223.9 QPS with 14.12 ms P99. The translated amd64 control plane scheduled an ARM64 Pod, but its local knix probe failed. The historical 462/462 result predates this candidate.
+
 ![K3s control plane and krun execution](docs/k3s-architecture.png)
 
 [Vector diagram](docs/k3s-architecture.svg) · [中文架构图](docs/k3s-architecture.zh-CN.svg)

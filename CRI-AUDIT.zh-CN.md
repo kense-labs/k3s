@@ -1,5 +1,7 @@
 # k3s × krun × knix 架构审计
 
+> [OrbStack 候选版 11cadd6 实测](benchmarks/11cadd6-orbstack/README.md)（2026-12-22）｜ARM64 空闲 RSS 13.31 MiB，TLS 新连接 169.0 QPS，8 并发 5223.9 QPS、P99 14.12 ms。amd64 转译控制面可调度 ARM64 Pod，本地 knix 探针失败。历史 462/462 不代表本候选版已通过复验。
+
 ## 运行边界
 
 k3s 通过同级目录 krun/sdks/k 的 CRI v1 客户端访问 krun，Linux 和 macOS 都用 knix 执行 Linux ELF。已删除 k3s 的 Kiri 运行时、Docker 套接字发现和 krun 的 Linux 原生容器后端。旧数据库没有离线迁移工具，请保留备份并启用新目录。构建需要同级 krun、knix、kcli 源码和带 UDP 的 K v0.6.0。make test build 自动编译并嵌入目标平台的运行时。发布工作流需要与锁文件一致的 SDK，尚未验证远端 CI。详见 [README](README.zh-CN.md)。
@@ -168,7 +170,7 @@ Linux 上，工作进程接管客体地址空间后，监督进程清空加载�
 
 ### 上游 Go 版对照
 
-在 Linux ARM64 用户、网络、挂载和 PID 命名空间内运行。使用经发布摘要校验的上游 v1.37.3+k3s1 ARM64 二进制。Go 版关闭 agent、CoreDNS、Traefik、ServiceLB、local-storage 和 metrics-server。K 版指定不存在的 CRI 套接字。每版各三次空目录启动，最后一次运行 API 测试。原始数据和摘要见 benchmarks/upstream-linux-arm64.json。对照仅描述两套实现的控制面行为，功能范围、请求校验和持久化语义存在差异。
+在 Linux ARM64 用户、网络、挂载和 PID 命名空间内运行。使用经发布摘要校验的上游 v1.37.3+k3s1 ARM64 二进制。Go 版关闭 agent、CoreDNS、Traefik、ServiceLB、local-storage 和 metrics-server。K 版指定不存在的 CRI 套接字。每版各三次空目录启动，最后一次运行 API 测试。该历史测量见 benchmarks/upstream-linux-arm64-historical.json。对照仅描述两套实现的控制面行为，功能范围、请求校验和持久化语义存在差异。
 
 | 指标 | Go 上游 | 当前 K |
 |---|---:|---:|
