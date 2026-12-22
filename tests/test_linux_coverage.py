@@ -15,6 +15,15 @@ class LinuxCoverage(TestCase):
                     files=files, hit=len(files), total=len(files), percent=100,
                     live_hit=len(files), fault_tests={name: {} for name in cov.FAULTS})
 
+    def test_negative_counts_are_never_hits(self):
+        name = "src/infrastructure/cri_runtime.k"
+        for counts in ((9, -1), (-1, 9), (-1, 0)):
+            lines = [dict(line_number=1, count=n) for n in counts]
+            lines += [dict(line_number=2, count=3), dict(line_number=3, count=0)]
+            result = gate.cov.measure(dict(files=[dict(file=name, lines=lines)]))
+            self.assertEqual((result["hit"], result["total"]), (1, 3))
+            self.assertEqual(result["files"][name]["missed"], [1, 3])
+
     def test_elf_header(self):
         with tempfile.TemporaryDirectory() as tmp:
             binary = Path(tmp) / "server"

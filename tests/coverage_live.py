@@ -85,7 +85,15 @@ def measure(report):
         lines = files.setdefault(str(path), {})
         for line in entry["lines"]:
             number = line["line_number"]
-            lines[number] = lines.get(number, 0) + line["count"]
+            count = line["count"]
+            if type(count) is not int:
+                raise ValueError(f"invalid gcov counter at {path}:{number}")
+            # gcov may infer a negative arc count at process exit. Never let
+            # it disappear from both sets or be cancelled by a positive alias.
+            if count < 0:
+                print(f"negative gcov counter {path}:{number} ({count}), counted as missed", file=sys.stderr)
+            old = lines.get(number, 0)
+            lines[number] = min(old, count) if min(old, count) < 0 else old + count
     if "src/infrastructure/cri_runtime.k" not in files:
         raise RuntimeError("missing CRI line map, compile with k --debug")
     total = sum(map(len, files.values()))
@@ -94,7 +102,7 @@ def measure(report):
         raise RuntimeError("no live coverage counters")
     return dict(scope="k3s server and agent, GCC mapped lines in main.k and src/",
                 hit=hit, total=total, percent=round(100*hit/total, 2),
-                files={name: dict(total=len(lines), missed=sorted(n for n,c in lines.items() if not c))
+                files={name: dict(total=len(lines), missed=sorted(n for n,c in lines.items() if c <= 0))
                        for name, lines in sorted(files.items())})
 
 
