@@ -1,11 +1,12 @@
 """Validate the log parser with synthetic records only, without running a cluster."""
 import hashlib
+import os
 import json
 from pathlib import Path
 import tempfile
 import unittest
 
-from check_soak import check
+from check_soak import check, verify_unit_empty
 
 
 class SoakEvidence(unittest.TestCase):
@@ -35,6 +36,32 @@ class SoakEvidence(unittest.TestCase):
         candidate.write_bytes(b"next build")
         with self.assertRaisesRegex(ValueError,"release candidate"):
             check(self.root,candidate)
+
+    def test_resource_gate(self):
+        stats = dict(server_rss_kib=1024, server_threads=3, server_fds=8)
+        initial, tick = dict(self.first, **stats), dict(self.tick, **stats)
+        self.read(initial, tick, self.last)
+        self.assertIsNone(check(self.root, resources=True))
+        for row in [self.tick, dict(tick, server_threads=True), dict(tick, server_fds=0),
+                    dict(tick, server_rss_kib=-1), dict(tick, cycles=0)]:
+            self.read(initial, row, self.last)
+            with self.assertRaises(ValueError):
+                check(self.root, resources=True)
+
+    def test_unit_survivors(self):
+        unit = "k3s-local-soak-case.service"
+        membership = f"0::/slice/{unit}\n"
+        group = self.root/"slice"/unit
+        group.mkdir(parents=True)
+        (group/"cgroup.procs").write_text(str(os.getpid()))
+        verify_unit_empty(unit, membership, self.root)
+        with self.assertRaisesRegex(ValueError, "wrong soak cgroup"):
+            verify_unit_empty(unit, "0::/other.service", self.root)
+        child = group/"worker"
+        child.mkdir()
+        (child/"cgroup.procs").write_text(str(os.getpid()+1))
+        with self.assertRaisesRegex(ValueError, "unexpected processes"):
+            verify_unit_empty(unit, membership, self.root)
 
     def test_invalid(self):
         for change in (dict(seconds=259199),dict(seconds=float("nan")),dict(cycles=3),

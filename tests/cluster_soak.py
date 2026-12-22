@@ -107,6 +107,8 @@ def run(root, replicas, duration, pause):
                 # Release the HTTP connection before the server idle timeout.
                 api.conn.close()
                 stop.wait(min(pause,max(0,steady+duration-time.monotonic())))
+            # Cleanup and integrity checking must not extend the measured load.
+            steady_seconds = time.monotonic() - steady
             for name in names:
                 api.call(PODS+"/"+name,"DELETE")
             until(lambda: not api.call(PODS)["items"] and not count(sock),"drain",server)
@@ -114,7 +116,7 @@ def run(root, replicas, duration, pause):
     with closing(sqlite3.connect(root/"state.db")) as db:
         assert db.execute("PRAGMA integrity_check").fetchall()==[("ok",)]
         assert not db.execute("SELECT 1 FROM k3s_pods").fetchall()
-    print(json.dumps(dict(cycles=rounds,seconds=round(time.monotonic()-steady,2),
+    print(json.dumps(dict(cycles=rounds,seconds=steady_seconds,
                           peak_wal=peak,worst_s=round(worst,3),remaining=0,integrity="ok",interrupted=stop.is_set())),flush=True)
 
 
