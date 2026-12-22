@@ -40,7 +40,7 @@ import src.interfaces.k8s_router;
 import src.interfaces.api_write;
 import src.domain.cluster_ctx;
 
-let VERSION: const u8[:] = "v1.37.10+k3s1 (100% Pure-K KBoot DDD + Native Pure-K TLS 1.3/mTLS + krun Runtime)";
+let VERSION: const u8[:] = "v1.37.10+k3s1 (Pure-K KBoot DDD + TLS 1.3/mTLS + krun Runtime)";
 
 // Command indices (must match `commands` array order in `main_cli`)
 let CMD_ROOT: i64              = 0;
