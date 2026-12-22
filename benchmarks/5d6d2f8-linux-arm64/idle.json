@@ -1,0 +1,86 @@
+{
+  "f3eff61": [
+    {
+      "sha256": "e5a65551b6f2951a2593e01aa558c3cf6c77fe32067c7125fc9596d3302f5a8b",
+      "disable_thp": false,
+      "kib": {
+        "Rss": 97100,
+        "Pss": 95622,
+        "Anonymous": 90712,
+        "AnonHugePages": 69632
+      },
+      "threads": 35
+    },
+    {
+      "sha256": "e5a65551b6f2951a2593e01aa558c3cf6c77fe32067c7125fc9596d3302f5a8b",
+      "disable_thp": true,
+      "kib": {
+        "Rss": 55764,
+        "Pss": 54286,
+        "Anonymous": 49376,
+        "AnonHugePages": 0
+      },
+      "threads": 35
+    }
+  ],
+  "66e98f1": [
+    {
+      "sha256": "d8574f0dc12d4a0a7c8cdc434b45cfcfbe98094e5161e186f774a1414f94a02a",
+      "disable_thp": false,
+      "kib": {
+        "Rss": 86972,
+        "Pss": 85619,
+        "Anonymous": 80600,
+        "AnonHugePages": 69632
+      },
+      "threads": 35
+    },
+    {
+      "sha256": "d8574f0dc12d4a0a7c8cdc434b45cfcfbe98094e5161e186f774a1414f94a02a",
+      "disable_thp": true,
+      "kib": {
+        "Rss": 26020,
+        "Pss": 24655,
+        "Anonymous": 19632,
+        "AnonHugePages": 0
+      },
+      "threads": 35
+    }
+  ],
+  "5d6d2f8": [
+    {
+      "sha256": "8d1bd58b18c7efac8e733c4ceb74377f31d95e968d8e42a54958740989344a72",
+      "disable_thp": false,
+      "kib": {
+        "Rss": 51632,
+        "Pss": 48620,
+        "Anonymous": 45264,
+        "AnonHugePages": 40960
+      },
+      "threads": 21
+    },
+    {
+      "sha256": "8d1bd58b18c7efac8e733c4ceb74377f31d95e968d8e42a54958740989344a72",
+      "disable_thp": true,
+      "kib": {
+        "Rss": 13916,
+        "Pss": 11035,
+        "Anonymous": 7528,
+        "AnonHugePages": 0
+      },
+      "threads": 21
+    },
+    {
+      "sha256": "8d1bd58b18c7efac8e733c4ceb74377f31d95e968d8e42a54958740989344a72",
+      "disable_thp": false,
+      "kib": {
+        "Rss": 14252,
+        "Pss": 10249,
+        "Anonymous": 7864,
+        "AnonHugePages": 0
+      },
+      "threads": 21,
+      "GLIBC_TUNABLES": "glibc.malloc.hugetlb=0"
+    }
+  ]
+}

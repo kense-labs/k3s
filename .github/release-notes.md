@@ -10,7 +10,7 @@
   - `knix`: added `hostpod:` networking mode, `/dev/fd/N` & `/proc/self/fd/N` duplication, and 256 network socket slots.
   - `krun`: added `krun.io/host-network` annotation routing, `/docker-entrypoint.d` immutable code grant, and immediate container cascade stop during sandbox teardown.
   - All runtime patches are now upstreamed directly into `krun` (`53027aa`) and `knix` (`120320d`), removing all 10 legacy `.github/runtime/*.patch` files.
-- **Canonical Pure-K Dependencies & Formal Verification**: Migrated to canonical `kcli`, `k-crypto-tls v0.2.3`, and `kboot` `main` (zero `vendor/` directories), gated by **36 TLA+ models** (10 control-plane + 26 runtime/storage/identity with mutation testing) and **30 Z3 proofs**.
+- **Canonical Pure-K Dependencies & Formal Verification**: Migrated to canonical `kcli`, `k-crypto-tls v0.2.3`, and `kboot` `main` (zero `vendor/` directories), gated by **36 TLA+ models** (10 control-plane + 26 runtime/storage/identity with mutation testing) and **32 Z3 proofs**.
 
 ### Scope and Upgrade
 
