@@ -82,6 +82,47 @@ def filter_step():
     check(model.replace("(+ k 1)", "(+ k 2)"), "sat")
 
 
+def pool_capacity(source):
+    """Model one serialized allocation for every possible active-slot bitmap."""
+    require(source, "let ORM_POOL_CAP: i64 = 32;")
+    require(source, """fn available_slot_locked() -> i64 {
+        for i in g_orm_pool.len {
+            if !g_orm_pool[i].active { return i; }
+        }
+        if g_orm_pool.len >= ORM_POOL_CAP { return -1; }
+        g_orm_pool.push(SqliteConnSlot { .. });
+        return g_orm_pool.len - 1;
+    }""")
+    require(source, """fn orm_conn_active(db_h: u64) -> bool {
+        if db_h == 0 || db_h > (g_orm_pool.len as u64) { return false; }
+        return g_orm_pool[(db_h - 1) as i64].active;
+    }""")
+    if source.count("let slot_idx = available_slot_locked();") != 2:
+        raise ValueError("review SQLite and PostgreSQL pool allocation")
+    # Unroll the first-free scan. Bits above the allocated prefix are ignored.
+    active = [f"(and (< {i} n) a{i})" for i in range(32)]
+    scan = "(ite (< n 32) n (- 1))"
+    for i in reversed(range(32)):
+        scan = f"(ite (and (< {i} n) (not a{i})) {i} {scan})"
+    model = """
+(set-logic QF_LIA)
+(declare-const n Int)
+(assert (and (<= 0 n) (<= n 32)))
+""" + "".join(f"(declare-const a{i} Bool)\n" for i in range(32))
+    model += f"""
+(define-fun slot () Int {scan})
+(define-fun size () Int (ite (= slot n) (+ n 1) n))
+(define-fun full () Bool (and {' '.join(active)}))
+(define-fun collision () Bool (or {' '.join(f'(and (= slot {i}) {a})' for i,a in enumerate(active))}))
+(assert (or (not (= (< slot 0) full)) collision (> size 32) (< size n)
+            (and (>= slot 0) (>= slot size))))
+"""
+    check(model)
+    check(model.replace("(< n 32)", "(<= n 32)"), "sat")
+    check(model.replace("(not a0)", "a0"), "sat")
+    check(model.replace("(+ n 1)", "n"), "sat")
+
+
 def node_capacity():
     # SQLite serializes writers. Model one binding in each order, including
     # a scheduler snapshot taken before the DaemonSet claimed the last slot.
@@ -106,6 +147,8 @@ def node_capacity():
     if orm_path is None or not orm_path.is_file():
         raise ValueError(f"locked kboot_orm source not found in K_HOME ({orm_path}) or sibling kboot-orm")
     orm_src = orm_path.read_text()
+    pool_capacity(orm_src)
+    print('PASS connection pool allocation bounds, exhaustion and collision freedom, 3 counterexamples')
     require(orm_src, 'let beg = "BEGIN IMMEDIATE;\\0";')
     require(orm_src, 'fn db_begin(db: const Db&) -> kboot_ddd::DomainError { if sqlite_tx_begin_raw(db.handle) != SQLITE_OK {')
     require(create, "let load, count_err = qry_count_node_pods(db,target_node);"

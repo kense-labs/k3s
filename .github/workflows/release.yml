@@ -35,7 +35,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: kense-labs/kboot-orm
-          ref: 9886f7ab15db04bfd9e25ffebb67414c20bc6699
+          ref: 0a89651d7fbe4420ff9de115487438a620261c06
           path: kboot-orm
           persist-credentials: false
       - uses: actions/checkout@v4
