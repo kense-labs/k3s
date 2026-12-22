@@ -15,6 +15,7 @@ import platform
 import re
 import shutil
 import signal
+import socket
 import ssl
 import statistics
 import subprocess
@@ -148,6 +149,37 @@ def https_one(port, ctx, method, path, body=None, headers=None):
         return resp.status, data, dt
     finally:
         conn.close()
+
+
+def measure_resumption(port, ctx, n):
+    session = None
+    lats = []
+    offered = 0
+    for attempt in range(n + 1):
+        started = time.perf_counter()
+        with socket.create_connection(("127.0.0.1", port), timeout=15) as raw:
+            raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            with ctx.wrap_socket(raw, server_hostname="127.0.0.1", session=session) as tls:
+                tls.sendall(b"GET /api/v1/namespaces HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                            b"Accept: application/json\r\nConnection: close\r\n\r\n")
+                with http.client.HTTPResponse(tls) as response:
+                    response.begin()
+                    response.read()
+                    if response.status != 200:
+                        raise RuntimeError(f"Resumption GET returned {response.status}")
+                if tls.session_reused:
+                    lats.append((time.perf_counter() - started) * 1000)
+                offered += int(session is not None)
+                session = tls.session
+                if not session.has_ticket:
+                    session = None
+                    if attempt == 0:
+                        break
+        if attempt == 0:
+            start = time.perf_counter()
+    return {"attempts": attempt, "offered": offered, "resumed": len(lats),
+            "resumed_p50_ms": round(statistics.median(lats), 2) if lats else None,
+            "resumed_qps": round(n / (time.perf_counter() - start), 1) if len(lats) == n else None}
 
 
 def https_keepalive_batch(port, ctx, method, path, n):
@@ -379,22 +411,25 @@ def run_suite(label, bin_path, kind, https_port, cold_trials, extra_args=()):
             "p99_ms": round(pct(ka_lats, 99), 2),
         }
 
-        # 4. Concurrent Read (8 threads x 100 reqs = 800 reqs)
-        t0 = time.perf_counter()
-        conc_lats = []
-        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
-            futs = [ex.submit(https_keepalive_batch, https_port, ctx, "GET", "/api/v1/namespaces", 100) for _ in range(8)]
-            for f in futs:
-                ls, _ = f.result()
-                conc_lats.extend(ls)
-        wall = time.perf_counter() - t0
-        res["read_concurrent_8t"] = {
-            "n": 800,
-            "qps": round(800.0 / wall, 1),
-            "p50_ms": round(pct(conc_lats, 50), 2),
-            "p95_ms": round(pct(conc_lats, 95), 2),
-            "p99_ms": round(pct(conc_lats, 99), 2),
-        }
+        for workers in (8, 32):
+            t0 = time.perf_counter()
+            conc_lats = []
+            with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
+                futs = [ex.submit(https_keepalive_batch, https_port, ctx, "GET", "/api/v1/namespaces", 100) for _ in range(workers)]
+                for f in futs:
+                    ls, _ = f.result()
+                    conc_lats.extend(ls)
+            wall = time.perf_counter() - t0
+            res[f"read_concurrent_{workers}t"] = {
+                "max_ms": round(max(conc_lats), 2),
+                "n": len(conc_lats),
+                "qps": round(len(conc_lats) / wall, 1),
+                "p50_ms": round(pct(conc_lats, 50), 2),
+                "p95_ms": round(pct(conc_lats, 95), 2),
+                "p99_ms": round(pct(conc_lats, 99), 2),
+            }
+
+        res["read_tls_resumption_1t"] = measure_resumption(https_port, ctx, 200)
 
         # 5. ConfigMap Write (100 POSTs) + Point Read (100 GETs) + List (50 LISTs) over persistent TLS 1.3 + mTLS
         conn_box = [None]
