@@ -605,14 +605,26 @@ YAML
   kubectl --kubeconfig "$d7/kubeconfig.yaml" apply -f "$K3S_GO_RES/hardened-netpol.yaml" >/dev/null
   kubectl --kubeconfig "$d7/kubeconfig.yaml" apply -f "$K3S_GO_RES/hardened-ingress.yaml" >/dev/null
   wait_pods_running "$d7/kubeconfig.yaml" default "app.kubernetes.io/name=example" 1
-  sleep 1
+  # Running can precede both the readiness probe and endpoint publication.
+  local endpoint_deadline=$((SECONDS + 60)) address=""
+  while (( SECONDS < endpoint_deadline )); do
+    address="$(kubectl --kubeconfig "$d7/kubeconfig.yaml" -n default get endpoints example \
+      -o jsonpath='{.subsets[0].addresses[0].ip}' 2>/dev/null || true)"
+    if [[ -n "$address" ]]; then break; fi
+    sleep 0.25
+  done
+  if [[ -z "$address" ]]; then
+    echo "FAIL: no ready address for default/example" >&2
+    kubectl --kubeconfig "$d7/kubeconfig.yaml" -n default get endpoints example -o json >&2
+    return 1
+  fi
 
   # Verify Downward API + named targetPort `http`->8080 + NodePort :30096 + Ingress `example.com`!
   local host_ip expected
   host_ip="$(kubectl --kubeconfig "$d7/kubeconfig.yaml" get node "$n7" -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}')"
   expected="$(python3 -c 'import ipaddress,re,sys; print("^"+re.escape(str(ipaddress.IPv4Address(sys.argv[1])))+" default/example-")' "$host_ip")"
-  assert_grep "$expected" curl -sf --max-time 3 "http://127.0.0.1:30096/"
-  assert_grep "$expected" curl -sf --max-time 3 -H "Host: example.com" "http://127.0.0.1:${p7_ing}/"
+  assert_grep "$expected" curl -sfS --max-time 3 "http://127.0.0.1:30096/"
+  assert_grep "$expected" curl -sfS --max-time 3 -H "Host: example.com" "http://127.0.0.1:${p7_ing}/"
   local np_cnt
   np_cnt="$(kubectl --kubeconfig "$d7/kubeconfig.yaml" get netpol -A -o name | wc -l | tr -d ' ')"
   [[ "$np_cnt" -ge 9 ]]
