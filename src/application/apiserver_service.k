@@ -1739,7 +1739,7 @@ fn cmd_write_secret(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     kboot_orm::sqlite_finalize(keys);
     var blob: u8[>..] = [];
     if encrypt {
-        let err = secret_cipher::encrypt_secret(key[..],kid[..],body,blob,8100);
+        let err = secret_cipher::encrypt_secret(key[..],kid[..],body,blob,secret_cipher::MAX_SECRET_BYTES);
         if kboot_ddd::is_err(err) { return err; }
     } else {
         kid.clear(); kid.append("plain");

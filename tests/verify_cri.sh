@@ -58,14 +58,17 @@ for size in 2 3; do
     check_rotation "rotation$size" || { cat "rotation$size.log"; exit 1; }
     grep -E 'No error has been found|distinct states found' "rotation$size.log"
 done
-for fault in overwrite premature partial; do
+for fault in overwrite premature partial truncate; do
+    invariant=Readable
     case "$fault" in
+        truncate) sed 's/= sizes\[i\]/= 1800/' rotation >SecretRotation.tla
+                  invariant=PayloadLengthsPreserved ;;
         overwrite) sed 's/stage # "rotate"/TRUE/g' rotation >SecretRotation.tla ;;
         premature) sed 's/target # 0 .*left = {}/target # 0/' rotation >SecretRotation.tla ;;
         partial) sed "s/rows' = rows$/rows' = draft/" rotation >SecretRotation.tla ;;
     esac
     if check_rotation "$fault"; then echo "Missed rotation fault $fault"; exit 1; fi
-    grep 'Invariant Readable is violated' "$fault.log" || { cat "$fault.log"; exit 1; }
+    grep "Invariant $invariant is violated" "$fault.log" || { cat "$fault.log"; exit 1; }
 done
 
 check_metadata() {

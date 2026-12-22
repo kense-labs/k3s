@@ -128,6 +128,13 @@ def check(root):
                 with fault("step|"+single):
                     api.call(url+"/"+item,status=(500,))
                 assert api.call(url+"/"+item) in api.call(url)["items"]
+            api.create(ns+"secrets","second",stringData={"key":"other"})
+            for operation, error in (("SELECT rowid FROM k3s_secrets","failed reading secrets"),
+                                     ("SELECT encrypted_blob,key_id FROM k3s_secrets","failed reading secret"),
+                                     ("UPDATE k3s_secrets SET encrypted_blob","failed updating secret blob")):
+                with fault("step|"+operation,second=True):
+                    cli("secrets-encrypt","rotate-keys",error=error)
+            print("  [OK] second-row rotation faults leave all Secret and key records unchanged")
             race(api,"FROM k3s_configmaps WHERE namespace = ? AND name = ?",
                  (cm+"/race","PATCH",{"data":{"key":"stale"}},(409,)),
                  """UPDATE k3s_configmaps SET version=version+1,data_json='{"key":"winner"}'
@@ -399,8 +406,10 @@ def check(root):
         assert saved.execute("SELECT count(*) FROM k3s_enc_state").fetchone()[0]>0
     with fault("step|FROM k3s_enc_state",second=True):
         cli("secrets-encrypt","rotate-keys",error="missing encryption state")
-    with fault("step|SELECT id, encrypted_blob FROM k3s_secrets",second=True):
+    with fault("step|SELECT rowid FROM k3s_secrets",second=True):
         cli("secrets-encrypt","rotate-keys",error="failed reading secrets")
+    with fault("step|SELECT encrypted_blob,key_id FROM k3s_secrets"):
+        cli("secrets-encrypt","rotate-keys",error="failed reading secret")
     cli("secrets-encrypt","rotate-keys")
     print("  [OK] no partial inventories, duplicate replicas or live sandbox removal on SQLite I/O error")
     print("  [OK] SQLite open, bind and cursor failures preserve cluster state and allow retry")

@@ -15,6 +15,7 @@ SecretRotation — TLC passed both sizes (651, 2475 distinct states)
 Error: Invariant Readable is violated.
 Error: Invariant Readable is violated.
 Error: Invariant Readable is violated.
+Error: Invariant PayloadLengthsPreserved is violated.
 
 MetadataWrite — TLC passed both sizes (82, 1704 distinct states)
 Error: Invariant Fresh is violated.

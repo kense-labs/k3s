@@ -37,6 +37,35 @@ def credentials(root):
     return values
 
 
+def large_rotation(root, conn, path, headers):
+    payload = base64.b64encode(os.urandom(4043).hex().encode()).decode()
+    body = {"metadata":{"name":"large"},"data":{"payload":payload}}
+    conn.request("POST",path,json.dumps(body),headers)
+    response = conn.getresponse()
+    response.read()
+    assert response.status == 201, response.status
+    uri = path+"/large"
+    with closing(sqlite3.connect(root/"state.db")) as db:
+        query = "SELECT id,rv,version,updated_at_ms,encrypted_blob FROM k3s_secrets WHERE name='large'"
+        initial = db.execute(query).fetchone()
+        assert len(initial[-1]) > 4095
+        for action in ("rotate-keys","prepare","rotate","reencrypt","disable","enable"):
+            run(root,"secrets-encrypt",action,"--data-dir",root)
+            conn.request("GET",uri,headers=headers)
+            response = conn.getresponse()
+            assert response.status == 200, (action,response.status)
+            assert json.loads(response.read())["data"] == body["data"], action
+            row = db.execute(query).fetchone()
+            assert row[:-1] == initial[:-1], action
+            assert row[-1] != initial[-1], action
+            assert row[-1].startswith("k3s:plain:v1:" if action == "disable" else "k3s:enc:v1:")
+    conn.request("DELETE",uri,headers=headers)
+    response = conn.getresponse()
+    response.read()
+    assert response.status in (200,202)
+    print("  [OK] large Secret survives online rotation, staged promotion and disable/enable")
+
+
 def online_rotation(root, conn, path, headers):
     before = credentials(root)
     conn.request("GET",path,headers=headers)
@@ -148,6 +177,7 @@ def start(root, previous=None, rotate=False, *, auto_ip=None, env=None):
                     assert response.status == 200
             if rotate:
                 online_rotation(root,conn,path,headers)
+                large_rotation(root,conn,path,headers)
                 values = credentials(root)
             for name in ("one","two"):
                 conn.request("GET",path+"/"+name,headers=headers)
@@ -641,6 +671,21 @@ def corrupt_rotation(root, db):
     finally:
         with db:
             db.execute(update,(blob,ident))
+    with db:
+        original_id, = db.execute("SELECT key_id FROM k3s_secrets WHERE id=?",(ident,)).fetchone()
+    for column, bad, good, error in (("key_id","other",original_id,"Secret key_id mismatch"),
+                                    ("encrypted_blob","k3s:plain:v1:{}",blob,"inconsistent Secret encryption state")):
+        try:
+            with db:
+                db.execute(f"UPDATE k3s_secrets SET {column}=? WHERE id=?",(bad,ident))
+            before = db.execute(records).fetchall()
+            run(root,"secrets-encrypt","rotate-keys","--data-dir",root,error=error)
+            assert db.execute(records).fetchall() == before
+            assert db.execute(state).fetchall() == original
+        finally:
+            with db:
+                db.execute(f"UPDATE k3s_secrets SET {column}=? WHERE id=?",(good,ident))
+    print("  [OK] mismatched key ID and plaintext downgrade rejected atomically")
     print("  [OK] 8 malformed Secret envelopes preserve all records and rotation state")
 
 

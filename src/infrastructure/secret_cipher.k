@@ -9,6 +9,7 @@ import os;
 import kboot_ddd;
 import kboot_auth;
 
+let MAX_SECRET_BYTES: i64 = 8100;
 let ENVELOPE_PREFIX: const u8[:] = "k3s:enc:v1:";
 let PLAIN_PREFIX: const u8[:] = "k3s:plain:v1:";
 
@@ -73,7 +74,7 @@ fn encrypt_secret(master_key: const u8[:], key_id: const u8[:],
         return kboot_ddd::err_validation("key_id", "invalid encryption key_id");
     }
     if plaintext.len > max_bytes {
-        return kboot_ddd::err_validation("secret", "secret payload exceeds 1800 byte limit");
+        return kboot_ddd::err_validation("secret", str("secret payload exceeds ",max_bytes," byte limit")[..]);
     }
     var nonce: u8[16] = [0; 16];
     if !random_bytes(nonce[..]) {

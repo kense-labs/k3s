@@ -2241,65 +2241,82 @@ fn cmd_apply_enc_state(db: const kboot_orm::Db&,
     updated_out = 0;
     let eb = kboot_orm::db_begin(db);
     if kboot_ddd::is_err(eb) { return eb; }
+    var committed = false;
+    defer { if !committed { let _ = kboot_orm::db_rollback(db); } }
     var cur = EncStateRecord { .. };
     if !qry_get_enc_state(db,cur) || cur.primary_key.len < 16 {
-        let _ = kboot_orm::db_rollback(db);
         return kboot_ddd::err_infra("enc_state","missing encryption state");
     }
-    let dkey1 = cur.primary_key[..];
-    let dkey2 = cur.prev_key[..];
-
-    var ids: u8[..63][>..] = [];
-    var blobs: u8[..4095][>..] = [];
-    let stmt, perr = kboot_orm::db_prepare(db, "SELECT id, encrypted_blob FROM k3s_secrets");
-    if kboot_ddd::is_err(perr) { let _ = kboot_orm::db_rollback(db); return perr; }
-    var idb: u8[>..] = []; var blb: u8[>..] = [];
+    // Freeze only row identifiers. Never update through an active scan of
+    // the same table or retain the entire Secret payload set in memory.
+    var rows: i64[>..] = [];
+    let scan, perr = kboot_orm::db_prepare(db, "SELECT rowid FROM k3s_secrets");
+    if kboot_ddd::is_err(perr) { return perr; }
+    defer kboot_orm::sqlite_finalize(scan);
     loop {
-        let rc = kboot_orm::sqlite_step(stmt);
+        let rc = kboot_orm::sqlite_step(scan);
         if rc == kboot_orm::SQLITE_DONE { break; }
         if rc != kboot_orm::SQLITE_ROW {
-            kboot_orm::sqlite_finalize(stmt);
-            let _ = kboot_orm::db_rollback(db);
             return kboot_ddd::err_infra("reencrypt_scan","failed reading secrets");
         }
-        col_s(stmt, 0, idb); col_s(stmt, 1, blb);
-        ids.push(kboot_ddd::clip(idb[..], 63));
-        blobs.push(kboot_ddd::clip(blb[..], 4095));
+        rows.push(kboot_orm::sqlite_col_int(scan,0));
     }
-    kboot_orm::sqlite_finalize(stmt);
-
-    // Only the storage envelope changes. Keep the API version and modification time
-    // stable so a concurrent logical update can use its original precondition.
-    for i in ids.len {
+    let read_stmt, rerr = kboot_orm::db_prepare(db, "SELECT encrypted_blob,key_id FROM k3s_secrets WHERE rowid=?");
+    if kboot_ddd::is_err(rerr) { return rerr; }
+    defer kboot_orm::sqlite_finalize(read_stmt);
+    let ust, uerr = kboot_orm::db_prepare(db, "UPDATE k3s_secrets SET encrypted_blob=?,key_id=? WHERE rowid=?");
+    if kboot_ddd::is_err(uerr) { return uerr; }
+    defer kboot_orm::sqlite_finalize(ust);
+    var blob: u8[>..] = []; var stored_id: u8[>..] = [];
+    for row in rows {
+        if kboot_orm::sqlite_bind_int(read_stmt,1,row) != 0 ||
+           kboot_orm::sqlite_step(read_stmt) != kboot_orm::SQLITE_ROW {
+            return kboot_ddd::err_infra("reencrypt_scan","failed reading secret");
+        }
+        col_s(read_stmt,0,blob); col_s(read_stmt,1,stored_id);
+        if kboot_orm::sqlite_reset(read_stmt) != 0 || blob.len > 16383 {
+            return kboot_ddd::err_infra("reencrypt_scan","invalid stored Secret");
+        }
         var pt: u8[>..] = [];
-        var derr = secret_cipher::decrypt_secret_with_fallback(dkey1, "", dkey2, "", blobs[i][..], pt);
-        if kboot_ddd::is_err(derr) { let _ = kboot_orm::db_rollback(db); return derr; }
-
+        let derr = secret_cipher::decrypt_secret_with_fallback(cur.primary_key[..],cur.primary_key_id[..],
+            cur.prev_key[..],cur.prev_key_id[..],blob[..],pt);
+        if kboot_ddd::is_err(derr) { return derr; }
+        let plain = starts_with(blob[..],secret_cipher::PLAIN_PREFIX);
+        if !plain && (!secret_cipher::valid_key_id(stored_id[..]) ||
+           !starts_with(blob[..],str(secret_cipher::ENVELOPE_PREFIX,stored_id[..],":")[..])) {
+            return kboot_ddd::err_infra("enc_state","Secret key_id mismatch");
+        }
         var new_blob: u8[>..] = [];
         if next_state.enabled {
-            let eerr = secret_cipher::encrypt_secret(next_state.primary_key[..], next_state.primary_key_id[..], pt[..], new_blob);
-            if kboot_ddd::is_err(eerr) { let _ = kboot_orm::db_rollback(db); return eerr; }
+            // Preserve the legacy plaintext import bound for unexpected
+            // plaintext in an enabled store. Valid rows use the API limit.
+            let limit: i64 = if plain && cur.enabled { 1800 } else { secret_cipher::MAX_SECRET_BYTES };
+            let eerr = secret_cipher::encrypt_secret(next_state.primary_key[..],next_state.primary_key_id[..],pt[..],new_blob,limit);
+            if kboot_ddd::is_err(eerr) { return eerr; }
         } else {
             new_blob.append(secret_cipher::PLAIN_PREFIX);
             new_blob.append(pt[..]);
         }
-        let ust, uerr = kboot_orm::db_prepare(db, "UPDATE k3s_secrets SET encrypted_blob=?,key_id=? WHERE id=?");
-        if kboot_ddd::is_err(uerr) { let _ = kboot_orm::db_rollback(db); return uerr; }
+        if plain == cur.enabled || (plain && stored_id[..] != "plain") || new_blob.len > 16383 {
+            return kboot_ddd::err_infra("enc_state","inconsistent Secret encryption state");
+        }
         let kid: const u8[:] = if next_state.enabled { next_state.primary_key_id[..] } else { "plain" };
-        let saved = kboot_orm::sqlite_bind_text(ust,1,new_blob[..]) == 0 &&
-                    kboot_orm::sqlite_bind_text(ust,2,kid) == 0 &&
-                    kboot_orm::sqlite_bind_text(ust,3,ids[i][..]) == 0 &&
-                    kboot_orm::sqlite_step(ust) == kboot_orm::SQLITE_DONE;
-        kboot_orm::sqlite_finalize(ust);
-        if !saved || kboot_orm::sqlite_changes(db.handle) != 1 {
-            let _ = kboot_orm::db_rollback(db);
+        if kboot_orm::sqlite_bind_text(ust,1,new_blob[..]) != 0 ||
+           kboot_orm::sqlite_bind_text(ust,2,kid) != 0 ||
+           kboot_orm::sqlite_bind_int(ust,3,row) != 0 ||
+           kboot_orm::sqlite_step(ust) != kboot_orm::SQLITE_DONE ||
+           kboot_orm::sqlite_changes(db.handle) != 1 || kboot_orm::sqlite_reset(ust) != 0 {
             return kboot_ddd::err_infra("reencrypt_failed", "failed updating secret blob");
         }
-        updated_out += 1;
     }
-    let serr = cmd_save_enc_state(db, next_state);
-    if kboot_ddd::is_err(serr) { let _ = kboot_orm::db_rollback(db); return serr; }
-    return kboot_orm::db_commit(db);
+    let serr = cmd_save_enc_state(db,next_state);
+    if kboot_ddd::is_err(serr) { return serr; }
+    let result = kboot_orm::db_commit(db);
+    if !kboot_ddd::is_err(result) {
+        committed = true;
+        updated_out = rows.len;
+    }
+    return result;
 }
 
 // ---------------------------------------------------------------------------
