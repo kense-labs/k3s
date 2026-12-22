@@ -2826,7 +2826,7 @@ async fn handle_tls_connection(fd: i64, sctx: k8s_router::ServerCtx, db: kboot_o
         var parsed = net_services::try_parse_http_request(rbuf, req, cli_cn[..], cli_org[..], sctx.tls_internal_secret[..], want_close);
         while parsed == 0 {
             if rbuf.len > 16777216 { return; }
-            if !(await crypto_tls::receive_app_async(fd, ch, rbuf, 5000)) {
+            if !(await crypto_tls::receive_app_async(fd, ch, rbuf, 600000)) {
                 return;
             }
             parsed = net_services::try_parse_http_request(rbuf, req, cli_cn[..], cli_org[..], sctx.tls_internal_secret[..], want_close);

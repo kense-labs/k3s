@@ -27,6 +27,7 @@ const K_MAP_SS: i32 = 15;
 const K_MAP_SB: i32 = 16;
 const K_MAP_SQ: i32 = 17;
 const K_MAP_SM: i32 = 18;
+const K_MAP_ST: i32 = 19;
 
 struct FieldDef {
     name: const u8[:] = "",
@@ -2090,6 +2091,9 @@ let FIELD_ROWS: FieldRow[1890] = [
 ];
 
 fn lookup_field(mid: i32, fnum: u32) -> FieldDef {
+    if mid == 124 && fnum == 2 {
+        return FieldDef { name: "disruptedPods", kind: K_MAP_ST, sub: 0, rep: false, omit: true };
+    }
     if mid <= 0 || mid >= 505 { return FieldDef { .. }; }
     var lo = MSG_START[mid];
     var hi = MSG_END[mid] - 1;
@@ -2321,6 +2325,98 @@ recursive fn decode_single_val(buf: const u8[:], val_pos: i64, wt: u32, f: const
     if f.kind == K_DURATION { return np, decode_duration(sub_buf, out); }
     if f.kind == K_RAW_EXT { return np, decode_raw_ext(sub_buf, out); }
     if f.kind == K_MSG {
+        if f.sub == 491 {
+            // JSONSchemaPropsOrArray: unwrap protobuf field 1 (schema) or repeated field 2 (jSONSchemas) into K8s JSON.
+            var sp: i64 = 0;
+            var has_schema = false;
+            var s_st: i64 = 0; var s_ln: i64 = 0;
+            var has_arr = false;
+            while sp < sub_buf.len {
+                let stg, swt, snx, sok = krun_cri::pb_read_tag(sub_buf, sp, sub_buf.len);
+                if !sok { return np, false; }
+                if stg == 1 && swt == krun_cri::PB_WIRE_BYTES {
+                    let a_st, a_ln, a_np, a_ok = krun_cri::pb_read_bytes_range(sub_buf, snx, sub_buf.len);
+                    if !a_ok { return np, false; }
+                    has_schema = true; s_st = a_st; s_ln = a_ln; sp = a_np;
+                } else if stg == 2 && swt == krun_cri::PB_WIRE_BYTES {
+                    let _, _, a_np, a_ok = krun_cri::pb_read_bytes_range(sub_buf, snx, sub_buf.len);
+                    if !a_ok { return np, false; }
+                    has_arr = true; sp = a_np;
+                } else {
+                    let a_np, a_ok = krun_cri::pb_skip_field(sub_buf, snx, sub_buf.len, swt, 1);
+                    if !a_ok { return np, false; }
+                    sp = a_np;
+                }
+            }
+            if has_schema {
+                out.push('{');
+                var inner_first = true;
+                if !decode_msg_fields(sub_buf[s_st..s_st+s_ln], 467, out, inner_first, depth + 1) { return np, false; }
+                out.push('}');
+                return np, true;
+            }
+            if has_arr {
+                out.push('[');
+                var af = true;
+                var sp2: i64 = 0;
+                while sp2 < sub_buf.len {
+                    let stg, swt, snx, sok = krun_cri::pb_read_tag(sub_buf, sp2, sub_buf.len);
+                    if !sok { return np, false; }
+                    if stg == 2 && swt == krun_cri::PB_WIRE_BYTES {
+                        let a_st, a_ln, a_np, a_ok = krun_cri::pb_read_bytes_range(sub_buf, snx, sub_buf.len);
+                        if !a_ok { return np, false; }
+                        if !af { out.push(','); }
+                        af = false;
+                        out.push('{');
+                        var inner_first = true;
+                        if !decode_msg_fields(sub_buf[a_st..a_st+a_ln], 467, out, inner_first, depth + 1) { return np, false; }
+                        out.push('}');
+                        sp2 = a_np;
+                    } else {
+                        let a_np, a_ok = krun_cri::pb_skip_field(sub_buf, snx, sub_buf.len, swt, 1);
+                        if !a_ok { return np, false; }
+                        sp2 = a_np;
+                    }
+                }
+                out.push(']');
+                return np, true;
+            }
+            out.append("{}");
+            return np, true;
+        }
+        if f.sub == 492 {
+            // JSONSchemaPropsOrBool: unwrap protobuf field 2 (schema) or field 1 (allows bool) into K8s JSON.
+            var sp: i64 = 0;
+            var has_schema = false;
+            var s_st: i64 = 0; var s_ln: i64 = 0;
+            var allows_v = false;
+            while sp < sub_buf.len {
+                let stg, swt, snx, sok = krun_cri::pb_read_tag(sub_buf, sp, sub_buf.len);
+                if !sok { return np, false; }
+                if stg == 1 && swt == krun_cri::PB_WIRE_VARINT {
+                    let av, a_np, a_ok = read_varint_u64(sub_buf, snx, sub_buf.len);
+                    if !a_ok { return np, false; }
+                    allows_v = av != 0; sp = a_np;
+                } else if stg == 2 && swt == krun_cri::PB_WIRE_BYTES {
+                    let a_st, a_ln, a_np, a_ok = krun_cri::pb_read_bytes_range(sub_buf, snx, sub_buf.len);
+                    if !a_ok { return np, false; }
+                    has_schema = true; s_st = a_st; s_ln = a_ln; sp = a_np;
+                } else {
+                    let a_np, a_ok = krun_cri::pb_skip_field(sub_buf, snx, sub_buf.len, swt, 1);
+                    if !a_ok { return np, false; }
+                    sp = a_np;
+                }
+            }
+            if has_schema {
+                out.push('{');
+                var inner_first = true;
+                if !decode_msg_fields(sub_buf[s_st..s_st+s_ln], 467, out, inner_first, depth + 1) { return np, false; }
+                out.push('}');
+                return np, true;
+            }
+            out.append(if allows_v { "true" } else { "false" });
+            return np, true;
+        }
         out.push('{');
         var inner_first = true;
         if !decode_msg_fields(sub_buf, f.sub, out, inner_first, depth + 1) { return np, false; }
@@ -2383,11 +2479,14 @@ recursive fn decode_map_entry(entry: const u8[:], f: const FieldDef&, out: u8[>.
         out.push('}');
         return true;
     }
+    if f.kind == K_MAP_ST {
+        return decode_time(vslice, out, false);
+    }
     return false;
 }
 
 fn is_map_kind(k: i32) -> bool {
-    return k == K_MAP_SS || k == K_MAP_SB || k == K_MAP_SQ || k == K_MAP_SM;
+    return k == K_MAP_SS || k == K_MAP_SB || k == K_MAP_SQ || k == K_MAP_SM || k == K_MAP_ST;
 }
 
 fn tag_seen(seen: const u32[:], cnt: i64, t: u32) -> bool {

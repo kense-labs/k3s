@@ -163,6 +163,7 @@ fn authorize_full(db: const kboot_orm::Db&, id: const AuthIdentity&,
         if resource == "nodes" && method == "POST" { return true; }
         if id.node_name.len == 0 || id.node_uid.len == 0 { return false; }
         if resource == "pods" && method == "GET" { return true; }
+        if resource == "pods" && method == "POST" && (req_path == "/internal/agent/http-hook" || req_path == "/_k3s/overlay/allow") { return true; }
         if resource == "pods/status" && method == "PUT" { return true; }
         if (resource == "pods/finalize" || resource == "pods/environment") && method == "POST" { return true; }
         return false;

@@ -66,7 +66,85 @@ fn prepare_pod_start(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeCli
     }
     let assigned, nerr = apiserver_service::qry_get_node(db,pod.node_name[..],node);
     if !assigned || kboot_ddd::is_err(nerr) || node.meta.id[..] != pod.node_uid[..] { return false; }
-    return pod.extra.len == 0 || configmap_projection::project(db,rt.receipt_dir[..],pod,bind_host_path);
+    if pod.extra.len > 2 && find(pod.extra[..], "\"image\":") >= 0 && find(pod.extra[..], "\"volumes\":") >= 0 {
+        var inodes: json::Node[>..] = []; var ibuf: u8[>..] = [];
+        let ispec, ierr = json::parse(pod.extra[..], inodes, ibuf);
+        let ivols = if ierr.len == 0 && ispec { json::member(ispec, "volumes") } else { null };
+        if ivols {
+            var iv .= ivols.first;
+            while iv {
+                let imgn = json::member(iv, "image");
+                if imgn {
+                    let iref = pod_wire::field(imgn, "reference");
+                    let ipp = pod_wire::field(imgn, "pullPolicy");
+                    if iref.len == 0 || !cri_runtime::ensure_image_local(rt, iref, ipp == "Always") { return false; }
+                }
+                iv .= iv.next;
+            }
+        }
+    }
+    return pod.extra.len == 0 || configmap_projection::project(db,rt.receipt_dir[..],pod,bind_host_path,rt.jwt_secret[..]);
+}
+
+fn parse_http_redirect(raw: const u8[:], cur_tls: bool, cur_host: const u8[:], cur_port: i32,
+                       next_tls: bool&, next_host: u8[>..]&, next_port: i32&, next_path: u8[>..]&) -> bool {
+    next_host.clear(); next_path.clear();
+    if raw.len < 12 || !starts_with(raw, "HTTP/") { return false; }
+    let sp = find(raw, " ");
+    if sp < 0 || sp + 4 > raw.len { return false; }
+    let code, cok = parse_int(raw[sp + 1..sp + 4]);
+    if !cok || (code != 301 && code != 302 && code != 303 && code != 307 && code != 308) { return false; }
+    var pos: i64 = 0;
+    var loc = raw[..0];
+    while pos < raw.len {
+        var eol = pos;
+        while eol < raw.len && raw[eol] != '\r' && raw[eol] != '\n' { eol += 1; }
+        let line = raw[pos..eol];
+        if line.len == 0 { break; }
+        if line.len > 9 && (starts_with(line, "Location:") || starts_with(line, "location:") || starts_with(line, "LOCATION:")) {
+            loc = trim(line[9..]);
+            break;
+        }
+        pos = eol + 1;
+        if pos < raw.len && raw[pos - 1] == '\r' && raw[pos] == '\n' { pos += 1; }
+    }
+    if loc.len == 0 { return false; }
+    if starts_with(loc, "http://") || starts_with(loc, "https://") {
+        let is_https = starts_with(loc, "https://");
+        next_tls = is_https;
+        let rest = loc[if is_https { 8 } else { 7 }..];
+        let sl = find(rest, "/");
+        let auth = if sl >= 0 { rest[..sl] } else { rest };
+        if sl >= 0 { next_path.append(rest[sl..]); } else { next_path.push('/'); }
+        var hp_host = auth;
+        var hp_port: i32 = if is_https { 443 } else { 80 };
+        if auth.len > 0 && auth[0] == '[' {
+            let rb = find(auth, "]");
+            if rb > 1 {
+                hp_host = auth[1..rb];
+                if rb + 2 < auth.len && auth[rb + 1] == ':' {
+                    let pv, pok = parse_int(auth[rb + 2..]);
+                    if pok && pv > 0 && pv <= 65535 { hp_port = pv as! i32; }
+                }
+            }
+        } else {
+            let col = find(auth, ":");
+            if col > 0 {
+                hp_host = auth[..col];
+                let pv, pok = parse_int(auth[col + 1..]);
+                if pok && pv > 0 && pv <= 65535 { hp_port = pv as! i32; }
+            }
+        }
+        next_host.append(hp_host);
+        next_port = hp_port;
+        return next_host.len > 0;
+    }
+    next_tls = cur_tls;
+    next_host.append(cur_host);
+    next_port = cur_port;
+    if loc[0] != '/' { next_path.push('/'); }
+    next_path.append(loc);
+    return true;
 }
 
 fn run_local_lifecycle_hook(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClient&,
@@ -79,46 +157,72 @@ fn run_local_lifecycle_hook(db: const kboot_orm::Db&, rt: const cri_runtime::Run
         if cmd_n && cmd_n.first {
             var cjson: u8[>..] = [];
             generic_store::write_json(cmd_n, cjson, 0);
-            var ob: u8[>..] = []; var eb: u8[>..] = []; var ec: i64 = 0;
-            let _ = cri_runtime::exec_container_argv(rt, cid, pod.meta.id[..], pod.node_name[..], cjson[..], ob, eb, ec, pod.node_uid[..]);
+            for attempt in 6 {
+                var ob: u8[>..] = []; var eb: u8[>..] = []; var ec: i64 = -1;
+                let ex_err = cri_runtime::exec_container_argv(rt, cid, pod.meta.id[..], pod.node_name[..], cjson[..], ob, eb, ec, pod.node_uid[..]);
+                if !kboot_ddd::is_err(ex_err) && ec == 0 { break; }
+                if attempt + 1 < 6 { sleep_ms(500); }
+            }
         }
         return;
     }
     let hg = json::member(hook, "httpGet");
     if hg {
         let h_raw, hok = json::as_string(json::member(hg, "host"));
-        let host: const u8[:] = if hok && h_raw.len > 0 { h_raw } else if pod_ip.len > 0 { pod_ip } else { "127.0.0.1" };
         let pv, pok = json::as_i64(json::member(hg, "port"));
         let ps, ps_s = json::as_string(json::member(hg, "port"));
         let psv, psok = parse_int(if ps_s { ps } else { "" });
-        let port: i32 = if pok && pv > 0 && pv <= 65535 { pv as! i32 }
-                        else if psok && psv > 0 && psv <= 65535 { psv as! i32 }
-                        else { 80 };
+        var cur_port: i32 = if pok && pv > 0 && pv <= 65535 { pv as! i32 }
+                            else if psok && psv > 0 && psv <= 65535 { psv as! i32 }
+                            else { 80 };
         let p_raw, pr_ok = json::as_string(json::member(hg, "path"));
-        let path: const u8[:] = if pr_ok && p_raw.len > 0 { p_raw } else { "/" };
-        let lead: const u8[:] = if path.len > 0 && path[0] == '/' { "" } else { "/" };
-        var fd: i64 = -1;
-        for attempt in 15 {
-            if (host == pod_ip || host == "127.0.0.1") && cid.len > 0 && pod_ip.len > 0 {
-                fd = cri_runtime::dial_pod_tcp(rt, cid, pod.meta.id[..], pod.node_name[..], pod_ip, port, pod.node_uid[..]);
-            } else {
-                var target_uid: u8[>..] = [];
-                if net_services::lookup_pod_uid_by_ip(db, host, target_uid) && target_uid.len > 0 {
-                    fd = net_services::dial_backend(db, rt, host, target_uid[..], port, if local_node.len > 0 { local_node } else { pod.node_name[..] }, relay_secret);
-                }
-            }
-            if fd <= 0 { fd = net::connect_tcp(host, port, 1500); }
-            if fd > 0 { break; }
-            if attempt + 1 < 15 { sleep_ms(200); }
+        let sch_raw, sch_ok = json::as_string(json::member(hg, "scheme"));
+        var cur_tls = sch_ok && (sch_raw == "HTTPS" || sch_raw == "https");
+        var cur_host: u8[>..] = [];
+        cur_host.append(if hok && h_raw.len > 0 { h_raw } else if pod_ip.len > 0 { pod_ip } else { "127.0.0.1" });
+        var cur_path: u8[>..] = [];
+        if !pr_ok || p_raw.len == 0 { cur_path.push('/'); }
+        else {
+            if p_raw[0] != '/' { cur_path.push('/'); }
+            cur_path.append(p_raw);
         }
-        if fd > 0 {
-            defer net::close(fd);
-            let _ = net::set_timeout(fd, 3000, 3000);
-            var req_h: u8[>..] = [];
-            format(req_h, "GET ", lead, path, " HTTP/1.1\r\nHost: ", host, ":", port, "\r\nConnection: close\r\n\r\n");
-            let _ = net::write_all(fd, req_h[..]);
+        for _ in 6 {
+            var fd: i64 = -1;
+            let is_self_pod = (cur_host[..] == pod_ip || cur_host[..] == "127.0.0.1") && cid.len > 0 && pod_ip.len > 0;
+            for attempt in 35 {
+                if is_self_pod {
+                    fd = cri_runtime::dial_pod_tcp(rt, cid, pod.meta.id[..], pod.node_name[..], pod_ip, cur_port, pod.node_uid[..]);
+                } else {
+                    var target_uid: u8[>..] = [];
+                    if net_services::lookup_pod_uid_by_ip(db, cur_host[..], target_uid) && target_uid.len > 0 {
+                        fd = net_services::dial_backend(db, rt, cur_host[..], target_uid[..], cur_port, if local_node.len > 0 { local_node } else { pod.node_name[..] }, relay_secret);
+                    }
+                    if fd <= 0 { fd = net::connect_tcp(cur_host[..], cur_port, 1500); }
+                }
+                if fd > 0 { break; }
+                if attempt + 1 < 35 { sleep_ms(200); }
+            }
+            if fd <= 0 { break; }
+            let _ = net::set_timeout(fd, 8000, 8000);
             var rbuf: u8[>..] = [];
-            let _ = net::read_some(fd, rbuf, 1024);
+            if cur_tls {
+                var sc: i32 = 0; var hbody: u8[>..] = []; var empty_ca: u8[>..] = [];
+                let _ = tls_pki::https_request_on_fd(fd, cur_host[..], cur_port, empty_ca[..], "GET", cur_path[..], "", sc, hbody, 3000);
+                net::close(fd);
+                break;
+            }
+            var req_h: u8[>..] = [];
+            format(req_h, "GET ", cur_path[..], " HTTP/1.1\r\nHost: ", cur_host[..], ":", cur_port, "\r\nConnection: close\r\n\r\n");
+            let _ = net::write_all(fd, req_h[..]);
+            let _ = net::read_some(fd, rbuf, 2048);
+            net::close(fd);
+            if rbuf.len == 0 || find(rbuf[..], " 500 ") >= 0 || find(rbuf[..], " 502 ") >= 0 || find(rbuf[..], " 503 ") >= 0 {
+                sleep_ms(200);
+                continue;
+            }
+            var nt: bool = false; var nh: u8[>..] = []; var np: i32 = 80; var npath: u8[>..] = [];
+            if !parse_http_redirect(rbuf[..], cur_tls, cur_host[..], cur_port, nt, nh, np, npath) { break; }
+            cur_tls = nt; cur_host.clear(); cur_host.append(nh[..]); cur_port = np; cur_path.clear(); cur_path.append(npath[..]);
         }
     }
 }
@@ -355,10 +459,16 @@ fn start_scheduled_pod(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeC
                 }
             }
             if hp_conflict {
-                var fpod = workload_ctx::PodAggregate { .. };
-                let _ = apiserver_service::cmd_update_pod_status(db, hub, pod.ns[..], pod.name[..], "Failed",
-                    "", "", 1, "Pod failed due to conflicting hostPort", pod.meta.loaded_version,
-                    pod.meta.id[..], pod.node_name[..], fpod, pod.node_uid[..], corr);
+                let rv_hp, _ = schema::next_rv(db);
+                let st_hp, err_hp = kboot_orm::db_prepare(db, "UPDATE k3s_pods SET phase='Failed', ready=0, message='Pod failed due to conflicting hostPort', rv=?, version=version+1, updated_at_ms=? WHERE id=? AND deletion_timestamp_ms=0");
+                if !kboot_ddd::is_err(err_hp) {
+                    let _ = kboot_orm::sqlite_bind_int(st_hp, 1, rv_hp);
+                    let _ = kboot_orm::sqlite_bind_int(st_hp, 2, kboot_ddd::now_ms());
+                    let _ = kboot_orm::sqlite_bind_text(st_hp, 3, pod.meta.id[..]);
+                    let _ = kboot_orm::sqlite_step(st_hp);
+                    kboot_orm::sqlite_finalize(st_hp);
+                    let _ = kboot_realtime::hub_publish(hub, "pods", "MODIFIED", "{}");
+                }
                 return true;
             }
         }
@@ -658,6 +768,25 @@ fn inspect_running_pod(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeC
     if exists && runtime_ctx::live_identity(pod,st,record) {observations.push(record);}
     let phase,code,msg = runtime_ctx::observation(exists,st,pod.pod_ip[..]);
     if phase.len == 0 {
+        // Launch any newly-added ephemeralContainers inside this running Pod's sandbox.
+        if pod.extra.len > 2 && find(pod.extra[..], "\"ephemeralContainers\"") >= 0 && pod.runtime_container_id.len > 0 {
+            var en_ec: json::Node[>..] = []; var eb_ec: u8[>..] = [];
+            let er_ec, ee_ec = json::parse(pod.extra[..], en_ec, eb_ec);
+            let ephem_c = if ee_ec.len == 0 && er_ec { json::member(er_ec, "ephemeralContainers") } else { null };
+            if ephem_c && ephem_c.first {
+                var ec_i .= ephem_c.first;
+                while ec_i {
+                    let ecn = pod_wire::field(ec_i, "name");
+                    if ecn.len > 0 {
+                        var ec_cid: u8[>..] = [];
+                        if !cri_runtime::find_pod_container_id(rt, pod.meta.id[..], pod.node_name[..], pod.node_uid[..], ecn, ec_cid) {
+                            let _ = cri_runtime::start_ephemeral_container(rt, pod, pod.runtime_container_id[..], ec_i, "");
+                        }
+                    }
+                    ec_i .= ec_i.next;
+                }
+            }
+        }
         // Live hot-reload projected ConfigMap/Secret volumes inside running containers without restart.
         if pod.extra.len > 2 && find(pod.extra[..], "\"volumes\"") >= 0 {
             let _ = configmap_projection::refresh(db, rt.receipt_dir[..], pod);
@@ -684,9 +813,16 @@ fn inspect_running_pod(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeC
                 if lp {
                     let delay_s, dok = json::as_i64(json::member(lp, "initialDelaySeconds"));
                     let delay_ms = if dok && delay_s > 0 { delay_s * 1000 } else { 0 };
+                    let ft_v, ft_ok = json::as_i64(json::member(lp, "failureThreshold"));
+                    let ft: i64 = if ft_ok && ft_v >= 1 { ft_v } else { 3 };
+                    let tries: i64 = if ft < 3 { 3 } else if ft > 5 { 5 } else { ft };
                     if now - pod.meta.updated_at_ms >= delay_ms && !eval_probe(rt, pod, ex, lp) {
-                        sleep_ms(150);
-                        if !eval_probe(rt, pod, ex, lp) {
+                        var still_bad = true;
+                        for _ in tries - 1 {
+                            sleep_ms(500);
+                            if eval_probe(rt, pod, ex, lp) { still_bad = false; break; }
+                        }
+                        if still_bad {
                             let _ = cri_runtime::cleanup_pod(rt, pod.node_name[..], pod.node_uid[..], pod.meta.id[..]);
                             let _ = apiserver_service::cmd_restart_pod_liveness(db, pod.meta.id[..], now);
                             enterprise_service::emit_k8s_event(db, pod.ns[..], "Pod", pod.name[..], "Unhealthy", "Liveness probe failed; restarting container", "Warning");
@@ -707,6 +843,13 @@ fn inspect_running_pod(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeC
             if te.len == 0 && tr { tmpath_s.append(pod_wire::field(tr, "terminationMessagePath")); }
         }
         cri_runtime::read_termination_msg_file(st.log_path[..], tmpath_s[..], tm_msg);
+        if tm_msg.len == 0 && phase == "Failed" && code != 0 && find(pod.extra[..], "\"FallbackToLogsOnError\"") >= 0 {
+            var raw_l: u8[>..] = [];
+            if !kboot_ddd::is_err(cri_runtime::read_container_log(st, raw_l)) && raw_l.len > 0 {
+                let lstart = if raw_l.len > 250 { raw_l.len - 250 } else { 0 };
+                tm_msg.append(raw_l[lstart..]);
+            }
+        }
     }
     let eff_msg: const u8[:] = if tm_msg.len > 0 { tm_msg[..] } else { msg };
     var saved = workload_ctx::PodAggregate { .. };
@@ -837,6 +980,31 @@ fn sync_observed(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClient&
     for i in pods.len {
         var pod = pods[i];
         if pod.node_name.len > 0 && (pod.node_uid[..] != current.meta.id[..] || pod.node_name[..] != node_name) {
+            if pod.phase[..] == "Scheduled" && pod.deletion_timestamp_ms == 0 && pod.host_port > 0 {
+                var hp_conflict = false;
+                for oi in pods.len {
+                    let op = pods[oi];
+                    if op.meta.id[..] == pod.meta.id[..] || op.deletion_timestamp_ms > 0 { continue; }
+                    if op.node_name[..] == pod.node_name[..] && op.phase[..] == "Running" &&
+                       hostport_entries_conflict(pod.extra[..], pod.host_port, op.extra[..], op.host_port) {
+                        hp_conflict = true; break;
+                    }
+                }
+                if hp_conflict {
+                    let rv_hp, _ = schema::next_rv(db);
+                    let st_hp, err_hp = kboot_orm::db_prepare(db, "UPDATE k3s_pods SET phase='Failed', ready=0, message='Pod failed due to conflicting hostPort', rv=?, version=version+1, updated_at_ms=? WHERE id=? AND deletion_timestamp_ms=0");
+                    if !kboot_ddd::is_err(err_hp) {
+                        let _ = kboot_orm::sqlite_bind_int(st_hp, 1, rv_hp);
+                        let _ = kboot_orm::sqlite_bind_int(st_hp, 2, now_ms);
+                        let _ = kboot_orm::sqlite_bind_text(st_hp, 3, pod.meta.id[..]);
+                        let _ = kboot_orm::sqlite_step(st_hp);
+                        kboot_orm::sqlite_finalize(st_hp);
+                        let _ = kboot_realtime::hub_publish(hub, "pods", "MODIFIED", "{}");
+                    }
+                    ops += 1;
+                    continue;
+                }
+            }
             if pod.phase[..] == "Running" && pod.deletion_timestamp_ms == 0 && pod.pod_ip.len > 0 &&
                pod.extra.len > 2 && (find(pod.extra[..], "\"readinessProbe\"") >= 0 || find(pod.extra[..], "\"livenessProbe\"") >= 0) {
                 var pnodes: json::Node[>..] = []; var pbuf: u8[>..] = [];
@@ -857,9 +1025,16 @@ fn sync_observed(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClient&
                     if lp {
                         let ldelay_s, ldok = json::as_i64(json::member(lp, "initialDelaySeconds"));
                         let ldelay_ms = if ldok && ldelay_s > 0 { ldelay_s * 1000 } else { 0 };
+                        let ft_v, ft_ok = json::as_i64(json::member(lp, "failureThreshold"));
+                        let ft: i64 = if ft_ok && ft_v >= 1 { ft_v } else { 3 };
+                        let tries: i64 = if ft < 3 { 3 } else if ft > 5 { 5 } else { ft };
                         if now_ms - pod.meta.updated_at_ms >= ldelay_ms && !eval_probe_dial(db, rt, pod, ex, lp, node_name, relay_secret, true) {
-                            sleep_ms(150);
-                            if !eval_probe_dial(db, rt, pod, ex, lp, node_name, relay_secret, true) {
+                            var still_bad = true;
+                            for _ in tries - 1 {
+                                sleep_ms(500);
+                                if eval_probe_dial(db, rt, pod, ex, lp, node_name, relay_secret, true) { still_bad = false; break; }
+                            }
+                            if still_bad {
                                 let _ = apiserver_service::cmd_restart_pod_liveness(db, pod.meta.id[..], now_ms);
                                 enterprise_service::emit_k8s_event(db, pod.ns[..], "Pod", pod.name[..], "Unhealthy", "Liveness probe failed; restarting container", "Warning");
                                 ops += 1;

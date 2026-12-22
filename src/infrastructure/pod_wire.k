@@ -952,6 +952,7 @@ fn container(spec: json::Node?, result: Container&, deployment: bool = false) ->
     if tsc_node && !array(tsc_node) { return false; }
     let pc_name = field(spec, "priorityClassName");
     if json::member(spec, "priorityClassName") && pc_name.len > 0 && !cluster_ctx::dns_subdomain_valid(pc_name) { return false; }
+    let pp_name = field(spec, "preemptionPolicy");
     let rprobe = json::member(c, "readinessProbe");
     if rprobe && !valid_probe(rprobe) { return false; }
     let lprobe = json::member(c, "livenessProbe");
@@ -1016,6 +1017,7 @@ fn container(spec: json::Node?, result: Container&, deployment: bool = false) ->
             append_raw_member(spec, "affinity", retained);
             append_raw_member(spec, "topologySpreadConstraints", retained);
             if pc_name.len > 0 { append_member(spec, "priorityClassName", retained); }
+        if pp_name.len > 0 { append_member(spec, "preemptionPolicy", retained); }
             if host_net { append_raw_member(spec, "hostNetwork", retained); }
             if ha_node { append_raw_member(spec, "hostAliases", retained); }
             if hn_s.len > 0 { append_member(spec, "hostname", retained); }
@@ -1069,6 +1071,7 @@ fn container(spec: json::Node?, result: Container&, deployment: bool = false) ->
         if keep_ports { append_member(c, "ports", retained); }
         if json::member(context, "capabilities") { append_member(context, "capabilities", retained); }
         if pc_name.len > 0 { append_member(spec, "priorityClassName", retained); }
+        if pp_name.len > 0 { append_member(spec, "preemptionPolicy", retained); }
         if pod_non_pvc_vols {
             append_member(spec, "volumes", retained);
             append_member(c, "volumeMounts", retained);
@@ -1207,6 +1210,8 @@ fn append_spec_tail(command: const u8[:], args: const u8[:], env: const u8[:], p
     append_raw_member(extra,"overhead",out);
     append_member(extra,"hostname",out);
     append_member(extra,"subdomain",out);
+    append_member(extra,"priorityClassName",out);
+    append_member(extra,"preemptionPolicy",out);
     append_member(extra,"activeDeadlineSeconds",out);
     append_raw_member(extra,"nodeSelector",out);
     append_raw_member(extra,"tolerations",out);

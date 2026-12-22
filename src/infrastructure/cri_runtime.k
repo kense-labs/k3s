@@ -379,7 +379,7 @@ fn container_config(pod: const workload_ctx::PodAggregate&, cm: const u8[:], sec
         var mount: u8[>..] = [];
         krun_cri::pb_write_string_field(mount,1,pod.mount_path[..]);
         krun_cri::pb_write_string_field(mount,2,bind);
-        if readonly || (pod.extra.len > 0 && pod.pvc_name.len == 0 && find(pod.extra[..], "\"emptyDir\"") < 0) {
+        if readonly || (pod.extra.len > 0 && pod.pvc_name.len == 0 && find(pod.extra[..], "\"emptyDir\"") < 0 && find(pod.extra[..], "\"hostPath\"") < 0) {
             krun_cri::pb_write_bool_field(mount,3,true);
         }
         krun_cri::pb_write_submsg_always(msg,7,mount[..]);
@@ -793,6 +793,16 @@ fn run_sub_container(rt: const RuntimeClient&, sid: const u8[:], sandbox: const 
     sub.command = kboot_ddd::clip(cmd[..], 4095);
     sub.args = kboot_ddd::clip(args[..], 4095);
     sub.env_json = kboot_ddd::clip(env[..], 1023);
+    if !wait_exit {
+        let stdin_v, stdin_ok = json::as_bool(json::member(sc, "stdin"));
+        if stdin_ok && stdin_v && sub.args.len == 0 &&
+           (sub.command.len == 0 || sub.command[..] == "[\"sh\"]" || sub.command[..] == "[\"/bin/sh\"]" ||
+            sub.command[..] == "[\"bash\"]" || sub.command[..] == "[\"/bin/bash\"]") {
+            // Keep interactive stdin-backed sidecar/ephemeral shell alive instead of immediate /dev/null EOF.
+            sub.command = "[\"/bin/sh\"]";
+            sub.args = "[\"-c\",\"while true; do sleep 3600; done\"]";
+        }
+    }
     let vms = json::member(sc, "volumeMounts");
     if vms && vms.first {
         let mp = pod_wire::field(vms.first, "mountPath");
@@ -1469,8 +1479,15 @@ fn container_logs(rt: const RuntimeClient&, cid: const u8[:], expected_uid: cons
 fn exec_container_argv(rt: const RuntimeClient&, cid: const u8[:], expected_uid: const u8[:], node: const u8[:], cmd: const u8[:],
                        stdout_out: u8[>..]&, stderr_out: u8[>..]&, exit_code: i64&, node_uid: const u8[:] = "") -> kboot_ddd::DomainError {
     var st = runtime_ctx::ContainerState { .. };
-    let exists, err = inspect_container(rt,cid,expected_uid,node,st,node_uid);
-    if kboot_ddd::is_err(err) { return err; }
+    var exists = false;
+    var err = kboot_ddd::ok_err();
+    for _ in 20 {
+        exists, err = inspect_container(rt,cid,expected_uid,node,st,node_uid);
+        if kboot_ddd::is_err(err) { return err; }
+        if exists && st.running { break; }
+        if !exists || st.status[..] != "created" { break; }
+        sleep_ms(100);
+    }
     if !exists || !st.running { return kboot_ddd::err_not_found("running container",cid); }
     var req: u8[>..] = []; var resp: u8[>..] = []; var failure: u8[>..] = [];
     krun_cri::pb_write_string_field(req,1,cid);

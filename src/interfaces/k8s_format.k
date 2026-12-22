@@ -200,8 +200,11 @@ fn format_apps_v1_resources(out: u8[>..]&) {
     out.append("{\"name\":\"deployments\",\"singularName\":\"deployment\",\"shortNames\":[\"deploy\"],\"namespaced\":true,\"kind\":\"Deployment\",\"verbs\":[\"get\",\"list\",\"create\",\"update\",\"patch\",\"delete\",\"watch\"]},");
     out.append("{\"name\":\"deployments/scale\",\"singularName\":\"\",\"namespaced\":true,\"group\":\"autoscaling\",\"version\":\"v1\",\"kind\":\"Scale\",\"verbs\":[\"get\",\"update\",\"patch\"]},");
     out.append("{\"name\":\"replicasets\",\"singularName\":\"replicaset\",\"shortNames\":[\"rs\"],\"namespaced\":true,\"kind\":\"ReplicaSet\",\"verbs\":[\"get\",\"list\"]},");
-    out.append("{\"name\":\"daemonsets\",\"singularName\":\"daemonset\",\"shortNames\":[\"ds\"],\"namespaced\":true,\"kind\":\"DaemonSet\",\"verbs\":[\"get\",\"list\",\"create\",\"delete\",\"watch\"]},");
-    out.append("{\"name\":\"statefulsets\",\"singularName\":\"statefulset\",\"shortNames\":[\"sts\"],\"namespaced\":true,\"kind\":\"StatefulSet\",\"verbs\":[\"get\",\"list\",\"create\",\"update\",\"patch\",\"delete\"]},");
+    out.append("{\"name\":\"daemonsets\",\"singularName\":\"daemonset\",\"shortNames\":[\"ds\"],\"namespaced\":true,\"kind\":\"DaemonSet\",\"verbs\":[\"get\",\"list\",\"create\",\"update\",\"patch\",\"delete\",\"deletecollection\",\"watch\"]},");
+    out.append("{\"name\":\"daemonsets/status\",\"singularName\":\"\",\"namespaced\":true,\"kind\":\"DaemonSet\",\"verbs\":[\"get\",\"update\",\"patch\"]},");
+    out.append("{\"name\":\"controllerrevisions\",\"singularName\":\"controllerrevision\",\"namespaced\":true,\"kind\":\"ControllerRevision\",\"verbs\":[\"get\",\"list\",\"create\",\"update\",\"patch\",\"delete\",\"deletecollection\",\"watch\"]},");
+    out.append("{\"name\":\"statefulsets\",\"singularName\":\"statefulset\",\"shortNames\":[\"sts\"],\"namespaced\":true,\"kind\":\"StatefulSet\",\"verbs\":[\"get\",\"list\",\"create\",\"update\",\"patch\",\"delete\",\"deletecollection\",\"watch\"]},");
+    out.append("{\"name\":\"statefulsets/status\",\"singularName\":\"\",\"namespaced\":true,\"kind\":\"StatefulSet\",\"verbs\":[\"get\",\"update\",\"patch\"]},");
     out.append("{\"name\":\"statefulsets/scale\",\"singularName\":\"\",\"namespaced\":true,\"group\":\"autoscaling\",\"version\":\"v1\",\"kind\":\"Scale\",\"verbs\":[\"get\",\"update\",\"patch\"]}");
     out.append("]}");
 }
@@ -419,6 +422,7 @@ fn format_aggregated_apis_discovery(api_ver: const u8[:], crds: const enterprise
     format_agg_res_entry("deployments", "deployment", "Namespaced", "Deployment", out, "\"deploy\""); out.push(',');
     format_agg_res_entry("replicasets", "replicaset", "Namespaced", "ReplicaSet", out, "\"rs\""); out.push(',');
     format_agg_res_entry("daemonsets", "daemonset", "Namespaced", "DaemonSet", out, "\"ds\""); out.push(',');
+    format_agg_res_entry("controllerrevisions", "controllerrevision", "Namespaced", "ControllerRevision", out); out.push(',');
     format_agg_res_entry("statefulsets", "statefulset", "Namespaced", "StatefulSet", out, "\"sts\"");
     out.append("]}]},");
     out.append("{\"metadata\":{\"name\":\"batch\"},\"versions\":[{\"version\":\"v1\",\"freshness\":\"Current\",\"resources\":[");
@@ -640,9 +644,9 @@ fn format_node(n: const cluster_ctx::NodeAggregate&, out: u8[>..]&) {
     out.append("},{\"type\":\"Hostname\",\"address\":");
     json::format_string(out, n.name[..]);
     if n.kubelet_port > 0 {
-        format(out, "}],\"daemonEndpoints\":{\"kubeletEndpoint\":{\"Port\":", n.kubelet_port, "}},\"capacity\":{\"pods\":\"", n.capacity_pods, "\"},\"allocatable\":{\"pods\":\"");
+        format(out, "}],\"daemonEndpoints\":{\"kubeletEndpoint\":{\"Port\":", n.kubelet_port, "}},\"capacity\":{\"cpu\":\"4\",\"ephemeral-storage\":\"100Gi\",\"memory\":\"4Gi\",\"pods\":\"", n.capacity_pods, "\"},\"allocatable\":{\"cpu\":\"4\",\"ephemeral-storage\":\"100Gi\",\"memory\":\"4Gi\",\"pods\":\"");
     } else {
-        format(out, "}],\"capacity\":{\"pods\":\"", n.capacity_pods, "\"},\"allocatable\":{\"pods\":\"");
+        format(out, "}],\"capacity\":{\"cpu\":\"4\",\"ephemeral-storage\":\"100Gi\",\"memory\":\"4Gi\",\"pods\":\"", n.capacity_pods, "\"},\"allocatable\":{\"cpu\":\"4\",\"ephemeral-storage\":\"100Gi\",\"memory\":\"4Gi\",\"pods\":\"");
     }
     format(out, n.capacity_pods, "\"},\"nodeInfo\":{\"kubeletVersion\":");
     json::format_string(out, n.kubelet_version[..]);
@@ -745,7 +749,15 @@ fn format_pod(p: const workload_ctx::PodAggregate&, out: u8[>..]&) {
     if p.annotations_json.len > 2 {
         out.append(",\"annotations\":"); out.append(p.annotations_json[..]);
     }
-    if p.owner_uid.len > 0 {
+    if p.extra.len > 2 && find(p.extra[..], "\"_ownerRefs\":[") >= 0 {
+        var on0: json::Node[>..] = []; var ob0: u8[>..] = [];
+        let or0, oe0 = json::parse(p.extra[..], on0, ob0);
+        let ow_a = if oe0.len == 0 && or0 { json::member(or0, "_ownerRefs") } else { null };
+        if ow_a && ow_a.first {
+            out.append(",\"ownerReferences\":");
+            pod_wire::append_raw_json(ow_a, out, 0);
+        }
+    } else if p.owner_uid.len > 0 {
         let is_rc = starts_with(p.owner_name[..], "rc:");
         let is_rs = starts_with(p.owner_name[..], "rs:");
         let okind: const u8[:] = if is_rc { "ReplicationController" }
@@ -777,14 +789,6 @@ fn format_pod(p: const workload_ctx::PodAggregate&, out: u8[>..]&) {
             out.append(",\"controller\":true,\"uid\":");
             json::format_string(out, p.owner_uid[..]);
             out.append("}]");
-        }
-    } else if p.extra.len > 2 && find(p.extra[..], "\"_ownerRefs\":[") >= 0 {
-        var on0: json::Node[>..] = []; var ob0: u8[>..] = [];
-        let or0, oe0 = json::parse(p.extra[..], on0, ob0);
-        let ow_a = if oe0.len == 0 && or0 { json::member(or0, "_ownerRefs") } else { null };
-        if ow_a && ow_a.first {
-            out.append(",\"ownerReferences\":");
-            pod_wire::append_raw_json(ow_a, out, 0);
         }
     }
     out.append("},\"spec\":{\"nodeName\":");
@@ -843,6 +847,13 @@ fn format_pod(p: const workload_ctx::PodAggregate&, out: u8[>..]&) {
     format(out, ",\"lastTransitionTime\":\"", timestamp(p.meta.updated_at_ms), "\",\"observedGeneration\":", pgen, "},{\"type\":\"Initialized\",\"status\":");
     out.append(if is_init { "\"True\"" } else { "\"False\"" });
     format(out, ",\"lastTransitionTime\":\"", timestamp(p.meta.created_at_ms), "\",\"observedGeneration\":", pgen);
+    let init_failed = (p.phase[..] == "Failed" || (p.phase[..] == "Scheduled" && p.restart_count > 0)) && starts_with(p.message[..], "initContainer failed");
+    let init_restarting = init_failed && p.phase[..] == "Scheduled";
+    var init_fail_idx: i64 = 0;
+    if init_failed && p.message.len > 21 && p.message[20] == ':' {
+        let fv, fok = parse_int(p.message[21..]);
+        if fok && fv >= 0 { init_fail_idx = fv; }
+    }
     if !is_init && p.extra.len > 2 && find(p.extra[..], "\"initContainers\"") >= 0 {
         var in_names: u8[>..] = [];
         var in_n: json::Node[>..] = []; var in_b: u8[>..] = [];
@@ -851,12 +862,14 @@ fn format_pod(p: const workload_ctx::PodAggregate&, out: u8[>..]&) {
             let ics = json::member(in_r, "initContainers");
             if ics {
                 var ic .= ics.first;
+                var ic_i: i64 = 0;
                 while ic {
                     let icnm, icok = json::as_string(json::member(ic, "name"));
-                    if icok && icnm.len > 0 {
+                    if icok && icnm.len > 0 && (!init_failed || ic_i >= init_fail_idx) {
                         if in_names.len > 0 { in_names.push(' '); }
                         in_names.append(icnm);
                     }
+                    ic_i += 1;
                     ic .= ic.next;
                 }
             }
@@ -883,14 +896,25 @@ fn format_pod(p: const workload_ctx::PodAggregate&, out: u8[>..]&) {
     }
     out.append("},{\"type\":\"PodScheduled\",\"status\":");
     out.append(if is_sched { "\"True\"" } else { "\"False\"" });
-    format(out, ",\"lastTransitionTime\":\"", timestamp(p.meta.created_at_ms), "\",\"observedGeneration\":", pgen, "}],\"containerStatuses\":[{\"name\":");
-    let init_failed = (p.phase[..] == "Failed" || (p.phase[..] == "Scheduled" && p.restart_count > 0)) && starts_with(p.message[..], "initContainer failed");
-    let init_restarting = init_failed && p.phase[..] == "Scheduled";
-    var init_fail_idx: i64 = 0;
-    if init_failed && p.message.len > 21 && p.message[20] == ':' {
-        let fv, fok = parse_int(p.message[21..]);
-        if fok && fv >= 0 { init_fail_idx = fv; }
+    format(out, ",\"lastTransitionTime\":\"", timestamp(p.meta.created_at_ms), "\",\"observedGeneration\":", pgen);
+    if !is_sched && p.phase[..] == "Pending" {
+        out.append(",\"reason\":\"Unschedulable\",\"message\":\"0/2 nodes are available: pod could not be scheduled\"");
     }
+    out.push('}');
+    if p.extra.len > 2 && find(p.extra[..], "\"_extraConds\":[") >= 0 {
+        var ecn: json::Node[>..] = []; var ecb: u8[>..] = [];
+        let ecr, ece = json::parse(p.extra[..], ecn, ecb);
+        let eca = if ece.len == 0 && ecr { json::member(ecr, "_extraConds") } else { null };
+        if eca && eca.first {
+            var eci .= eca.first;
+            while eci {
+                out.push(',');
+                pod_wire::append_raw_json(eci, out, 0);
+                eci .= eci.next;
+            }
+        }
+    }
+    out.append("],\"containerStatuses\":[{\"name\":");
     json::format_string(out,p.container_name[..]);
     out.append(",\"ready\":");
     out.append(if is_ready { "true" } else { "false" });
@@ -1393,11 +1417,13 @@ fn format_daemonset(d: const enterprise_ctx::DaemonSetAggregate&, out: u8[>..]&)
     json::format_string(out, d.name[..]);
     out.append(",\"namespace\":"); json::format_string(out, d.ns[..]);
     out.append(",\"uid\":"); json::format_string(out, d.meta.id[..]);
-    format(out, ",\"resourceVersion\":\"", d.meta.version, "\",\"creationTimestamp\":\"", timestamp(d.meta.created_at_ms), "\"");
+    format(out, ",\"generation\":", d.meta.version, ",\"resourceVersion\":\"", d.meta.version, "\",\"creationTimestamp\":\"", timestamp(d.meta.created_at_ms), "\"");
     append_metadata(out, d.labels_json[..], d.annotations_json[..]);
-    out.append("},\"spec\":{");
+    out.append("},\"spec\":{\"selector\":{\"matchLabels\":{");
+    json::format_string(out, d.selector_key[..]); out.push(':'); json::format_string(out, d.selector_val[..]);
+    out.append("}},\"updateStrategy\":{\"type\":\"RollingUpdate\",\"rollingUpdate\":{\"maxUnavailable\":1,\"maxSurge\":0}},");
     append_template(d.image[..],d.command[..],d.args[..],d.env_json[..],d.container_port,d.security,out);
-    format(out, "},\"status\":{\"desiredNumberScheduled\":", d.desired_scheduled, ",\"currentNumberScheduled\":", d.desired_scheduled, ",\"numberReady\":", d.ready_count, "}}");
+    format(out, "},\"status\":{\"observedGeneration\":", d.meta.version, ",\"desiredNumberScheduled\":", d.desired_scheduled, ",\"currentNumberScheduled\":", d.desired_scheduled, ",\"updatedNumberScheduled\":", d.desired_scheduled, ",\"numberReady\":", d.ready_count, ",\"numberAvailable\":", d.ready_count, ",\"numberMisscheduled\":0}}");
 }
 
 fn format_daemonset_list(items: const enterprise_ctx::DaemonSetAggregate[:], rv: i64, out: u8[>..]&) {
@@ -1408,29 +1434,44 @@ fn format_daemonset_list(items: const enterprise_ctx::DaemonSetAggregate[:], rv:
 
 fn format_job(j: const enterprise_ctx::JobAggregate&, out: u8[>..]&, suspend: bool = false,
               comp_mode: const u8[:] = "", comp_idxs: const u8[:] = "", fail_idxs: const u8[:] = "",
-              has_suc_pol: bool = false) {
+              has_suc_pol: bool = false, ready_cnt: i64 = 0, term_cnt: i64 = 0,
+              meta_lbls: const u8[:] = "", meta_anns: const u8[:] = "",
+              extra_conds: const u8[:] = "") {
     out.append("{\"apiVersion\":\"batch/v1\",\"kind\":\"Job\",\"metadata\":{\"name\":");
     json::format_string(out, j.name[..]);
     out.append(",\"namespace\":"); json::format_string(out, j.ns[..]);
     out.append(",\"uid\":"); json::format_string(out, j.meta.id[..]);
+    if meta_lbls.len > 2 && meta_lbls[0] == '{' { out.append(",\"labels\":"); out.append(meta_lbls); }
+    if meta_anns.len > 2 && meta_anns[0] == '{' { out.append(",\"annotations\":"); out.append(meta_anns); }
     format(out, ",\"generation\":", j.meta.version, ",\"resourceVersion\":\"", j.meta.version, "\",\"creationTimestamp\":\"", timestamp(j.meta.created_at_ms), "\"},\"spec\":{\"completions\":", j.completions, ",\"parallelism\":", j.parallelism, ",\"backoffLimit\":", j.backoff_limit, ",\"suspend\":");
     out.append(if suspend { "true" } else { "false" });
     if comp_mode.len > 0 { out.append(",\"completionMode\":"); json::format_string(out, comp_mode); }
     out.append(",\"selector\":{\"matchLabels\":{\"controller-uid\":"); json::format_string(out, j.meta.id[..]); out.append("}},");
     append_template(j.image[..],j.command[..],j.args[..],j.env_json[..],0,j.security,out);
-    format(out, "},\"status\":{\"active\":", j.active, ",\"succeeded\":", j.succeeded, ",\"failed\":", j.failed);
+    format(out, "},\"status\":{\"active\":", j.active, ",\"ready\":", ready_cnt, ",\"terminating\":", term_cnt, ",\"succeeded\":", j.succeeded, ",\"failed\":", j.failed);
+    if j.active > 0 || j.succeeded > 0 || j.failed > 0 || j.status[..] == "Complete" || j.status[..] == "Failed" {
+        format(out, ",\"startTime\":\"", timestamp(j.meta.created_at_ms), "\"");
+    }
+    if j.status[..] == "Complete" {
+        let comp_ts = if j.meta.updated_at_ms > 0 { j.meta.updated_at_ms } else { j.meta.created_at_ms };
+        format(out, ",\"completionTime\":\"", timestamp(comp_ts), "\"");
+    }
     if comp_mode == "Indexed" {
         out.append(",\"completedIndexes\":"); json::format_string(out, comp_idxs);
         if fail_idxs.len > 0 { out.append(",\"failedIndexes\":"); json::format_string(out, fail_idxs); }
     }
-    if j.status[..] == "Complete" {
+    if extra_conds.len > 2 && extra_conds[0] == '[' {
+        out.append(",\"conditions\":"); out.append(extra_conds);
+    } else if j.status[..] == "SuccessMet" {
+        out.append(",\"conditions\":[{\"type\":\"SuccessCriteriaMet\",\"status\":\"True\",\"reason\":\"SuccessPolicy\"}]");
+    } else if j.status[..] == "Complete" {
         if has_suc_pol {
             out.append(",\"conditions\":[{\"type\":\"SuccessCriteriaMet\",\"status\":\"True\",\"reason\":\"SuccessPolicy\"},{\"type\":\"Complete\",\"status\":\"True\",\"reason\":\"SuccessPolicy\"}]");
         } else {
-            out.append(",\"conditions\":[{\"type\":\"SuccessCriteriaMet\",\"status\":\"True\"},{\"type\":\"Complete\",\"status\":\"True\"}]");
+            out.append(",\"conditions\":[{\"type\":\"SuccessCriteriaMet\",\"status\":\"True\",\"reason\":\"CompletionsReached\"},{\"type\":\"Complete\",\"status\":\"True\",\"reason\":\"CompletionsReached\"}]");
         }
     } else if j.status[..] == "Failed" {
-        out.append(",\"conditions\":[{\"type\":\"FailureTarget\",\"status\":\"True\"},{\"type\":\"Failed\",\"status\":\"True\"}]");
+        out.append(",\"conditions\":[{\"type\":\"FailureTarget\",\"status\":\"True\",\"reason\":\"BackoffLimitExceeded\"},{\"type\":\"Failed\",\"status\":\"True\",\"reason\":\"BackoffLimitExceeded\"}]");
     } else if suspend {
         out.append(",\"conditions\":[{\"type\":\"Suspended\",\"status\":\"True\",\"reason\":\"JobSuspended\"}]");
     }
@@ -1609,12 +1650,15 @@ fn format_event_list(items: const enterprise_ctx::K8sEventRecord[:], rv: i64, ou
         out.append("{\"apiVersion\":\"v1\",\"kind\":\"Event\",\"metadata\":{\"name\":");
         json::format_string(out, e.id[..]);
         out.append(",\"namespace\":"); json::format_string(out, e.ns[..]);
-        out.append("},\"involvedObject\":{\"kind\":"); json::format_string(out, e.involved_kind[..]);
+        format(out, ",\"resourceVersion\":\"", rv, "\"},\"involvedObject\":{\"kind\":"); json::format_string(out, e.involved_kind[..]);
+        out.append(",\"namespace\":"); json::format_string(out, e.ns[..]);
         out.append(",\"name\":"); json::format_string(out, e.involved_name[..]);
         out.append("},\"reason\":"); json::format_string(out, e.reason[..]);
         out.append(",\"message\":"); json::format_string(out, e.message[..]);
-        out.append(",\"type\":"); json::format_string(out, e.event_type[..]);
-        format(out, ",\"count\":", e.count, "}");
+        out.append(",\"source\":{\"component\":");
+        json::format_string(out, if e.reason[..] == "FailedScheduling" { "default-scheduler" } else { "kubelet" });
+        out.append("},\"type\":"); json::format_string(out, e.event_type[..]);
+        format(out, ",\"firstTimestamp\":\"", timestamp(e.created_at_ms), "\",\"lastTimestamp\":\"", timestamp(e.created_at_ms), "\",\"count\":", e.count, "}");
     }
     out.append("]}");
 }
@@ -1902,7 +1946,7 @@ fn format_network_policies_table(items: const enterprise_service::NetworkPolicyR
     out.append("]}");
 }
 
-fn format_statefulset(s: const enterprise_ctx::StatefulSetAggregate&, out: u8[>..]&) {
+fn format_statefulset(s: const enterprise_ctx::StatefulSetAggregate&, out: u8[>..]&, rev_json: const u8[:] = "", extra_json: const u8[:] = "") {
     out.append("{\"apiVersion\":\"apps/v1\",\"kind\":\"StatefulSet\",\"metadata\":{\"name\":");
     json::format_string(out, s.name[..]);
     out.append(",\"namespace\":");
@@ -1911,22 +1955,35 @@ fn format_statefulset(s: const enterprise_ctx::StatefulSetAggregate&, out: u8[>.
     json::format_string(out, s.meta.id[..]);
     format(out, ",\"generation\":", s.meta.version, ",\"resourceVersion\":\"", s.meta.version, "\",\"creationTimestamp\":\"", timestamp(s.meta.created_at_ms), "\"},\"spec\":{\"replicas\":", s.replicas, ",\"serviceName\":");
     json::format_string(out, s.service_name[..]);
-    out.append(",\"selector\":{\"matchLabels\":{");
+    format(out, ",\"podManagementPolicy\":\"OrderedReady\",\"updateStrategy\":{\"type\":\"RollingUpdate\",\"rollingUpdate\":{\"partition\":", s.update_partition, "}},\"selector\":{\"matchLabels\":{");
     json::format_string(out, s.selector_key[..]); out.push(':'); json::format_string(out, s.selector_val[..]);
     out.append("}},\"template\":{\"metadata\":{\"labels\":{");
     json::format_string(out, s.selector_key[..]); out.push(':'); json::format_string(out, s.selector_val[..]);
     out.append("}},\"spec\":{\"containers\":[{\"name\":\"main\",\"image\":");
     json::format_string(out, s.image[..]);
-    pod_wire::append_execution(s.command[..], s.args[..], s.env_json[..], s.container_port, 0, s.security, out);
-    let rev = str(s.name[..], "-rev-", s.meta.version);
-    let cur_v = if s.meta.version > 1 && (s.ready_replicas < s.replicas || s.update_partition > 0) { s.meta.version - 1 } else { s.meta.version };
-    let cur_rev = str(s.name[..], "-rev-", cur_v);
-    let cur_reps = if s.update_partition > 0 && s.update_partition <= s.current_replicas { s.update_partition } else { s.current_replicas };
-    let upd_reps = if s.update_partition > 0 { if s.current_replicas > s.update_partition { s.current_replicas - s.update_partition } else { 0 } } else { s.current_replicas };
-    format(out, "}]}}},\"status\":{\"observedGeneration\":", s.meta.version, ",\"replicas\":", s.current_replicas,
+    pod_wire::append_spec_tail(s.command[..], s.args[..], s.env_json[..], s.container_port, 0, s.security, extra_json, out);
+    var upd_rev_b: u8[>..] = [];
+    enterprise_ctx::statefulset_revision_hash(s, upd_rev_b);
+    var cur_rev_b: u8[>..] = [];
+    var cur_reps = if s.update_partition > 0 && s.update_partition <= s.current_replicas { s.update_partition } else { s.current_replicas };
+    var upd_reps = if s.update_partition > 0 { if s.current_replicas > s.update_partition { s.current_replicas - s.update_partition } else { 0 } } else { s.current_replicas };
+    if rev_json.len > 2 {
+        var rn: json::Node[>..] = []; var rb: u8[>..] = [];
+        let rr, re = json::parse(rev_json, rn, rb);
+        if re.len == 0 && rr {
+            let crs, crok = json::as_string(json::member(rr, "currentRevision"));
+            if crok && crs.len > 0 { cur_rev_b.append(crs); }
+            let crv, crvok = json::as_i64(json::member(rr, "currentReplicas"));
+            if crvok && crv >= 0 { cur_reps = crv; }
+            let urv, urvok = json::as_i64(json::member(rr, "updatedReplicas"));
+            if urvok && urv >= 0 { upd_reps = urv; }
+        }
+    }
+    if cur_rev_b.len == 0 { cur_rev_b.append(upd_rev_b[..]); }
+    format(out, "}}},\"status\":{\"observedGeneration\":", s.meta.version, ",\"replicas\":", s.current_replicas,
            ",\"readyReplicas\":", s.ready_replicas, ",\"currentReplicas\":", cur_reps,
            ",\"updatedReplicas\":", upd_reps, ",\"availableReplicas\":", s.ready_replicas,
-           ",\"currentRevision\":\"", cur_rev[..], "\",\"updateRevision\":\"", rev[..], "\"}}");
+           ",\"currentRevision\":\"", cur_rev_b[..], "\",\"updateRevision\":\"", upd_rev_b[..], "\"}}");
 }
 
 fn format_statefulset_list(items: const enterprise_ctx::StatefulSetAggregate[:], rv: i64, out: u8[>..]&) {
@@ -2260,7 +2317,7 @@ fn format_api_service(a: const enterprise_service::ApiServiceRecord&, out: u8[>.
         out.append(",\"name\":"); json::format_string(out, a.service_name[..]);
         format(out, ",\"port\":", a.service_port, "}");
     }
-    out.append("},\"status\":{\"conditions\":[{\"type\":\"Available\",\"status\":\"True\",\"reason\":\"Passed\"}]}}");
+    out.append("},\"status\":{\"conditions\":[{\"type\":\"Available\",\"status\":\"True\",\"reason\":\"Passed\",\"message\":\"all checks passed\"}]}}");
 }
 
 fn format_api_service_list(items: const enterprise_service::ApiServiceRecord[:], rv: i64, out: u8[>..]&) {

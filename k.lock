@@ -8,8 +8,8 @@ git	kboot_auth	https://github.com/kense-labs/kboot-auth	0.5.0	11191c7d156b3b063a
 git	kboot_http	https://github.com/kense-labs/kboot-http	0.5.0	5b086d164d7f3df4d5e3bbdf69e3ecdd7b00b32d	60aa540dc3aa4d7710532f82ac0207a9a415251119ba04f02ad0aa484c8fb093	main
 git	kboot_orm	https://github.com/kense-labs/kboot-orm	0.5.0	8aaf916003a99559fe53a3f43a70bd861ed2fac0	10a8f6398f44e0415d8f11eca483900d502ba36f6a960fc4417130ab05de0c68	main
 git	kboot_realtime	https://github.com/kense-labs/kboot-realtime	0.5.0	43c60a33c99b04c3519e63a3c4bed19f526f226b	addf7b9d7af7459e9a6767dbfe84047858ec076c128669f9f31fb28c0ff519ef	main
-path	cordis_cli	../klang/extensions/cordis/pkg	1.0.0		238c74f38bba5c13fb7ec46ea7876622b5cc3a468d0d20079c6d8d47edd2b7e0	
-path	crypto_tls	../k-crypto-tls	0.1.0		f994cf2828e068f690a25504d21e4e0f5d901c4b0bd7ed64d4f192328beb1807	
+path	cordis_cli	../klang/extensions/cordis/pkg			19479e2c30e8f2de6e5315538f1b7cb6b40bec418f071d06fe0709f7d538b3b9	
+path	crypto_tls	../k-crypto-tls	0.2.1		b5aa164b761c0043aca39fa1e3aec6f679b89bfe117027a96c2a26c934795727	
 edge	0	1	run	
 edge	0	2	run	main
 edge	0	3	run	main
@@ -28,4 +28,4 @@ edge	6	4	run	main
 edge	7	2	run	main
 edge	8	2	run	main
 edge	8	6	run	main
-checksum	6118c3c4bcabfc424f4bdd26829ce0567a491f045b81a8d9c22e5c9588e86ff6
+checksum	7cd9b45c400c7985150b883306b6257e74961a20504f213d830df813d67a8dea

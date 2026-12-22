@@ -560,7 +560,8 @@ def pdb_eviction_safety():
 def scheduler_preemption_safety():
     """Prove M28 priority preemption never evicts equal/higher priority or PDB-protected pods, and only succeeds when freed capacity fits."""
     sched = (ROOT.parent / "application/scheduler_service.k").read_text()
-    require(sched, "if pod_priority_value(vp.extra[..], pcs) >= pod_pri { continue; }")
+    require(sched, "let vpri = pod_priority_value(vp.extra[..], pcs);")
+    require(sched, "if vpri >= pod_pri { continue; }")
     require(sched, "if !enterprise_service::pdb_allows_eviction(db, vp) { continue; }")
     require(sched, "if victims.len > 0 && pod_fits_resources(free_cpu, req_cpu, cap_cpu, free_mem, req_mem, cap_mem)")
     model = """

@@ -466,7 +466,29 @@ fn qry_watch_events_tracked(db: const kboot_orm::Db&, gvk_key: const u8[:], ns: 
                 emit_type = "ADDED";
             } else if found_idx < 0 {
                 tracked_keys.push(kboot_ddd::clip(key[..], 320));
-                emit_type = "ADDED";
+                // If an earlier event at rv <= since_rv already matched this selector (e.g. object was deleted
+                // before the follow-watch opened, so initial list was empty), preserve MODIFIED instead of turning it into ADDED.
+                var existed_at_since = false;
+                if since_rv > 0 {
+                    let pst, perr = kboot_orm::db_prepare(db, "SELECT ev_type, obj_json FROM k3s_watch_events WHERE gvk_key=? AND namespace=? AND name=? AND rv<=? ORDER BY rv DESC LIMIT 1");
+                    if !kboot_ddd::is_err(perr) {
+                        let _ = kboot_orm::sqlite_bind_text(pst, 1, gvk_key);
+                        let _ = kboot_orm::sqlite_bind_text(pst, 2, rns[..]);
+                        let _ = kboot_orm::sqlite_bind_text(pst, 3, rnm[..]);
+                        let _ = kboot_orm::sqlite_bind_int(pst, 4, since_rv);
+                        if kboot_orm::sqlite_step(pst) == kboot_orm::SQLITE_ROW {
+                            var pt: u8[>..] = []; var pd: u8[>..] = [];
+                            col_s(pst, 0, pt); col_s(pst, 1, pd);
+                            if pt[..] != "DELETED" &&
+                               doc_matches_field_selector(pd[..], rns[..], rnm[..], field_sel) &&
+                               doc_matches_label_selector(pd[..], label_sel) {
+                                existed_at_since = true;
+                            }
+                        }
+                        kboot_orm::sqlite_finalize(pst);
+                    }
+                }
+                emit_type = if existed_at_since { "MODIFIED" } else { "ADDED" };
             } else {
                 emit_type = "MODIFIED";
             }
@@ -498,7 +520,8 @@ fn cmd_create(db: const kboot_orm::Db&, gvk_key: const u8[:], api_ver: const u8[
     }
     var meta = kboot_ddd::aggregate_create("doc");
     let in_uid = jstr(json::member(root, "metadata"), "uid");
-    if gvk_key == "apps/v1/replicasets" && starts_with(in_uid, "rs_dep_") {
+    if (gvk_key == "apps/v1/replicasets" && starts_with(in_uid, "rs_dep_")) ||
+       (starts_with(gvk_key, "_internal/") && in_uid.len > 0) {
         meta.id = kboot_ddd::clip(in_uid, 63);
     } else {
         var raw_u: u8[>..] = [];

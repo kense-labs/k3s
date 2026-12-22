@@ -32,12 +32,20 @@ fn col_s(stmt: u64, col: i32, out: u8[>..]&) {
 
 fn emit_k8s_event(db: const kboot_orm::Db&, ns: const u8[:], kind: const u8[:],
                   name: const u8[:], reason: const u8[:], message: const u8[:],
-                  event_type: const u8[:]) {
+                  event_type: const u8[:], involved_uid: const u8[:] = "") {
     let now = kboot_ddd::now_ms();
     let ev_meta = kboot_ddd::aggregate_create("ev");
+    var ev_name: u8[>..] = [];
+    if name.len > 0 {
+        let pfx: const u8[:] = if name.len > 235 { name[..235] } else { name };
+        let suf: const u8[:] = if ev_meta.id.len > 8 { ev_meta.id[ev_meta.id.len - 8..] } else { ev_meta.id[..] };
+        format(ev_name, pfx, ".", suf);
+    } else {
+        ev_name.append(ev_meta.id[..]);
+    }
     let stmt, err = kboot_orm::db_prepare(db, "INSERT INTO k3s_events (id, namespace, involved_kind, involved_name, reason, message, event_type, count, created_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)");
     if kboot_ddd::is_err(err) { return; }
-    let _ = kboot_orm::sqlite_bind_text(stmt, 1, ev_meta.id[..]);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 1, ev_name[..]);
     let _ = kboot_orm::sqlite_bind_text(stmt, 2, if ns.len > 0 { ns } else { "default" });
     let _ = kboot_orm::sqlite_bind_text(stmt, 3, kind);
     let _ = kboot_orm::sqlite_bind_text(stmt, 4, name);
@@ -47,6 +55,46 @@ fn emit_k8s_event(db: const kboot_orm::Db&, ns: const u8[:], kind: const u8[:],
     let _ = kboot_orm::sqlite_bind_int(stmt, 8, now);
     let _ = kboot_orm::sqlite_step(stmt);
     kboot_orm::sqlite_finalize(stmt);
+    let rv_ev, _ = schema::next_rv(db);
+    var ts_ev: u8[>..] = [];
+    generic_store::format_ts(now, ts_ev);
+    let eff_ns: const u8[:] = if ns.len > 0 { ns } else { "default" };
+    let eff_tp: const u8[:] = if event_type.len > 0 { event_type } else { "Normal" };
+    let eff_comp: const u8[:] = if reason == "FailedScheduling" { "default-scheduler" } else { "kubelet" };
+    var ev_doc: u8[>..] = [];
+    ev_doc.append("{\"apiVersion\":\"v1\",\"kind\":\"Event\",\"metadata\":{\"name\":");
+    json::format_string(ev_doc, ev_name[..]);
+    ev_doc.append(",\"namespace\":"); json::format_string(ev_doc, eff_ns);
+    format(ev_doc, ",\"resourceVersion\":\"", rv_ev, "\"},\"involvedObject\":{\"kind\":");
+    json::format_string(ev_doc, kind);
+    ev_doc.append(",\"namespace\":"); json::format_string(ev_doc, eff_ns);
+    ev_doc.append(",\"name\":"); json::format_string(ev_doc, name);
+    if involved_uid.len > 0 {
+        ev_doc.append(",\"uid\":"); json::format_string(ev_doc, involved_uid);
+    }
+    ev_doc.append("},\"reason\":"); json::format_string(ev_doc, reason);
+    ev_doc.append(",\"message\":"); json::format_string(ev_doc, message);
+    ev_doc.append(",\"source\":{\"component\":"); json::format_string(ev_doc, eff_comp);
+    ev_doc.append("},\"type\":"); json::format_string(ev_doc, eff_tp);
+    format(ev_doc, ",\"firstTimestamp\":\"", ts_ev[..], "\",\"lastTimestamp\":\"", ts_ev[..], "\",\"count\":1}");
+    generic_store::record_watch_event(db, rv_ev, "v1/events", eff_ns, ev_name[..], "ADDED", ev_doc[..]);
+}
+
+fn emit_k8s_event_once(db: const kboot_orm::Db&, ns: const u8[:], kind: const u8[:],
+                       name: const u8[:], reason: const u8[:], message: const u8[:],
+                       event_type: const u8[:], involved_uid: const u8[:] = "") {
+    let eff_ns: const u8[:] = if ns.len > 0 { ns } else { "default" };
+    let chk, cerr = kboot_orm::db_prepare(db, "SELECT 1 FROM k3s_events WHERE namespace=? AND involved_name=? AND reason=? LIMIT 1");
+    if !kboot_ddd::is_err(cerr) {
+        let _ = kboot_orm::sqlite_bind_text(chk, 1, eff_ns);
+        let _ = kboot_orm::sqlite_bind_text(chk, 2, name);
+        let _ = kboot_orm::sqlite_bind_text(chk, 3, reason);
+        let exists = kboot_orm::sqlite_step(chk) == kboot_orm::SQLITE_ROW;
+        kboot_orm::sqlite_finalize(chk);
+        if exists { return; }
+    }
+    emit_k8s_event(db, eff_ns, kind, name, reason, message, event_type, involved_uid);
+    let _, _ = schema::next_rv(db);
 }
 
 fn prune_old_events(db: const kboot_orm::Db&, max_rows: i64) {
@@ -1089,6 +1137,41 @@ fn cmd_delete_daemonset(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     let rc = kboot_orm::sqlite_step(stmt);
     kboot_orm::sqlite_finalize(stmt);
     if rc != kboot_orm::SQLITE_DONE { return kboot_ddd::err_infra("daemonset_delete_failed", "failed deleting daemonset"); }
+    return kboot_ddd::ok_err();
+}
+
+fn cmd_update_daemonset(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
+                        ns: const u8[:], name: const u8[:],
+                        image: const u8[:], command: const u8[:], args: const u8[:], env_json: const u8[:],
+                        labels_json: const u8[:], annotations_json: const u8[:],
+                        out: enterprise_ctx::DaemonSetAggregate&) -> kboot_ddd::DomainError {
+    var list: enterprise_ctx::DaemonSetAggregate[>..] = [];
+    let read_err = qry_list_daemonsets(db, ns, list, name);
+    if kboot_ddd::is_err(read_err) { return read_err; }
+    if list.len == 0 { return kboot_ddd::err_not_found("daemonset", name); }
+    let cur = list[0];
+    let img: const u8[:] = if image.len > 0 { image } else { cur.image[..] };
+    if !workload_ctx::image_ref_valid(img) { return kboot_ddd::err_validation("image", "invalid image"); }
+    let rv, rerr = schema::next_rv(db);
+    if kboot_ddd::is_err(rerr) { return rerr; }
+    let now_m = kboot_ddd::now_ms();
+    let stmt, perr = kboot_orm::db_prepare(db, "UPDATE k3s_daemonsets SET image=?, command=?, args=?, env_json=?, labels_json=?, annotations_json=?, rv=?, version=version+1, updated_at_ms=? WHERE id=?");
+    if kboot_ddd::is_err(perr) { return perr; }
+    defer kboot_orm::sqlite_finalize(stmt);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 1, img);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 2, command);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 3, args);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 4, env_json);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 5, labels_json);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 6, annotations_json);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 7, rv);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 8, now_m);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 9, cur.meta.id[..]);
+    if kboot_orm::sqlite_step(stmt) != kboot_orm::SQLITE_DONE { return kboot_ddd::err_infra("daemonset_update_failed", "failed updating daemonset"); }
+    let _ = kboot_realtime::hub_publish(hub, "daemonsets", "MODIFIED", "{}");
+    list.clear();
+    let _ = qry_list_daemonsets(db, ns, list, name);
+    if list.len > 0 { out = list[0]; }
     return kboot_ddd::ok_err();
 }
 
@@ -2354,25 +2437,33 @@ fn qry_get_statefulset(db: const kboot_orm::Db&, ns: const u8[:], name: const u8
 
 fn cmd_patch_statefulset(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:],
                          new_image: const u8[:], new_partition: i64,
-                         out: enterprise_ctx::StatefulSetAggregate&) -> kboot_ddd::DomainError {
+                         out: enterprise_ctx::StatefulSetAggregate&,
+                         new_cmd: const u8[:] = "", new_args: const u8[:] = "",
+                         new_env: const u8[:] = "", has_tpl: bool = false) -> kboot_ddd::DomainError {
     var cur = enterprise_ctx::StatefulSetAggregate { .. };
     let found, qerr = qry_get_statefulset(db, ns, name, cur);
     if kboot_ddd::is_err(qerr) { return qerr; }
     if !found { return kboot_ddd::err_not_found("statefulset", name); }
     let img: const u8[:] = if new_image.len > 0 { new_image } else { cur.image[..] };
     if !workload_ctx::image_ref_valid(img) { return kboot_ddd::err_validation("image", "invalid image"); }
+    let cmd_s: const u8[:] = if has_tpl { new_cmd } else { cur.command[..] };
+    let args_s: const u8[:] = if has_tpl { new_args } else { cur.args[..] };
+    let env_s: const u8[:] = if has_tpl && new_env.len > 0 { new_env } else { cur.env_json[..] };
     let part = if new_partition >= 0 { new_partition } else { cur.update_partition };
     let rv, rerr = schema::next_rv(db);
     if kboot_ddd::is_err(rerr) { return rerr; }
-    let stmt, perr = kboot_orm::db_prepare(db, "UPDATE k3s_statefulsets SET image=?,update_partition=?,rv=?,version=version+1,updated_at_ms=? WHERE namespace=? AND name=?");
+    let stmt, perr = kboot_orm::db_prepare(db, "UPDATE k3s_statefulsets SET image=?,command=?,args=?,env_json=?,update_partition=?,rv=?,version=version+1,updated_at_ms=? WHERE namespace=? AND name=?");
     if kboot_ddd::is_err(perr) { return perr; }
     defer kboot_orm::sqlite_finalize(stmt);
     let _ = kboot_orm::sqlite_bind_text(stmt, 1, img);
-    let _ = kboot_orm::sqlite_bind_int(stmt, 2, part);
-    let _ = kboot_orm::sqlite_bind_int(stmt, 3, rv);
-    let _ = kboot_orm::sqlite_bind_int(stmt, 4, kboot_ddd::now_ms());
-    let _ = kboot_orm::sqlite_bind_text(stmt, 5, ns);
-    let _ = kboot_orm::sqlite_bind_text(stmt, 6, name);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 2, cmd_s);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 3, args_s);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 4, env_s);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 5, part);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 6, rv);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 7, kboot_ddd::now_ms());
+    let _ = kboot_orm::sqlite_bind_text(stmt, 8, ns);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 9, name);
     if kboot_orm::sqlite_step(stmt) != kboot_orm::SQLITE_DONE { return kboot_ddd::err_infra("sts_patch", "failed updating StatefulSet"); }
     let _, _ = qry_get_statefulset(db, ns, name, out);
     return kboot_ddd::ok_err();
@@ -2641,6 +2732,43 @@ fn qry_get_pdb(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:], out
     if kboot_orm::sqlite_step(stmt) != kboot_orm::SQLITE_ROW { return false, kboot_ddd::ok_err(); }
     out = hydrate_pdb(stmt);
     return true, kboot_ddd::ok_err();
+}
+
+fn cmd_update_pdb(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:],
+                  min_avail: i64, max_unavail: i64, sel_key: const u8[:], sel_val: const u8[:],
+                  out: PdbRecord&) -> kboot_ddd::DomainError {
+    var existing = PdbRecord { .. };
+    let found, qerr = qry_get_pdb(db, ns, name, existing);
+    if kboot_ddd::is_err(qerr) { return qerr; }
+    if !found { return kboot_ddd::err_not_found("pdb", name); }
+    let rv, rerr = schema::next_rv(db);
+    if kboot_ddd::is_err(rerr) { return rerr; }
+    let now = kboot_ddd::now_ms();
+    let eff_sk: const u8[:] = if sel_key.len > 0 { sel_key } else { existing.selector_key[..] };
+    let eff_sv: const u8[:] = if sel_key.len > 0 { sel_val } else { existing.selector_val[..] };
+    let next_ver = existing.version + 1;
+    let stmt, perr = kboot_orm::db_prepare(db, "UPDATE k3s_pdbs SET min_available=?, max_unavailable=?, selector_key=?, selector_val=?, rv=?, version=?, updated_at_ms=? WHERE namespace=? AND name=?");
+    if kboot_ddd::is_err(perr) { return perr; }
+    defer kboot_orm::sqlite_finalize(stmt);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 1, min_avail);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 2, max_unavail);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 3, eff_sk);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 4, eff_sv);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 5, rv);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 6, next_ver);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 7, now);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 8, ns);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 9, name);
+    if kboot_orm::sqlite_step(stmt) != kboot_orm::SQLITE_DONE {
+        return kboot_ddd::err_infra("pdb_update", "failed updating PDB");
+    }
+    out = PdbRecord {
+        id: existing.id, ns: existing.ns, name: existing.name,
+        min_available: min_avail, max_unavailable: max_unavail,
+        selector_key: kboot_ddd::clip(eff_sk, 63), selector_val: kboot_ddd::clip(eff_sv, 63),
+        version: next_ver, created_at_ms: existing.created_at_ms,
+    };
+    return kboot_ddd::ok_err();
 }
 
 fn cmd_delete_pdb(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:]) -> kboot_ddd::DomainError {

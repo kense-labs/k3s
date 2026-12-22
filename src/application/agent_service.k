@@ -524,7 +524,35 @@ fn project_remote_mount_list(cfg: const AgentConfig&, rt: const cri_runtime::Run
                 let _ = chmod(target[..], 511);
             } else if hp_n {
                 let hp = jstr(hp_n, "path");
-                if hp.len > 0 && hp[0] == '/' && find(hp, "..") < 0 { host_path_direct.append(hp); }
+                let hpt = jstr(hp_n, "type");
+                if hp.len > 0 && hp[0] == '/' && find(hp, "..") < 0 {
+                    if stat_kind(hp, false) == 0 {
+                        if hpt == "DirectoryOrCreate" || hpt == "FileOrCreate" {
+                            var hp_pos: i64 = 1;
+                            let lim = if hpt == "FileOrCreate" {
+                                var ls: i64 = hp.len - 1;
+                                while ls > 0 && hp[ls] != '/' { ls -= 1; }
+                                ls
+                            } else { hp.len };
+                            while hp_pos <= lim {
+                                if hp_pos == lim || hp[hp_pos] == '/' {
+                                    let sub = hp[..hp_pos];
+                                    if sub.len > 1 && stat_kind(sub, false) == 0 {
+                                        let _ = make_dir(sub);
+                                        let _ = chmod(sub, 511);
+                                    }
+                                }
+                                hp_pos += 1;
+                            }
+                            if hpt == "FileOrCreate" {
+                                let _ = os::write_file(hp, "");
+                                let _ = chmod(hp, 438);
+                            }
+                        }
+                    }
+                    is_ed_vol = true;
+                    host_path_direct.append(hp);
+                }
             } else if img_n {
                 let iref = jstr(img_n, "reference");
                 let ipp = jstr(img_n, "pullPolicy");
@@ -969,56 +997,82 @@ fn run_lifecycle_hook(rt: const cri_runtime::RuntimeClient&, cfg: const AgentCon
         if cmd_n && cmd_n.first && cid.len > 0 {
             var cjson: u8[>..] = [];
             generic_store::write_json(cmd_n, cjson, 0);
-            var ob: u8[>..] = []; var eb: u8[>..] = []; var ec: i64 = 0;
-            let _ = cri_runtime::exec_container_argv(rt, cid, pod_uid, cfg.node_name[..], cjson[..], ob, eb, ec, node_uid);
+            for attempt in 6 {
+                var ob: u8[>..] = []; var eb: u8[>..] = []; var ec: i64 = -1;
+                let ex_err = cri_runtime::exec_container_argv(rt, cid, pod_uid, cfg.node_name[..], cjson[..], ob, eb, ec, node_uid);
+                if !kboot_ddd::is_err(ex_err) && ec == 0 { break; }
+                if attempt + 1 < 6 { sleep_ms(500); }
+            }
         }
         return;
     }
     let hg = json::member(hook, "httpGet");
     if hg {
         let h_raw = jstr(hg, "host");
-        let host: const u8[:] = if h_raw.len > 0 { h_raw } else if pod_ip.len > 0 { pod_ip } else { "127.0.0.1" };
         let port_v, pok = json::as_i64(json::member(hg, "port"));
         let port_sv, psok = parse_int(jstr(hg, "port"));
-        let port: i32 = if pok && port_v > 0 && port_v <= 65535 { port_v as! i32 }
-                        else if psok && port_sv > 0 && port_sv <= 65535 { port_sv as! i32 }
-                        else { 80 };
+        var cur_port: i32 = if pok && port_v > 0 && port_v <= 65535 { port_v as! i32 }
+                            else if psok && port_sv > 0 && port_sv <= 65535 { port_sv as! i32 }
+                            else { 80 };
         let p_raw = jstr(hg, "path");
-        var norm_path: u8[>..] = [];
-        if p_raw.len == 0 { norm_path.push('/'); }
-        else if p_raw[0] != '/' { norm_path.push('/'); norm_path.append(p_raw); }
-        else { norm_path.append(p_raw); }
-        let path: const u8[:] = norm_path[..];
-        if h_raw.len > 0 && h_raw != pod_ip && h_raw != "127.0.0.1" {
-            var hb: u8[>..] = [];
-            hb.append("{\"host\":"); json::format_string(hb, host);
-            format(hb, ",\"port\":", port, ",\"path\":"); json::format_string(hb, path); hb.push('}');
-            for attempt in 15 {
-                var hst: i32 = 0; var hresp: u8[>..] = [];
-                let herr = tls_pki::https_request(cfg.server_host[..], cfg.server_port, cfg.ca_cert_path[..],
-                    "POST", "/internal/agent/http-hook", cfg.token[..], hb[..], hst, hresp, "X-Agent-Relay: 1\r\n");
-                if !kboot_ddd::is_err(herr) && hst == 200 { break; }
-                if attempt + 1 < 15 { sleep_ms(200); }
-            }
-            return;
+        let sch_raw = jstr(hg, "scheme");
+        var cur_tls = sch_raw == "HTTPS" || sch_raw == "https";
+        var cur_host: u8[>..] = [];
+        cur_host.append(if h_raw.len > 0 { h_raw } else if pod_ip.len > 0 { pod_ip } else { "127.0.0.1" });
+        var cur_path: u8[>..] = [];
+        if p_raw.len == 0 { cur_path.push('/'); }
+        else {
+            if p_raw[0] != '/' { cur_path.push('/'); }
+            cur_path.append(p_raw);
         }
-        var fd: i64 = -1;
-        for attempt in 15 {
-            if cid.len > 0 && pod_ip.len > 0 {
-                fd = cri_runtime::dial_pod_tcp(rt, cid, pod_uid, cfg.node_name[..], pod_ip, port, node_uid);
+        for _ in 6 {
+            if cur_host[..] != pod_ip && cur_host[..] != "127.0.0.1" {
+                var hb: u8[>..] = [];
+                hb.append("{\"host\":"); json::format_string(hb, cur_host[..]);
+                format(hb, ",\"port\":", cur_port, ",\"path\":"); json::format_string(hb, cur_path[..]);
+                if cur_tls { hb.append(",\"scheme\":\"HTTPS\""); }
+                hb.push('}');
+                for attempt in 15 {
+                    var hst: i32 = 0; var hresp: u8[>..] = [];
+                    let herr = tls_pki::https_request(cfg.server_host[..], cfg.server_port, cfg.ca_cert_path[..],
+                        "POST", "/internal/agent/http-hook", cfg.token[..], hb[..], hst, hresp, "X-Agent-Relay: 1\r\n");
+                    if !kboot_ddd::is_err(herr) && hst == 200 { break; }
+                    if attempt + 1 < 15 { sleep_ms(200); }
+                }
+                return;
             }
-            if fd <= 0 { fd = net::connect_tcp(host, port, 1500); }
-            if fd > 0 { break; }
-            if attempt + 1 < 15 { sleep_ms(200); }
-        }
-        if fd > 0 {
-            defer net::close(fd);
-            let _ = net::set_timeout(fd, 3000, 3000);
+            var fd: i64 = -1;
+            let is_self_pod = cid.len > 0 && pod_ip.len > 0 && (cur_host[..] == pod_ip || cur_host[..] == "127.0.0.1");
+            for attempt in 35 {
+                if is_self_pod {
+                    fd = cri_runtime::dial_pod_tcp(rt, cid, pod_uid, cfg.node_name[..], pod_ip, cur_port, node_uid);
+                } else {
+                    fd = net::connect_tcp(cur_host[..], cur_port, 1500);
+                }
+                if fd > 0 { break; }
+                if attempt + 1 < 35 { sleep_ms(200); }
+            }
+            if fd <= 0 { return; }
+            let _ = net::set_timeout(fd, 8000, 8000);
+            if cur_tls {
+                var sc: i32 = 0; var hbody: u8[>..] = []; var empty_ca: u8[>..] = [];
+                let _ = tls_pki::https_request_on_fd(fd, cur_host[..], cur_port, empty_ca[..], "GET", cur_path[..], "", sc, hbody, 3000);
+                net::close(fd);
+                return;
+            }
             var req_h: u8[>..] = [];
-            format(req_h, "GET ", path, " HTTP/1.1\r\nHost: ", host, ":", port, "\r\nConnection: close\r\n\r\n");
+            format(req_h, "GET ", cur_path[..], " HTTP/1.1\r\nHost: ", cur_host[..], ":", cur_port, "\r\nConnection: close\r\n\r\n");
             let _ = net::write_all(fd, req_h[..]);
             var rbuf: u8[>..] = [];
-            let _ = net::read_some(fd, rbuf, 1024);
+            let _ = net::read_some(fd, rbuf, 2048);
+            net::close(fd);
+            if rbuf.len == 0 || find(rbuf[..], " 500 ") >= 0 || find(rbuf[..], " 502 ") >= 0 || find(rbuf[..], " 503 ") >= 0 {
+                sleep_ms(200);
+                continue;
+            }
+            var nt: bool = false; var nh: u8[>..] = []; var np: i32 = 80; var npath: u8[>..] = [];
+            if !kubelet_service::parse_http_redirect(rbuf[..], cur_tls, cur_host[..], cur_port, nt, nh, np, npath) { return; }
+            cur_tls = nt; cur_host.clear(); cur_host.append(nh[..]); cur_port = np; cur_path.clear(); cur_path.append(npath[..]);
         }
     }
 }
@@ -1655,6 +1709,12 @@ fn sync_agent_overlay(cfg: const AgentConfig&, active: AgentOverlayTarget[>..]&,
             all_pods.push(t);
             if p_nd != cfg.node_name[..] {
                 push_agent_overlay(wanted, t);
+                if p_port <= 0 {
+                    var t8080 = t; t8080.vport = 8080; t8080.target_port = 8080;
+                    push_agent_overlay(wanted, t8080);
+                    var t8081 = t; t8081.vport = 8081; t8081.target_port = 8081; t8081.is_udp = true;
+                    push_agent_overlay(wanted, t8081);
+                }
                 let p_ports = json::member(cur, "ports");
                 if p_ports {
                     var pp .= p_ports.first;
@@ -1953,6 +2013,17 @@ thread_fn agent_api_proxy_thread(api_fd: i64, dst_host: u8[], dst_port: i32) {
     }
 }
 
+// Dedicated OS thread running pod lifecycle reconciliation (image pulls, initContainers,
+// postStart/preStop exec hooks) so blocking CRI operations never stall the main thread's
+// overlay/ClusterIP accept loop or Node lease heartbeats.
+thread_fn agent_sync_thread(cfg: AgentConfig, rt: cri_runtime::RuntimeClient, sync_uid: u8[]) {
+    let interval = if cfg.tick_ms >= 100 { cfg.tick_ms } else { 500 };
+    while !tls_pki::shutdown_requested() {
+        let _ = sync_agent_once(cfg, rt, sync_uid[..]);
+        sleep_ms(interval);
+    }
+}
+
 fn run_agent_forever(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClient&, child: i64) -> i32 {
     var joined = false;
     var node_uid: u8[>..] = [];
@@ -2007,8 +2078,9 @@ fn run_agent_forever(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClie
                 if !joined {
                     write_stderr(str("k3s agent joined https://", cfg.server_host[..], ":", cfg.server_port, " node=", cfg.node_name[..], " krun=", rt.socket_path[..], "\n"));
                     joined = true;
+                    var suid: u8[>..] = []; suid.append(node_uid[..]);
+                    let _ = thread_spawn(agent_sync_thread, cfg, rt, suid[..]);
                 }
-                let _ = sync_agent_once(cfg,rt,node_uid[..]);
                 sync_agent_overlay(cfg, overlay, last_manifest, lb_active);
             }
             next_hb = now + interval;

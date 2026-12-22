@@ -248,10 +248,55 @@ fn apply_json_patch_single(doc_json: const u8[:], op: const u8[:], ptr: const u8
     return apply_json_patch_node(root, segs[..], 0, op, val_s, out);
 }
 
+fn json_patch_test(doc_json: const u8[:], ptr: const u8[:], val_s: const u8[:]) -> bool {
+    if ptr.len < 2 || ptr[0] != '/' { return false; }
+    var segs: u8[..127][>..] = [];
+    var pos: i64 = 1;
+    while pos <= ptr.len {
+        var end = pos;
+        while end < ptr.len && ptr[end] != '/' { end += 1; }
+        var decoded: u8[>..] = [];
+        unescape_json_ptr_token(ptr[pos..end], decoded);
+        if decoded.len == 0 || decoded.len > 127 { return false; }
+        segs.push(kboot_ddd::clip(decoded[..], 127));
+        if end >= ptr.len { break; }
+        pos = end + 1;
+    }
+    if segs.len < 1 || segs.len > 16 { return false; }
+    var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
+    let root, err = json::parse(doc_json, nodes, buf);
+    guard root else { return false; }
+    if err.len > 0 { return false; }
+    var cur: json::Node? = null;
+    cur .= root;
+    for d in segs.len {
+        let seg = segs[d][..];
+        var next_n: json::Node? = null;
+        guard cur else { return false; }
+        match cur.val {
+            Obj => { next_n .= json::member(cur, seg); },
+            Arr => {
+                let idx_v, ok = parse_int(seg);
+                if !ok || idx_v < 0 { return false; }
+                var it .= cur.first;
+                var ci: i64 = 0;
+                while it && ci < idx_v { it .= it.next; ci += 1; }
+                next_n .= it;
+            },
+            _ => { return false; },
+        }
+        if !next_n { return false; }
+        cur .= next_n;
+    }
+    var actual: u8[>..] = [];
+    serialize_json_node(cur, actual, 0);
+    return actual[..] == val_s;
+}
+
 struct JsonPatchOp {
     op: u8[..15] = "",
     path: u8[..255] = "",
-    val_json: u8[..2047] = "",
+    val_json: u8[..32767] = "",
 }
 
 fn apply_json_patch(current_json: const u8[:], patch_body: const u8[:], out_json: u8[>..]&) -> bool {
@@ -267,18 +312,18 @@ fn apply_json_patch(current_json: const u8[:], patch_body: const u8[:], out_json
             if ops_list.len >= 64 || !object(item) { return false; }
             let op, ok1 = json::as_string(json::member(item, "op"));
             let path, ok2 = json::as_string(json::member(item, "path"));
-            if !ok1 || !ok2 || (op != "add" && op != "replace" && op != "remove") || path.len > 255 { return false; }
+            if !ok1 || !ok2 || (op != "add" && op != "replace" && op != "remove" && op != "test") || path.len > 255 { return false; }
             var vj: u8[>..] = [];
             if op != "remove" {
                 let vn = json::member(item, "value");
                 if !vn { return false; }
                 serialize_json_node(vn, vj, 0);
-                if vj.len > 2047 { return false; }
+                if vj.len > 32767 { return false; }
             }
             ops_list.push(JsonPatchOp {
                 op: kboot_ddd::clip(op, 15),
                 path: kboot_ddd::clip(path, 255),
-                val_json: kboot_ddd::clip(vj[..], 2047),
+                val_json: kboot_ddd::clip(vj[..], 32767),
             });
             item .= item.next;
         }
@@ -288,6 +333,12 @@ fn apply_json_patch(current_json: const u8[:], patch_body: const u8[:], out_json
     cur_doc.append(current_json);
     var next_doc: u8[>..] = [];
     for i in ops_list.len {
+        if ops_list[i].op[..] == "test" {
+            if !json_patch_test(cur_doc[..], ops_list[i].path[..], ops_list[i].val_json[..]) {
+                return false;
+            }
+            continue;
+        }
         if !apply_json_patch_single(cur_doc[..], ops_list[i].op[..], ops_list[i].path[..], ops_list[i].val_json[..], next_doc) {
             return false;
         }

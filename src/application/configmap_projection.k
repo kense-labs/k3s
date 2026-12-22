@@ -10,10 +10,12 @@ import kboot_orm;
 import src.domain.cluster_ctx;
 import src.domain.config_ctx;
 import src.domain.workload_ctx;
+import src.infrastructure.cri_runtime;
 import src.infrastructure.pod_wire;
 import src.infrastructure.tls_pki;
 import src.application.apiserver_service;
 import src.application.controller_service;
+import src.application.enterprise_service;
 import src.application.generic_store;
 
 // S1: one bind tree. Only leaf names, never arbitrary paths, enter host paths.
@@ -89,8 +91,35 @@ fn node_hosts(db: const kboot_orm::Db&, out: u8[>..]&) -> bool {
     return out.len > 0;
 }
 
+fn rel_path(s: const u8[:]) -> bool {
+    if s.len == 0 || s.len > 253 || s[0] == '/' || s[s.len - 1] == '/' { return false; }
+    var pos: i64 = 0;
+    while pos < s.len {
+        var end = pos;
+        while end < s.len && s[end] != '/' { end += 1; }
+        if !leaf(s[pos..end]) { return false; }
+        pos = end + 1;
+    }
+    return true;
+}
+
 fn put(dir: const u8[:], name: const u8[:], value: const u8[:], overwrite: bool = false, mode: i32 = 420) -> bool {
-    if !leaf(name) { return false; }
+    if !rel_path(name) { return false; }
+    var cur_dir: u8[>..] = [];
+    cur_dir.append(dir);
+    var pos: i64 = 0;
+    while pos < name.len {
+        var sl = pos;
+        while sl < name.len && name[sl] != '/' { sl += 1; }
+        if sl < name.len {
+            cur_dir.push('/'); cur_dir.append(name[pos..sl]);
+            let dk = stat_kind(cur_dir[..], false);
+            if dk == 0 {
+                if !make_dir(cur_dir[..]) || !chmod(cur_dir[..], 493) { return false; }
+            } else if dk != 2 { return false; }
+        }
+        pos = sl + 1;
+    }
     let path = str(dir,"/",name);
     let kind = stat_kind(path[..],false);
     if kind != 0 && (!overwrite || kind != 1) { return false; }
@@ -119,13 +148,13 @@ fn remove_stale_files(dir: const u8[:], keep_nl: const u8[:]) {
 fn materialize_kv(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:],
                   found: bool, data_json: const u8[:], source: json::Node?, dir: const u8[:],
                   optional: bool, sub_path: const u8[:], overwrite: bool, is_cm: bool,
-                  sub_target_name: const u8[:] = "") -> bool {
+                  sub_target_name: const u8[:] = "", fallback_mode: i32 = 420) -> bool {
     var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
     let raw_j: const u8[:] = if found && data_json.len >= 2 { data_json } else { "{}" };
     let data, failure = json::parse(raw_j, nodes, buf);
     if failure.len > 0 || !data { return false; }
     match data.val { Obj => {}, _ => { return false; }, }
-    let fmode = mode_or_default(json::member(source, "defaultMode"), 420);
+    let fmode = mode_or_default(json::member(source, "defaultMode"), fallback_mode);
     if sub_path.len > 0 {
         let out_name: const u8[:] = if sub_target_name.len > 0 { sub_target_name } else { sub_path };
         let items = json::member(source, "items");
@@ -171,7 +200,7 @@ fn materialize_kv(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:],
         let key = pod_wire::field(item, "key");
         let path = pod_wire::field(item, "path");
         let imode = mode_or_default(json::member(item, "mode"), fmode);
-        if !leaf(key) || !leaf(path) { return false; }
+        if !leaf(key) || !rel_path(path) { return false; }
         let value, ok = json::as_string(json::member(data, key));
         if ok {
             if !put(dir, path, value, overwrite, imode) { return false; }
@@ -188,7 +217,8 @@ fn materialize_kv(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:],
 }
 
 fn materialize(db: const kboot_orm::Db&, ns: const u8[:], source: json::Node?, dir: const u8[:],
-               sub_path: const u8[:] = "", overwrite: bool = false, sub_target_name: const u8[:] = "") -> bool {
+               sub_path: const u8[:] = "", overwrite: bool = false, sub_target_name: const u8[:] = "",
+               fallback_mode: i32 = 420) -> bool {
     if !fields(source,"name","items","optional","defaultMode") || !default_mode(json::member(source,"defaultMode")) { return false; }
     let name = pod_wire::field(source,"name");
     let flag = json::member(source,"optional");
@@ -197,11 +227,12 @@ fn materialize(db: const kboot_orm::Db&, ns: const u8[:], source: json::Node?, d
     var cm = config_ctx::ConfigMapAggregate { .. };
     let found, err = apiserver_service::qry_get_configmap(db,ns,name,cm);
     if kboot_ddd::is_err(err) || (!found && !optional) { return false; }
-    return materialize_kv(db, ns, name, found, cm.data_json[..], source, dir, optional, sub_path, overwrite, true, sub_target_name);
+    return materialize_kv(db, ns, name, found, cm.data_json[..], source, dir, optional, sub_path, overwrite, true, sub_target_name, fallback_mode);
 }
 
 fn materialize_secret(db: const kboot_orm::Db&, ns: const u8[:], source: json::Node?, dir: const u8[:],
-                      name_key: const u8[:], sub_path: const u8[:] = "", overwrite: bool = false, sub_target_name: const u8[:] = "") -> bool {
+                      name_key: const u8[:], sub_path: const u8[:] = "", overwrite: bool = false, sub_target_name: const u8[:] = "",
+                      fallback_mode: i32 = 420) -> bool {
     let name = pod_wire::field(source, name_key);
     let flag = json::member(source, "optional");
     let optional, valid = json::as_bool(flag);
@@ -210,28 +241,48 @@ fn materialize_secret(db: const kboot_orm::Db&, ns: const u8[:], source: json::N
     var plain: u8[>..] = [];
     let found, err = apiserver_service::qry_get_secret_decrypted(db, ns, name, sec, plain);
     if kboot_ddd::is_err(err) || (!found && !optional) { return false; }
-    return materialize_kv(db, ns, name, found, plain[..], source, dir, optional, sub_path, overwrite, false, sub_target_name);
+    return materialize_kv(db, ns, name, found, plain[..], source, dir, optional, sub_path, overwrite, false, sub_target_name, fallback_mode);
 }
 
 fn materialize_downward(pod: const workload_ctx::PodAggregate&, dapi: json::Node?, dir: const u8[:], overwrite: bool,
-                        sub_path: const u8[:] = "", sub_target_name: const u8[:] = "") -> bool {
+                        sub_path: const u8[:] = "", sub_target_name: const u8[:] = "",
+                        fallback_mode: i32 = 420) -> bool {
     let items = json::member(dapi, "items");
     if !items || !array(items) { return false; }
-    let fmode = mode_or_default(json::member(dapi, "defaultMode"), 420);
+    let fmode = mode_or_default(json::member(dapi, "defaultMode"), fallback_mode);
     var item .= items.first;
     while item {
         let p = pod_wire::field(item, "path");
         if sub_path.len > 0 && p != sub_path { item .= item.next; continue; }
         let fp = pod_wire::field(json::member(item, "fieldRef"), "fieldPath");
+        let rref = json::member(item, "resourceFieldRef");
         let imode = mode_or_default(json::member(item, "mode"), fmode);
-        let val: const u8[:] = if fp == "metadata.name" { pod.name[..] }
-            else if fp == "metadata.namespace" { pod.ns[..] }
-            else if fp == "metadata.uid" { pod.meta.id[..] }
-            else if fp == "spec.nodeName" { pod.node_name[..] }
-            else if fp == "status.podIP" { pod.pod_ip[..] }
-            else { "" };
+        var val: u8[>..] = [];
+        if rref {
+            cri_runtime::resolve_resource_field(pod, pod_wire::field(rref, "resource"), pod_wire::field(rref, "divisor"), val);
+        } else if fp == "metadata.name" { val.append(pod.name[..]); }
+        else if fp == "metadata.namespace" { val.append(pod.ns[..]); }
+        else if fp == "metadata.uid" { val.append(pod.meta.id[..]); }
+        else if fp == "spec.nodeName" { val.append(pod.node_name[..]); }
+        else if fp == "status.podIP" { val.append(pod.pod_ip[..]); }
+        else if fp == "metadata.labels" || fp == "metadata.annotations" {
+            let src_j: const u8[:] = if fp == "metadata.labels" { pod.labels_json[..] } else { pod.annotations_json[..] };
+            var mn: json::Node[>..] = []; var mb: u8[>..] = [];
+            let mr, me = json::parse(src_j, mn, mb);
+            if me.len == 0 && mr {
+                var f .= mr.first;
+                while f {
+                    let s, sok = json::as_string(f);
+                    if sok {
+                        if val.len > 0 { val.push('\n'); }
+                        format(val, f.key, "=\"", s, "\"");
+                    }
+                    f .= f.next;
+                }
+            }
+        }
         let out_name: const u8[:] = if sub_path.len > 0 && sub_target_name.len > 0 { sub_target_name } else { p };
-        if !put(dir, out_name, val, overwrite, imode) { return false; }
+        if !put(dir, out_name, val[..], overwrite, imode) { return false; }
         item .= item.next;
     }
     return true;
@@ -264,7 +315,7 @@ fn materialize_ctb(db: const kboot_orm::Db&, pctb: json::Node?, dir: const u8[:]
             if dpe.len != 0 || !dr { continue; }
             let spc = json::member(dr, "spec");
             var sel_ok = csigner.len == 0 || pod_wire::field(spc, "signerName") == csigner;
-            if sel_ok {
+            if sel_ok && cname_b.len == 0 {
                 let ctb_sel = json::member(pctb, "labelSelector");
                 if !ctb_sel {
                     sel_ok = false;
@@ -418,7 +469,8 @@ fn materialize_pod_cert(db: const kboot_orm::Db&, pod: const workload_ctx::PodAg
 }
 
 fn materialize_projected(db: const kboot_orm::Db&, pod: const workload_ctx::PodAggregate&, proj: json::Node?,
-                         dir: const u8[:], sub_path: const u8[:], overwrite: bool, sub_target_name: const u8[:] = "") -> bool {
+                         dir: const u8[:], sub_path: const u8[:], overwrite: bool, sub_target_name: const u8[:] = "",
+                         jwt_secret: const u8[:] = "") -> bool {
     let srcs = json::member(proj, "sources");
     if !srcs || !array(srcs) { return false; }
     let fmode = mode_or_default(json::member(proj, "defaultMode"), 420);
@@ -429,11 +481,35 @@ fn materialize_projected(db: const kboot_orm::Db&, pod: const workload_ctx::PodA
         let dapi = json::member(s, "downwardAPI");
         let ctb = json::member(s, "clusterTrustBundle");
         let pcert = json::member(s, "podCertificate");
-        if cm && !materialize(db, pod.ns[..], cm, dir, sub_path, overwrite, sub_target_name) { return false; }
-        if sec && !materialize_secret(db, pod.ns[..], sec, dir, "name", sub_path, overwrite, sub_target_name) { return false; }
-        if dapi && !materialize_downward(pod, dapi, dir, overwrite, sub_path, sub_target_name) { return false; }
+        let psat = json::member(s, "serviceAccountToken");
+        if cm && !materialize(db, pod.ns[..], cm, dir, sub_path, overwrite, sub_target_name, fmode) { return false; }
+        if sec && !materialize_secret(db, pod.ns[..], sec, dir, "name", sub_path, overwrite, sub_target_name, fmode) { return false; }
+        if dapi && !materialize_downward(pod, dapi, dir, overwrite, sub_path, sub_target_name, fmode) { return false; }
         if ctb && !materialize_ctb(db, ctb, dir, overwrite, fmode, sub_path, sub_target_name) { return false; }
         if pcert && !materialize_pod_cert(db, pod, pcert, dir, overwrite, fmode) { return false; }
+        if psat {
+            let spath = pod_wire::field(psat, "path");
+            if spath.len == 0 { return false; }
+            if sub_path.len == 0 || spath == sub_path {
+                let aud_s = pod_wire::field(psat, "audience");
+                let exp_v, exp_ok = json::as_i64(json::member(psat, "expirationSeconds"));
+                let exp_s: i64 = if exp_ok && exp_v > 0 { exp_v } else { 3600 };
+                var sa_nm: u8[..63] = "default";
+                if pod.extra.len > 2 {
+                    var sn2: json::Node[>..] = []; var sb2: u8[>..] = [];
+                    let sr2, se2 = json::parse(pod.extra[..], sn2, sb2);
+                    if se2.len == 0 && sr2 {
+                        let sname = pod_wire::field(sr2, "serviceAccountName");
+                        if sname.len > 0 { sa_nm = kboot_ddd::clip(sname, 63); }
+                    }
+                }
+                var tok: u8[>..] = [];
+                let terr = enterprise_service::cmd_mint_sa_token(db, jwt_secret, pod.ns[..], sa_nm[..], exp_s, tok, pod.name[..], pod.meta.id[..], pod.node_name[..], pod.node_uid[..], aud_s);
+                if kboot_ddd::is_err(terr) || tok.len == 0 { return false; }
+                let out_name: const u8[:] = if sub_path.len > 0 && sub_target_name.len > 0 { sub_target_name } else { spath };
+                if !put(dir, out_name, tok[..], overwrite, fmode) { return false; }
+            }
+        }
         s .= s.next;
     }
     return true;
@@ -471,7 +547,9 @@ fn merge_mount_list(mounts: json::Node?, common: u8[>..]&) {
             var k: i64 = 0;
             let lim = if common.len < eff_p.len { common.len } else { eff_p.len };
             while k < lim && common[k] == eff_p[k] { k += 1; }
-            if k < common.len && (k == eff_p.len && common[k] == '/') {
+            if k == common.len && k == eff_p.len {
+                // exact match: keep common unchanged
+            } else if k < common.len && (k == eff_p.len && common[k] == '/') {
                 common.resize(k);
             } else if k < eff_p.len && (k == common.len && eff_p[k] == '/') {
                 // common is already a directory prefix of eff_p
@@ -501,7 +579,7 @@ fn compute_mount_base(spec: json::Node?, mounts: json::Node?, out: u8[>..]&) {
 }
 
 fn populate(db: const kboot_orm::Db&, pod: const workload_ctx::PodAggregate&, volumes: json::Node?, mounts: json::Node?,
-            base: const u8[:], root: const u8[:], overwrite: bool = false) -> bool {
+            base: const u8[:], root: const u8[:], overwrite: bool = false, jwt_secret: const u8[:] = "") -> bool {
     if !volumes || !mounts { return false; }
     var volume .= volumes.first;
     while volume {
@@ -561,7 +639,7 @@ fn populate(db: const kboot_orm::Db&, pod: const workload_ctx::PodAggregate&, vo
         } else if json::member(volume, "secret") {
             if !materialize_secret(db, pod.ns[..], json::member(volume, "secret"), dir[..], "secretName", sub_path, overwrite, sub_target[..]) { return false; }
         } else if json::member(volume, "projected") {
-            if !materialize_projected(db, pod, json::member(volume, "projected"), dir[..], sub_path, overwrite, sub_target[..]) { return false; }
+            if !materialize_projected(db, pod, json::member(volume, "projected"), dir[..], sub_path, overwrite, sub_target[..], jwt_secret) { return false; }
         } else if json::member(volume, "downwardAPI") {
             if !materialize_downward(pod, json::member(volume, "downwardAPI"), dir[..], overwrite, sub_path, sub_target[..]) { return false; }
         } else {
@@ -583,15 +661,298 @@ fn private_dir(data_dir: const u8[:], pod: const workload_ctx::PodAggregate&, ou
     return true;
 }
 
+fn expand_subpath_expr_local(pod: const workload_ctx::PodAggregate&, expr: const u8[:], out: u8[>..]&) -> bool {
+    out.clear();
+    if expr.len == 0 { return false; }
+    var en: json::Node[>..] = []; var eb: u8[>..] = [];
+    let er, ee = json::parse(if pod.env_json.len > 2 { pod.env_json[..] } else { "{}" }, en, eb);
+    var an: json::Node[>..] = []; var ab: u8[>..] = [];
+    let ar, ae = json::parse(if pod.annotations_json.len > 2 { pod.annotations_json[..] } else { "{}" }, an, ab);
+    var ln: json::Node[>..] = []; var lb: u8[>..] = [];
+    let lr, le = json::parse(if pod.labels_json.len > 2 { pod.labels_json[..] } else { "{}" }, ln, lb);
+    var i: i64 = 0;
+    while i < expr.len {
+        if expr[i] == '$' && i + 2 < expr.len && expr[i + 1] == '(' {
+            var e = i + 2;
+            while e < expr.len && expr[e] != ')' { e += 1; }
+            if e < expr.len {
+                let vn = expr[i + 2..e];
+                var resolved = false;
+                if ee.len == 0 && er {
+                    let ev = json::member(er, vn);
+                    if ev {
+                        let s, ok = json::as_string(ev);
+                        let fp_obj = if !ok { pod_wire::field(ev, "fieldPath") } else { "" };
+                        let fp: const u8[:] = if ok && starts_with(s, "\x1fref:") { s[5..] } else { fp_obj };
+                        if fp.len > 0 {
+                            if fp == "metadata.name" { out.append(pod.name[..]); resolved = true; }
+                            else if fp == "metadata.namespace" { out.append(pod.ns[..]); resolved = true; }
+                            else if fp == "metadata.uid" { out.append(pod.meta.id[..]); resolved = true; }
+                            else if fp == "spec.nodeName" { out.append(pod.node_name[..]); resolved = true; }
+                            else if fp == "status.podIP" { out.append(pod.pod_ip[..]); resolved = true; }
+                            else if starts_with(fp, "metadata.annotations['") && ends_with(fp, "']") && fp.len > 24 {
+                                let ak = fp[22..fp.len - 2];
+                                if ae.len == 0 && ar && json::member(ar, ak) {
+                                    let av, aok = json::as_string(json::member(ar, ak));
+                                    if aok && av.len > 0 { out.append(av); resolved = true; }
+                                }
+                            } else if starts_with(fp, "metadata.labels['") && ends_with(fp, "']") && fp.len > 19 {
+                                let lk = fp[17..fp.len - 2];
+                                if le.len == 0 && lr && json::member(lr, lk) {
+                                    let lv, lok = json::as_string(json::member(lr, lk));
+                                    if lok && lv.len > 0 { out.append(lv); resolved = true; }
+                                }
+                            }
+                        } else if ok {
+                            out.append(s); resolved = true;
+                        }
+                    }
+                }
+                if !resolved { return false; }
+                i = e + 1;
+                continue;
+            }
+        }
+        out.push(expr[i]);
+        i += 1;
+    }
+    return out.len > 0 && out[0] != '/' && find(out[..], "..") < 0 && find(out[..], "`") < 0;
+}
+
+fn project_multi_mount_list(db: const kboot_orm::Db&, pod: const workload_ctx::PodAggregate&,
+                            volumes: json::Node?, mounts: json::Node?,
+                            parent: const u8[:], cname: const u8[:], slot_idx: i64&,
+                            multi: u8[>..]&, cnt: i64&, jwt_secret: const u8[:] = "") -> bool {
+    if !volumes || !mounts { return true; }
+    var m .= mounts.first;
+    while m {
+        let mname = pod_wire::field(m, "name");
+        if mname == "kube-api-access-k3s" { m .= m.next; continue; }
+        let mpath = norm_path(pod_wire::field(m, "mountPath"));
+        if !destination(mpath) { return false; }
+        var v .= volumes.first;
+        while v && pod_wire::field(v, "name") != mname { v .= v.next; }
+        if !v { return false; }
+        var sp_buf: u8[>..] = [];
+        let sp_raw = pod_wire::field(m, "subPath");
+        let spe_raw = pod_wire::field(m, "subPathExpr");
+        if sp_raw.len > 0 {
+            if sp_raw[0] == '/' || find(sp_raw, "..") >= 0 { return false; }
+            sp_buf.append(sp_raw);
+        } else if spe_raw.len > 0 {
+            if !expand_subpath_expr_local(pod, spe_raw, sp_buf) { return false; }
+        }
+        let sp = sp_buf[..];
+        let idx = slot_idx;
+        slot_idx += 1;
+        var hpath: u8[>..] = [];
+        var is_rw_vol = false;
+        let ed_n = json::member(v, "emptyDir");
+        let hp_n = json::member(v, "hostPath");
+        let img_n = json::member(v, "image");
+        let cm_n = json::member(v, "configMap");
+        let sec_n = json::member(v, "secret");
+        let dapi_n = json::member(v, "downwardAPI");
+        let proj_n = json::member(v, "projected");
+        if ed_n {
+            is_rw_vol = true;
+            format(hpath, parent, "/vol_", mname);
+            if stat_kind(hpath[..], false) == 0 {
+                if !make_dir(hpath[..]) { return false; }
+                let _ = chmod(hpath[..], 511);
+            }
+            if sp.len > 0 {
+                var sp_pos: i64 = 0;
+                while sp_pos < sp.len {
+                    var sp_end = sp_pos;
+                    while sp_end < sp.len && sp[sp_end] != '/' { sp_end += 1; }
+                    if sp_end > sp_pos {
+                        hpath.push('/'); hpath.append(sp[sp_pos..sp_end]);
+                        if stat_kind(hpath[..], false) == 0 {
+                            if !make_dir(hpath[..]) { return false; }
+                            let _ = chmod(hpath[..], 511);
+                        }
+                    }
+                    sp_pos = sp_end + 1;
+                }
+            }
+        } else if hp_n {
+            let hp = pod_wire::field(hp_n, "path");
+            if hp.len == 0 || hp[0] != '/' || find(hp, "..") >= 0 { return false; }
+            let hpt = pod_wire::field(hp_n, "type");
+            if stat_kind(hp, false) == 0 {
+                if hpt == "FileOrCreate" { let _ = write_file_atomic(hp, ""); let _ = chmod(hp, 438); }
+                else if hpt == "DirectoryOrCreate" || hpt.len == 0 { let _ = make_dir_all(hp); let _ = chmod(hp, 511); }
+            }
+            is_rw_vol = true;
+            hpath.append(hp);
+        } else if img_n {
+            let iref = pod_wire::field(img_n, "reference");
+            if iref.len == 0 { return false; }
+            hpath.append("image://");
+            hpath.append(iref);
+        } else {
+            var target: u8[>..] = [];
+            format(target, parent, "/m_", idx);
+            if stat_kind(target[..], false) == 0 {
+                if !make_dir(target[..]) || !chmod(target[..], 493) { return false; }
+            }
+            if cm_n {
+                if !materialize(db, pod.ns[..], cm_n, target[..], sp, true, "") { return false; }
+            } else if sec_n {
+                if !materialize_secret(db, pod.ns[..], sec_n, target[..], "secretName", sp, true, "") { return false; }
+            } else if dapi_n {
+                if !materialize_downward(pod, dapi_n, target[..], true, sp, "") { return false; }
+            } else if proj_n {
+                if !materialize_projected(db, pod, proj_n, target[..], sp, true, "", jwt_secret) { return false; }
+            } else {
+                return false;
+            }
+            if sp.len > 0 {
+                format(hpath, target[..], "/", sp);
+            } else {
+                hpath.append(target[..]);
+            }
+        }
+        let ro_v, ro_ok = json::as_bool(json::member(m, "readOnly"));
+        let ro_flag: u8 = if (ro_ok && ro_v) || !is_rw_vol { '1' } else { '0' };
+        multi.append(cname); multi.push('\t');
+        multi.append(mpath); multi.push('\t');
+        multi.append(hpath[..]); multi.push('\t');
+        multi.push(ro_flag); multi.push('\n');
+        cnt += 1;
+        m .= m.next;
+    }
+    return true;
+}
+
+fn project_multi_emptydir(db: const kboot_orm::Db&, data_dir: const u8[:], pod: const workload_ctx::PodAggregate&,
+                          spec: json::Node?, volumes: json::Node?, mounts: json::Node?, bind: u8[>..]&,
+                          jwt_secret: const u8[:] = "") -> bool {
+    let sctls = if spec { json::member(spec, "sysctls") } else { null };
+    let has_sctls = sctls && sctls.first;
+    let sidecars = if spec { json::member(spec, "sidecars") } else { null };
+    let inits = if spec { json::member(spec, "initContainers") } else { null };
+    if !volumes && !has_sctls { return false; }
+    var parent: u8[>..] = [];
+    if !private_dir(data_dir, pod, parent) { return false; }
+    if stat_kind(parent[..], false) == 0 && !make_dir(parent[..]) { return false; }
+    if stat_kind(parent[..], false) != 2 || !chmod(parent[..], 493) { return false; }
+    let c0_nm: const u8[:] = if pod.container_name.len > 0 { pod.container_name[..] } else { "main" };
+    var multi: u8[>..] = [];
+    multi.append("multi:");
+    var cnt: i64 = 0;
+    var slot_idx: i64 = 0;
+    if volumes && mounts && mounts.first {
+        if !project_multi_mount_list(db, pod, volumes, mounts, parent[..], c0_nm, slot_idx, multi, cnt, jwt_secret) { return false; }
+    }
+    if volumes && sidecars {
+        var sc .= sidecars.first;
+        while sc {
+            let sm = json::member(sc, "volumeMounts");
+            if sm && sm.first {
+                let snm = pod_wire::field(sc, "name");
+                let sc_cn: const u8[:] = if snm.len > 0 { snm } else { "sidecar" };
+                if !project_multi_mount_list(db, pod, volumes, sm, parent[..], sc_cn, slot_idx, multi, cnt, jwt_secret) { return false; }
+            }
+            sc .= sc.next;
+        }
+    }
+    if volumes && inits {
+        var ic .= inits.first;
+        while ic {
+            let im = json::member(ic, "volumeMounts");
+            if im && im.first {
+                let inm = pod_wire::field(ic, "name");
+                let ic_cn: const u8[:] = if inm.len > 0 { inm } else { "init" };
+                if !project_multi_mount_list(db, pod, volumes, im, parent[..], ic_cn, slot_idx, multi, cnt, jwt_secret) { return false; }
+            }
+            ic .= ic.next;
+        }
+    }
+    if sctls && sctls.first {
+        var sc_i .= sctls.first;
+        while sc_i {
+            let sn = pod_wire::field(sc_i, "name");
+            let sv = pod_wire::field(sc_i, "value");
+            if sn.len > 0 && sn.len <= 128 && find(sn, "..") < 0 && find(sn, "/") < 0 {
+                var gpath: u8[>..] = [];
+                gpath.append("/proc/sys/");
+                for k in sn.len { gpath.push(if sn[k] == '.' { '/' } else { sn[k] }); }
+                var sfile: u8[>..] = [];
+                format(sfile, parent[..], "/sysctl_", slot_idx);
+                slot_idx += 1;
+                if write_file_atomic(sfile[..], str(sv, "\n")[..]) {
+                    let _ = chmod(sfile[..], 292);
+                    multi.append("*\t");
+                    multi.append(gpath[..]); multi.push('\t');
+                    multi.append(sfile[..]); multi.append("\t1\n");
+                    cnt += 1;
+                }
+            }
+            sc_i .= sc_i.next;
+        }
+    }
+    if cnt == 0 { return false; }
+    bind.append(multi[..]);
+    return true;
+}
+
 // A retry never writes through an old bind, even after an ambiguous CRI failure.
-fn project(db: const kboot_orm::Db&, data_dir: const u8[:], pod: workload_ctx::PodAggregate&, bind: u8[>..]&) -> bool {
+fn project(db: const kboot_orm::Db&, data_dir: const u8[:], pod: workload_ctx::PodAggregate&, bind: u8[>..]&,
+           jwt_secret: const u8[:] = "") -> bool {
     var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
     let spec, err = json::parse(pod.extra[..],nodes,buf);
     if err.len > 0 || !spec { return false; }
     let volumes = json::member(spec,"volumes");
     let mounts = json::member(spec,"volumeMounts");
-    if !volumes && !mounts { return true; }
+    let sctls = json::member(spec, "sysctls");
+    let has_sctls = sctls && sctls.first;
+    var has_init_mounts = false;
+    let inits_p = json::member(spec, "initContainers");
+    if inits_p {
+        var ic_p .= inits_p.first;
+        while ic_p && !has_init_mounts {
+            let im_p = json::member(ic_p, "volumeMounts");
+            if im_p {
+                var im_i .= im_p.first;
+                while im_i {
+                    if pod_wire::field(im_i, "name") != "kube-api-access-k3s" { has_init_mounts = true; break; }
+                    im_i .= im_i.next;
+                }
+            }
+            ic_p .= ic_p.next;
+        }
+    }
+    var has_sc_mounts = false;
+    let scs_p = json::member(spec, "sidecars");
+    if scs_p {
+        var sc_p .= scs_p.first;
+        while sc_p && !has_sc_mounts {
+            let sm_p = json::member(sc_p, "volumeMounts");
+            if sm_p {
+                var sm_i .= sm_p.first;
+                while sm_i {
+                    if pod_wire::field(sm_i, "name") != "kube-api-access-k3s" { has_sc_mounts = true; break; }
+                    sm_i .= sm_i.next;
+                }
+            }
+            sc_p .= sc_p.next;
+        }
+    }
+    var has_img_vol = false;
+    if volumes {
+        var iv_p .= volumes.first;
+        while iv_p {
+            if json::member(iv_p, "image") { has_img_vol = true; break; }
+            iv_p .= iv_p.next;
+        }
+    }
+    if !volumes && !mounts && !has_sctls { return true; }
     if bind.len > 0 || pod.pvc_name.len > 0 { return false; }
+    if has_sctls || has_init_mounts || has_sc_mounts || has_img_vol {
+        return project_multi_emptydir(db, data_dir, pod, spec, volumes, mounts, bind, jwt_secret);
+    }
     if !array(volumes) || !mounts || !array(mounts) || !mounts.first { return false; }
     var mount .= mounts.first;
     var has_real_mount = false;
@@ -603,7 +964,8 @@ fn project(db: const kboot_orm::Db&, data_dir: const u8[:], pod: workload_ctx::P
         mount .= mount.next;
     }
     if !has_real_mount { return true; }
-    // Direct hostPath bind for single-mount hostPath volumes (e.g. /etc/hosts FileOrCreate).
+    // Direct hostPath bind for single-mount hostPath volumes (e.g. /etc/hosts FileOrCreate),
+    // including multi-container pods where every container mounts the same hostPath at the same path.
     {
         let sidecars_chk = json::member(spec, "sidecars");
         var real_cnt: i64 = 0;
@@ -613,35 +975,59 @@ fn project(db: const kboot_orm::Db&, data_dir: const u8[:], pod: workload_ctx::P
             if pod_wire::field(mchk, "name") != "kube-api-access-k3s" { real_cnt += 1; single_m .= mchk; }
             mchk .= mchk.next;
         }
-        if volumes && real_cnt == 1 && single_m && (!sidecars_chk || !sidecars_chk.first) {
+        if volumes && real_cnt == 1 && single_m {
             let sm_nm = pod_wire::field(single_m, "name");
-            var vchk .= volumes.first;
-            while vchk && pod_wire::field(vchk, "name") != sm_nm { vchk .= vchk.next; }
-            let hp_n = if vchk { json::member(vchk, "hostPath") } else { null };
-            if hp_n {
-                let hp = pod_wire::field(hp_n, "path");
-                if hp.len == 0 || hp[0] != '/' || find(hp, "..") >= 0 { return false; }
-                let hpt = pod_wire::field(hp_n, "type");
-                if stat_kind(hp, false) == 0 {
-                    if hpt == "FileOrCreate" { let _ = write_file_atomic(hp, ""); }
-                    else if hpt == "DirectoryOrCreate" { let _ = make_dir_all(hp); }
+            let mp = norm_path(pod_wire::field(single_m, "mountPath"));
+            var sc_same = true;
+            if sidecars_chk && sidecars_chk.first {
+                var sc .= sidecars_chk.first;
+                while sc && sc_same {
+                    let sm = json::member(sc, "volumeMounts");
+                    if sm && sm.first {
+                        var smi .= sm.first;
+                        while smi {
+                            let snm = pod_wire::field(smi, "name");
+                            if snm != "kube-api-access-k3s" {
+                                if snm != sm_nm || norm_path(pod_wire::field(smi, "mountPath")) != mp {
+                                    sc_same = false; break;
+                                }
+                            }
+                            smi .= smi.next;
+                        }
+                    }
+                    sc .= sc.next;
                 }
-                let mp = norm_path(pod_wire::field(single_m, "mountPath"));
-                pod.mount_path = kboot_ddd::clip(mp, 127);
-                bind.append(hp);
-                return true;
+            }
+            if sc_same {
+                var vchk .= volumes.first;
+                while vchk && pod_wire::field(vchk, "name") != sm_nm { vchk .= vchk.next; }
+                let hp_n = if vchk { json::member(vchk, "hostPath") } else { null };
+                if hp_n {
+                    let hp = pod_wire::field(hp_n, "path");
+                    if hp.len == 0 || hp[0] != '/' || find(hp, "..") >= 0 { return false; }
+                    let hpt = pod_wire::field(hp_n, "type");
+                    if stat_kind(hp, false) == 0 {
+                        if hpt == "FileOrCreate" { let _ = write_file_atomic(hp, ""); let _ = chmod(hp, 438); }
+                        else if hpt == "DirectoryOrCreate" || hpt.len == 0 { let _ = make_dir_all(hp); let _ = chmod(hp, 511); }
+                    }
+                    pod.mount_path = kboot_ddd::clip(mp, 127);
+                    bind.append(hp);
+                    return true;
+                }
             }
         }
     }
     var base_buf: u8[>..] = [];
     compute_mount_base(spec, mounts, base_buf);
     let base = base_buf[..];
-    if !destination(base) { return false; }
+    if find(pod.extra[..], "\"subPathExpr\"") >= 0 || !destination(base) {
+        return project_multi_emptydir(db, data_dir, pod, spec, volumes, mounts, bind, jwt_secret);
+    }
     if pod.mount_path.len > 0 && pod.mount_path[..] != base { return false; }
     var parent: u8[>..] = [];
     if !private_dir(data_dir,pod,parent) { return false; }
     if stat_kind(parent[..],false) == 0 && !make_dir(parent[..]) { return false; }
-    if stat_kind(parent[..],false) != 2 || !chmod(parent[..],448) { return false; }
+    if stat_kind(parent[..],false) != 2 || !chmod(parent[..],493) { return false; }
     // Publish once per Pod UID. Image pull retries must not grow the tree.
     let root = str(parent[..],"/snapshot");
     let sidecars = json::member(spec, "sidecars");
@@ -652,14 +1038,14 @@ fn project(db: const kboot_orm::Db&, data_dir: const u8[:], pod: workload_ctx::P
         var tag: u8[>..] = []; kboot_auth::hex_encode(nonce[..],tag);
         let stage = str(parent[..],"/",tag[..]);
         if stat_kind(stage[..],false) != 0 || !make_dir(stage[..]) { return false; }
-        var pop_ok = populate(db,pod,volumes,mounts,base,stage[..],false);
+        var pop_ok = populate(db,pod,volumes,mounts,base,stage[..],false,jwt_secret);
         if pop_ok && sidecars {
             var sc .= sidecars.first;
             while sc && pop_ok {
                 let sm = json::member(sc, "volumeMounts");
                 if sm && sm.first {
                     has_sc_mounts = true;
-                    pop_ok = populate(db, pod, volumes, sm, base, stage[..], false);
+                    pop_ok = populate(db, pod, volumes, sm, base, stage[..], false, jwt_secret);
                 }
                 sc .= sc.next;
             }
@@ -697,15 +1083,19 @@ fn refresh(db: const kboot_orm::Db&, data_dir: const u8[:], pod: const workload_
     var parent: u8[>..] = [];
     if !private_dir(data_dir, pod, parent) { return false; }
     let root = str(parent[..], "/snapshot");
-    if stat_kind(root[..], false) != 2 { return false; }
     var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
     let spec, err = json::parse(pod.extra[..], nodes, buf);
     if err.len > 0 || !spec { return false; }
     let mounts = json::member(spec, "volumeMounts");
+    let volumes = json::member(spec, "volumes");
+    if stat_kind(root[..], false) != 2 {
+        if stat_kind(parent[..], false) != 2 { return false; }
+        var dummy_bind: u8[>..] = [];
+        return project_multi_emptydir(db, data_dir, pod, spec, volumes, mounts, dummy_bind);
+    }
     if !mounts || !array(mounts) || !mounts.first { return false; }
     var base_buf: u8[>..] = [];
     compute_mount_base(spec, mounts, base_buf);
-    let volumes = json::member(spec, "volumes");
     var ok = populate(db, pod, volumes, mounts, base_buf[..], root[..], true);
     let sidecars = json::member(spec, "sidecars");
     if ok && sidecars {

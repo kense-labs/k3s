@@ -785,3 +785,26 @@ fn statefulset_create(ns: const cluster_ctx::NamespaceAggregate&, name: const u8
         update_partition: if update_partition > 0 { update_partition } else { 0 },
     }, kboot_ddd::ok_err();
 }
+
+// Deterministic Kubernetes-style ControllerRevision hash from StatefulSet pod template fields so
+// rolling back to an earlier template reuses its exact prior revision string.
+fn statefulset_revision_hash(sts: const StatefulSetAggregate&, out: u8[>..]&) {
+    out.clear();
+    var h: u64 = 14695981039346656037;
+    let parts: const u8[:][4] = [sts.image[..], sts.command[..], sts.args[..], sts.env_json[..]];
+    for p in 4 {
+        for i in parts[p].len {
+            h = (h ^ parts[p][i]) * 1099511628211;
+        }
+        h = (h ^ 31) * 1099511628211;
+    }
+    let hex = "0123456789abcdef";
+    out.append(sts.name[..]);
+    out.push('-');
+    var shift: i32 = 36;
+    while shift >= 0 {
+        let nib = ((h >> (shift as u64)) & 15) as i64;
+        out.push(hex[nib]);
+        shift -= 4;
+    }
+}

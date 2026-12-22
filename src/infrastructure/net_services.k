@@ -2249,6 +2249,10 @@ fn read_overlay_routes(db: const kboot_orm::Db&, local_node: const u8[:], wanted
         let _ = kboot_orm::sqlite_col_text(st, 3, pex);
         let eff_p = if cport > 0 && cport <= 65535 { cport as! i32 } else { 80 };
         push_overlay_unique(wanted, OverlayRoute { vip: kboot_ddd::clip(pip[..], 31), vport: eff_p, kind: 1, pod_uid: kboot_ddd::clip(uid[..], 63), .. });
+        if cport <= 0 {
+            push_overlay_unique(wanted, OverlayRoute { vip: kboot_ddd::clip(pip[..], 31), vport: 8080, kind: 1, pod_uid: kboot_ddd::clip(uid[..], 63), .. });
+            push_overlay_unique(wanted, OverlayRoute { vip: kboot_ddd::clip(pip[..], 31), vport: 8081, kind: 4, pod_uid: kboot_ddd::clip(uid[..], 63), .. });
+        }
         if pex.len > 2 && find(pex[..], "\"ports\"") >= 0 {
             var en: json::Node[>..] = []; var eb: u8[>..] = [];
             let er, ee = json::parse(pex[..], en, eb);

@@ -501,12 +501,13 @@ CREATE TABLE IF NOT EXISTS k3s_generic_docs (
 );
 CREATE INDEX IF NOT EXISTS idx_k3s_gdocs_ns ON k3s_generic_docs(gvk_key, namespace);
 CREATE TABLE IF NOT EXISTS k3s_watch_events (
-    rv INTEGER PRIMARY KEY,
+    rv INTEGER NOT NULL,
     gvk_key TEXT NOT NULL,
     namespace TEXT NOT NULL DEFAULT '',
     name TEXT NOT NULL,
     ev_type TEXT NOT NULL,
-    obj_json TEXT NOT NULL
+    obj_json TEXT NOT NULL,
+    PRIMARY KEY (rv, gvk_key)
 );
 CREATE INDEX IF NOT EXISTS idx_k3s_wev_gvk ON k3s_watch_events(gvk_key, rv);
 INSERT INTO k3s_generic_docs (id,gvk_key,namespace,name,body_json,rv,version,created_at_ms,updated_at_ms) VALUES

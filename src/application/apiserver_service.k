@@ -829,14 +829,21 @@ fn cmd_create_pod_ext(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     if kboot_ddd::is_err(rerr) { return rerr; }
 
     // A reconcile pass may still hold a deleted or superseded Deployment snapshot.
+    // Negative deployment_version allows proportional scale-up of an older RS while still fencing on Deployment version.
     if template_hash.len > 0 {
-        let owner, oe = kboot_orm::db_prepare(db,
-            "SELECT 1 FROM k3s_deployments WHERE id=? AND namespace=? AND version=? AND template_hash=?");
+        let check_hash = deployment_version >= 0;
+        let check_ver: i64 = if deployment_version < 0 { -deployment_version } else { deployment_version };
+        let sql_own: const u8[:] = if check_hash {
+            "SELECT 1 FROM k3s_deployments WHERE id=? AND namespace=? AND version=? AND template_hash=?"
+        } else {
+            "SELECT 1 FROM k3s_deployments WHERE id=? AND namespace=? AND version=?"
+        };
+        let owner, oe = kboot_orm::db_prepare(db, sql_own);
         if kboot_ddd::is_err(oe) { return oe; }
         let valid = kboot_orm::sqlite_bind_text(owner,1,owner_uid) == 0 &&
                     kboot_orm::sqlite_bind_text(owner,2,ns_name) == 0 &&
-                    kboot_orm::sqlite_bind_int(owner,3,deployment_version) == 0 &&
-                    kboot_orm::sqlite_bind_text(owner,4,template_hash) == 0 &&
+                    kboot_orm::sqlite_bind_int(owner,3,check_ver) == 0 &&
+                    (!check_hash || kboot_orm::sqlite_bind_text(owner,4,template_hash) == 0) &&
                     kboot_orm::sqlite_step(owner) == kboot_orm::SQLITE_ROW;
         kboot_orm::sqlite_finalize(owner);
         if !valid {
@@ -932,21 +939,112 @@ fn matches_pod_assignment(pod: const workload_ctx::PodAggregate&, uid: const u8[
            version > 0 && pod.meta.loaded_version == version;
 }
 
+// Record a Deployment watch update into k3s_watch_events so active watches observe readiness transitions immediately.
+fn record_deployment_watch_event(db: const kboot_orm::Db&, dep: const workload_ctx::DeploymentAggregate&,
+                                 ready_cnt: i64, obs_gen: i64, next_ver: i64, drv: i64) {
+    let unavail: i64 = if dep.replicas > ready_cnt { dep.replicas - ready_cnt } else { 0 };
+    let is_avail = ready_cnt >= dep.replicas;
+    let st_reps: i64 = if obs_gen == 0 && ready_cnt == 0 { 0 } else { dep.replicas };
+    let st_upd: i64 = if obs_gen >= dep.generation { st_reps } else { ready_cnt };
+    var out: u8[>..] = [];
+    out.append("{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":");
+    json::format_string(out, dep.name[..]);
+    out.append(",\"namespace\":"); json::format_string(out, dep.ns[..]);
+    out.append(",\"uid\":"); json::format_string(out, dep.meta.id[..]);
+    if dep.extra.len > 2 && find(dep.extra[..], "\"metaLabels\":") >= 0 {
+        var mn: json::Node[>..] = []; var mb: u8[>..] = [];
+        let mr, me = json::parse(dep.extra[..], mn, mb);
+        let ml = if me.len == 0 && mr { json::member(mr, "metaLabels") } else { null };
+        if ml && ml.first { out.append(",\"labels\":"); generic_store::write_json(ml, out, 0); }
+    }
+    format(out, ",\"generation\":", dep.generation, ",\"resourceVersion\":\"", next_ver,
+           "\"},\"spec\":{\"replicas\":", dep.replicas, ",\"selector\":{\"matchLabels\":{");
+    json::format_string(out, dep.selector_key[..]);
+    out.push(':');
+    json::format_string(out, dep.selector_val[..]);
+    out.append("}},\"template\":{\"metadata\":{\"labels\":{");
+    json::format_string(out, dep.selector_key[..]);
+    out.push(':');
+    json::format_string(out, dep.selector_val[..]);
+    var tgp_w: i64 = 30;
+    if dep.extra.len > 2 && find(dep.extra[..], "\"terminationGracePeriodSeconds\":") >= 0 {
+        var tn_w: json::Node[>..] = []; var tb_w: u8[>..] = [];
+        let tr_w, te_w = json::parse(dep.extra[..], tn_w, tb_w);
+        if te_w.len == 0 && tr_w {
+            let tv_w, tok_w = json::as_i64(json::member(tr_w, "terminationGracePeriodSeconds"));
+            if tok_w && tv_w >= 0 { tgp_w = tv_w; }
+        }
+    }
+    format(out, "}},\"spec\":{\"terminationGracePeriodSeconds\":", tgp_w, ",\"containers\":[{\"name\":\"main\",\"image\":");
+    json::format_string(out, dep.image[..]);
+    format(out, "}]}}},\"status\":{\"observedGeneration\":", obs_gen,
+           ",\"replicas\":", st_reps, ",\"updatedReplicas\":", st_upd,
+           ",\"readyReplicas\":", ready_cnt, ",\"availableReplicas\":", ready_cnt,
+           ",\"unavailableReplicas\":", unavail, ",\"conditions\":[{\"type\":\"Available\",\"status\":\"",
+           if is_avail { "True" } else { "False" }, "\",\"reason\":\"",
+           if is_avail { "MinimumReplicasAvailable" } else { "MinimumReplicasUnavailable" },
+           "\"},{\"type\":\"Progressing\",\"status\":\"True\",\"reason\":\"",
+           if is_avail { "NewReplicaSetAvailable" } else { "ReplicaSetUpdated" }, "\"}]}}");
+    generic_store::record_watch_event(db, drv, "apps/v1/deployments", dep.ns[..], dep.name[..], "MODIFIED", out[..]);
+}
+
 // The kubelet runs after the controller count. Publish its phase changes
 // and the owning Deployment count together, including remote observations.
 fn refresh_deployment_ready(db: const kboot_orm::Db&, pod: const workload_ctx::PodAggregate&) -> kboot_ddd::DomainError {
     if pod.owner_uid.len == 0 { return kboot_ddd::ok_err(); }
+    let dsql = str(DEP_SELECT_COLS, " WHERE id = ?");
+    let qst, qerr = kboot_orm::db_prepare(db, dsql[..]);
+    if kboot_ddd::is_err(qerr) { return qerr; }
+    let _ = kboot_orm::sqlite_bind_text(qst, 1, pod.owner_uid[..]);
+    let has_dep = kboot_orm::sqlite_step(qst) == kboot_orm::SQLITE_ROW;
+    var dep = workload_ctx::DeploymentAggregate { .. };
+    if has_dep { dep = hydrate_deployment(qst); }
+    kboot_orm::sqlite_finalize(qst);
+    if !has_dep { return kboot_ddd::ok_err(); }
+    let cst, cerr = kboot_orm::db_prepare(db,
+        "SELECT count(*) FROM k3s_pods p WHERE p.owner_uid=? AND p.deletion_timestamp_ms=0 AND p.phase='Running' AND (p.ready != 0 OR instr(p.template_extra, '\"readinessProbe\"') = 0) AND (p.template_hash='' OR ?='' OR p.template_hash=?)");
+    if kboot_ddd::is_err(cerr) { return cerr; }
+    let _ = kboot_orm::sqlite_bind_text(cst, 1, dep.meta.id[..]);
+    let _ = kboot_orm::sqlite_bind_text(cst, 2, dep.template_hash[..]);
+    let _ = kboot_orm::sqlite_bind_text(cst, 3, dep.template_hash[..]);
+    var new_ready: i64 = 0;
+    if kboot_orm::sqlite_step(cst) == kboot_orm::SQLITE_ROW { new_ready = kboot_orm::sqlite_col_int(cst, 0); }
+    kboot_orm::sqlite_finalize(cst);
+    if new_ready == dep.ready_replicas { return kboot_ddd::ok_err(); }
+    // Defer reporting full readiness if older owned ReplicaSets still need to be scaled down by reconcile_deployments.
+    if new_ready >= dep.replicas && dep.replicas > 0 {
+        let rst, rerr = kboot_orm::db_prepare(db, "SELECT body_json FROM k3s_generic_docs WHERE gvk_key='apps/v1/replicasets' AND namespace=?");
+        if !kboot_ddd::is_err(rerr) {
+            let _ = kboot_orm::sqlite_bind_text(rst, 1, dep.ns[..]);
+            var has_old_active = false;
+            var rdoc: u8[>..] = [];
+            while kboot_orm::sqlite_step(rst) == kboot_orm::SQLITE_ROW {
+                rdoc.clear();
+                let _ = kboot_orm::sqlite_col_text(rst, 0, rdoc);
+                if find(rdoc[..], dep.meta.id[..]) < 0 { continue; }
+                let hash_tag = str("\"pod-template-hash\":\"", dep.template_hash[..], "\"");
+                if dep.template_hash.len > 0 && find(rdoc[..], hash_tag[..]) >= 0 { continue; }
+                if find(rdoc[..], "\"replicas\":0") < 0 { has_old_active = true; break; }
+            }
+            kboot_orm::sqlite_finalize(rst);
+            if has_old_active { return kboot_ddd::ok_err(); }
+        }
+    }
+    let eff_ogen = if dep.observed_generation < dep.generation { dep.generation } else { dep.observed_generation };
     let drv, _ = schema::next_rv(db);
     let stmt, err = kboot_orm::db_prepare(db,
-        "UPDATE k3s_deployments SET ready_replicas=(SELECT count(*) FROM k3s_pods p WHERE p.owner_uid=k3s_deployments.id AND p.deletion_timestamp_ms=0 AND p.phase='Running' AND (p.template_hash='' OR k3s_deployments.template_hash='' OR p.template_hash=k3s_deployments.template_hash)), rv=?, updated_at_ms=? WHERE id=?");
+        "UPDATE k3s_deployments SET ready_replicas=?, observed_generation=?, rv=?, version=version+1, updated_at_ms=? WHERE id=?");
     if kboot_ddd::is_err(err) { return err; }
     defer kboot_orm::sqlite_finalize(stmt);
-    if kboot_orm::sqlite_bind_int(stmt,1,drv) != 0 ||
-       kboot_orm::sqlite_bind_int(stmt,2,pod.meta.updated_at_ms) != 0 ||
-       kboot_orm::sqlite_bind_text(stmt,3,pod.owner_uid[..]) != 0 ||
+    if kboot_orm::sqlite_bind_int(stmt, 1, new_ready) != 0 ||
+       kboot_orm::sqlite_bind_int(stmt, 2, eff_ogen) != 0 ||
+       kboot_orm::sqlite_bind_int(stmt, 3, drv) != 0 ||
+       kboot_orm::sqlite_bind_int(stmt, 4, pod.meta.updated_at_ms) != 0 ||
+       kboot_orm::sqlite_bind_text(stmt, 5, dep.meta.id[..]) != 0 ||
        kboot_orm::sqlite_step(stmt) != kboot_orm::SQLITE_DONE {
         return kboot_ddd::err_infra("deployment_status","cannot refresh Deployment readiness");
     }
+    record_deployment_watch_event(db, dep, new_ready, eff_ogen, dep.meta.version + 1, drv);
     return kboot_ddd::ok_err();
 }
 
@@ -1383,10 +1481,11 @@ fn cmd_rollback_deployment(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHu
 @kboot_ddd::CommandHandler("ChangeDeployment")
 fn cmd_change_deployment(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                          dep: workload_ctx::DeploymentAggregate&, replicas: i64, image: const u8[:],
-                         args: const u8[:], corr: const kboot_ddd::CorrelationContext&) -> kboot_ddd::DomainError {
+                         args: const u8[:], corr: const kboot_ddd::CorrelationContext&,
+                         force_rollout: bool = false) -> kboot_ddd::DomainError {
     var next = dep;
     var events = kboot_ddd::EventCollector { .. };
-    let change = workload_ctx::deployment_change(next,replicas,image,args,events,corr);
+    let change = workload_ctx::deployment_change(next,replicas,image,args,events,corr,force_rollout);
     if kboot_ddd::is_err(change) { return change; }
     let begin = kboot_orm::db_begin(db);
     if kboot_ddd::is_err(begin) { return begin; }
@@ -1411,6 +1510,7 @@ fn cmd_change_deployment(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&
     kboot_orm::sqlite_finalize(stmt);
     if !saved { return kboot_ddd::err_infra("deployment_write","cannot update deployment"); }
     if kboot_orm::sqlite_changes(db.handle) != 1 { return kboot_ddd::err_concurrency("deployment changed"); }
+    record_deployment_watch_event(db, next, next.ready_replicas, next.observed_generation, next.meta.version, rv);
     committing = true;
     let ec = commit_uow(db,events,hub,"deployments");
     if kboot_ddd::is_err(ec) { return ec; }
@@ -1448,10 +1548,9 @@ fn cmd_delete_deployment(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&
             if kboot_ddd::is_err(err) { return err; }
         }
     }
-    let stmt, pe = kboot_orm::db_prepare(db,"DELETE FROM k3s_deployments WHERE id=? AND version=?");
+    let stmt, pe = kboot_orm::db_prepare(db,"DELETE FROM k3s_deployments WHERE id=?");
     if kboot_ddd::is_err(pe) { return pe; }
     let saved = kboot_orm::sqlite_bind_text(stmt,1,dep.meta.id[..]) == 0 &&
-                kboot_orm::sqlite_bind_int(stmt,2,dep.meta.version) == 0 &&
                 kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_DONE;
     kboot_orm::sqlite_finalize(stmt);
     if !saved { return kboot_ddd::err_infra("deployment_delete","cannot delete deployment"); }

@@ -443,18 +443,19 @@ fn deployment_create(ns: const cluster_ctx::NamespaceAggregate&, name: const u8[
 }
 
 fn deployment_change(dep: DeploymentAggregate&, replicas: i64, image: const u8[:], args: const u8[:],
-                     events: kboot_ddd::EventCollector&, corr: const kboot_ddd::CorrelationContext&) -> kboot_ddd::DomainError {
+                     events: kboot_ddd::EventCollector&, corr: const kboot_ddd::CorrelationContext&,
+                     force_rollout: bool = false) -> kboot_ddd::DomainError {
     if replicas < 0 || replicas > 10000 {
         return kboot_ddd::err_validation("replicas","replicas must be in 0..10000");
     }
     if (image.len > 0 && !image_ref_valid(image)) || args.len > 4095 {
         return kboot_ddd::err_validation("template","invalid image or arguments");
     }
-    let rollout = (image.len > 0 && image != dep.image[..]) || (args.len > 0 && args != dep.args[..]);
+    let rollout = force_rollout || (image.len > 0 && image != dep.image[..]) || (args.len > 0 && args != dep.args[..]);
     dep.replicas = replicas;
     dep.generation += 1;
     if rollout {
-        dep.image = image;
+        if image.len > 0 { dep.image = image; }
         if args.len > 0 { dep.args = args; }
         dep.template_hash = kboot_ddd::clip(str("gen-",dep.generation)[..],31);
     }
