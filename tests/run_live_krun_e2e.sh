@@ -32,6 +32,7 @@ K3S_BIN="$K3S_BIN" "$PY" -B "$ROOT/tests/watch_contracts.py"
 K3S_BIN="$K3S_BIN" "$PY" -B "$ROOT/tests/watch_load.py"
 K3S_BIN="$K3S_BIN" "$PY" -B "$ROOT/tests/krun_only.py"
 K3S_BIN="$K3S_BIN" "$PY" -B "$ROOT/tests/managed_runtime.py"
+K3S_BIN="$K3S_BIN" "$PY" -B "$ROOT/tests/overlap_start.py"
 K3S_BIN="$K3S_BIN" "$PY" -B "$ROOT/tests/cri_reply_loss.py"
 K3S_BIN="$K3S_BIN" "$PY" -B "$ROOT/tests/write_transactions.py"
 # Give the streaming tests their own gateway and verify its CRI cleanup immediately.

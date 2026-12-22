@@ -59,6 +59,7 @@ StartReceipt — TLC passed both sizes (19, 28 distinct states)
 Error: Invariant SingleInstance is violated.
 Error: Invariant UncertainRetained is violated.
 Error: Invariant CommittedExists is violated.
+Overlap without permit — Error: Invariant CommittedExists is violated.
 
 DeploymentWrite — TLC passed both sizes (762, 1959 distinct states)
 Error: Invariant CurrentOwner is violated.

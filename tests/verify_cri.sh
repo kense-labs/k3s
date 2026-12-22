@@ -201,8 +201,10 @@ for size in 2 3; do
     check_receipt "receipt$size" || { cat "receipt$size.log"; exit 1; }
     grep -E 'No error has been found|distinct states found' "receipt$size.log"
 done
-for fault in duplicate lost race; do
+for fault in duplicate lost race overlap; do
     case "$fault" in
+        overlap) sed '/^OtherTick ==/,/^LateCommit ==/s/request = 0/TRUE/' receipt >StartReceipt.tla
+                 invariant=CommittedExists ;;
         duplicate) sed '/^    .* live = {}$/d' receipt >StartReceipt.tla
                    invariant=SingleInstance ;;
         lost) sed "s/live' = live$/live' = {}/" receipt >StartReceipt.tla

@@ -430,6 +430,10 @@ fn decode_k8s_pb_to_json(raw: const u8[:], kind: const u8[:], out: u8[>..]&) -> 
 }
 
 // Trigger full control-plane + kubelet reconciliation pass
+// One server owns one local kubelet. Keep ownership from inventory through
+// postStart and status commit so recovery cannot adopt an in-flight start.
+struct KubeletPermit { available: bool }
+
 fn run_reconcile_pass(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                       hub: kboot_realtime::WakeHub&, now_ms: i64,
                       out_json: u8[>..]&, force_cp: bool = false) {
@@ -438,7 +442,10 @@ fn run_reconcile_pass(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     let s_ops = if !is_leader || (ctx.disable_scheduler && !force_cp) { 0 } else { scheduler_service::schedule_pending_pods_local(db, hub, ctx.node_name[..], now_ms) };
     var live: runtime_ctx::RuntimeIdentity[>..] = [];
     var k_ops: i64 = 0;
-    if !ctx.disable_agent && is_leader {
+    // Coalesce overlapping ticks without blocking API workers on lifecycle hooks.
+    let permit, owns_kubelet = qpoll<KubeletPermit>();
+    defer { if owns_kubelet { qput(permit); } }
+    if owns_kubelet && !ctx.disable_agent && is_leader {
         k_ops = kubelet_service::sync_observed(db, ctx.krun, hub, ctx.node_name[..], ctx.node_ip[..], now_ms, live, ctx.local_kubelet_port, ctx.cluster_cidr6[..], ctx.relay_secret[..]);
     }
     if is_leader && ctx.cluster_cidr6.len > 0 {
@@ -459,7 +466,8 @@ fn run_reconcile_pass(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         }
     }
     let e_ops = if !is_leader || (ctx.disable_controller_manager && !force_cp) { 0 } else { controller_service::reconcile_endpoints(db, now_ms) };
-    if is_leader && (!ctx.disable_controller_manager || force_cp) {
+    // A skipped observation is not evidence that all backends disappeared.
+    if owns_kubelet && is_leader && (!ctx.disable_controller_manager || force_cp) {
         controller_service::project_runtime(db, ctx.storage_dir[..], now_ms, live[..]);
     }
     format(out_json, "{\"controller_ops\":", c_ops, ",\"scheduled\":", s_ops, ",\"kubelet_ops\":", k_ops, ",\"endpoints_synced\":", e_ops, "}");

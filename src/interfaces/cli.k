@@ -4567,6 +4567,7 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
         net_services::start_overlay_pool(db_path[..], rt, local_nd_buf[..], relay_sec_buf[..], overlay_routes_buf[..], overlay_pool, https_port);
     }
     defer net_services::stop_overlay_pool(overlay_pool);
+    qput(k8s_router::KubeletPermit { available: true });
     let reconcile_thread = thread_spawn(reconcile_bg_thread, tick_ms, sctx, db_path[..], child > 0, dd_buf[..], rt_id_buf[..]);
     defer {
         qput(ReconcileStop { stop: true });

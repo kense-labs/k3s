@@ -32,11 +32,18 @@ Commit ==
     /\ committed = 0 /\ request # 0 /\ Finish
     /\ committed' = request
     /\ UNCHANGED <<issued,delayed,live>>
+\* A second local tick can observe a sandbox during postStart. Its
+\* inventory-to-CAS pass requires the permit held by the first request.
+OtherTick ==
+    /\ committed = 0 /\ Cardinality(live) = 1
+    /\ request = 0
+    /\ committed' \in live
+    /\ UNCHANGED <<issued,live,delayed,request,fresh>>
 LateCommit ==
     /\ committed = 0 /\ delayed # {}
     /\ committed' \in delayed
     /\ UNCHANGED <<issued,delayed,live,request,fresh>>
-Next == Launch \/ Recover \/ Reject \/ Lost \/ Commit \/ LateCommit \/ UNCHANGED vars
+Next == Launch \/ Recover \/ Reject \/ Lost \/ Commit \/ LateCommit \/ OtherTick \/ UNCHANGED vars
 Spec == Init /\ [][Next]_vars
 SingleInstance == Cardinality(live) <= 1
 CommittedExists == committed = 0 \/ committed \in live
