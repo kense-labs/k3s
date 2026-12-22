@@ -2,7 +2,7 @@
 
 本轮变更仅涉及测量。没有生产代码优化，六项 P0 均未验收。
 
-[历史原始数据](upstream-linux-arm64-historical.json)与[本轮原始数据](upstream-linux-arm64.json)来自不同轮次。仅本轮两列可直接同机比较。OrbStack Linux aarch64，12 个逻辑 CPU，使用通过 SHA256SUMS 的 GitHub v1.37.10 ARM64 发布包和 Go v1.37.4+k3s1。编译和模型检查结束后运行一次扩展基准，两个二进制的 SHA-256 在 JSON 内。API 基准配置了不存在的外部 CRI socket，RSS 不能代表带工作负载的整套集群。
+[历史原始数据](upstream-linux-arm64-historical.json)与[本轮原始数据](upstream-linux-arm64-v1.37.10.json)来自不同轮次。仅本轮两列可直接同机比较。OrbStack Linux aarch64，12 个逻辑 CPU，使用通过 SHA256SUMS 的 GitHub v1.37.10 ARM64 发布包和 Go v1.37.4+k3s1。编译和模型检查结束后运行一次扩展基准，两个二进制的 SHA-256 在 JSON 内。API 基准配置了不存在的外部 CRI socket，RSS 不能代表带工作负载的整套集群。
 
 ```sh
 bash tests/bench_isolated.sh /path/to/k3s-v1.37.10-linux-arm64/k3s /usr/local/bin/k3s

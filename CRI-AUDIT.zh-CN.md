@@ -101,6 +101,8 @@ server 和 agent 默认在各自的私有数据目录解包并校验运行时，
 
 ## 性能
 
+> [f3eff61 的 Linux ARM64 验证](benchmarks/f3eff61-linux-arm64/README.md)覆盖双 TLS 监听、五组企业场景及三轮 krun GA 测试。TLS 工作线程等待通道投递。空闲 RSS 仍超过 94 MiB。多节点测试在同一主机上运行。
+
 基准和覆盖率使用 Linux ARM64 独立编译的 k3s。对照样本记录控制面二进制摘要。发布包由固定版本的 K 编译器通过 k build 生成，和基准构建的控制面摘要不同。已逐字节比对 Linux 发布包和基准程序所嵌入的 krun、knix 和引导文件，运行时摘要均为 `6645a7a9fdfb421646035af4a0d22abdc0f8236e70017bd58e3e8c772851d499`。
 
 以下 SHA-256 标识实际测试的内嵌文件。构建后 knix 工作区的后续改动未计入本轮结果。
