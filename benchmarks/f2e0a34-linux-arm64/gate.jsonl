@@ -1,0 +1,4 @@
+{"sha256": "3ec79db1e8f2fc235f39c78465c812fb345688e005a76397842a3496796d73ca", "disable_thp": false, "kib": {"Rss": 49596, "Pss": 45388, "Anonymous": 43464, "AnonHugePages": 38912}, "threads": 21, "thp_policy": "inherit", "server_thp_enabled": 1}
+{"sha256": "3ec79db1e8f2fc235f39c78465c812fb345688e005a76397842a3496796d73ca", "disable_thp": false, "kib": {"Rss": 13652, "Pss": 9134, "Anonymous": 7520, "AnonHugePages": 0}, "threads": 21, "thp_policy": "default", "server_thp_enabled": 0}
+{"sha256": "3ec79db1e8f2fc235f39c78465c812fb345688e005a76397842a3496796d73ca", "disable_thp": false, "kib": {"Rss": 13632, "Pss": 9329, "Anonymous": 7500, "AnonHugePages": 0}, "threads": 21, "thp_policy": "default", "server_thp_enabled": 0}
+{"sha256": "3ec79db1e8f2fc235f39c78465c812fb345688e005a76397842a3496796d73ca", "disable_thp": false, "kib": {"Rss": 14308, "Pss": 10021, "Anonymous": 8176, "AnonHugePages": 2048}, "threads": 21, "thp_policy": "default", "server_thp_enabled": 0}
