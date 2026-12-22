@@ -566,7 +566,14 @@ def data_writes(api, ns):
         for invalid in ({"spec":{}},{"immutable":"true"},{"kind":"Pod"},{"apiVersion":"v2"}):
             api.call(path,"PATCH",invalid,(422,))
         if secret:
-            api.call(endpoint,"POST",{**body,"immutable":True},(422,))
+            api.call(endpoint,"POST",{**body,"immutable":True},(409,))
+            immutable = {**body, "metadata": {"name": "locked"}, "immutable": True}
+            locked = api.call(endpoint, "POST", immutable, (201,))
+            assert locked["immutable"] is True
+            api.call(endpoint+"/locked", "PATCH", {"data": {"keep": encode("modified")}}, (422,))
+            api.call(endpoint+"/locked", "PATCH", {"immutable": False}, (422,))
+            assert api.call(endpoint+"/locked") == locked
+            api.call(endpoint+"/locked", "DELETE")
             api.call(path,"PATCH",{"data":{"x":"bad!"}},(422,))
             api.call(path,"PATCH",{"type":"kubernetes.io/tls"},(422,))
         assert api.call(path) == first

@@ -501,6 +501,54 @@ recursive fn same_value(a: json::Node?, b: json::Node?, depth: i32) -> bool {
     }
 }
 
+// Validate fields before any write, including fields omitted by merge-patch nulls.
+fn validate_update_fields(root: json::Node?, kind: const u8[:]) -> kboot_ddd::DomainError {
+    let supplied = json::member(root, "kind");
+    if supplied {
+        let value, valid = json::as_string(supplied);
+        if !valid || value != kind { return kboot_ddd::err_validation("kind", "resource kind differs from URL"); }
+    }
+    if kind == "Pod" { return kboot_ddd::ok_err(); }
+    let finalizers = json::member(json::member(root, "metadata"), "finalizers");
+    if finalizers && !is_null(finalizers) {
+        match finalizers.val { Arr => {}, _ => { return kboot_ddd::err_validation("finalizers", "expected array"); }, }
+        var f .= finalizers.first;
+        while f {
+            let name, ok = json::as_string(f);
+            if !ok || (name != "kubernetes" && (find(name, "/") <= 0 || ends_with(name, "/"))) {
+                return kboot_ddd::err_validation("finalizers", "qualified finalizer required");
+            }
+            f .= f.next;
+        }
+    }
+    let spec = json::member(root, "spec");
+    if spec && !object(spec) { return kboot_ddd::err_validation("spec", "expected object"); }
+    if spec {
+        var field .= spec.first;
+        while field {
+            let key = field.key;
+            let valid = if kind == "Service" {
+                key == "ports" || key == "selector" || key == "clusterIP" || key == "clusterIPs" ||
+                key == "type" || key == "externalIPs" || key == "sessionAffinity" || key == "loadBalancerIP" ||
+                key == "loadBalancerSourceRanges" || key == "externalName" || key == "externalTrafficPolicy" ||
+                key == "healthCheckNodePort" || key == "publishNotReadyAddresses" || key == "sessionAffinityConfig" ||
+                key == "ipFamilies" || key == "ipFamilyPolicy" || key == "allocateLoadBalancerNodePorts" ||
+                key == "loadBalancerClass" || key == "internalTrafficPolicy" || key == "trafficDistribution"
+            } else if kind == "DaemonSet" {
+                key == "selector" || key == "template" || key == "updateStrategy" || key == "minReadySeconds" || key == "revisionHistoryLimit"
+            } else if kind == "PersistentVolumeClaim" {
+                key == "accessModes" || key == "selector" || key == "resources" || key == "volumeName" ||
+                key == "storageClassName" || key == "volumeMode" || key == "dataSource" || key == "dataSourceRef" || key == "volumeAttributesClassName"
+            } else if kind == "Ingress" {
+                key == "ingressClassName" || key == "defaultBackend" || key == "tls" || key == "rules"
+            } else { true };
+            if !valid { return kboot_ddd::err_validation("spec", "unsupported resource field"); }
+            field .= field.next;
+        }
+    }
+    return kboot_ddd::ok_err();
+}
+
 fn metadata_update(req: const kboot_http::RequestSync&, db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                    resource: apiserver_service::MetaResource, ns: const u8[:], name: const u8[:], actor: const u8[:],
                    current: const u8[:], meta: kboot_ddd::AggregateMeta&,
@@ -517,6 +565,9 @@ fn metadata_update(req: const kboot_http::RequestSync&, db: const kboot_orm::Db&
     var doc: json::Node[>..] = []; var prior: u8[>..] = [];
     let old, invalid = json::parse(current,doc,prior);
     if invalid.len > 0 || !old { return kboot_ddd::err_infra("metadata","invalid stored object"); }
+    let kind, _ = json::as_string(json::member(old, "kind"));
+    let validation = validate_update_fields(root, kind);
+    if kboot_ddd::is_err(validation) { return validation; }
     var field .= root.first;
     while field {
         if field.key != "metadata" && field.key != "status" && field.key != "apiVersion" && field.key != "kind" {

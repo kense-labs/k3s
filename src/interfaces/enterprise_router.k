@@ -2793,6 +2793,13 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         var eff_b: u8[>..] = []; var is_jp = false;
         let perr = api_write::prepare_patch_body(req, cur_ds[..], eff_b, is_jp);
         if kboot_ddd::is_err(perr) { reply_err(resp, perr); return true; }
+        var input_nodes: json::Node[>..] = []; var input_buf: u8[>..] = [];
+        let input_doc, input_err = json::parse(eff_b[..], input_nodes, input_buf);
+        if input_err.len > 0 || !input_doc { reply_err(resp, kboot_ddd::err_validation("body", "invalid DaemonSet")); return true; }
+        let pre = api_write::check_identity(req, input_doc, ns, name, items[0].meta, true);
+        if kboot_ddd::is_err(pre) { reply_err(resp, pre); return true; }
+        let validation = api_write::validate_update_fields(input_doc, "DaemonSet");
+        if kboot_ddd::is_err(validation) { reply_err(resp, validation); return true; }
         var merged_ds: u8[>..] = [];
         if req.method[..] == "PATCH" && !is_jp {
             var cn: json::Node[>..] = []; var cb: u8[>..] = [];
@@ -2807,8 +2814,8 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         if mperr.len > 0 { reply_err(resp, kboot_ddd::err_validation("body", mperr)); return true; }
         var new_lbls: u8[>..] = []; var new_anns: u8[>..] = [];
         if !api_write::metadata_maps(mroot, false, items[0].labels_json[..], items[0].annotations_json[..], new_lbls, new_anns) {
-            new_lbls.clear(); new_lbls.append(items[0].labels_json[..]);
-            new_anns.clear(); new_anns.append(items[0].annotations_json[..]);
+            reply_err(resp, kboot_ddd::err_validation("metadata", "invalid DaemonSet labels or annotations"));
+            return true;
         }
         let spec_m = json::member(mroot, "spec");
         let tpl_m = json::member(spec_m, "template");
