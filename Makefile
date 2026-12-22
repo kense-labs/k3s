@@ -61,8 +61,19 @@ verify-native:
 	"$(K)" run verify_job.k
 	"$(K)" run specs/secret_rotation.k
 
-verify: override NATIVE_VERIFY_FLAGS = --no-cache
-verify: verify-native
+# Keep each comparison tied to a single uncached run, including concurrent CI jobs.
+verify: SHELL := /bin/bash
+verify:
+	@set -eo pipefail; \
+		log=$$(mktemp "$${TMPDIR:-/tmp}/k3s-verify.XXXXXXXX"); \
+		trap 'rm -f "$$log"' EXIT; \
+		$(MAKE) verify-proofs 2>&1 | tee "$$log"; \
+		python3 -B tests/check_native_models.py "$$log"
+	python3 -B tests/test_check_native_models.py
+
+.PHONY: verify-proofs
+verify-proofs: override NATIVE_VERIFY_FLAGS = --no-cache
+verify-proofs: verify-native
 	python3 -B tests/verify_poly1305.py
 	python3 -B tests/verify_api.py
 	python3 -B tests/verify_darwin_elf.py

@@ -1,4 +1,4 @@
-"""Compare single-run make verify-native and tests/verify_tla.sh logs.
+"""Compare single-run make verify-native and full make verify logs.
 
 A make verify log can supply both inputs. This checks bounded exploration
 counts and verdicts. It cannot certify equivalence of two transition systems.
@@ -43,11 +43,34 @@ def compare(native, tlc):
     return rows
 
 
+def compare_rotation(native, tlc):
+    """The CRI suite uses raw TLC output and a different pair of bounds."""
+    one("^PASS SecretRotation 2 bounds, 5 mutants per bound$", native, "SecretRotation")
+    rows = []
+    for size in (2, 3):
+        label = f"SecretRotation count={size}"
+        distinct, generated = one(rf"^{label} distinct=([1-9]\d*) generated=([1-9]\d*)$", native, label)
+        one(rf"^\[{label}\]$", tlc, label)
+        counts = one(rf"^\[{label}\]\nModel checking completed\. No error has been found\.\n"
+                     r"(\d+) states generated, (\d+) distinct states found, 0 states left on queue\.$",
+                     tlc, label)
+        if counts != (generated, distinct):
+            raise ValueError(f"{label} native {(generated, distinct)} vs TLC {counts}")
+        for fault, invariant in enumerate((1, 1, 1, 3, 4), start=1):
+            verdict, path = one(rf"^{label} mutant={fault} invariant=(\d+) replay=Init (.+)$", native, label)
+            if int(verdict) != invariant or not path.strip():
+                raise ValueError(f"{label} incorrect mutation witness {fault}")
+        rows.append(f"{label} distinct={distinct} generated={generated}")
+    return rows
+
+
 if __name__ == "__main__":
     if len(sys.argv) not in (2, 3):
         raise SystemExit("usage: check_native_models.py native.log [tlc.log]")
     try:
-        results = compare(Path(sys.argv[1]).read_text(), Path(sys.argv[-1]).read_text())
+        native = Path(sys.argv[1]).read_text()
+        tlc = Path(sys.argv[-1]).read_text()
+        results = compare(native, tlc) + compare_rotation(native, tlc)
     except ValueError as error:
         raise SystemExit(str(error))
     print(*results, sep="\n")

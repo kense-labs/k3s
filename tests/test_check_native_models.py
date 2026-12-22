@@ -2,12 +2,27 @@
 from pathlib import Path
 import unittest
 
-from check_native_models import compare
+from check_native_models import compare, compare_rotation
 
 EVIDENCE = Path(__file__).resolve().parents[1] / "benchmarks/native-models-20261222"
 
 
 class ModelCounts(unittest.TestCase):
+    def test_rotation(self):
+        archive = EVIDENCE.parent / "d2ddbdf-orbstack"
+        native = (archive / "native.txt").read_text()
+        tlc = (archive / "tlc.txt").read_text()
+        self.assertEqual(len(compare_rotation(native, tlc)), 2)
+        for bad, external in (
+            (native.replace("invariant=4", "invariant=1"), tlc),
+            (native.replace("replay=Init", "missing"), tlc),
+            (native, tlc.replace("651 distinct", "650 distinct")),
+            (native, tlc.replace("0 states left", "1 states left")),
+            (native, tlc + tlc),
+        ):
+            with self.assertRaises(ValueError):
+                compare_rotation(bad, external)
+
     def test_real_runs(self):
         tlc = (EVIDENCE / "tlc.txt").read_text()
         for filename in ("native.txt", "linux.txt"):
