@@ -678,6 +678,14 @@ def main(root):
             invalid[invalid.index("managed-worker")] = "wrong-worker"
             reject(invalid,b"node credential rejected")
             assert not (worker/"krun/cri.sock").exists()
+            # An explicit CA must work before any image load creates the data directory.
+            fresh = root/"fresh"/"node"
+            cold = agent.copy()
+            cold[cold.index("--data-dir")+1] = fresh
+            assert not fresh.parent.exists()
+            with process(cold) as joining:
+                until(lambda: doctor(fresh),"first join with absent data directory",joining)
+            print("PASS first managed join with explicit CA and missing data directory")
             subprocess.run([RUN,"cri","load",root/"demo.tar","--tag",tag,"--state-dir",worker/"krun"],
                            check=True,env=ENV,timeout=10)
             with process(agent) as interrupted:

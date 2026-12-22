@@ -139,7 +139,9 @@ fn acquire(runtime: const u8[:][:], data_dir: const u8[:], configured: const u8[
            reg_cfg: const u8[:] = "", pod_cidr: const u8[:] = "") -> i64 {
     var socket: u8[>..] = [];
     // External CRI still needs local receipts and projected volumes before the first Pod.
-    if data_dir.len > 1023 || !endpoint(data_dir,configured,socket) || !make_dir_all(data_dir) {
+    // A newly joined agent with an explicit CA has no local tree yet.
+    // Resolve the managed socket only after its parent exists.
+    if data_dir.len == 0 || data_dir.len > 1023 || !make_dir_all(data_dir) || !endpoint(data_dir,configured,socket) {
         write_stderr("k3s: cannot resolve runtime directory or socket path too long\n");
         return -1;
     }
