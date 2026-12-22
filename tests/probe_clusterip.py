@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from cri_inventory import count
 from managed_runtime import Api, ENV, RUN, command, prepare_image, process, serving, until
 
 BASE = '/api/v1/namespaces/default/'
@@ -71,3 +72,6 @@ if __name__ == '__main__':
             api = Api(port, root/'tls')
             with closing(api.conn):
                 check(api, tag, server)
+                for name in ['backend'] + ['client-'+port[0] for port in PORTS]:
+                    api.call(BASE+'pods/'+name, 'DELETE', status=(200, 202, 204))
+                until(lambda: count(str(root/'krun/cri.sock')) == 0, 'mixed Pod cleanup', server)

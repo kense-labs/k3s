@@ -1566,6 +1566,7 @@ spec:
         api_json(p_https, "PUT", "/apis/apiregistration.k8s.io/v1/apiservices/v1beta1.custom.example.com", tok,
                  {"metadata": {"name": "v1beta1.custom.example.com"}, "spec": {"group": "custom.example.com", "version": "v1beta1", "groupPriorityMinimum": 200, "versionPriority": 20}}, ca_path=ca)
         for dpath in [
+            "/apis/batch/v1/namespaces/default/jobs/m-job",
             "/apis/apps/v1/namespaces/auto-ns/statefulsets/web-sts",
             "/apis/apps/v1/namespaces/auto-ns/deployments/hpa-dep",
             "/api/v1/namespaces/auto-ns/pods/pod-init",
@@ -1585,8 +1586,8 @@ spec:
             "/api/v1/namespaces/auto-ns/serviceaccounts/auto-sa",
         ]:
             api_json(p_https, "DELETE", dpath, tok, expected=(200, 202, 204), ca_path=ca)
-        # Wait briefly for pod cleanup before stop
-        time.sleep(0.5)
+        from cri_inventory import count
+        wait_until(lambda: count(str(dd / "krun/cri.sock")) == 0, "enterprise runtime cleanup", timeout=30)
     finally:
         srv.terminate()
         srv.wait(timeout=10)
@@ -2002,6 +2003,8 @@ def run_block3_raft_ha_and_crossnode_relay(tmp: Path, demo_tar: Path, tag: str):
 
         # 3) Cleanly delete pod-ra & terminate agent early with 15s wait so agent_service.k .gcda ALWAYS flushes cleanly!
         api_json(leader_p, "DELETE", "/api/v1/namespaces/default/pods/pod-ra", tok, expected=(200, 202, 204), ca_path=ca1)
+        from cri_inventory import count
+        wait_until(lambda: count(str(da / "krun/cri.sock")) == 0, "pod-ra runtime cleanup", timeout=20)
         ag.terminate()
         ag.wait(timeout=15)
 
@@ -2095,6 +2098,9 @@ def run_block3_raft_ha_and_crossnode_relay(tmp: Path, demo_tar: Path, tag: str):
                    "s_nl candidate stepped down on higher term", timeout=10.0)
         s_nl.terminate()
         s_nl.wait(timeout=12)
+        api_json(l2, "DELETE", "/api/v1/namespaces/default/pods/pod-r2", tok,
+                 expected=(200, 202, 204), ca_path=ca1)
+        wait_until(lambda: count(str(d2 / "krun/cri.sock")) == 0, "pod-r2 runtime cleanup", timeout=20)
     finally:
         for pr in procs:
             if pr.poll() is None:
@@ -3393,6 +3399,8 @@ def run_block5_m20_m25_parity(tmp: Path, demo_tar: Path, tag: str):
         _, gc_res = api_json(p_https, "POST", "/_k3s/images/gc", tok, expected=(200,), ca_path=ca)
         assert gc_res.get("ok") is True and isinstance(gc_res.get("removed"), int)
         api_json(p_https, "DELETE", "/api/v1/namespaces/m22-ns/pods/gc-keep-pod", tok, expected=(200, 202, 204), ca_path=ca)
+        from cri_inventory import count
+        wait_until(lambda: count(str(dd / "krun/cri.sock")) == 0, "batch runtime cleanup", timeout=30)
     finally:
         srv.terminate()
         srv.wait(timeout=15)
