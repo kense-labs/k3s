@@ -53,6 +53,7 @@ coverage: runtime
 verify-native:
 	"$(K)" verify verify_workload.k --solver builtin --stats \
 		--only workload_ctx::deployment_reconcile_delta --check-freeze specs/workload.lock $(NATIVE_VERIFY_FLAGS)
+	"$(K)" run verify_workload.k
 	"$(K)" run specs/resource_version_cas.k
 
 verify: override NATIVE_VERIFY_FLAGS = --no-cache

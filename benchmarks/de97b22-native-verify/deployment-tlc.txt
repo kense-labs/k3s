@@ -1,0 +1,7 @@
+[DeploymentReconcile — base]
+states: 511 generated, 211 distinct, 0 left on queue, depth 14
+[DeploymentReconcile — +1 size]
+states: 1777 generated, 646 distinct, 0 left on queue, depth 15
+mutant: DeploymentReconcile.tla:65 '/\ HasValidLease(c)' -> '/\ TRUE' : VIOLATION
+mutant: DeploymentReconcile.tla:66 '/\ activePods < Desired' -> '/\ activePods <= Desired' : VIOLATION
+mutant: DeploymentReconcile.tla:93 'readyReplicas' = activePods' -> 'readyReplicas' = activePods + terminatingPods' : VIOLATION
