@@ -2703,13 +2703,16 @@ def run_block5_m20_m25_parity(tmp: Path, demo_tar: Path, tag: str):
                     continue
                 except OSError:
                     break
+                ts = None
                 try:
+                    cs.settimeout(5)
                     ts = wh_ctx.wrap_socket(cs, server_side=True)
-                    raw_r = ts.recv(16384)
-                    hdr_end = raw_r.find(b"\r\n\r\n")
-                    req_line = raw_r[:raw_r.find(b"\r\n")].decode()
-                    body_j = json.loads(raw_r[hdr_end + 4:].decode()) if hdr_end >= 0 else {}
-                    obj = body_j.get("request", {}).get("object", {})
+                    with ts.makefile("rb") as stream:
+                        req_line = stream.readline().decode()
+                        headers = http.client.parse_headers(stream)
+                        body_j = json.loads(stream.read(int(headers["Content-Length"])))
+                    review = body_j["request"]
+                    obj = review.get("object") or review.get("oldObject") or {}
                     op_name = body_j.get("request", {}).get("operation", "CREATE")
                     oname = obj.get("metadata", {}).get("name", "")
                     if "POST /mutate " in req_line:
@@ -2743,28 +2746,30 @@ def run_block5_m20_m25_parity(tmp: Path, demo_tar: Path, tag: str):
                             "uid": "adm-1", "allowed": allowed,
                             "status": {"message": "forbidden prefix denied"} if not allowed else {},
                         }}
+                    resp_j["response"]["uid"] = review["uid"]
                     out_b = json.dumps(resp_j).encode()
                     ts.sendall(f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {len(out_b)}\r\nConnection: close\r\n\r\n".encode() + out_b)
                     ts.close()
-                except Exception:
-                    try:
-                        cs.close()
-                    except Exception:
-                        pass
+                finally:
+                    if ts is not None:
+                        ts.close()
+                    cs.close()
         wht = threading.Thread(target=_wh_srv, daemon=True)
         wht.start()
         try:
             api_json(p_https, "POST", "/apis/admissionregistration.k8s.io/v1/mutatingwebhookconfigurations", tok, {
                 "metadata": {"name": "mut-pods"},
-                "webhooks": [{"name": "mut-pods", "failurePolicy": "Fail",
+                "webhooks": [{"name": "mut-pods.example.test", "failurePolicy": "Fail",
+                              "sideEffects": "None", "admissionReviewVersions": ["v1"],
                               "clientConfig": {"url": f"https://127.0.0.1:{wh_port}/mutate"},
-                              "rules": [{"resources": ["pods"]}]}],
+                              "rules": [{"operations": ["CREATE", "UPDATE", "DELETE"], "apiGroups": [""], "apiVersions": ["v1"], "resources": ["pods"]}]}],
             }, ca_path=ca)
             api_json(p_https, "POST", "/apis/admissionregistration.k8s.io/v1/validatingwebhookconfigurations", tok, {
                 "metadata": {"name": "val-cms"},
-                "webhooks": [{"name": "val-cms", "failurePolicy": "Fail",
+                "webhooks": [{"name": "val-cms.example.test", "failurePolicy": "Fail",
+                              "sideEffects": "None", "admissionReviewVersions": ["v1"],
                               "clientConfig": {"url": f"https://127.0.0.1:{wh_port}/validate"},
-                              "rules": [{"resources": ["configmaps"]}]}],
+                              "rules": [{"operations": ["CREATE", "UPDATE", "DELETE"], "apiGroups": [""], "apiVersions": ["v1"], "resources": ["configmaps"]}]}],
             }, ca_path=ca)
             api_json(p_https, "GET", "/apis/admissionregistration.k8s.io/v1/mutatingwebhookconfigurations", tok, ca_path=ca)
             api_json(p_https, "GET", "/apis/admissionregistration.k8s.io/v1/validatingwebhookconfigurations", tok, ca_path=ca)
@@ -2800,15 +2805,17 @@ def run_block5_m20_m25_parity(tmp: Path, demo_tar: Path, tag: str):
             dead_p = free_port()
             api_json(p_https, "POST", "/apis/admissionregistration.k8s.io/v1/validatingwebhookconfigurations", tok, {
                 "metadata": {"name": "badurl-wh"},
-                "webhooks": [{"name": "badurl-wh", "failurePolicy": "Ignore",
+                "webhooks": [{"name": "badurl-wh.example.test", "failurePolicy": "Ignore",
+                              "sideEffects": "None", "admissionReviewVersions": ["v1"],
                               "clientConfig": {"url": "https://"},
-                              "rules": [{"resources": ["configmaps"]}]}],
+                              "rules": [{"operations": ["CREATE", "UPDATE", "DELETE"], "apiGroups": [""], "apiVersions": ["v1"], "resources": ["configmaps"]}]}],
             }, ca_path=ca)
             api_json(p_https, "POST", "/apis/admissionregistration.k8s.io/v1/validatingwebhookconfigurations", tok, {
                 "metadata": {"name": "ign-wh"},
-                "webhooks": [{"name": "ign-wh", "failurePolicy": "Ignore",
+                "webhooks": [{"name": "ign-wh.example.test", "failurePolicy": "Ignore",
+                              "sideEffects": "None", "admissionReviewVersions": ["v1"],
                               "clientConfig": {"url": f"https://127.0.0.1:{dead_p}/v"},
-                              "rules": [{"resources": ["configmaps"]}]}],
+                              "rules": [{"operations": ["CREATE", "UPDATE", "DELETE"], "apiGroups": [""], "apiVersions": ["v1"], "resources": ["configmaps"]}]}],
             }, ca_path=ca)
             api_json(p_https, "POST", "/api/v1/namespaces/m22-ns/configmaps", tok,
                      {"metadata": {"name": "ign-ok"}, "data": {"a": "1"}}, expected=(201,), ca_path=ca)
@@ -2816,18 +2823,20 @@ def run_block5_m20_m25_parity(tmp: Path, demo_tar: Path, tag: str):
             api_json(p_https, "DELETE", "/apis/admissionregistration.k8s.io/v1/validatingwebhookconfigurations/ign-wh", tok, ca_path=ca)
             api_json(p_https, "POST", "/apis/admissionregistration.k8s.io/v1/validatingwebhookconfigurations", tok, {
                 "metadata": {"name": "fail-wh"},
-                "webhooks": [{"name": "fail-wh", "failurePolicy": "Fail",
+                "webhooks": [{"name": "fail-wh.example.test", "failurePolicy": "Fail",
+                              "sideEffects": "None", "admissionReviewVersions": ["v1"],
                               "clientConfig": {"url": f"https://127.0.0.1:{dead_p}/v"},
-                              "rules": [{"resources": ["configmaps"]}]}],
+                              "rules": [{"operations": ["CREATE", "UPDATE", "DELETE"], "apiGroups": [""], "apiVersions": ["v1"], "resources": ["configmaps"]}]}],
             }, ca_path=ca)
             api_json(p_https, "POST", "/api/v1/namespaces/m22-ns/configmaps", tok,
                      {"metadata": {"name": "fail-cm"}, "data": {"a": "1"}}, expected=(500,), ca_path=ca)
             api_json(p_https, "DELETE", "/apis/admissionregistration.k8s.io/v1/validatingwebhookconfigurations/fail-wh", tok, ca_path=ca)
             api_json(p_https, "POST", "/apis/admissionregistration.k8s.io/v1/validatingwebhookconfigurations", tok, {
                 "metadata": {"name": "badj-wh"},
-                "webhooks": [{"name": "badj-wh", "failurePolicy": "Fail",
+                "webhooks": [{"name": "badj-wh.example.test", "failurePolicy": "Fail",
+                              "sideEffects": "None", "admissionReviewVersions": ["v1"],
                               "clientConfig": {"url": f"https://127.0.0.1:{wh_port}/badjson"},
-                              "rules": [{"resources": ["configmaps"]}]}],
+                              "rules": [{"operations": ["CREATE", "UPDATE", "DELETE"], "apiGroups": [""], "apiVersions": ["v1"], "resources": ["configmaps"]}]}],
             }, ca_path=ca)
             api_json(p_https, "POST", "/api/v1/namespaces/m22-ns/configmaps", tok,
                      {"metadata": {"name": "badj-cm"}, "data": {"a": "1"}}, expected=(500,), ca_path=ca)
@@ -2959,13 +2968,29 @@ def run_block5_m20_m25_parity(tmp: Path, demo_tar: Path, tag: str):
                  {"data": {"ver": "v2-hot"}}, content_type="application/merge-patch+json", ca_path=ca)
         wait_until(lambda: b"v2-hot" in ws_exec(p_https, "/api/v1/namespaces/m22-ns/pods/proj-pod/exec?command=cat&command=/proj/ver", tok, ca_path=ca),
                    "live ConfigMap hot-reload v2-hot inside running container", timeout=15.0)
+        # A subsequent refresh must preserve every sibling source in the shared directory.
+        api_json(p_https, "POST", "/k3s/reconcile", tok, expected=(200,), ca_path=ca)
+        projected = ws_exec(p_https, "/api/v1/namespaces/m22-ns/pods/proj-pod/exec?"
+                            "command=cat&command=/proj/ver&command=/proj/tok&command=/proj/pod_name",
+                            tok, ca_path=ca)
+        assert all(value in projected for value in (b"v2-hot", b"s3cr3t-m23", b"proj-pod"))
         # Streaming logs: tailLines=1, follow=true, container=side, missing container 404
         wait_until(lambda: b"L3" in api_req(p_https, "GET", "/api/v1/namespaces/m22-ns/pods/proj-pod/log?tailLines=1", tok, ca_path=ca)[1],
                    "proj-pod logs L3", timeout=10.0)
         _, raw_tail = api_req(p_https, "GET", "/api/v1/namespaces/m22-ns/pods/proj-pod/log?tailLines=1", tok, ca_path=ca)
         assert b"L3" in raw_tail and b"L1" not in raw_tail, f"tailLines=1 failed: {raw_tail!r}"
-        st_fl, raw_fl = api_req(p_https, "GET", "/api/v1/namespaces/m22-ns/pods/proj-pod/log?follow=true", tok, ca_path=ca)
-        assert st_fl == 200 and b"L3" in raw_fl
+        # A running Pod keeps follow open. Read the expected log lines without waiting for EOF.
+        stream = http.client.HTTPSConnection("127.0.0.1", p_https, timeout=10,
+                                             context=ssl.create_default_context(cafile=str(ca)))
+        try:
+            stream.request("GET", "/api/v1/namespaces/m22-ns/pods/proj-pod/log?follow=true",
+                           headers={"Authorization": f"Bearer {tok}"})
+            with stream.getresponse() as response:
+                assert response.status == 200
+                for marker in (b"L1", b"L2", b"L3"):
+                    assert marker in response.readline(4096)
+        finally:
+            stream.close()
         st_t0, raw_t0 = api_req(p_https, "GET", "/api/v1/namespaces/m22-ns/pods/proj-pod/log?tailLines=0", tok, ca_path=ca)
         assert st_t0 == 200 and raw_t0 == b""
         # Sidecar exec via ?container=side (hits cli.k:1168-1169!)

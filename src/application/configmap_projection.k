@@ -145,7 +145,7 @@ fn remove_stale_files(dir: const u8[:], keep_nl: const u8[:]) {
     }
 }
 
-fn materialize_kv(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:],
+fn materialize_kv(keep: u8[>..]&, db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:],
                   found: bool, data_json: const u8[:], source: json::Node?, dir: const u8[:],
                   optional: bool, sub_path: const u8[:], overwrite: bool, is_cm: bool,
                   sub_target_name: const u8[:] = "", fallback_mode: i32 = 420) -> bool {
@@ -177,7 +177,6 @@ fn materialize_kv(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:],
     }
     let items = json::member(source, "items");
     if items && !array(items) { return false; }
-    var keep: u8[>..] = []; keep.push('\n');
     var entry .= data.first;
     while entry {
         let value, ok = json::as_string(entry);
@@ -190,7 +189,6 @@ fn materialize_kv(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:],
         entry .= entry.next;
     }
     if !items {
-        if overwrite { remove_stale_files(dir, keep[..]); }
         return true;
     }
     if !items.first { return false; }
@@ -212,11 +210,10 @@ fn materialize_kv(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:],
         } else if !optional { return false; }
         item .= item.next;
     }
-    if overwrite { remove_stale_files(dir, keep[..]); }
     return true;
 }
 
-fn materialize(db: const kboot_orm::Db&, ns: const u8[:], source: json::Node?, dir: const u8[:],
+fn collect_configmap(keep: u8[>..]&, db: const kboot_orm::Db&, ns: const u8[:], source: json::Node?, dir: const u8[:],
                sub_path: const u8[:] = "", overwrite: bool = false, sub_target_name: const u8[:] = "",
                fallback_mode: i32 = 420) -> bool {
     if !fields(source,"name","items","optional","defaultMode") || !default_mode(json::member(source,"defaultMode")) { return false; }
@@ -227,10 +224,10 @@ fn materialize(db: const kboot_orm::Db&, ns: const u8[:], source: json::Node?, d
     var cm = config_ctx::ConfigMapAggregate { .. };
     let found, err = apiserver_service::qry_get_configmap(db,ns,name,cm);
     if kboot_ddd::is_err(err) || (!found && !optional) { return false; }
-    return materialize_kv(db, ns, name, found, cm.data_json[..], source, dir, optional, sub_path, overwrite, true, sub_target_name, fallback_mode);
+    return materialize_kv(keep, db, ns, name, found, cm.data_json[..], source, dir, optional, sub_path, overwrite, true, sub_target_name, fallback_mode);
 }
 
-fn materialize_secret(db: const kboot_orm::Db&, ns: const u8[:], source: json::Node?, dir: const u8[:],
+fn collect_secret(keep: u8[>..]&, db: const kboot_orm::Db&, ns: const u8[:], source: json::Node?, dir: const u8[:],
                       name_key: const u8[:], sub_path: const u8[:] = "", overwrite: bool = false, sub_target_name: const u8[:] = "",
                       fallback_mode: i32 = 420) -> bool {
     let name = pod_wire::field(source, name_key);
@@ -241,7 +238,25 @@ fn materialize_secret(db: const kboot_orm::Db&, ns: const u8[:], source: json::N
     var plain: u8[>..] = [];
     let found, err = apiserver_service::qry_get_secret_decrypted(db, ns, name, sec, plain);
     if kboot_ddd::is_err(err) || (!found && !optional) { return false; }
-    return materialize_kv(db, ns, name, found, plain[..], source, dir, optional, sub_path, overwrite, false, sub_target_name, fallback_mode);
+    return materialize_kv(keep, db, ns, name, found, plain[..], source, dir, optional, sub_path, overwrite, false, sub_target_name, fallback_mode);
+}
+
+fn materialize(db: const kboot_orm::Db&, ns: const u8[:], source: json::Node?, dir: const u8[:],
+               sub_path: const u8[:] = "", overwrite: bool = false, sub_target_name: const u8[:] = "",
+               fallback_mode: i32 = 420) -> bool {
+    var keep: u8[>..] = []; keep.push('\n');
+    if !collect_configmap(keep, db, ns, source, dir, sub_path, overwrite, sub_target_name, fallback_mode) { return false; }
+    if overwrite && sub_path.len == 0 { remove_stale_files(dir, keep[..]); }
+    return true;
+}
+
+fn materialize_secret(db: const kboot_orm::Db&, ns: const u8[:], source: json::Node?, dir: const u8[:],
+                      name_key: const u8[:], sub_path: const u8[:] = "", overwrite: bool = false, sub_target_name: const u8[:] = "",
+                      fallback_mode: i32 = 420) -> bool {
+    var keep: u8[>..] = []; keep.push('\n');
+    if !collect_secret(keep, db, ns, source, dir, name_key, sub_path, overwrite, sub_target_name, fallback_mode) { return false; }
+    if overwrite && sub_path.len == 0 { remove_stale_files(dir, keep[..]); }
+    return true;
 }
 
 fn materialize_downward(pod: const workload_ctx::PodAggregate&, dapi: json::Node?, dir: const u8[:], overwrite: bool,
@@ -474,6 +489,8 @@ fn materialize_projected(db: const kboot_orm::Db&, pod: const workload_ctx::PodA
     let srcs = json::member(proj, "sources");
     if !srcs || !array(srcs) { return false; }
     let fmode = mode_or_default(json::member(proj, "defaultMode"), 420);
+    // Sources share a directory. Only prune after every source has contributed.
+    var keep: u8[>..] = []; keep.push('\n');
     var s .= srcs.first;
     while s {
         let cm = json::member(s, "configMap");
@@ -482,8 +499,8 @@ fn materialize_projected(db: const kboot_orm::Db&, pod: const workload_ctx::PodA
         let ctb = json::member(s, "clusterTrustBundle");
         let pcert = json::member(s, "podCertificate");
         let psat = json::member(s, "serviceAccountToken");
-        if cm && !materialize(db, pod.ns[..], cm, dir, sub_path, overwrite, sub_target_name, fmode) { return false; }
-        if sec && !materialize_secret(db, pod.ns[..], sec, dir, "name", sub_path, overwrite, sub_target_name, fmode) { return false; }
+        if cm && !collect_configmap(keep, db, pod.ns[..], cm, dir, sub_path, overwrite, sub_target_name, fmode) { return false; }
+        if sec && !collect_secret(keep, db, pod.ns[..], sec, dir, "name", sub_path, overwrite, sub_target_name, fmode) { return false; }
         if dapi && !materialize_downward(pod, dapi, dir, overwrite, sub_path, sub_target_name, fmode) { return false; }
         if ctb && !materialize_ctb(db, ctb, dir, overwrite, fmode, sub_path, sub_target_name) { return false; }
         if pcert && !materialize_pod_cert(db, pod, pcert, dir, overwrite, fmode) { return false; }
@@ -510,8 +527,26 @@ fn materialize_projected(db: const kboot_orm::Db&, pod: const workload_ctx::PodA
                 if !put(dir, out_name, tok[..], overwrite, fmode) { return false; }
             }
         }
+        if dapi {
+            let items = json::member(dapi, "items");
+            if items {
+                var entry .= items.first;
+                while entry {
+                    keep.append(pod_wire::field(entry, "path")); keep.push('\n');
+                    entry .= entry.next;
+                }
+            }
+        }
+        if psat { keep.append(pod_wire::field(psat, "path")); keep.push('\n'); }
+        if ctb { keep.append(pod_wire::field(ctb, "path")); keep.push('\n'); }
+        if pcert {
+            keep.append(pod_wire::field(pcert, "credentialBundlePath")); keep.push('\n');
+            keep.append(pod_wire::field(pcert, "keyPath")); keep.push('\n');
+            keep.append(pod_wire::field(pcert, "certificateChainPath")); keep.push('\n');
+        }
         s .= s.next;
     }
+    if overwrite && sub_path.len == 0 { remove_stale_files(dir, keep[..]); }
     return true;
 }
 
