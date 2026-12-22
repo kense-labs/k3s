@@ -59,6 +59,7 @@ check_rotation() {
 for size in 2 3; do
     sed "s/Count = .*/Count = $size/" SecretRotation.cfg >config
     mv config SecretRotation.cfg
+    echo "[SecretRotation count=$size]"
     check_rotation "rotation$size" || { cat "rotation$size.log"; exit 1; }
     grep -E 'No error has been found|distinct states found' "rotation$size.log"
 done
