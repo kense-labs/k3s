@@ -1,0 +1,11 @@
+stdlib_verify_gate.py: FREEZE VERIFIED — 468 core stdlib obligations across 134 target groups SMT-Verified on pure-K builtin solver (0 counterexamples, 0 vacuous, 0 weak-spec, 0 unknown)
+PASS scoped verification, native cache reuse, bypass, corruption and imported spec invalidation
+1/3 Test #6: claims_and_restrict_test .........   Passed    7.90 sec
+    Start 8: native_verify_cache_test
+2/3 Test #8: native_verify_cache_test .........   Passed    0.58 sec
+    Start 9: stdlib_verify_gate_test
+3/3 Test #9: stdlib_verify_gate_test ..........   Passed   18.75 sec
+
+100% tests passed out of 3
+
+Total Test time (real) =  27.24 sec

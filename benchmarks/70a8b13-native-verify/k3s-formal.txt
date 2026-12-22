@@ -1,0 +1,34 @@
+PASS Poly1305 convolution, carry bounds, modular reduction, packing and pad addition, 3 counterexamples
+PASS Raft quorum intersection safety for all N>=1, 2 counterexamples
+PASS Raft 4 KiB page delta bounds and exact framing, 2 counterexamples
+PASS NetworkPolicy ipBlock CIDR except exclusion soundness, 2 counterexamples
+PASS Scheduler CPU/Memory bin-packing non-oversubscription, 2 counterexamples
+PASS PodDisruptionBudget eviction minAvailable safety, 2 counterexamples
+PASS Scheduler priority preemption PDB & capacity safety, 2 counterexamples
+PASS per-node /24 Pod CIDR disjointness for slots 1..254, 2 counterexamples
+PASS NoSchedule/NoExecute taint-toleration scheduler safety, 2 counterexamples
+PASS bounded RBAC names, path separators and colon support, 3 counterexamples
+PASS node address priority, preferred source and child budget, 3 counterexamples
+PASS explicit guest memory grants and dynamic x86 Pod default, 3 counterexamples
+PASS UDP scatter/gather length bound and exact fit, 3 counterexamples
+PASS IPv4 pod family probe and offline isolation, 3 counterexamples
+PASS worker reply length and slot bounds, 2 counterexamples
+PASS ExecSync readiness and exit masks, 2 counterexamples
+PASS Pod name projection and clipping, 2 counterexamples
+PASS orphan collection lower-bound invariant and strict progress, 3 counterexamples
+PASS ordered watch merge, UID replacement and progress, 3 counterexamples
+PASS PVC quantity bounds and MiB rounding for 9 scales, stable Pod compaction step, 4 counterexamples
+PASS TLS growth request capacity and monotonic worker targets, 3 counterexamples
+PASS connection pool allocation bounds, exhaustion and collision freedom, 3 counterexamples
+PASS serialized scheduler and DaemonSet capacity checks, 3 counterexamples
+PASS Z3 branch displacement, ADR/ADRP encoding and 15 register field combinations
+PASS Z3 switch load/spill pair mask, index preservation and scan bounds
+PASS Z3 Go switch spill mask, backward scan and jump-table index bounds
+PASS Z3 Go interface inline method array bounds
+PASS Go ordered dictionary parent slots and Z3 word bounds
+PASS unique.Make dictionary reachability, tag indices and Z3 slot bounds
+PASS Z3 variadic string instruction and STP displacement bounds
+PASS Z3 sync.Map argument pairs within function and before BL
+PASS Z3 map[uint16]string indexed value header bounds
+escape hatches: 0
+=== ALL 10 TLA+ SPECS (38/38 INVARIANTS) VERIFIED WITH 0 ESCAPE HATCHES ===

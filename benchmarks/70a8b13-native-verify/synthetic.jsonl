@@ -1,0 +1,7 @@
+{"mode": "cold", "wall_ms": 373.97, "cpu_ms": 52.93, "cached": 0, "proved": 48}
+{"mode": "warm", "wall_ms": 28.83, "cpu_ms": 24.51, "cached": 48, "proved": 48}
+{"mode": "bypass", "wall_ms": 32.16, "cpu_ms": 25.77, "cached": 0, "proved": 48}
+{"mode": "warm", "wall_ms": 24.85, "cpu_ms": 21.03, "cached": 48, "proved": 48}
+{"mode": "bypass", "wall_ms": 28.04, "cpu_ms": 23.28, "cached": 0, "proved": 48}
+{"mode": "warm", "wall_ms": 23.49, "cpu_ms": 21.68, "cached": 48, "proved": 48}
+{"mode": "bypass", "wall_ms": 25.74, "cpu_ms": 23.09, "cached": 0, "proved": 48}

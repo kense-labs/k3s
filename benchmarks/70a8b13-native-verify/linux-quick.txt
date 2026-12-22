@@ -1,0 +1,5 @@
+PASS Deployment readiness follows Pod start and termination without another tick
+PASS Deployment resources, protocol-specific container ports, read-only ConfigMap in krun guest
+PASS static IP and mixed TCP/UDP Service, Endpoints and restart persistence
+PASS StorageClass projection failure rolls back document, event and revision before retry
+PASS atomic revision, outbox, rollout, scale, cascade, finalizers and UID reuse

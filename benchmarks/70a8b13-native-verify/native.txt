@@ -1,0 +1,15 @@
+"../klverify/build/k" verify verify_workload.k --solver builtin --stats \
+		--only workload_ctx::deployment_reconcile_delta --check-freeze specs/workload.lock
+parsed ok: 1187 top-level declarations, 19 file(s)
+typechecked ok: 1228 specialization(s), 105 struct/5 enum instance(s); optimized -O0: 0 inlined, 0 base case(s), 74 folded, 0 propagated, 0 tail loop(s), 0 reassociated
+bce: elided 0/0 index and 0/0 slice checks
+fn workload_ctx::deployment_reconcile_delta (src/domain/workload_ctx.k:479)
+  [Compiler-Proved] requires line 480: flow facts prove (workload_ctx::active_non_terminating >= 0)
+  [SMT-Verified (builtin)] ensures delta: (((workload_ctx::desired < 0) && (workload_ctx::result == -workload_ctx::active_non_terminating)) || ((workload_ctx::desired >= 0) && (workload_ctx::result == (workload_ctx::desired - workload_ctx::active_non_terminating)))) (line 481) -> proved overflow-free and postcondition valid, witness sat, mutant caught (cached)
+  [SMT-Verified (builtin)] ensures bounded_cleanup: (workload_ctx::result >= -workload_ctx::active_non_terminating) (line 483) -> proved overflow-free and postcondition valid, witness sat, mutant caught (cached)
+stats: functions=1 obligations=3 solver=builtin
+summary: compiler_proved=1 smt_verified=2 cached=2 counterexamples=0 vacuous=0 weak_spec=0 unknown=0 failed=0 assumed_ffi=0
+"../klverify/build/k" run specs/resource_version_cas.k
+ResourceVersionCAS actors=2 distinct=21 generated=28
+ResourceVersionCAS actors=3 distinct=309 generated=497
+PASS ResourceVersionCAS 2 bounds, 3 mutants per bound
