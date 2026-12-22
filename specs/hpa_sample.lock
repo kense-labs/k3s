@@ -1,0 +1,3 @@
+K_VERIFY_LOCK_V1
+FN	workload_ctx::hpa_sample_target	none	3c4ccf198b98659b91e271f0618c3577cc5ed822558348961fa29c32bc735405	flags=none|ens:stable=((((workload_ctx::measured < workload_ctx::current) && (workload_ctx::requested < workload_ctx::current)) && (workload_ctx::result == workload_ctx::current)) || (((workload_ctx::measured >= workload_ctx::current) || (workload_ctx::requested >= workload_ctx::current)) && (workload_ctx::result == workload_ctx::requested)))
+BUNDLE_SHA256	113c1e2278ad0077ca5c81c8bc288e1f2f472ef641a06e4f60e0647ee68b14f6

@@ -1777,20 +1777,21 @@ fn reconcile_hpas(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         let h = hpas[i];
         var cur: i64 = 0;
         var found = false;
+        var target_uid: u8[..63] = "";
         if h.target_kind[..] == "StatefulSet" {
             var sts = enterprise_ctx::StatefulSetAggregate { .. };
             let ok, _ = enterprise_service::qry_get_statefulset(db, h.ns[..], h.target_name[..], sts);
-            if ok { found = true; cur = sts.replicas; }
+            if ok { found = true; cur = sts.replicas; target_uid = sts.meta.id; }
         } else {
             var dep = workload_ctx::DeploymentAggregate { .. };
             let ok, _ = apiserver_service::qry_get_deployment(db, h.ns[..], h.target_name[..], dep);
-            if ok { found = true; cur = dep.replicas; }
+            if ok { found = true; cur = dep.replicas; target_uid = dep.meta.id; }
         }
-        if !found { continue; }
+        if !found || target_uid.len == 0 { continue; }
         var desired = cur;
         if h.target_cpu_pct > 0 && cur > 0 {
             var pods: workload_ctx::PodAggregate[>..] = [];
-            if !kboot_ddd::is_err(apiserver_service::qry_list_pods(db, h.ns[..], pods)) {
+            if !kboot_ddd::is_err(apiserver_service::qry_list_pods_by_owner(db, target_uid[..], pods)) {
                 var sum_m: i64 = 0; var cnt_m: i64 = 0;
                 for pi in pods.len {
                     let p = pods[pi];
@@ -1799,12 +1800,17 @@ fn reconcile_hpas(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                     let aroot, aerr = json::parse(p.annotations_json[..], an, ab);
                     let cm_s = if aerr.len == 0 && aroot { pod_wire::field(aroot, "k3s.io/cpu-millicores") } else { "" };
                     let cm_v, cok = parse_int(cm_s);
-                    if cok && cm_v > 0 { sum_m += cm_v; cnt_m += 1; }
+                    if cok && cm_v >= 0 {
+                        if cm_v > 9223372036854775807 - sum_m { sum_m = 9223372036854775807; }
+                        else { sum_m += cm_v; }
+                        cnt_m += 1;
+                    }
                 }
                 if cnt_m > 0 {
-                    // Compare average observed millicores against 100m baseline (100% = 100m)
-                    let avg_pct = sum_m / cnt_m;
-                    desired = (cur * avg_pct + h.target_cpu_pct - 1) / h.target_cpu_pct;
+                    // The annotation uses a 100m baseline. Round the sum up
+                    // once and never extrapolate one sample across new pods.
+                    let requested = if sum_m == 0 { 0 } else { 1 + (sum_m - 1) / h.target_cpu_pct };
+                    desired = workload_ctx::hpa_sample_target(cur, cnt_m, requested);
                 }
             }
         }

@@ -496,3 +496,13 @@ fn watch_history_expired(cursor: i64, current: i64) -> bool
     if current <= 10000 { return false; }
     return cursor < current - 10000;
 }
+
+// Missing samples cannot justify shrinking the workload. Scale-up counts only
+// observed demand, so reconciling the same partial sample is idempotent.
+fn hpa_sample_target(current: i64, measured: i64, requested: i64) -> i64
+    ensures stable: (measured < current && requested < current && result == current) ||
+                    ((measured >= current || requested >= current) && result == requested)
+{
+    if measured < current && requested < current { return current; }
+    return requested;
+}

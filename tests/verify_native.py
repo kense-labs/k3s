@@ -10,6 +10,7 @@ SCOPES = {
     "workload_ctx::deployment_reconcile_delta": ("workload", ("delta", "bounded_cleanup")),
     "state_space::bucket": ("state_space", ("in_range",)),
     "workload_ctx::watch_history_expired": ("watch_history", ("expired",)),
+    "workload_ctx::hpa_sample_target": ("hpa_sample", ("stable",)),
 }
 
 

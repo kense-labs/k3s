@@ -3325,6 +3325,19 @@ def run_block5_m20_m25_parity(tmp: Path, demo_tar: Path, tag: str):
                 api_json(p_https, "PATCH", f"/api/v1/namespaces/m22-ns/pods/{dp['metadata']['name']}", tok,
                          {"metadata": {"annotations": {"k3s.io/cpu-millicores": "150"}}},
                          content_type="application/merge-patch+json", ca_path=ca)
+        # An independent pod in the same namespace must never affect this target.
+        api_json(p_https, "POST", "/api/v1/namespaces/m22-ns/pods", tok, {
+            "metadata": {"name": "unrelated-cpu", "annotations": {"k3s.io/cpu-millicores": "900"}},
+            "spec": {"containers": [{"name": "c", "image": tag, "command": ["/bin/hello"]}]},
+        }, ca_path=ca)
+        unrelated = "/api/v1/namespaces/m22-ns/pods/unrelated-cpu"
+        wait_until(lambda: api_json(p_https, "GET", unrelated, tok, ca_path=ca)[1]["status"]["phase"] == "Running",
+                   "independent CPU sample", timeout=25.0)
+        for _ in range(3):
+            api_json(p_https, "POST", "/k3s/reconcile", tok, expected=(200,), ca_path=ca)
+            _, observed = api_json(p_https, "GET", "/apis/apps/v1/namespaces/m22-ns/deployments/dep-rec", tok, ca_path=ca)
+            assert observed["spec"]["replicas"] == 3, observed["spec"]["replicas"]
+        api_json(p_https, "DELETE", unrelated, tok, expected=(200, 202, 204), ca_path=ca)
         api_json(p_https, "POST", "/k3s/reconcile", tok, expected=(200,), ca_path=ca)
         _, dep_scaled = api_json(p_https, "GET", "/apis/apps/v1/namespaces/m22-ns/deployments/dep-rec", tok, ca_path=ca)
         assert dep_scaled["spec"]["replicas"] == 3, f"HPA live CPU scaling expected 3, got {dep_scaled['spec']['replicas']}"
