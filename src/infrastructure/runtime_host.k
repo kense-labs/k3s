@@ -126,7 +126,8 @@ fn acquire(runtime: const u8[:][:], data_dir: const u8[:], configured: const u8[
            client: cri_runtime::RuntimeClient&, allow_offline: bool = true, api_port: i64 = 0,
            reg_cfg: const u8[:] = "", pod_cidr: const u8[:] = "") -> i64 {
     var socket: u8[>..] = [];
-    if data_dir.len > 1023 || (configured.len == 0 && !make_dir_all(data_dir)) || !endpoint(data_dir,configured,socket) {
+    // External CRI still needs local receipts and projected volumes before the first Pod.
+    if data_dir.len > 1023 || !endpoint(data_dir,configured,socket) || !make_dir_all(data_dir) {
         write_stderr("k3s: cannot resolve runtime directory or socket path too long\n");
         return -1;
     }

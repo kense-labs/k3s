@@ -50,6 +50,17 @@ class Relay(socketserver.BaseRequestHandler):
                     client.sendall(header + body)
 
 
+def scheduled(server, pod):
+    # Kubernetes exposes a bound but not yet running Pod as Pending.
+    assert pod["status"]["phase"] == "Pending", pod["status"]
+    node = pod["spec"]["nodeName"]
+    assert node
+    with closing(sqlite3.connect((server / "state.db").as_uri() + "?mode=ro", uri=True)) as db:
+        row = db.execute("SELECT phase,node_name FROM k3s_pods WHERE id=?",
+                         (pod["metadata"]["uid"],)).fetchone()
+    return row == ("Scheduled", node)
+
+
 def exercise(root, relay):
     server = root/"server"
     args = command(server, "--dns-port", str(free_port()), "--container-runtime-endpoint",
@@ -69,7 +80,7 @@ def exercise(root, relay):
             path = pods+"/unconfirmed"
             api.create(pods,"unconfirmed",spec=dict(restartPolicy="Never",containers=[guest]))
             api.call("/k3s/reconcile","POST")
-            assert not relay.drop and api.call(path)["status"]["phase"] == "Scheduled"
+            assert not relay.drop and scheduled(server, api.call(path))
             assert count(relay.endpoint) == 1
             api.call(path,"DELETE")
             wait_for(api,path,None)
@@ -82,12 +93,12 @@ def exercise(root, relay):
             with closing(sqlite3.connect(lock)) as owner:
                 owner.execute("BEGIN IMMEDIATE")
                 api.call("/k3s/reconcile","POST")
-                assert count(relay.endpoint)==0 and api.call(pods+"/blocked")["status"]["phase"]=="Scheduled"
+                assert count(relay.endpoint)==0 and scheduled(server, api.call(pods+"/blocked"))
             original = lock.rename(server/"saved-lock")
             lock.mkdir()
             try:
                 api.call("/k3s/reconcile","POST")
-                assert count(relay.endpoint)==0 and api.call(pods+"/blocked")["status"]["phase"]=="Scheduled"
+                assert count(relay.endpoint)==0 and scheduled(server, api.call(pods+"/blocked"))
             finally:
                 lock.rmdir()
                 original.rename(lock)
@@ -117,7 +128,7 @@ def exercise(root, relay):
                 api.call("/k3s/reconcile","POST")
                 assert not relay.drop, method
                 if method != "RunPodSandbox":
-                    assert api.call(path)["status"]["phase"] == "Scheduled"
+                    assert scheduled(server, api.call(path))
                     assert count(relay.endpoint) == (0 if method == "CreateContainer" else 2)
                 if method == "ContainerStatus":
                     cid, = ids("StartContainer")
@@ -176,7 +187,7 @@ def restart_after_loss(root, relay):
                     assert count(relay.endpoint)==(1 if name=="kill-sandbox" else 2)
                 else:
                     api.call("/k3s/reconcile","POST")
-                    assert not relay.drop and api.call(path)["status"]["phase"]=="Scheduled"
+                    assert not relay.drop and scheduled(server, api.call(path))
                     assert count(relay.endpoint)==(2 if name=="start" else 1)
                     proc.kill()
                 proc.wait(timeout=5)
@@ -189,7 +200,7 @@ def restart_after_loss(root, relay):
                     for bad in (b"", b"x"*36, bytes([original[0]^1])+original[1:]):
                         receipt.write_bytes(bad)
                         api.call("/k3s/reconcile","POST")
-                        assert count(relay.endpoint)==1 and api.call(path)["status"]["phase"]=="Scheduled"
+                        assert count(relay.endpoint)==1 and scheduled(server, api.call(path))
                     receipt.write_bytes(original)
                     for method,remaining in (("ListPodSandbox",1),("RemovePodSandbox",0)):
                         relay.drop = [method]
@@ -204,7 +215,7 @@ def restart_after_loss(root, relay):
                     other,_ = stage_created(relay.endpoint,pending,node,sandbox_attempt="another-attempt")
                     api.call("/k3s/reconcile","POST")
                     assert receipt.exists() and count(relay.endpoint)==3
-                    assert api.call(path)["status"]["phase"]=="Scheduled"
+                    assert scheduled(server, api.call(path))
                     remove_staged(relay.endpoint,duplicate)
                 live = wait_for(api,path,"Running")
                 if name=="concurrent":
@@ -271,7 +282,7 @@ def restart_worker(root, relay):
                     api.create(pods,name,spec=dict(restartPolicy="Never",containers=[guest]))
                     assert node.wait(timeout=12)==-9 and relay.crash is None and not relay.drop
                     pending = api.call(path)
-                    assert pending["status"]["phase"]=="Scheduled"
+                    assert scheduled(server, pending)
                     assert pending["spec"]["nodeName"]=="managed-worker"
                     assert count(relay.endpoint)==(1 if method=="RunPodSandbox" else 2)
                     receipt, = worker.glob(".k3s-sandbox-*")
