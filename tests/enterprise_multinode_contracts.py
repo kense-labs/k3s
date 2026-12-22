@@ -1160,8 +1160,18 @@ spec:
         }, content_type="application/merge-patch+json", expected=(200,), ca_path=ca)
         api_json(p_https, "POST", "/api/v1/namespaces/auto-ns/pods", tok,
                  {"metadata": {"name": "bad-cm-item"}, "spec": {"volumes": [{"name": "v", "configMap": {"name": "auto-cm", "items": [{"key": "note", "path": "../bad"}]}}], "containers": [{"name": "c", "image": tag, "volumeMounts": [{"name": "v", "mountPath": "/m", "readOnly": True}]}]}}, expected=(422,), ca_path=ca)
-        api_json(p_https, "POST", "/api/v1/namespaces/auto-ns/pods", tok,
-                 {"metadata": {"name": "bad-dup-m"}, "spec": {"volumes": [{"name": "v", "emptyDir": {}}], "containers": [{"name": "c", "image": tag, "volumeMounts": [{"name": "v", "mountPath": "/m"}, {"name": "v", "mountPath": "/m2"}]}]}}, expected=(422,), ca_path=ca)
+        # mountPath must be unique. A volume can be mounted at two distinct paths.
+        pod_url = "/api/v1/namespaces/auto-ns/pods"
+        mounts = [{"name": "v", "mountPath": "/m"}, {"name": "v", "mountPath": "/m"}]
+        duplicate = {"metadata": {"name": "bad-dup-m"}, "spec": {
+            "volumes": [{"name": "v", "emptyDir": {}}],
+            "containers": [{"name": "c", "image": tag, "volumeMounts": mounts}]}}
+        api_json(p_https, "POST", pod_url, tok, duplicate, expected=(422,), ca_path=ca)
+        mounts[1]["mountPath"] = "/m2"
+        _, accepted = api_json(p_https, "POST", pod_url, tok, duplicate, expected=(201,), ca_path=ca)
+        assert [m["mountPath"] for m in accepted["spec"]["containers"][0]["volumeMounts"]
+                if m["name"] == "v"] == ["/m", "/m2"]
+        api_json(p_https, "DELETE", pod_url + "/bad-dup-m", tok, expected=(200, 202, 204), ca_path=ca)
         # CRD under apiextensions.k8s.io group -> hits k8s_format:97 during GET /apis
         api_json(p_https, "POST", "/apis/apiextensions.k8s.io/v1/customresourcedefinitions", tok, {
             "metadata": {"name": "dummies.apiextensions.k8s.io"},
@@ -1374,12 +1384,21 @@ spec:
         api_json(p_https, "PATCH", "/api/v1/namespaces/auto-ns/secrets/auto-sec", tok,
                  [{"op": "add", "path": "/stringData/k2", "value": "v2"}],
                  content_type="application/json-patch+json", ca_path=ca)
-        api_json(p_https, "PATCH", "/api/v1/namespaces/auto-ns/pods/web-sts-0", tok,
+        sts_pod = "/api/v1/namespaces/auto-ns/pods/web-sts-0"
+        _, before_patch = api_json(p_https, "GET", sts_pod, tok, ca_path=ca)
+        _, patched = api_json(p_https, "PATCH", "/api/v1/namespaces/auto-ns/pods/web-sts-0", tok,
                  [{"op": "add", "path": "/metadata/labels/patched", "value": "yes"},
                   {"op": "add", "path": "/metadata/annotations/ann1", "value": "v1"},
                   {"op": "replace", "path": "/metadata/labels/patched", "value": "yes2"},
                   {"op": "remove", "path": "/metadata/labels/patched"}],
                  content_type="application/json-patch+json", ca_path=ca)
+        assert patched["metadata"]["ownerReferences"] == before_patch["metadata"]["ownerReferences"]
+        assert patched["metadata"]["annotations"]["ann1"] == "v1"
+        assert "patched" not in patched["metadata"]["labels"]
+        api_json(p_https, "PATCH", sts_pod, tok,
+                 {"metadata": {"resourceVersion": before_patch["metadata"]["resourceVersion"],
+                               "annotations": {"ann1": "stale"}}},
+                 content_type="application/merge-patch+json", expected=(409,), ca_path=ca)
         api_json(p_https, "PATCH", "/api/v1/namespaces/auto-ns/pods/web-sts-0", tok,
                  [{"op": "bogus", "path": "/metadata/labels/x", "value": "1"}],
                  content_type="application/json-patch+json", expected=(422,), ca_path=ca)
@@ -1536,7 +1555,10 @@ spec:
         api_json(p_https, "PUT", "/apis/coordination.k8s.io/v1/namespaces/auto-ns/leases/auto-lease", tok,
                  {"metadata": {"name": "auto-lease"}, "spec": {"holderIdentity": "controller-2", "leaseDurationSeconds": 30}}, ca_path=ca)
         api_json(p_https, "PUT", "/apis/scheduling.k8s.io/v1/priorityclasses/auto-prio", tok,
-                 {"metadata": {"name": "auto-prio"}, "value": 2000}, ca_path=ca)
+                 {"metadata": {"name": "auto-prio"}, "value": 2000}, expected=(422,), ca_path=ca)
+        _, priority = api_json(p_https, "PUT", "/apis/scheduling.k8s.io/v1/priorityclasses/auto-prio", tok,
+                 {"metadata": {"name": "auto-prio"}, "value": 1000, "description": "Updated priority"}, ca_path=ca)
+        assert priority["value"] == 1000 and priority["description"] == "Updated priority"
         api_json(p_https, "PUT", "/apis/networking.k8s.io/v1/ingressclasses/auto-ic", tok,
                  {"metadata": {"name": "auto-ic"}, "spec": {"controller": "k3s.io/ingress-controller"}}, ca_path=ca)
         api_json(p_https, "PUT", "/apis/node.k8s.io/v1/runtimeclasses/auto-rc", tok,
@@ -3375,7 +3397,8 @@ def run_block5_m20_m25_parity(tmp: Path, demo_tar: Path, tag: str):
 
 
 def main():
-    with tempfile.TemporaryDirectory(prefix="k3s-ent-multi-") as td:
+    # Keep managed CRI socket paths within Darwin's sockaddr_un limit.
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="k3s-ent-multi-") as td:
         tmp = Path(td)
         tag = prepare_image(tmp)
         demo_tar = tmp / "demo.tar"

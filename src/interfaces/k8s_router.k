@@ -4741,7 +4741,18 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                     var new_ow: u8[>..] = [];
                     if pown_n { pod_wire::append_raw_json(pown_n, new_ow, 0); }
                     let fin_changed = check_fin && ((prev_uf.len == 0 && ufc > 0) || (prev_uf.len > 0 && ufa[..] != prev_uf[..]));
-                    let ow_changed = pown_n && new_ow[..] != prev_ow[..];
+                    var ow_changed = pown_n && new_ow[..] != prev_ow[..];
+                    // JSON Patch expands to the full public Pod, including controller-derived
+                    // owners. Rewriting unchanged owners would invalidate this patch's own RV.
+                    if is_jp && ow_changed {
+                        var prior_nodes: json::Node[>..] = []; var prior_buf: u8[>..] = [];
+                        let prior_doc, prior_err = json::parse(out[..], prior_nodes, prior_buf);
+                        if prior_err.len > 0 || !prior_doc {
+                            reply_err(resp, kboot_ddd::err_infra("pod", "invalid current Pod")); return;
+                        }
+                        let prior_owners = json::member(json::member(prior_doc, "metadata"), "ownerReferences");
+                        ow_changed = !api_write::same_value(prior_owners, pown_n, 0);
+                    }
                     if fin_changed || ow_changed || (check_fin && pod.deletion_timestamp_ms > 0 && pod.finalizer.len == 0 && ufc == 0) {
                         var nexf: u8[>..] = [];
                         nexf.push('{');
