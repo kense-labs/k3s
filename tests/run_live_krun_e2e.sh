@@ -30,6 +30,8 @@ PY="${PYTHON:-$(command -v python3.12 || command -v python3)}"
 K3S_BIN="$K3S_BIN" "$PY" -B "$ROOT/tests/cli_contracts.py"
 K3S_BIN="$K3S_BIN" "$PY" -B "$ROOT/tests/external_keys.py"
 K3S_BIN="$K3S_BIN" "$PY" -B "$ROOT/tests/watch_contracts.py"
+K3S_BIN="$K3S_BIN" "$PY" -B "$ROOT/tests/watch_revision.py"
+K3S_BIN="$K3S_BIN" "$PY" -B "$ROOT/tests/delegated_auth.py"
 K3S_BIN="$K3S_BIN" "$PY" -B "$ROOT/tests/watch_load.py"
 K3S_BIN="$K3S_BIN" "$PY" -B "$ROOT/tests/krun_only.py"
 if [[ "$(uname -s)" == Linux ]]; then

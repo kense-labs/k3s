@@ -4207,11 +4207,23 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
         // Seed standard kube-system/extension-apiserver-authentication ConfigMap + reader Role (required by metrics-server)
         {
             var r_out = enterprise_ctx::RbacRoleAggregate { .. };
-            let _ = enterprise_service::cmd_create_role(
+            // Delegated authentication requires an explicit binding. Never
+            // grant the role to all service accounts or replace a custom role.
+            let exists, lookup_err = enterprise_service::qry_get_role(db, true, "", "system:auth-delegator", r_out);
+            if kboot_ddd::is_err(lookup_err) { return 1; }
+            if !exists {
+                let role_err = enterprise_service::cmd_create_role(
+                    db, true, "", "system:auth-delegator", "create", "tokenreviews,subjectaccessreviews", r_out,
+                    "[{\"apiGroups\":[\"authentication.k8s.io\"],\"resources\":[\"tokenreviews\"],\"verbs\":[\"create\"]},{\"apiGroups\":[\"authorization.k8s.io\"],\"resources\":[\"subjectaccessreviews\"],\"verbs\":[\"create\"]}]",
+                );
+                if kboot_ddd::is_err(role_err) { return 1; }
+            }
+            let reader_err = enterprise_service::cmd_create_role(
                 db, false, "kube-system", "extension-apiserver-authentication-reader",
                 "get,list,watch", "configmaps", r_out,
-                "[{\"apiGroups\":[\"\"],\"resources\":[\"configmaps\"],\"verbs\":[\"get\",\"list\",\"watch\"]}]",
+                "[{\"apiGroups\":[\"\"],\"resources\":[\"configmaps\"],\"resourceNames\":[\"extension-apiserver-authentication\"],\"verbs\":[\"get\",\"list\",\"watch\"]}]",
             );
+            if kboot_ddd::is_err(reader_err) { return 1; }
             var ca_pem: u8[>..] = [];
             if read_file(str(tls_dir[..], "/server-ca.crt")[..], ca_pem) && ca_pem.len > 0 {
                 var cm_data: u8[>..] = [];
