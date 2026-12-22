@@ -3238,7 +3238,17 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
             reply_auth_err(resp,403,"wrong node identity"); return;
         }
         let rtver_raw = jstr(root, "runtimeVersion");
-        let rtver: const u8[:] = if rtver_raw.len > 0 { rtver_raw } else { "krun://2.2.0-k" };
+        // A Kubernetes Node manifest can omit runtime metadata. The agent
+        // registration protocol must supply its actual runtime identity.
+        let registration = json::member(root, "runtimeVersion") || json::member(root, "ip") ||
+                           json::member(root, "arch") || json::member(root, "ready") ||
+                           json::member(root, "leaseMs") || json::member(root, "kubeletPort") ||
+                           id.worker_grant.len > 0;
+        if registration && rtver_raw.len == 0 {
+            reply_err(resp, kboot_ddd::err_validation("runtimeVersion", "krun runtime version required"));
+            return;
+        }
+        let rtver: const u8[:] = if registration { rtver_raw } else { "krun://2.2.0-k" };
         let arch_raw = jstr(root, "arch");
         let arch: const u8[:] = if arch_raw.len > 0 { arch_raw } else { "amd64" };
         let ready, ready_ok = json::as_bool(json::member(root,"ready"));

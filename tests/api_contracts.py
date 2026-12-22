@@ -151,7 +151,7 @@ def node_writes(api, db_path):
     for bad in ({"spec":{"unschedulable":"false"}},{"spec":{"extra":True}},
                 {"metadata":{"labels":{"k3s.io/runtime":"other"}}},
                 {"metadata":{"labels":{"team":"a"*512}}},{"metadata":{"labels":{"team":1}}},
-                {"status":{"conditions":[]}},{"metadata":{"name":"other"}}):
+                {"status":{"conditions":[]},"unsupported":True},{"metadata":{"name":"other"}}):
         api.call(path,"PATCH",bad,(422,))
     with closing(sqlite3.connect(db_path, timeout=5)) as db:
         def events():
@@ -209,6 +209,11 @@ def node_writes(api, db_path):
     api.call(path,"DELETE",{"preconditions":{"uid":uid}},(409,))
     api.call(path,"PATCH",patch,(409,))
     assert api.call(path)==replacement
+    # Changes to status belong to the status subresource. The main endpoint
+    # must ignore them even when the supplied conditions would erase Ready.
+    assert replacement["status"]["conditions"]
+    ignored = api.call(path, "PATCH", {"status": {"conditions": []}}, (200,))
+    assert ignored["status"] == replacement["status"] == api.call(path)["status"]
     api.call(path,"DELETE")
 
 
