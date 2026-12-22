@@ -48,6 +48,23 @@ class SoakEvidence(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check(self.root, resources=True)
 
+    def test_stability(self):
+        stats = dict(server_rss_kib=4096, server_threads=4, server_fds=15)
+        initial = dict(self.first, **stats)
+        ticks = [dict(seconds=i*60, cycles=i*3, **stats) for i in range(1, 4321)]
+        ticks[800]["server_fds"] += 1
+        self.read(initial, *ticks, self.last)
+        self.assertIsNone(check(self.root, stability=True))
+        for truncated in (ticks[2:], ticks[:-2], ticks[:300] + ticks[302:]):
+            self.read(initial, *truncated, self.last)
+            with self.assertRaisesRegex(ValueError, "sampling gap"):
+                check(self.root, stability=True)
+        for key in stats:
+            leaking = [dict(t, **{key: t[key]+t["seconds"]//86400}) for t in ticks]
+            self.read(initial, *leaking, self.last)
+            with self.assertRaisesRegex(ValueError, key):
+                check(self.root, stability=True)
+
     def test_unit_survivors(self):
         unit = "k3s-local-soak-case.service"
         membership = f"0::/slice/{unit}\n"
