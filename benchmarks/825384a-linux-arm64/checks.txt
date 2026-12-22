@@ -1,0 +1,20 @@
+  [OK] mismatched key ID and plaintext downgrade rejected atomically
+  [OK] 8 malformed Secret envelopes preserve all records and rotation state
+  [OK] large Secret survives online rotation, staged promotion and disable/enable
+PASS StorageClass projection failure rolls back document, event and revision before retry
+  [OK] Zero pods, containers and sandboxes
+  [OK] Zero pods, containers and sandboxes
+  [OK] Zero pods, containers and sandboxes
+=== ALL 3 ENTERPRISE GA K3S + KRUN + KUBECTL E2E RUNS PASSED ===
+  [OK] second-row rotation faults leave all Secret and key records unchanged
+  [OK] concurrent ConfigMap update and eleven namespace terminations win over stale writes
+  [OK] damaged Deployment image and port create no Pod or sandbox
+  [OK] scheduler respects the last occupied slot and retries after capacity increases
+  [OK] no partial inventories, duplicate replicas or live sandbox removal on SQLite I/O error
+  [OK] SQLite open, bind and cursor failures preserve cluster state and allow retry
+  [OK] unavailable OS entropy prevents credential creation, PKI replacement and key rotation
+PASS observation 1
+PASS observation 2
+PASS observation 3
+PASS observation 4
+PASS observation 5
