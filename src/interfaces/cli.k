@@ -4340,6 +4340,7 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
         runtime_host::reset_pinned_images(data_dir);
     }
 
+    runtime_host::configure_worker_memory();
     let pull_t0 = thread_spawn(cri_runtime::pull_worker,rt.socket_path[..]);
     let pull_t1 = thread_spawn(cri_runtime::pull_worker,rt.socket_path[..]);
     let pull_t2 = thread_spawn(cri_runtime::pull_worker,rt.socket_path[..]);

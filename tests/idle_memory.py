@@ -40,7 +40,10 @@ def sample(binary, switch_window):
                     metrics[key] = int(value.split()[0])
             if proc.poll() is not None or len(metrics) != 4:
                 raise RuntimeError("missing memory counters or server exited")
-            return dict(kib=metrics, threads=len(list((root / "task").iterdir())), **activity)
+            fields = dict(line.split(":", 1) for line in (root/"status").read_text().splitlines())
+            return dict(kib=metrics, threads=len(list((root / "task").iterdir())),
+                        thp_policy=os.environ.get("K3S_THP_POLICY", "default"),
+                        server_thp_enabled=int(fields["THP_enabled"]), **activity)
         finally:
             stop_proc(proc)
             log.close()
@@ -53,6 +56,7 @@ if __name__ == "__main__":
                         help="disable THP only in this probe and its descendants")
     parser.add_argument("--switch-window", type=int, default=0,
                         help="additional idle seconds to sample main-thread voluntary context switches")
+    parser.add_argument("--max-rss-kib", type=int, help="fail if the measured server exceeds this RSS")
     args = parser.parse_args()
     if args.switch_window < 0:
         parser.error("--switch-window must be nonnegative")
@@ -60,5 +64,8 @@ if __name__ == "__main__":
         libc = ctypes.CDLL(None, use_errno=True)
         if libc.prctl(41, 1, 0, 0, 0) != 0:  # PR_SET_THP_DISABLE
             raise OSError(ctypes.get_errno(), "PR_SET_THP_DISABLE")
-    print(json.dumps(dict(sha256=hashlib.sha256(args.binary.read_bytes()).hexdigest(),
-                          disable_thp=args.disable_thp, **sample(args.binary, args.switch_window))))
+    result = dict(sha256=hashlib.sha256(args.binary.read_bytes()).hexdigest(),
+                  disable_thp=args.disable_thp, **sample(args.binary, args.switch_window))
+    print(json.dumps(result))
+    if args.max_rss_kib is not None and result["kib"]["Rss"] > args.max_rss_kib:
+        raise SystemExit("server RSS exceeds requested limit")

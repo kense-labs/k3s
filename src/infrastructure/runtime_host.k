@@ -5,6 +5,18 @@ import os;
 import kboot_ddd;
 import krun_client.wire;
 import src.infrastructure.cri_runtime;
+import build.runtime.memory_abi;
+
+// Set the server's policy after spawning the gateway, before worker heaps
+// are touched. Never change the host or re-enable THP disabled by a parent.
+fn configure_worker_memory() {
+    let PR_SET_THP_DISABLE: i32 = 41;
+    var policy: u8[>..] = [];
+    if env("K3S_THP_POLICY",policy) && policy[..] == "inherit" { return; }
+    if memory_abi::set_process_option(PR_SET_THP_DISABLE,1,0,0,0) != 0 {
+        write_stderr("warn: unable to disable transparent huge pages for server workers\n");
+    }
+}
 
 // The K runtime already reports canonical architecture names (arm64, amd64).
 fn architecture() -> u8[>..] {

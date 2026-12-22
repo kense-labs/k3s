@@ -58,6 +58,9 @@ def stage(gateway, knix, target):
             staged.write_bytes(image)
             staged.chmod(0o755 if image else 0o644)
             staged.replace(path)
+    # Select the OS binding for the target, including cross-builds.
+    system = target.split("-",1)[0]
+    shutil.copyfile(ROOT/"scripts"/f"memory_{system}.k", out/"memory_abi.k")
     (out/"id").write_text(digest.hexdigest())
     print("runtime",target,digest.hexdigest())
 
