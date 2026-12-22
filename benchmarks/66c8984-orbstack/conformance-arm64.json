@@ -1,0 +1,2792 @@
+{
+  "commit": "66c89840e63172e2b7e3928974e8ab0f6b8e20a5",
+  "arch": "aarch64",
+  "run": "localrv4",
+  "image": "sha256:538e0c8a9a07739b9f5de902c512f7cc49d6bda94c7dd2f3ce72179cdd170a8f",
+  "sha256": "317c9697d7d7da74f16012053b5f05b4a2922b4e62390f37b49270d4a05d138d",
+  "junit_sha256": "6cf282dea1b634c22f5752ff3938521eae303508fb4370df47109e7b549db45d",
+  "log_sha256": "89c3808f3088490b5413e91b71d83bf4ea96d2bbe8cfb27942f94266bcbf5da9",
+  "ginkgo_sha256": "5644ab80e26d0d987bb28b681985e682d4dd93fcfd950957d7fc8a57f241e1d7",
+  "description": "Kubernetes e2e suite",
+  "elapsedNs": 5444124849338,
+  "stats": {
+    "TotalSpecs": 3206,
+    "SpecsThatWillRun": 462
+  },
+  "passed": 462,
+  "serial": 29,
+  "specs": [
+    {
+      "name": "[sig-node] Variable Expansion should verify that a failing subpath expansion can be modified during the lifecycle of a container [Conformance] [Slow]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 130645381238
+    },
+    {
+      "name": "[sig-apps] StatefulSet Basic StatefulSet functionality [StatefulSetBasic] Burst scaling should run to completion even with unhealthy pods [Conformance] [Slow]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 151483138934
+    },
+    {
+      "name": "[sig-apps] CronJob should not schedule jobs when suspended [Conformance] [Slow]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 300058322459
+    },
+    {
+      "name": "[sig-apps] StatefulSet Basic StatefulSet functionality [StatefulSetBasic] Scaling should happen in predictable order and halt if any stateful pod is unhealthy [Conformance] [Slow]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 70664926201
+    },
+    {
+      "name": "[sig-apps] CronJob should not schedule new jobs when ForbidConcurrent [Conformance] [Slow]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2022214165
+    },
+    {
+      "name": "[sig-api-machinery] Servers with support for API chunking should support continue listing from the last key if the original version has been compacted away, though the list is inconsistent [Conformance] [Slow]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 57626588329
+    },
+    {
+      "name": "[sig-auth] ServiceAccounts ServiceAccountIssuerDiscovery should support OIDC discovery of service account issuer [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 58067004285
+    },
+    {
+      "name": "[sig-storage] EmptyDir volumes should support (root,0666,default) [LinuxOnly] [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4031152945
+    },
+    {
+      "name": "[sig-node] InitContainer should invoke init containers on a RestartAlways pod [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 6322271653
+    },
+    {
+      "name": "[sig-network] DNS should provide DNS for pods for Subdomain [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 26104431705
+    },
+    {
+      "name": "[sig-node] [DRA] CRUD Tests resource.k8s.io/v1 DeviceClass [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 6149565296
+    },
+    {
+      "name": "[sig-network] Proxy version v1 A set of valid responses are returned for both pod and service Proxy [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2157607942
+    },
+    {
+      "name": "[sig-node] PodTemplates should replace a pod template [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 10646719
+    },
+    {
+      "name": "[sig-node] Probing container should *not* be restarted with a exec \"cat /tmp/health\" liveness probe [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 242372677112
+    },
+    {
+      "name": "[sig-storage] Projected secret should be consumable from pods in volume [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4062677231
+    },
+    {
+      "name": "[sig-instrumentation] Events API should ensure that an event can be fetched, patched, deleted, and listed [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 19737852
+    },
+    {
+      "name": "[sig-api-machinery] Namespaces should ensure that all pods are removed when a namespace is deleted [Conformance] [Serial]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 3028559608
+    },
+    {
+      "name": "[sig-storage] Projected secret should be consumable from pods in volume with defaultMode set [LinuxOnly] [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4014285014
+    },
+    {
+      "name": "[sig-apps] Deployment deployment should support proportional scaling [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 34113519080
+    },
+    {
+      "name": "[sig-node] ImageVolume should succeed with pod and pull policy of Always [LinuxOnly] [MinimumKubeletVersion:1.35] [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 30128194306
+    },
+    {
+      "name": "[sig-cli] Kubectl logs logs should be able to retrieve and filter logs [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 7005082412
+    },
+    {
+      "name": "[sig-instrumentation] Events should manage the lifecycle of an event [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 16883279
+    },
+    {
+      "name": "[sig-node] Variable Expansion should fail substituting values in a volume subpath with absolute path [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2031428407
+    },
+    {
+      "name": "[sig-cli] Kubectl client Kubectl patch should add annotations for pods in rc [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 1115940064
+    },
+    {
+      "name": "[sig-storage] Downward API volume should provide podname only [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4025031670
+    },
+    {
+      "name": "[sig-storage] ConfigMap should be consumable from pods in volume as non-root [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4022099422
+    },
+    {
+      "name": "[sig-storage] Projected configMap should be consumable from pods in volume with mappings [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4018203477
+    },
+    {
+      "name": "[sig-node] Pod InPlace Resize Container burstable pods - extended 6 containers - various operations performed (including adding limits and requests) [MinimumKubeletVersion:1.34] [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4913850157
+    },
+    {
+      "name": "[sig-network] Services should delete a collection of services [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 17319399
+    },
+    {
+      "name": "[sig-node] InitContainer should not start app containers if init containers fail on a RestartAlways pod [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 1085694695
+    },
+    {
+      "name": "[sig-storage] Projected configMap updates should be reflected in volume [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4026141658
+    },
+    {
+      "name": "[sig-api-machinery] Garbage collector should keep the rc around until all its pods are deleted if the deleteOptions says so [Conformance] [Serial]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 20047391910
+    },
+    {
+      "name": "[sig-node] Variable Expansion should allow composing env vars into new env vars [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4030660935
+    },
+    {
+      "name": "[sig-apps] Deployment deployment should support rollover [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 11037389543
+    },
+    {
+      "name": "[sig-apps] Daemon set should update pod when spec was updated and update strategy is RollingUpdate [Conformance] [Serial]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2399845107
+    },
+    {
+      "name": "[sig-api-machinery] ResourceQuota should create a ResourceQuota and capture the life of a secret. [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 10016290460
+    },
+    {
+      "name": "[sig-node] Pods should support remote command execution over websockets [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2028450422
+    },
+    {
+      "name": "[sig-api-machinery] Garbage collector should delete RS created by deployment when not orphaning [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 15271489
+    },
+    {
+      "name": "[sig-node] Variable Expansion should allow substituting values in a volume subpath [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4016648857
+    },
+    {
+      "name": "[sig-storage] Projected configMap should be consumable from pods in volume as non-root [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4021249508
+    },
+    {
+      "name": "[sig-node] ConfigMap should be consumable via environment variable [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4020758843
+    },
+    {
+      "name": "[sig-auth] [FeatureGate:ClusterTrustBundle] [FeatureGate:ClusterTrustBundleProjection] should be capable to mount multiple trust bundles by signer+labels should start if only signer name and nil label selector + optional=true [MinimumKubeletVersion:1.37] [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4033973173
+    },
+    {
+      "name": "[sig-storage] EmptyDir wrapper volumes should not conflict [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2018975038
+    },
+    {
+      "name": "[sig-apps] ReplicaSet should serve a basic image on each replica with a public image [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 5023936780
+    },
+    {
+      "name": "[sig-node] Container Lifecycle Hook when create a pod with lifecycle hook should execute prestop exec hook properly [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 6025363014
+    },
+    {
+      "name": "[sig-node] Pods should delete a collection of pods [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 3013951211
+    },
+    {
+      "name": "[sig-node] Secrets should be consumable as environment variable names variable names with various prefixes [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4019082766
+    },
+    {
+      "name": "[sig-node] Security Context When creating a container with runAsUser should run the container with uid 65534 [LinuxOnly] [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2014225263
+    },
+    {
+      "name": "[sig-storage] EmptyDir volumes should support (non-root,0644,tmpfs) [LinuxOnly] [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4018503893
+    },
+    {
+      "name": "[sig-node] RuntimeClass should support RuntimeClasses API operations [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 14215493
+    },
+    {
+      "name": "[sig-storage] Projected downwardAPI should provide container's memory request [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4017647063
+    },
+    {
+      "name": "[sig-api-machinery] CustomResourcePublishOpenAPI [Privileged:ClusterAdmin] updates the published spec when one version gets renamed [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4793412445
+    },
+    {
+      "name": "[sig-storage] Projected configMap should be consumable from pods in volume with mappings as non-root [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4021657882
+    },
+    {
+      "name": "[sig-node] Secrets should be consumable via the environment [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4020116220
+    },
+    {
+      "name": "[sig-api-machinery] FieldValidation should create/apply an invalid CR with extra properties for CRD with validation schema [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 15197781
+    },
+    {
+      "name": "[sig-node] Pods should support retrieving logs from the container over websockets [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2016655834
+    },
+    {
+      "name": "[sig-node] Pod InPlace Resize Container burstable pods - extended resize with equivalents [MinimumKubeletVersion:1.34] [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4235164237
+    },
+    {
+      "name": "[sig-node] Kubelet when scheduling a busybox command that always fails in a pod should have an terminated reason [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4015201402
+    },
+    {
+      "name": "[sig-storage] EmptyDir volumes volume on default medium should have the correct mode [LinuxOnly] [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4020497151
+    },
+    {
+      "name": "[sig-apps] Job should execute all indexes despite some failing when using backoffLimitPerIndex [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 10030506753
+    },
+    {
+      "name": "[sig-scheduling] SchedulerPredicates validates that NodeSelector is respected if not matching [Conformance] [Serial]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 1016396353
+    },
+    {
+      "name": "[sig-auth] ServiceAccounts should create a serviceAccountToken and ensure a successful TokenReview [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 11640958
+    },
+    {
+      "name": "[sig-node] NoExecuteTaintManager Single Pod removing taint cancels eviction [Conformance] [Disruptive] [Serial]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 135291551339
+    },
+    {
+      "name": "[sig-api-machinery] Watchers should observe add, update, and delete watch notifications on configmaps [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 20128697058
+    },
+    {
+      "name": "[sig-storage] Projected configMap should be consumable from pods in volume with mappings and Item mode set [LinuxOnly] [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4033921266
+    },
+    {
+      "name": "[sig-auth] Projected PodCertificate [FeatureGate:PodCertificateRequest] [FeatureGate:ClusterTrustBundle] [FeatureGate:ClusterTrustBundleProjection] MaxExpirationSeconds validations should issue certificate with specified duration (1h) when MaxExpirationSeconds is set [MinimumKubeletVersion:1.37] [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2032016495
+    },
+    {
+      "name": "[sig-node] Downward API should provide container's limits.cpu/memory and requests.cpu/memory as env vars [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4019664442
+    },
+    {
+      "name": "[sig-scheduling] SchedulerPredicates validates that NodeSelector is respected if matching [Conformance] [Serial]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4025282338
+    },
+    {
+      "name": "[sig-node] Downward API should provide default limits.cpu/memory from node allocatable [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4020111315
+    },
+    {
+      "name": "[sig-storage] ConfigMap should be consumable from pods in volume with mappings and Item mode set [LinuxOnly] [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4029287032
+    },
+    {
+      "name": "[sig-node] Pods Extended (pod generation) Pod Generation custom-set generation on new pods and graceful delete [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2035457357
+    },
+    {
+      "name": "[sig-cli] Kubectl client Kubectl expose should create services for rc [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 5554570774
+    },
+    {
+      "name": "[sig-network] DNS should support configurable pod DNS nameservers [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2351105384
+    },
+    {
+      "name": "[sig-api-machinery] Namespaces should apply a finalizer to a Namespace [Conformance] [Serial]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 21399673
+    },
+    {
+      "name": "[sig-api-machinery] ValidatingAdmissionPolicy [Privileged:ClusterAdmin] should support ValidatingAdmissionPolicyBinding API operations [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 44014424
+    },
+    {
+      "name": "[sig-node] RuntimeClass should schedule a Pod requesting a RuntimeClass without PodOverhead [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2023231985
+    },
+    {
+      "name": "[sig-api-machinery] AggregatedDiscovery should support raw aggregated discovery request for CRDs [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 29013395
+    },
+    {
+      "name": "[sig-storage] Projected secret should be consumable from pods in volume with mappings [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4033296476
+    },
+    {
+      "name": "[sig-network] ServiceCIDR and IPAddress API should support IPAddress API operations [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 26699486
+    },
+    {
+      "name": "[sig-apps] ReplicationController should get and update a ReplicationController scale [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2035098400
+    },
+    {
+      "name": "[sig-api-machinery] Servers with support for Table transformation should return a 406 for a backend which does not implement metadata [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 32072925
+    },
+    {
+      "name": "[sig-scheduling] LimitRange should create a LimitRange with defaults and ensure pod has those defaults applied. [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 7155143160
+    },
+    {
+      "name": "[sig-storage] Projected secret optional updates should be reflected in volume [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4046145179
+    },
+    {
+      "name": "[sig-node] NoExecuteTaintManager Multiple Pods evicts pods with minTolerationSeconds [Conformance] [Disruptive] [Serial]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 85504866955
+    },
+    {
+      "name": "[sig-network] DNS should provide DNS for the cluster [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2072476890
+    },
+    {
+      "name": "[sig-node] Pods should patch a pod status [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2033059033
+    },
+    {
+      "name": "[sig-storage] EmptyDir volumes volume on tmpfs should have the correct mode [LinuxOnly] [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4034966512
+    },
+    {
+      "name": "[sig-storage] ConfigMap optional updates should be reflected in volume [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4036204424
+    },
+    {
+      "name": "[sig-apps] ReplicationController should adopt matching pods on creation [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 3022773458
+    },
+    {
+      "name": "[sig-auth] [FeatureGate:ClusterTrustBundle] [FeatureGate:ClusterTrustBundleProjection] should be able to specify multiple CTB volumes [MinimumKubeletVersion:1.37] [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4049606083
+    },
+    {
+      "name": "[sig-network] Services should be able to switch session affinity for service with type clusterIP [LinuxOnly] [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 5497250480
+    },
+    {
+      "name": "[sig-api-machinery] StorageVersionMigration CRUD Tests storagemigration.k8s.io/v1 StorageVersionMigration [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 40221328868
+    },
+    {
+      "name": "[sig-apps] ReplicaSet should validate Replicaset Status endpoints [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 5035900983
+    },
+    {
+      "name": "[sig-auth] [FeatureGate:ClusterTrustBundle] [FeatureGate:ClusterTrustBundleProjection] should be able to mount a big number (>100) of CTBs [MinimumKubeletVersion:1.37] [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 25362343187
+    },
+    {
+      "name": "[sig-auth] SubjectReview should support SubjectReview API operations [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 21125756
+    },
+    {
+      "name": "[sig-auth] ServiceAccounts should update a ServiceAccount [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 11098085
+    },
+    {
+      "name": "[sig-apps] Job should apply changes to a job status [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2027154735
+    },
+    {
+      "name": "[sig-auth] ServiceAccounts should mount an API token into pods [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2249032097
+    },
+    {
+      "name": "[sig-auth] [FeatureGate:ClusterTrustBundle] [FeatureGate:ClusterTrustBundleProjection] should be capable to mount multiple trust bundles by signer+labels can combine multiple CTBs with signer name and label selector [MinimumKubeletVersion:1.37] [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4031327719
+    },
+    {
+      "name": "[sig-api-machinery] ResourceQuota should create a ResourceQuota and capture the life of a replica set. [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 5020582217
+    },
+    {
+      "name": "[sig-storage] Downward API volume should provide container's memory request [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4026675778
+    },
+    {
+      "name": "[sig-apps] CronJob should replace jobs when ReplaceConcurrent [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 24017010272
+    },
+    {
+      "name": "[sig-api-machinery] AdmissionWebhook [Privileged:ClusterAdmin] patching/updating a validating webhook should work [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 3280185651
+    },
+    {
+      "name": "[sig-storage] EmptyDir volumes should support (non-root,0666,default) [LinuxOnly] [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4018681891
+    },
+    {
+      "name": "[sig-network] Services should serve a basic endpoint from pods [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 9506555581
+    },
+    {
+      "name": "[sig-storage] Secrets should be immutable if `immutable` field is set [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 13246661
+    },
+    {
+      "name": "[sig-instrumentation] Events API should delete a collection of events [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 15344819
+    },
+    {
+      "name": "[sig-node] Downward API should provide host IP as an env var [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4024979576
+    },
+    {
+      "name": "[sig-node] Secrets should fail to create secret due to empty secret key [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 28162981
+    },
+    {
+      "name": "[sig-node] ConfigMap should be consumable via the environment [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4028465563
+    },
+    {
+      "name": "[sig-api-machinery] ResourceQuota should create a ResourceQuota and ensure its status is promptly calculated. [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 5011435209
+    },
+    {
+      "name": "[sig-api-machinery] MutatingAdmissionPolicy [Privileged:ClusterAdmin] should support MutatingAdmissionPolicyBinding API operations [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 33101505
+    },
+    {
+      "name": "[sig-node] Pods should be updated [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2520547946
+    },
+    {
+      "name": "[sig-node] Container Runtime blackbox test when starting a container that exits should run with the expected status [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 7044473172
+    },
+    {
+      "name": "[sig-apps] Job should delete a job [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2383105069
+    },
+    {
+      "name": "[sig-network] API Server should provide secure master service [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 9956089
+    },
+    {
+      "name": "[sig-node] InitContainer should invoke init containers on a RestartNever pod [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 617965676
+    },
+    {
+      "name": "[sig-apps] Deployment should validate Deployment Status endpoints [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2036247744
+    },
+    {
+      "name": "[sig-apps] ControllerRevision should manage the lifecycle of a ControllerRevision [Conformance] [Serial]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 1294531974
+    },
+    {
+      "name": "[sig-api-machinery] AdmissionWebhook [Privileged:ClusterAdmin] should mutate pod and apply defaults after mutation [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 3248642265
+    },
+    {
+      "name": "[sig-storage] Downward API volume should provide node allocatable (cpu) as default cpu limit if the limit is not set [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4018881099
+    },
+    {
+      "name": "[sig-node] Pod InPlace Resize Container resize pod via the replace endpoint [MinimumKubeletVersion:1.34] [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2104240247
+    },
+    {
+      "name": "[sig-storage] Downward API volume should provide container's cpu limit [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4018367045
+    },
+    {
+      "name": "[sig-node] Probing container should *not* be restarted with a /healthz http liveness probe [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 242490148919
+    },
+    {
+      "name": "[sig-cli] Kubectl client Guestbook application should create and stop a working application [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 5510146495
+    },
+    {
+      "name": "[sig-node] Ephemeral Containers should update the ephemeral containers in an existing pod [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2291413615
+    },
+    {
+      "name": "[sig-storage] Downward API volume should provide node allocatable (memory) as default memory limit if the limit is not set [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4017793318
+    },
+    {
+      "name": "[sig-network] DNS should provide DNS for services [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2115186163
+    },
+    {
+      "name": "[sig-api-machinery] CustomResourcePublishOpenAPI [Privileged:ClusterAdmin] removes definition from spec when one version gets changed to not be served [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4193190294
+    },
+    {
+      "name": "[sig-storage] CSIInlineVolumes should support CSIVolumeSource in Pod API [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 10916793
+    },
+    {
+      "name": "[sig-api-machinery] Namespaces should apply an update to a Namespace [Conformance] [Serial]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 9329799
+    },
+    {
+      "name": "[sig-api-machinery] CustomResourceConversionWebhook [Privileged:ClusterAdmin] should be able to convert from CR v1 to CR v2 [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 3164476981
+    },
+    {
+      "name": "[sig-api-machinery] Namespaces should ensure that all services are removed when a namespace is deleted [Conformance] [Serial]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 1014361574
+    },
+    {
+      "name": "[sig-storage] ConfigMap updates should be reflected in volume [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4017016614
+    },
+    {
+      "name": "[sig-api-machinery] CustomResourceDefinition resources [Privileged:ClusterAdmin] Simple CustomResourceDefinition listing custom resource definition objects works [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 1208891270
+    },
+    {
+      "name": "[sig-node] Security Context When creating a pod with readOnlyRootFilesystem should run the container with writable rootfs when readOnlyRootFilesystem=false [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2008498890
+    },
+    {
+      "name": "[sig-node] Variable Expansion should succeed in writing subpaths in container [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4554565371
+    },
+    {
+      "name": "[sig-scheduling] SchedulerPredicates validates resource limits of pods that are allowed to run [Conformance] [Serial]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 3018706938
+    },
+    {
+      "name": "[sig-api-machinery] AdmissionWebhook [Privileged:ClusterAdmin] should mutate everything except 'skip-me' configmaps [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 3124461837
+    },
+    {
+      "name": "[sig-cli] Kubectl client Kubectl api-versions should check if v1 is in available api versions [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 39812935
+    },
+    {
+      "name": "[sig-api-machinery] AggregatedDiscovery should support aggregated discovery interface for CRDs [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 10779043
+    },
+    {
+      "name": "[sig-storage] Secrets should be able to mount in a volume regardless of a different secret existing with same name in different namespace [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4024920625
+    },
+    {
+      "name": "[sig-node] Probing container with readiness probe should not be ready before initial delay and never restart [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 16025610861
+    },
+    {
+      "name": "[sig-api-machinery] Namespaces should apply changes to a namespace status [Conformance] [Serial]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 7024224
+    },
+    {
+      "name": "[sig-node] Lease lease API should be available [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 8660760
+    },
+    {
+      "name": "[sig-node] Variable Expansion should allow substituting values in a container's args [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4013854541
+    },
+    {
+      "name": "[sig-auth] Projected PodCertificate [FeatureGate:PodCertificateRequest] [FeatureGate:ClusterTrustBundle] [FeatureGate:ClusterTrustBundleProjection] should honor UserAnnotations for SPIFFE URI path [MinimumKubeletVersion:1.37] [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2016061446
+    },
+    {
+      "name": "[sig-storage] Subpath Atomic writer volumes should support subpaths with configmap pod with mountPath of existing file [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 24028843757
+    },
+    {
+      "name": "[sig-node] Container Lifecycle Hook when create a pod with lifecycle hook should execute poststart exec hook properly [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 6018152525
+    },
+    {
+      "name": "[sig-api-machinery] API priority and fairness should support FlowSchema API operations [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 24263621
+    },
+    {
+      "name": "[sig-node] Pods should contain environment variables for services [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 6027016035
+    },
+    {
+      "name": "[sig-api-machinery] Aggregator Should be able to support the 1.17 Sample API Server using the current Aggregator [LinuxOnly] [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 53563457973
+    },
+    {
+      "name": "[sig-node] [DRA] CRUD Tests resource.k8s.io/v1 ResourceSlice [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 8133659145
+    },
+    {
+      "name": "[sig-apps] Job should run a job to completion when tasks sometimes fail and are locally restarted [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4011107692
+    },
+    {
+      "name": "[sig-cli] Kubectl client Kubectl label should update the label on a resource [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2373682360
+    },
+    {
+      "name": "[sig-storage] Downward API volume should provide container's cpu request [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4019613494
+    },
+    {
+      "name": "[sig-network] Services should serve endpoints on same port and different protocols [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 29550301152
+    },
+    {
+      "name": "[sig-storage] Projected downwardAPI should provide container's memory limit [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4015307635
+    },
+    {
+      "name": "[sig-apps] Job should terminate job execution when the number of failed indexes exceeds maxFailedIndexes [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2012580466
+    },
+    {
+      "name": "[sig-api-machinery] AdmissionWebhook [Privileged:ClusterAdmin] should not be able to mutate or prevent deletion of webhook configuration objects [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 3174029614
+    },
+    {
+      "name": "[sig-apps] ReplicaSet Replicaset should have a working scale subresource [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2016056912
+    },
+    {
+      "name": "[sig-api-machinery] AdmissionWebhook [Privileged:ClusterAdmin] should include webhook resources in discovery documents [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 3070791906
+    },
+    {
+      "name": "[sig-network] Service endpoints latency should not be very high [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 5338931275
+    },
+    {
+      "name": "[sig-node] InitContainer should not start app containers and fail the pod if init containers fail on a RestartNever pod [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 541518154
+    },
+    {
+      "name": "[sig-api-machinery] Discovery should locate the groupVersion and a resource within each APIGroup [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 64496307
+    },
+    {
+      "name": "[sig-api-machinery] Watchers should be able to restart watching from the last resource version observed by the previous watch [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 31362427
+    },
+    {
+      "name": "[sig-api-machinery] FieldValidation should detect unknown metadata fields of a typed object [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 7761847
+    },
+    {
+      "name": "[sig-apps] StatefulSet Basic StatefulSet functionality [StatefulSetBasic] should validate Statefulset Status endpoints [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 20025940818
+    },
+    {
+      "name": "[sig-storage] Downward API volume should provide container's memory limit [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4017246295
+    },
+    {
+      "name": "[sig-node] Security Context should support container.SecurityContext.RunAsUser And container.SecurityContext.RunAsGroup [LinuxOnly] [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4015799384
+    },
+    {
+      "name": "[sig-node] Container Lifecycle Hook when create a pod with lifecycle hook should execute poststart http hook properly [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 6016284018
+    },
+    {
+      "name": "[sig-storage] Secrets should be consumable from pods in volume with mappings [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4014873637
+    },
+    {
+      "name": "[sig-auth] ServiceAccounts should guarantee kube-root-ca.crt exist in any namespace [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 1012259607
+    },
+    {
+      "name": "[sig-api-machinery] Watchers should be able to start watching from a specific resource version [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 9478508
+    },
+    {
+      "name": "[sig-node] Downward API should provide pod UID as env vars [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4014676846
+    },
+    {
+      "name": "[sig-storage] Projected secret should be consumable from pods in volume with mappings and Item Mode set [LinuxOnly] [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4017958344
+    },
+    {
+      "name": "[sig-node] Pods Extended (pod generation) Pod Generation pod generation should start at 1 and increment per update [MinimumKubeletVersion:1.34] [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 5529975186
+    },
+    {
+      "name": "[sig-storage] Projected downwardAPI should provide podname only [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4015350568
+    },
+    {
+      "name": "[sig-network] Services should be able to switch session affinity for NodePort service [LinuxOnly] [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 5212338299
+    },
+    {
+      "name": "[sig-api-machinery] CustomResourceFieldSelectors [Privileged:ClusterAdmin] CustomResourceFieldSelectors MUST list and watch custom resources matching the field selector [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 3312079958
+    },
+    {
+      "name": "[sig-network] Networking Granular Checks: Pods should function for node-pod communication: http [LinuxOnly] [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 14141087503
+    },
+    {
+      "name": "[sig-network] Proxy version v1 should proxy through a service and a pod [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2974784643
+    },
+    {
+      "name": "[sig-cli] Kubectl client Kubectl describe should check if kubectl describe prints relevant information for rc and pods [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 1237008461
+    },
+    {
+      "name": "[sig-cli] Kubectl client Kubectl replace should update a single-container pod's image [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 5339388004
+    },
+    {
+      "name": "[sig-api-machinery] ResourceQuota should verify ResourceQuota with best effort scope. [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4345275
+    },
+    {
+      "name": "[sig-storage] EmptyDir volumes should support (root,0666,tmpfs) [LinuxOnly] [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4008030928
+    },
+    {
+      "name": "[sig-storage] Projected downwardAPI should provide node allocatable (memory) as default memory limit if the limit is not set [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4012166080
+    },
+    {
+      "name": "[sig-storage] PersistentVolumes CSI Conformance should run through the lifecycle of a PV and a PVC [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 15742901
+    },
+    {
+      "name": "[sig-storage] CSINodes CSI Conformance should run through the lifecycle of a csinode [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 11738249
+    },
+    {
+      "name": "[sig-storage] ConfigMap should be immutable if `immutable` field is set [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 8764134
+    },
+    {
+      "name": "[sig-node] Pods should be submitted and removed [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2263350687
+    },
+    {
+      "name": "[sig-node] Security Context When creating a pod with privileged should run the container as unprivileged when false [LinuxOnly] [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2012110727
+    },
+    {
+      "name": "[sig-network] EndpointsController should create and delete Endpoints for a Service with a selector that matches no pods [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2012742849
+    },
+    {
+      "name": "[sig-storage] Projected secret should be consumable in multiple volumes in a pod [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4016730479
+    },
+    {
+      "name": "[sig-storage] Secrets should be consumable from pods in volume with defaultMode set [LinuxOnly] [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4017800059
+    },
+    {
+      "name": "[sig-network] DNS should provide DNS for pods for Hostname [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2032972317
+    },
+    {
+      "name": "[sig-api-machinery] Namespaces should patch a Namespace [Conformance] [Serial]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 9138300
+    },
+    {
+      "name": "[sig-storage] Downward API volume should update labels on modification [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4521646310
+    },
+    {
+      "name": "[sig-apps] StatefulSet Basic StatefulSet functionality [StatefulSetBasic] Should recreate evicted statefulset [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 14565936292
+    },
+    {
+      "name": "[sig-node] Container Runtime blackbox test on terminated container should report termination message as empty when pod succeeds and TerminationMessagePolicy FallbackToLogsOnError is set [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 1008818041
+    },
+    {
+      "name": "[sig-node] Containers should be able to override the image's default command and arguments [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4014106406
+    },
+    {
+      "name": "[sig-api-machinery] CustomResourceDefinition Watch [Privileged:ClusterAdmin] CustomResourceDefinition Watch watch on custom resource definition objects [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 60072555310
+    },
+    {
+      "name": "[sig-node] Sysctls [LinuxOnly] should support sysctls [Environment:NotInUserNS] [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 54014496126
+    },
+    {
+      "name": "[sig-node] Variable Expansion should allow substituting values in a container's command [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4017790337
+    },
+    {
+      "name": "[sig-node] [DRA] CRUD Tests resource.k8s.io/v1 ResourceClaim [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 40189569375
+    },
+    {
+      "name": "[sig-storage] Projected configMap should be consumable from pods in volume [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4016605300
+    },
+    {
+      "name": "[sig-node] Security Context should support pod.Spec.SecurityContext.RunAsUser And pod.Spec.SecurityContext.RunAsGroup [LinuxOnly] [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4017984392
+    },
+    {
+      "name": "[sig-apps] Job should mark indexes as failed when the FailIndex action is matched in podFailurePolicy [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2012989927
+    },
+    {
+      "name": "[sig-network] IngressClass API should support creating IngressClass API operations [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 23493848
+    },
+    {
+      "name": "[sig-node] RuntimeClass should reject a Pod requesting a non-existent RuntimeClass [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 9245188
+    },
+    {
+      "name": "[sig-api-machinery] AdmissionWebhook [Privileged:ClusterAdmin] should be able to deny custom resource creation, update and deletion [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 3250331613
+    },
+    {
+      "name": "[sig-storage] Projected secret should be consumable from pods in volume as non-root with defaultMode and fsGroup set [LinuxOnly] [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4014895078
+    },
+    {
+      "name": "[sig-api-machinery] API priority and fairness should support PriorityLevelConfiguration API operations [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 20832717
+    },
+    {
+      "name": "[sig-api-machinery] CustomResourceDefinition resources [Privileged:ClusterAdmin] Simple CustomResourceDefinition creating/deleting custom resource definition objects works [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 6016598
+    },
+    {
+      "name": "[sig-api-machinery] ValidatingAdmissionPolicy [Privileged:ClusterAdmin] should support ValidatingAdmissionPolicy API operations [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 22026678
+    },
+    {
+      "name": "[sig-storage] Projected configMap optional updates should be reflected in volume [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4018351128
+    },
+    {
+      "name": "[sig-node] Pods Extended (pod generation) Pod Generation issue 500 podspec updates and verify generation and observedGeneration eventually converge [MinimumKubeletVersion:1.34] [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 252858571782
+    },
+    {
+      "name": "[sig-apps] Job should manage the lifecycle of a job [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 122758175864
+    },
+    {
+      "name": "[sig-node] Probing container should be restarted with a /healthz http liveness probe [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 18035042789
+    },
+    {
+      "name": "[sig-apps] CronJob should support CronJob API operations [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 32167863
+    },
+    {
+      "name": "[sig-apps] Daemon set should verify changes to a daemon set status [Conformance] [Serial]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 1186960449
+    },
+    {
+      "name": "[sig-apps] StatefulSet Basic StatefulSet functionality [StatefulSetBasic] should have a working scale subresource [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 20028395491
+    },
+    {
+      "name": "[sig-apps] ReplicaSet Replace and Patch tests [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 5498945713
+    },
+    {
+      "name": "[sig-api-machinery] CustomResourcePublishOpenAPI [Privileged:ClusterAdmin] works for CRD without validation schema [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 1235337262
+    },
+    {
+      "name": "[sig-network] EndpointSliceMirroring should mirror a custom Endpoints resource through create update and delete [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 12066422
+    },
+    {
+      "name": "[sig-node] Containers should be able to override the image's default command (container entrypoint) [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4017956187
+    },
+    {
+      "name": "[sig-storage] Subpath Atomic writer volumes should support subpaths with configmap pod [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 24052467992
+    },
+    {
+      "name": "[sig-storage] Projected downwardAPI should provide node allocatable (cpu) as default cpu limit if the limit is not set [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4018828350
+    },
+    {
+      "name": "[sig-api-machinery] MutatingAdmissionPolicy [Privileged:ClusterAdmin] should mutate a Deployment with annotations [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 12304380
+    },
+    {
+      "name": "[sig-network] Services should complete a service status lifecycle [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 22930473
+    },
+    {
+      "name": "[sig-storage] Projected downwardAPI should update annotations on modification [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4532226856
+    },
+    {
+      "name": "[sig-auth] Projected PodCertificate [FeatureGate:PodCertificateRequest] [FeatureGate:ClusterTrustBundle] [FeatureGate:ClusterTrustBundleProjection] should allow server and client pods to establish an mTLS connection [MinimumKubeletVersion:1.37] [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 11047400946
+    },
+    {
+      "name": "[sig-node] Containers should be able to override the image's default arguments (container cmd) [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4017165481
+    },
+    {
+      "name": "[sig-api-machinery] ResourceQuota should create a ResourceQuota and capture the life of a pod. [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 5015738243
+    },
+    {
+      "name": "[sig-apps] Deployment should run the lifecycle of a Deployment [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 1238371836
+    },
+    {
+      "name": "[sig-api-machinery] ResourceQuota should apply changes to a resourcequota status [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 16996283
+    },
+    {
+      "name": "[sig-auth] [FeatureGate:ClusterTrustBundle] [FeatureGate:ClusterTrustBundleProjection] should prevent a pod from starting if: sets optional=false and no trust bundle matches query [MinimumKubeletVersion:1.37] [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 10013603872
+    },
+    {
+      "name": "[sig-node] ConfigMap should fail to create ConfigMap with empty key [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 10875425
+    },
+    {
+      "name": "[sig-node] Kubelet when scheduling a busybox command in a pod should print the output to logs [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2011867856
+    },
+    {
+      "name": "[sig-apps] Daemon set should run and stop simple daemon [Conformance] [Serial]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2376199057
+    },
+    {
+      "name": "[sig-apps] Job with successPolicy succeededCount rule should succeeded even when some indexes remain pending [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2014611904
+    },
+    {
+      "name": "[sig-auth] [FeatureGate:ClusterTrustBundle] [FeatureGate:ClusterTrustBundleProjection] should be capable to mount multiple trust bundles by signer+labels can combine all signer CTBs with an empty label selector [MinimumKubeletVersion:1.37] [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4022740025
+    },
+    {
+      "name": "[sig-api-machinery] OrderedNamespaceDeletion namespace deletion should delete pod first [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4021611655
+    },
+    {
+      "name": "[sig-apps] ReplicaSet should adopt matching pods on creation and release no longer matching pods [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 5023526081
+    },
+    {
+      "name": "[sig-apps] Job with successPolicy should succeeded when all indexes succeeded [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2008888584
+    },
+    {
+      "name": "[sig-storage] ConfigMap should be consumable from pods in volume with defaultMode set [LinuxOnly] [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4015739384
+    },
+    {
+      "name": "[sig-network] Services should be able to change the type from ExternalName to ClusterIP [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4173691411
+    },
+    {
+      "name": "[sig-network] DNS should resolve DNS of partial qualified names for services [LinuxOnly] [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2184452882
+    },
+    {
+      "name": "[sig-apps] Deployment deployment should delete old replica sets [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 7022089410
+    },
+    {
+      "name": "[sig-api-machinery] Servers with support for API chunking should return chunks of results for list calls [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 21303010894
+    },
+    {
+      "name": "[sig-api-machinery] FieldValidation should detect unknown metadata fields in both the root and embedded object of a CR [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 9296426
+    },
+    {
+      "name": "[sig-storage] VolumeAttributesClass [FeatureGate:VolumeAttributesClass] should run through the lifecycle of a VolumeAttributesClass [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 5173523
+    },
+    {
+      "name": "[sig-storage] CSIInlineVolumes should run through the lifecycle of a CSIDriver [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4523109
+    },
+    {
+      "name": "[sig-apps] Deployment RecreateDeployment should delete old pods and create new ones [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2201161073
+    },
+    {
+      "name": "[sig-node] PreStop should call prestop when killing a pod [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 9019366285
+    },
+    {
+      "name": "[sig-network] Services should be able to change the type from ClusterIP to ExternalName [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4110686715
+    },
+    {
+      "name": "[sig-scheduling] SchedulerPreemption validates lower priority pod preemption by critical pod [Conformance] [Serial]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 64022587297
+    },
+    {
+      "name": "[sig-storage] ConfigMap binary data should be reflected in volume [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2019969751
+    },
+    {
+      "name": "[sig-node] Container Runtime blackbox test on terminated container should report termination message from log output if TerminationMessagePolicy FallbackToLogsOnError is set [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 1012961579
+    },
+    {
+      "name": "[sig-node] Pods should get a host IP [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2013982010
+    },
+    {
+      "name": "[sig-node] Pods should run through the lifecycle of Pods and PodStatus [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 473062220
+    },
+    {
+      "name": "[sig-node] Ephemeral Containers will start an ephemeral container in an existing pod [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2277839680
+    },
+    {
+      "name": "[sig-auth] ServiceAccounts should run through the lifecycle of a ServiceAccount [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 30467866
+    },
+    {
+      "name": "[sig-apps] Job should allow to use the pod failure policy on exit code to fail the job early [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2011159035
+    },
+    {
+      "name": "[sig-cli] Kubectl client Kubectl server-side dry-run should check if kubectl can dry-run update Pods [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 263485714
+    },
+    {
+      "name": "[sig-apps] Deployment Deployment should have a working scale subresource [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2014512424
+    },
+    {
+      "name": "[sig-node] Kubelet when scheduling a busybox command that always fails in a pod should be possible to delete [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 7863308
+    },
+    {
+      "name": "[sig-api-machinery] Garbage collector should orphan RS created by deployment when deleteOptions.PropagationPolicy is Orphan [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 111355927
+    },
+    {
+      "name": "[sig-network] Services should be able to change the type from ExternalName to NodePort [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4254963172
+    },
+    {
+      "name": "[sig-cli] Kubectl client Kubectl run pod should create a pod from an image when restart is Never [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 160936712
+    },
+    {
+      "name": "[sig-auth] Certificates API [Privileged:ClusterAdmin] should support CSR API operations [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 190247213
+    },
+    {
+      "name": "[sig-api-machinery] CustomResourcePublishOpenAPI [Privileged:ClusterAdmin] works for CRD preserving unknown fields at the schema root [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 1198315854
+    },
+    {
+      "name": "[sig-storage] Subpath Atomic writer volumes should support subpaths with secret pod [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 24038947956
+    },
+    {
+      "name": "[sig-api-machinery] ResourceQuota should be able to update and delete ResourceQuota. [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 7792598
+    },
+    {
+      "name": "[sig-apps] Daemon set should retry creating failed daemon pods [Conformance] [Serial]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2175130505
+    },
+    {
+      "name": "[sig-auth] Projected PodCertificate [FeatureGate:PodCertificateRequest] [FeatureGate:ClusterTrustBundle] [FeatureGate:ClusterTrustBundleProjection] MaxExpirationSeconds validations should issue certificate with default life time (24h) when MaxExpirationSeconds is not set [MinimumKubeletVersion:1.37] [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2012326916
+    },
+    {
+      "name": "[sig-api-machinery] AdmissionWebhook [Privileged:ClusterAdmin] should mutate custom resource with pruning [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 3117334336
+    },
+    {
+      "name": "[sig-auth] ServiceAccounts should mount projected service account token [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4013653536
+    },
+    {
+      "name": "[sig-apps] DisruptionController should observe PodDisruptionBudget status updated [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2014291325
+    },
+    {
+      "name": "[sig-apps] DisruptionController should create a PodDisruptionBudget [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 10223381
+    },
+    {
+      "name": "[sig-auth] Projected PodCertificate [FeatureGate:PodCertificateRequest] [FeatureGate:ClusterTrustBundle] [FeatureGate:ClusterTrustBundleProjection] MaxExpirationSeconds validations should reject pod creation when MaxExpirationSeconds is less than minimum (1h) [MinimumKubeletVersion:1.37] [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 10668004
+    },
+    {
+      "name": "[sig-api-machinery] AggregatedDiscovery should support aggregated discovery interface [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 7418265
+    },
+    {
+      "name": "[sig-api-machinery] CustomResourcePublishOpenAPI [Privileged:ClusterAdmin] works for CRD preserving unknown fields in an embedded object [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 1232090095
+    },
+    {
+      "name": "[sig-node] Pods Extended Pods Set QOS Class should be set on Pods with matching resource requests and limits for memory and cpu [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 12090624
+    },
+    {
+      "name": "[sig-network] Proxy version v1 A set of valid responses are returned for both pod and service ProxyWithPath [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2123572480
+    },
+    {
+      "name": "[sig-api-machinery] MutatingAdmissionPolicy [Privileged:ClusterAdmin] should support MutatingAdmissionPolicy API operations [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 24941328
+    },
+    {
+      "name": "[sig-api-machinery] CustomResourcePublishOpenAPI [Privileged:ClusterAdmin] works for multiple CRDs of same group and version but different kinds [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 3126443054
+    },
+    {
+      "name": "[sig-api-machinery] AdmissionWebhook [Privileged:ClusterAdmin] should be able to create and update mutating webhook configurations with match conditions [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 3090356140
+    },
+    {
+      "name": "[sig-storage] Downward API volume should update annotations on modification [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4515159844
+    },
+    {
+      "name": "[sig-api-machinery] AdmissionWebhook [Privileged:ClusterAdmin] should be able to deny attaching pod [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 5169443735
+    },
+    {
+      "name": "[sig-api-machinery] ResourceQuota should verify ResourceQuota with terminating scopes. [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 20020472811
+    },
+    {
+      "name": "[sig-node] KubeletManagedEtcHosts should test kubelet managed /etc/hosts file [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4111193941
+    },
+    {
+      "name": "[sig-api-machinery] AdmissionWebhook [Privileged:ClusterAdmin] should honor timeout [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 15392361699
+    },
+    {
+      "name": "[sig-storage] Downward API volume should set DefaultMode on files [LinuxOnly] [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4021652133
+    },
+    {
+      "name": "[sig-network] EndpointSlice should support a Service with multiple ports specified in multiple EndpointSlices [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4135124731
+    },
+    {
+      "name": "[sig-api-machinery] Garbage collector should orphan pods created by rc if delete options say so [Conformance] [Serial]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 39747693358
+    },
+    {
+      "name": "[sig-api-machinery] AdmissionWebhook [Privileged:ClusterAdmin] should unconditionally reject operations on fail closed webhook [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 3171667987
+    },
+    {
+      "name": "[sig-api-machinery] CustomResourceDefinition resources [Privileged:ClusterAdmin] should include custom resource definition resources in discovery documents [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 7875432
+    },
+    {
+      "name": "[sig-storage] StorageClasses CSI Conformance should run through the lifecycle of a StorageClass [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 15099990
+    },
+    {
+      "name": "[sig-storage] Subpath Atomic writer volumes should support subpaths with projected pod [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 24039531541
+    },
+    {
+      "name": "[sig-apps] DisruptionController should block an eviction until the PDB is updated to allow it [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4018775256
+    },
+    {
+      "name": "[sig-network] EndpointSlice should create and delete EndpointSlices for a Service with a selector that matches no pods [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2011395247
+    },
+    {
+      "name": "[sig-node] Pods should allow activeDeadlineSeconds to be updated [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 6520317785
+    },
+    {
+      "name": "[sig-api-machinery] ResourceQuota should create a ResourceQuota and capture the life of a replication controller. [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 5007843208
+    },
+    {
+      "name": "[sig-apps] Job should allow to use a pod failure policy to ignore failure matching on DisruptionTarget condition [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4016786396
+    },
+    {
+      "name": "[sig-api-machinery] Discovery should validate PreferredVersion for each APIGroup [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 105811136
+    },
+    {
+      "name": "[sig-node] Probing container should be restarted with a exec \"cat /tmp/health\" liveness probe [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 18029237703
+    },
+    {
+      "name": "[sig-network] Networking Granular Checks: Pods should function for node-pod communication: udp [LinuxOnly] [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 16100424979
+    },
+    {
+      "name": "[sig-apps] Daemon set should run and stop complex daemon [Conformance] [Serial]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 3272631506
+    },
+    {
+      "name": "[sig-node] Secrets should be consumable from pods in env vars [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4015654832
+    },
+    {
+      "name": "[sig-storage] Projected downwardAPI should provide container's cpu limit [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4018888673
+    },
+    {
+      "name": "[sig-node] Downward API should provide hostIPs as an env var [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4017984927
+    },
+    {
+      "name": "[sig-apps] ReplicationController should test the lifecycle of a ReplicationController [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 1315056434
+    },
+    {
+      "name": "[sig-api-machinery] AdmissionWebhook [Privileged:ClusterAdmin] listing validating webhooks should work [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 3146615508
+    },
+    {
+      "name": "[sig-network] HostPort validates that there is no conflict between pods with same hostPort but different hostIP and protocol [LinuxOnly] [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 13097717813
+    },
+    {
+      "name": "[sig-api-machinery] Watchers should receive events on concurrent watches in same order [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2752749404
+    },
+    {
+      "name": "[sig-storage] EmptyDir volumes should support (non-root,0644,default) [LinuxOnly] [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4021350499
+    },
+    {
+      "name": "[sig-storage] Projected downwardAPI should set DefaultMode on files [LinuxOnly] [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4018490591
+    },
+    {
+      "name": "[sig-cli] Kubectl client Update Demo should scale a replication controller [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 33425216128
+    },
+    {
+      "name": "[sig-node] Container Runtime blackbox test on terminated container should report termination message if TerminationMessagePath is set as non-root user and at a non-default path [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 1020637280
+    },
+    {
+      "name": "[sig-node] ConfigMap should be consumable as environment variable names with various prefixes [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4019557463
+    },
+    {
+      "name": "[sig-apps] ReplicationController should release no longer matching pods [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 7018143313
+    },
+    {
+      "name": "[sig-network] Networking Granular Checks: Pods should function for intra-pod communication: udp [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 14102962522
+    },
+    {
+      "name": "[sig-node] Container Lifecycle Hook when create a pod with lifecycle hook should execute prestop http hook properly [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 6025683519
+    },
+    {
+      "name": "[sig-storage] VolumeAttachment Conformance should apply changes to a volumeattachment status [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 16375194
+    },
+    {
+      "name": "[sig-storage] Projected configMap should be consumable in multiple volumes in the same pod [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4019665921
+    },
+    {
+      "name": "[sig-apps] Deployment RollingUpdateDeployment should delete old pods and create new ones [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 7015358990
+    },
+    {
+      "name": "[sig-apps] StatefulSet Basic StatefulSet functionality [StatefulSetBasic] should perform rolling updates and roll backs of template modifications [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 60231998462
+    },
+    {
+      "name": "[sig-node] Secrets should patch a secret [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 6837274
+    },
+    {
+      "name": "[sig-storage] Projected configMap should be consumable from pods in volume with defaultMode set [LinuxOnly] [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4015500531
+    },
+    {
+      "name": "[sig-apps] CronJob should schedule multiple jobs concurrently [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 18009983394
+    },
+    {
+      "name": "[sig-network] Services should be able to change the type from NodePort to ExternalName [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4124119538
+    },
+    {
+      "name": "[sig-storage] ConfigMap should be consumable in multiple volumes in the same pod [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4018052263
+    },
+    {
+      "name": "[sig-api-machinery] CustomResourcePublishOpenAPI [Privileged:ClusterAdmin] works for multiple CRDs of same group but different versions [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 6296662602
+    },
+    {
+      "name": "[sig-storage] Secrets optional updates should be reflected in volume [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4021416004
+    },
+    {
+      "name": "[sig-cli] Kubectl client Update Demo should create and stop a replication controller [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 5332986519
+    },
+    {
+      "name": "[sig-auth] [FeatureGate:ClusterTrustBundle] [FeatureGate:ClusterTrustBundleProjection] should prevent a pod from starting if: sets optional=false and the configured CTB does not exist [MinimumKubeletVersion:1.37] [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 10019219890
+    },
+    {
+      "name": "[sig-node] [DRA] CRUD Tests resource.k8s.io/v1 DeviceTaintRule [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 16139660674
+    },
+    {
+      "name": "[sig-auth] PodCertificateRequest API [Privileged:ClusterAdmin] should support PodCertificateRequest API operations [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 40171421210
+    },
+    {
+      "name": "[sig-api-machinery] CustomResourceDefinition resources [Privileged:ClusterAdmin] custom resource defaulting for requests and from storage works [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 9806917
+    },
+    {
+      "name": "[sig-cli] Kubectl client Kubectl diff should check if kubectl diff finds a difference for Deployments [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 111737190
+    },
+    {
+      "name": "[sig-storage] EmptyDir volumes should support (root,0644,default) [LinuxOnly] [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4014862028
+    },
+    {
+      "name": "[sig-api-machinery] AdmissionWebhook [Privileged:ClusterAdmin] should mutate custom resource with different stored version [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 3150314840
+    },
+    {
+      "name": "[sig-api-machinery] ValidatingAdmissionPolicy [Privileged:ClusterAdmin] should allow expressions to refer variables. [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 8847705
+    },
+    {
+      "name": "[sig-storage] Secrets should be consumable from pods in volume with mappings and Item Mode set [LinuxOnly] [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4011187720
+    },
+    {
+      "name": "[sig-architecture] Conformance Tests should have at least two untainted nodes [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 6291444
+    },
+    {
+      "name": "[sig-api-machinery] CustomResourcePublishOpenAPI [Privileged:ClusterAdmin] works for CRD with validation schema [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 1462205183
+    },
+    {
+      "name": "[sig-node] Container Runtime blackbox test on terminated container should report termination message from file when pod succeeds and TerminationMessagePolicy FallbackToLogsOnError is set [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 1013974583
+    },
+    {
+      "name": "[sig-api-machinery] FieldValidation should detect unknown and duplicate fields of a typed object [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 9934293
+    },
+    {
+      "name": "[sig-api-machinery] AdmissionWebhook [Privileged:ClusterAdmin] should reject validating webhook configurations with invalid match conditions [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 3136425363
+    },
+    {
+      "name": "[sig-api-machinery] Garbage collector should not be blocked by dependency circle [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 5015190801
+    },
+    {
+      "name": "[sig-api-machinery] ValidatingAdmissionPolicy [Privileged:ClusterAdmin] should validate against a Deployment [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 10758338
+    },
+    {
+      "name": "[sig-node] Probing container should have monotonically increasing restart count [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 38063042775
+    },
+    {
+      "name": "[sig-scheduling] SchedulerPreemption validates basic preemption works [Conformance] [Serial]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 64037301842
+    },
+    {
+      "name": "[sig-scheduling] SchedulerPreemption PreemptionExecutionPath runs ReplicaSets to verify preemption running path [Conformance] [Serial]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 77060248387
+    },
+    {
+      "name": "[sig-api-machinery] AdmissionWebhook [Privileged:ClusterAdmin] should mutate configmap [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 3177273122
+    },
+    {
+      "name": "[sig-api-machinery] server version should find the server version [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 18778965
+    },
+    {
+      "name": "[sig-node] Kubelet when scheduling a read only busybox container should not write to root filesystem [LinuxOnly] [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2029508357
+    },
+    {
+      "name": "[sig-storage] EmptyDir volumes pod should support shared volumes between containers [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2052019907
+    },
+    {
+      "name": "[sig-network] Endpoints should test the lifecycle of an Endpoint [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 23778050
+    },
+    {
+      "name": "[sig-api-machinery] AdmissionWebhook [Privileged:ClusterAdmin] should be able to create and update validating webhook configurations with match conditions [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 3157920325
+    },
+    {
+      "name": "[sig-scheduling] LimitRange should list, patch and delete a LimitRange by collection [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 18044923
+    },
+    {
+      "name": "[sig-node] Node Lifecycle should run through the lifecycle of a node [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 10842045
+    },
+    {
+      "name": "[sig-api-machinery] AggregatedDiscovery should support raw aggregated discovery endpoint Accept headers [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 17562047
+    },
+    {
+      "name": "[sig-scheduling] SchedulerPreemption PriorityClass endpoints verify PriorityClass endpoints can be operated with different HTTP methods [Conformance] [Serial]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 60022815469
+    },
+    {
+      "name": "[sig-api-machinery] ResourceQuota should create a ResourceQuota and capture the life of a service. [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 5014096019
+    },
+    {
+      "name": "[sig-network] DNS should provide /etc/hosts entries for the cluster [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2051527399
+    },
+    {
+      "name": "[sig-api-machinery] Watchers should observe an object deletion if it stops meeting the requirements of the selector [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 10028382536
+    },
+    {
+      "name": "[sig-apps] Daemon set should list and delete a collection of DaemonSets [Conformance] [Serial]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 1016744884
+    },
+    {
+      "name": "[sig-api-machinery] AdmissionWebhook [Privileged:ClusterAdmin] should deny crd creation [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 3266569970
+    },
+    {
+      "name": "[sig-storage] Secrets should be consumable from pods in volume as non-root with defaultMode and fsGroup set [LinuxOnly] [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4026448284
+    },
+    {
+      "name": "[sig-network] EndpointSlice should create Endpoints and EndpointSlices for Pods matching a Service [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2016332344
+    },
+    {
+      "name": "[sig-auth] ServiceAccounts should allow opting out of API token automount [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 9344648
+    },
+    {
+      "name": "[sig-network] API Server should have Endpoints and EndpointSlices pointing to API Server [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 13696806
+    },
+    {
+      "name": "[sig-node] Probing container should be restarted with a GRPC liveness probe [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 62097207899
+    },
+    {
+      "name": "[sig-api-machinery] AdmissionWebhook [Privileged:ClusterAdmin] should mutate custom resource [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 3223841728
+    },
+    {
+      "name": "[sig-storage] Projected downwardAPI should provide container's cpu request [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4019763525
+    },
+    {
+      "name": "[sig-storage] Projected downwardAPI should update labels on modification [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4530221372
+    },
+    {
+      "name": "[sig-storage] Projected combined should project all components that make up the projection API [Projection] [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4024843134
+    },
+    {
+      "name": "[sig-apps] Job should create pods for an Indexed job with completion indexes and specified hostname [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2019999126
+    },
+    {
+      "name": "[sig-node] [DRA] CRUD Tests resource.k8s.io/v1 ResourceClaimTemplate [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 10156371447
+    },
+    {
+      "name": "[sig-node] PodTemplates should delete a collection of pod templates [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 17418861
+    },
+    {
+      "name": "[sig-api-machinery] FieldValidation should create/apply a CR with unknown fields for CRD with no validation schema [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 19946602
+    },
+    {
+      "name": "[sig-node] Probing container should *not* be restarted with a tcp:8080 liveness probe [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 242303446635
+    },
+    {
+      "name": "[sig-api-machinery] AdmissionWebhook [Privileged:ClusterAdmin] patching/updating a mutating webhook should work [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 3114920333
+    },
+    {
+      "name": "[sig-scheduling] SchedulerPreemption validates pod disruption condition is added to the preempted pod [Conformance] [Serial]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 64524036349
+    },
+    {
+      "name": "[sig-storage] VolumeAttachment Conformance should run through the lifecycle of a VolumeAttachment [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 8723223
+    },
+    {
+      "name": "[sig-node] PodTemplates should run the lifecycle of PodTemplates [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 6794396
+    },
+    {
+      "name": "[sig-api-machinery] AdmissionWebhook [Privileged:ClusterAdmin] should reject mutating webhook configurations with invalid match conditions [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 3140121174
+    },
+    {
+      "name": "[sig-node] ConfigMap should update ConfigMap successfully [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 9518971
+    },
+    {
+      "name": "[sig-scheduling] SchedulerPredicates validates that there exists conflict between pods with same hostPort and protocol but one using 0.0.0.0 hostIP [Conformance] [Serial]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 304031229949
+    },
+    {
+      "name": "[sig-api-machinery] ResourceQuota should manage the lifecycle of a ResourceQuota [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 20169992
+    },
+    {
+      "name": "[sig-network] Services should have session affinity work for NodePort service [LinuxOnly] [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4714066215
+    },
+    {
+      "name": "[sig-network] Services should have session affinity work for service with type clusterIP [LinuxOnly] [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4585582802
+    },
+    {
+      "name": "[sig-api-machinery] ResourceQuota should create a ResourceQuota and capture the life of a configMap. [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 22011605198
+    },
+    {
+      "name": "[sig-node] ConfigMap should run through a ConfigMap lifecycle [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 9219262
+    },
+    {
+      "name": "[sig-storage] ConfigMap should be consumable from pods in volume with mappings as non-root [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4012494646
+    },
+    {
+      "name": "[sig-network] Ingress API should support creating Ingress API operations [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 24925811
+    },
+    {
+      "name": "[sig-api-machinery] Garbage collector should delete pods created by rc when not orphaning [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 10014036702
+    },
+    {
+      "name": "[sig-network] Services should find a service from listing all namespaces [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 7359001
+    },
+    {
+      "name": "[sig-cli] Kubectl client Proxy server should support proxy with --port 0 [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 40238108
+    },
+    {
+      "name": "[sig-storage] EmptyDir wrapper volumes should not cause race condition when used for configmaps [Conformance] [Serial]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 17207812880
+    },
+    {
+      "name": "[sig-cli] Kubectl client Proxy server should support --unix-socket=/path [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 26664988
+    },
+    {
+      "name": "[sig-node] Containers should use the image defaults if command and args are blank [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2009056194
+    },
+    {
+      "name": "[sig-network] DNS should provide DNS for ExternalName services [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 28073951565
+    },
+    {
+      "name": "[sig-api-machinery] CustomResourceDefinition resources [Privileged:ClusterAdmin] Simple CustomResourceDefinition getting/updating/patching custom resource definition status sub-resource works [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 11454108
+    },
+    {
+      "name": "[sig-api-machinery] CustomResourceConversionWebhook [Privileged:ClusterAdmin] should be able to convert a non homogeneous list of CRs [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 3187877587
+    },
+    {
+      "name": "[sig-network] EndpointsController should create Endpoints for Pods matching a Service [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2009487262
+    },
+    {
+      "name": "[sig-api-machinery] FieldValidation should create/apply a valid CR for CRD with validation schema [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 12159213
+    },
+    {
+      "name": "[sig-network] Services should serve multiport endpoints from pods [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 9231495894
+    },
+    {
+      "name": "[sig-node] Security Context when creating containers with AllowPrivilegeEscalation should not allow privilege escalation when false [LinuxOnly] [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 14024024451
+    },
+    {
+      "name": "[sig-api-machinery] AdmissionWebhook [Privileged:ClusterAdmin] should be able to deny pod and configmap creation [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 13307392842
+    },
+    {
+      "name": "[sig-network] ServiceCIDR and IPAddress API should support ServiceCIDR API operations [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 10767437
+    },
+    {
+      "name": "[sig-auth] Projected PodCertificate [FeatureGate:PodCertificateRequest] [FeatureGate:ClusterTrustBundle] [FeatureGate:ClusterTrustBundleProjection] MaxExpirationSeconds validations should reject pod creation when MaxExpirationSeconds exceeds maximum (91d) [MinimumKubeletVersion:1.37] [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 13323265
+    },
+    {
+      "name": "[sig-apps] ReplicaSet should list and delete a collection of ReplicaSets [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 5005578582
+    },
+    {
+      "name": "[sig-api-machinery] AdmissionWebhook [Privileged:ClusterAdmin] listing mutating webhooks should work [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 3256923132
+    },
+    {
+      "name": "[sig-storage] CSIStorageCapacity should support CSIStorageCapacities API operations [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 13169682
+    },
+    {
+      "name": "[sig-cli] Kubectl client Kubectl cluster-info should check if Kubernetes control plane services is included in cluster-info [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 31211604
+    },
+    {
+      "name": "[sig-network] EndpointSlice should support creating EndpointSlice API operations [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 19379044
+    },
+    {
+      "name": "[sig-storage] PersistentVolumes CSI Conformance should apply changes to a pv/pvc status [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 11864351
+    },
+    {
+      "name": "[sig-apps] StatefulSet Basic StatefulSet functionality [StatefulSetBasic] should perform canary updates and phased rolling updates of template modifications [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 60030623142
+    },
+    {
+      "name": "[sig-api-machinery] Garbage collector should not delete dependents that have both valid owner and owner that's waiting for dependents to be deleted [Conformance] [Serial]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 7458072578
+    },
+    {
+      "name": "[sig-storage] EmptyDir volumes should support (non-root,0777,default) [LinuxOnly] [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4028706584
+    },
+    {
+      "name": "[sig-apps] StatefulSet Basic StatefulSet functionality [StatefulSetBasic] should list, patch and delete a collection of StatefulSets [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 20023674952
+    },
+    {
+      "name": "[sig-storage] Projected downwardAPI should set mode on item file [LinuxOnly] [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4015265319
+    },
+    {
+      "name": "[sig-apps] ReplicationController should serve a basic image on each replica with a public image [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 5018404176
+    },
+    {
+      "name": "[sig-apps] ReplicationController should surface a failure condition on a common issue like exceeded quota [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2013330302
+    },
+    {
+      "name": "[sig-cli] Kubectl client Kubectl version should check is all data is printed [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 38922430
+    },
+    {
+      "name": "[sig-storage] Downward API volume should set mode on item file [LinuxOnly] [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4013936351
+    },
+    {
+      "name": "[sig-api-machinery] CustomResourcePublishOpenAPI [Privileged:ClusterAdmin] works for multiple CRDs of different groups [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 3162396653
+    },
+    {
+      "name": "[sig-apps] DisruptionController Listing PodDisruptionBudgets for all namespaces should list and delete a collection of PodDisruptionBudgets [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 25480677
+    },
+    {
+      "name": "[sig-storage] EmptyDir volumes should support (root,0777,tmpfs) [LinuxOnly] [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4018036506
+    },
+    {
+      "name": "[sig-storage] Secrets should be consumable in multiple volumes in a pod [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4023718573
+    },
+    {
+      "name": "[sig-storage] EmptyDir volumes should support (root,0644,tmpfs) [LinuxOnly] [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4018691337
+    },
+    {
+      "name": "[sig-storage] EmptyDir volumes should support (non-root,0666,tmpfs) [LinuxOnly] [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4018111381
+    },
+    {
+      "name": "[sig-node] Probing container should *not* be restarted with a GRPC liveness probe [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 242372112642
+    },
+    {
+      "name": "[sig-api-machinery] MutatingAdmissionPolicy [Privileged:ClusterAdmin] should mutate a Deployment [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 83991584
+    },
+    {
+      "name": "[sig-auth] [FeatureGate:ClusterTrustBundle] [FeatureGate:ClusterTrustBundleProjection] CRUD Tests certificates.k8s.io/v1 ClusterTrustBundles [MinimumKubeletVersion:1.37] [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 22183110268
+    },
+    {
+      "name": "[sig-apps] Job should adopt matching orphans and release non-matching pods [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 5540736895
+    },
+    {
+      "name": "[sig-node] Sysctls [LinuxOnly] should reject invalid sysctls [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 17765114
+    },
+    {
+      "name": "[sig-storage] Secrets should be consumable from pods in volume [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4031942860
+    },
+    {
+      "name": "[sig-apps] Daemon set should rollback without unnecessary restarts [Conformance] [Serial]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 3995892800
+    },
+    {
+      "name": "[sig-apps] Job with successPolicy succeededIndexes rule should succeeded even when some indexes remain pending [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2016971448
+    },
+    {
+      "name": "[sig-network] EndpointSlice should support a Service with multiple endpoint IPs specified in multiple EndpointSlices [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 6237701582
+    },
+    {
+      "name": "[sig-auth] [FeatureGate:ClusterTrustBundle] [FeatureGate:ClusterTrustBundleProjection] should be capable to mount multiple trust bundles by signer+labels should start if only signer name and explicit label selector matches nothing + optional=true [MinimumKubeletVersion:1.37] [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4025009297
+    },
+    {
+      "name": "[sig-network] Services should be able to create a functioning NodePort service [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4385285677
+    },
+    {
+      "name": "[sig-auth] [FeatureGate:ClusterTrustBundle] [FeatureGate:ClusterTrustBundleProjection] should be able to mount a single ClusterTrustBundle by name [MinimumKubeletVersion:1.37] [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 8038958090
+    },
+    {
+      "name": "[sig-storage] EmptyDir volumes should support (root,0777,default) [LinuxOnly] [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4023651304
+    },
+    {
+      "name": "[sig-node] Kubelet when scheduling an agnhost Pod with hostAliases should write entries to /etc/hosts [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2020050109
+    },
+    {
+      "name": "[sig-apps] DisruptionController should update/patch PodDisruptionBudget status [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2022771311
+    },
+    {
+      "name": "[sig-node] Probing container with readiness probe that fails should never be ready and never restart [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 60019458564
+    },
+    {
+      "name": "[sig-storage] ConfigMap should be consumable from pods in volume with mappings [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4029109863
+    },
+    {
+      "name": "[sig-node] RuntimeClass should reject a Pod requesting a deleted RuntimeClass [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 18479450
+    },
+    {
+      "name": "[sig-instrumentation] Events should delete a collection of events [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 22297066
+    },
+    {
+      "name": "[sig-storage] Subpath Atomic writer volumes should support subpaths with downward pod [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 24064980509
+    },
+    {
+      "name": "[sig-api-machinery] FieldValidation should detect duplicates in a CR when preserving unknown fields [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 32071497
+    },
+    {
+      "name": "[sig-storage] EmptyDir volumes should support (non-root,0777,tmpfs) [LinuxOnly] [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4023775835
+    },
+    {
+      "name": "[sig-node] Variable Expansion should fail substituting values in a volume subpath with backticks [Conformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2016482780
+    },
+    {
+      "name": "[sig-network] Networking Granular Checks: Pods should function for intra-pod communication: http [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 14304852038
+    },
+    {
+      "name": "[sig-storage] ConfigMap should be consumable from pods in volume [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4033350642
+    },
+    {
+      "name": "[sig-node] Downward API should provide pod name, namespace and IP address as env vars [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 4045537360
+    },
+    {
+      "name": "[sig-node] RuntimeClass should schedule a Pod requesting a RuntimeClass and initialize its Overhead [Conformance] [NodeConformance]",
+      "state": "passed",
+      "attempts": 1,
+      "durationNs": 2036507685
+    }
+  ]
+}

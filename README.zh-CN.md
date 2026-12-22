@@ -1,6 +1,6 @@
 # K3s（纯 K 语言版）
 
-> [OrbStack 候选版 11cadd6 实测](benchmarks/11cadd6-orbstack/README.md)（2026-12-22）｜ARM64 空闲 RSS 13.31 MiB，TLS 新连接 169.0 QPS，8 并发 5223.9 QPS、P99 14.12 ms。amd64 转译控制面可调度 ARM64 Pod，本地 knix 探针失败。历史 462/462 不代表本候选版已通过复验。
+> [OrbStack 66c8984 验收报告](benchmarks/66c8984-orbstack/README.md)（2026-12-23）｜双节点 Linux ARM64 单轮通过 Kubernetes v1.37.3 Conformance 462/462，无重试。三轮中位数为空闲 RSS 13.44 MiB、新连接 288.0 QPS、8 并发 12,821.4 QPS 和 P99 4.80 ms。GCC 映射行覆盖率 71.88%。企业 GA 尚未通过。
 
 [English](README.md) | **简体中文** · [发行版下载](https://github.com/kense-labs/k3s/releases/latest) · [Release 工作流](https://github.com/kense-labs/k3s/actions/workflows/release.yml) · [CNCF 一致性报告](benchmarks/conformance-v1.37.10-linux-arm64.json)
 

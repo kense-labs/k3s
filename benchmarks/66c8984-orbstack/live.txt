@@ -1,0 +1,47 @@
+PASS both TLS listeners after idle and 128 concurrent mTLS requests in two bursts
+PASS offline legacy rebuild, original preserved and old data key absent
+PASS external KEK, isolated DB and snapshot, wrong key, online rotation and restore
+PASS watch lifecycle, scope, timeout, bookmark, stale cursor and kubectl wait 1
+PASS retained Deployment cursor after 20000 writes, selector isolation and stale rejection
+PASS rollback on missing revision and 12 watchers converged in 0.055s
+PASS krun-only server, agent, duplicate identity, live endpoint change and recovery
+PASS THP policy=default server=0 gateway=1 parent=1
+PASS THP policy=inherit server=1 gateway=1 parent=1
+PASS first managed join with explicit CA and missing data directory
+PASS managed server, independent agent gateway, node UID binding, replacement and revocation, cordon, local and worker envFrom, lost and truncated start receipts, exclusive ownership, external endpoint and crash recovery
+PASS static IP and mixed TCP/UDP Service, Endpoints and restart persistence
+PASS StorageClass projection failure rolls back document, event and revision before retry
+PASS atomic revision, outbox, rollout, scale, cascade, finalizers and UID reuse
+PASS 128 concurrent DNS queries in 8 batches, TCP/UDP IDs, questions, addresses and NXDOMAIN
+PASS 64 PVCs with nested files, root symlink deferred and retried
+PASS PVC listing, in-use conflict, rollback, restart, replacement, nested reclaim and namespace cleanup
+PASS guest root listing
+PASS Deployment readiness follows Pod start and termination without another tick
+PASS Deployment resources, protocol-specific container ports, read-only ConfigMap in krun guest
+PASS enterprise + multi-node Raft HA + cross-node relay + S3/gzip + YAML auto-deploy + M20-M25 contracts
+  [OK] Zero pods, containers and sandboxes
+  [OK] Zero pods, containers and sandboxes
+  [OK] Zero pods, containers and sandboxes
+=== ALL 3 ENTERPRISE GA K3S + KRUN + KUBECTL E2E RUNS PASSED ===
+  [PASS] Suite 1 & 2 (validatecluster + basics + localstorage)
+  [PASS] Suite 3 (token & bootstraptoken)
+  [PASS] Suite 4 (secretsencryption)
+  [PASS] Suite 5 (snapshotrestore)
+  [PASS] Suite 6 (cacerts & certrotation)
+  [PASS] Suite 7 (hardened)
+  [PASS] Suite 8 (startup & 12-pod scale + 0 leaks)
+  [PASS] Suite 1 & 2 (validatecluster + basics + localstorage)
+  [PASS] Suite 3 (token & bootstraptoken)
+  [PASS] Suite 4 (secretsencryption)
+  [PASS] Suite 5 (snapshotrestore)
+  [PASS] Suite 6 (cacerts & certrotation)
+  [PASS] Suite 7 (hardened)
+  [PASS] Suite 8 (startup & 12-pod scale + 0 leaks)
+  [PASS] Suite 1 & 2 (validatecluster + basics + localstorage)
+  [PASS] Suite 3 (token & bootstraptoken)
+  [PASS] Suite 4 (secretsencryption)
+  [PASS] Suite 5 (snapshotrestore)
+  [PASS] Suite 6 (cacerts & certrotation)
+  [PASS] Suite 7 (hardened)
+  [PASS] Suite 8 (startup & 12-pod scale + 0 leaks)
+ALL 8 k3s-go ENTERPRISE GA E2E PARITY SUITES PASSED (3/3 RUNS)!

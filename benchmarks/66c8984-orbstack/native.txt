@@ -1,0 +1,29 @@
+PASS workload_ctx::deployment_reconcile_delta builtin frozen=delta,bounded_cleanup cached=0
+PASS state_space::bucket builtin frozen=in_range cached=0
+PASS workload_ctx::watch_history_expired builtin frozen=expired cached=0
+PASS workload_ctx::hpa_sample_target builtin frozen=stable cached=0
+DeploymentReconcile actors=2 distinct=211 generated=511
+DeploymentReconcile actors=3 distinct=646 generated=1777
+PASS DeploymentReconcile 2 bounds, 3 mutants per bound
+ResourceVersionCAS actors=2 distinct=21 generated=28
+ResourceVersionCAS actors=3 distinct=309 generated=497
+PASS ResourceVersionCAS 2 bounds, 3 mutants per bound
+AgentJoinAndLeaseFailover actors=2 distinct=88 generated=177
+AgentJoinAndLeaseFailover actors=3 distinct=256 generated=841
+PASS AgentJoinAndLeaseFailover 2 bounds, 3 mutants per bound
+PvcBindingAndJobCompletion claims=2 distinct=161 generated=419
+PvcBindingAndJobCompletion claims=3 distinct=1462 generated=4996
+PASS PvcBindingAndJobCompletion 2 bounds, 3 mutants per bound
+SecretRotation count=2 distinct=651 generated=2377
+SecretRotation count=2 mutant=1 invariant=1 replay=Init Promote(2) Prepare(1)
+SecretRotation count=2 mutant=2 invariant=1 replay=Init Begin(2) Commit
+SecretRotation count=2 mutant=3 invariant=1 replay=Init Begin(2) Rewrite(1) Abort
+SecretRotation count=2 mutant=4 invariant=3 replay=Init Begin(1) Rewrite(1) Rewrite(2) Commit
+SecretRotation count=2 mutant=5 invariant=4 replay=Init Promote(2)
+SecretRotation count=3 distinct=2475 generated=10684
+SecretRotation count=3 mutant=1 invariant=1 replay=Init Promote(2) Prepare(1)
+SecretRotation count=3 mutant=2 invariant=1 replay=Init Begin(2) Commit
+SecretRotation count=3 mutant=3 invariant=1 replay=Init Begin(2) Rewrite(1) Abort
+SecretRotation count=3 mutant=4 invariant=3 replay=Init Begin(1) Rewrite(1) Rewrite(2) Rewrite(3) Commit
+SecretRotation count=3 mutant=5 invariant=4 replay=Init Promote(2)
+PASS SecretRotation 2 bounds, 5 mutants per bound

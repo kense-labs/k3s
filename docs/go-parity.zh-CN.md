@@ -41,18 +41,18 @@ python3 -Bu tests/run_cri_e2e.py python3 -Bu tests/run_go_assertions.py \
   "build/go-$arch" "$PREVIOUS" "build/go-results-$arch"
 ```
 
-诊断从上游直接编译 10 个 It，保留 Go 客户端、清单、断言和超时。每次运行都检查两个逻辑节点 Ready，结束时删除工作负载并检查 CRI 清零。
+诊断从上游直接编译 11 个 It，保留 Go 客户端、清单、断言和超时。每次运行都检查两个逻辑节点 Ready，结束时删除工作负载并检查 CRI 清零。
 
 | 来源 | 断言数 | K 环境实测内容 |
 |---|---:|---|
 | docker/basics | 2 | 创建本地卷、确认 Pod 就绪 |
 | docker/skew | 1 | 当前服务端和上个版本的 agent 共同运行卷工作负载 |
-| e2e/validatecluster | 1 | 使用上游 e2e 客户端部署 DaemonSet 并核对就绪数 |
+| e2e/validatecluster | 2 | 核对 DaemonSet 就绪数并在 Pod 内解析 kubernetes.default |
 | docker/upgrade | 6 | 回退再升级前后分别检查卷 Pod、DaemonSet 和 nslookup |
 
 上游 DeployWorkload 找不到文件时可能返回成功。构建器复制所选断言实际引用的清单，缺失即失败。例如该版本 docker/hardened 引用了 hardened-netpool.yaml，资源目录中只有 hardened-netpol.yaml。原样运行时还需核对策略实际落地。
 
-旧版 K 对有名容器返回 main，因此先用新 K 创建 Pod，回退旧 K 验证可读，再升级检查原 UID。直接创建的 Pod 保存容器名，历史行默认 main，控制器模板仍有固定名称的路径。跨补丁版本与上游跨次版本不同，两个逻辑节点也不能替代原始 Docker、Vagrant 拓扑。这 10 个断言全部单列，不计入完整套件。
+旧版 K 对有名容器返回 main，因此先用新 K 创建 Pod，回退旧 K 验证可读，再升级检查原 UID。直接创建的 Pod 保存容器名，历史行默认 main，控制器模板仍有固定名称的路径。跨补丁版本与上游跨次版本不同，两个逻辑节点也不能替代原始 Docker、Vagrant 拓扑。这 [11 个断言](../benchmarks/66c8984-orbstack/go-assertions/)全部单列，不计入完整套件。
 
 Linux IPv4 Pod 的 DNS 回归同时使用 getent 和上游 nslookup。knix 在地址族不可用时返回 EAFNOSUPPORT，未显式指定 MALLOC_ARENA_MAX 时为 Pod 设置 1，避免旧版 glibc 建立第二个大分配区。Pod UDP 的 sendmsg 复用 sendto 的地址映射和端口分配，支持多个数据段，拒绝超长数据报和辅助控制消息。此变更不提供双栈支持。
 

@@ -1,6 +1,6 @@
 # K3s (Pure-K Edition)
 
-> [OrbStack candidate 11cadd6 results](benchmarks/11cadd6-orbstack/README.md) (2026-12-22) — ARM64 idle RSS was 13.31 MiB. Fresh TLS reached 169.0 QPS. Eight clients reached 5223.9 QPS with 14.12 ms P99. The translated amd64 control plane scheduled an ARM64 Pod, but its local knix probe failed. The historical 462/462 result predates this candidate.
+> [OrbStack 66c8984 results](benchmarks/66c8984-orbstack/README.md) (2026-12-23) — Two ARM64 Linux nodes passed all 462 Kubernetes v1.37.3 Conformance specs in one run without retries. Three-run medians were 13.44 MiB idle RSS, 288.0 fresh TLS requests/s and 12,821.4 requests/s at eight clients with 4.80 ms P99. GCC mapped-line coverage was 71.88%. Enterprise GA gates remain open.
 
 **English** | [简体中文](README.zh-CN.md) · [Releases](https://github.com/kense-labs/k3s/releases/latest) · [Release Actions](https://github.com/kense-labs/k3s/actions/workflows/release.yml) · [Conformance Report](benchmarks/conformance-v1.37.10-linux-arm64.json)
 

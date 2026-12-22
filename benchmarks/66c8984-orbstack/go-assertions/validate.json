@@ -1,0 +1,559 @@
+[
+  {
+    "SuitePath": "/Volumes/GXF-Q-8T/kense/k3s/build/go-diag-66c8984-dns/runner",
+    "SuiteDescription": "K fixture with upstream Go assertions",
+    "SuiteLabels": [],
+    "SuiteSemVerConstraints": [],
+    "SuiteComponentSemVerConstraints": {},
+    "SuiteSucceeded": true,
+    "SuiteHasProgrammaticFocus": false,
+    "SpecialSuiteFailureReasons": null,
+    "PreRunStats": {
+      "TotalSpecs": 11,
+      "SpecsThatWillRun": 2
+    },
+    "StartTime": "2026-12-23T01:07:08.747318074+08:00",
+    "EndTime": "2026-12-23T01:07:44.467636855+08:00",
+    "RunTime": 35720318822,
+    "SuiteConfig": {
+      "RandomSeed": 1797959228,
+      "RandomizeAllSpecs": false,
+      "FocusStrings": [
+        "assertions validate "
+      ],
+      "SkipStrings": null,
+      "FocusFiles": null,
+      "SkipFiles": null,
+      "LabelFilter": "",
+      "SemVerFilter": "",
+      "FailOnPending": false,
+      "FailOnEmpty": false,
+      "FailFast": false,
+      "FlakeAttempts": 0,
+      "MustPassRepeatedly": 0,
+      "DryRun": false,
+      "PollProgressAfter": 0,
+      "PollProgressInterval": 0,
+      "Timeout": 3600000000000,
+      "EmitSpecProgress": false,
+      "OutputInterceptorMode": "",
+      "SourceRoots": null,
+      "GracePeriod": 30000000000,
+      "SleepOnFailure": 0,
+      "ParallelProcess": 1,
+      "ParallelTotal": 1,
+      "ParallelHost": ""
+    },
+    "SpecReports": [
+      {
+        "ContainerHierarchyTexts": [
+          "validate"
+        ],
+        "ContainerHierarchyLocations": [
+          {
+            "FileName": "./assertions_test.go",
+            "LineNumber": 42
+          }
+        ],
+        "ContainerHierarchyLabels": [
+          []
+        ],
+        "ContainerHierarchySemVerConstraints": [
+          []
+        ],
+        "ContainerHierarchyComponentSemVerConstraints": [
+          {}
+        ],
+        "LeafNodeType": "It",
+        "LeafNodeLocation": {
+          "FileName": "./assertions_test.go",
+          "LineNumber": 44
+        },
+        "LeafNodeLabels": [],
+        "LeafNodeSemVerConstraints": [],
+        "LeafNodeComponentSemVerConstraints": {},
+        "LeafNodeText": "Verifies Daemonset",
+        "SpecPriority": 0,
+        "IsSerial": false,
+        "IsInOrderedContainer": true,
+        "State": "passed",
+        "StartTime": "2026-12-23T01:07:08.747498449+08:00",
+        "EndTime": "2026-12-23T01:07:18.922476731+08:00",
+        "RunTime": 10174978282,
+        "ParallelProcess": 1,
+        "RunningInParallel": false,
+        "NumAttempts": 1,
+        "MaxFlakeAttempts": 0,
+        "MaxMustPassRepeatedly": 0,
+        "SpecEvents": [
+          {
+            "SpecEventType": "Node",
+            "CodeLocation": {
+              "FileName": "./assertions_test.go",
+              "LineNumber": 44
+            },
+            "TimelineLocation": {
+              "Order": 1,
+              "Time": "2026-12-23T01:07:08.747503032+08:00"
+            },
+            "Message": "Verifies Daemonset",
+            "NodeType": "It"
+          },
+          {
+            "SpecEventType": "Node (End)",
+            "CodeLocation": {
+              "FileName": "./assertions_test.go",
+              "LineNumber": 44
+            },
+            "TimelineLocation": {
+              "Order": 3,
+              "Time": "2026-12-23T01:07:18.922468064+08:00"
+            },
+            "Message": "Verifies Daemonset",
+            "Duration": 10174965032,
+            "NodeType": "It"
+          }
+        ]
+      },
+      {
+        "ContainerHierarchyTexts": [
+          "validate"
+        ],
+        "ContainerHierarchyLocations": [
+          {
+            "FileName": "./assertions_test.go",
+            "LineNumber": 42
+          }
+        ],
+        "ContainerHierarchyLabels": [
+          []
+        ],
+        "ContainerHierarchySemVerConstraints": [
+          []
+        ],
+        "ContainerHierarchyComponentSemVerConstraints": [
+          {}
+        ],
+        "LeafNodeType": "It",
+        "LeafNodeLocation": {
+          "FileName": "./assertions_test.go",
+          "LineNumber": 55
+        },
+        "LeafNodeLabels": [],
+        "LeafNodeSemVerConstraints": [],
+        "LeafNodeComponentSemVerConstraints": {},
+        "LeafNodeText": "Verifies dns access",
+        "SpecPriority": 0,
+        "IsSerial": false,
+        "IsInOrderedContainer": true,
+        "State": "passed",
+        "StartTime": "2026-12-23T01:07:18.922511189+08:00",
+        "EndTime": "2026-12-23T01:07:44.467562522+08:00",
+        "RunTime": 25545051374,
+        "ParallelProcess": 1,
+        "RunningInParallel": false,
+        "NumAttempts": 1,
+        "MaxFlakeAttempts": 0,
+        "MaxMustPassRepeatedly": 0,
+        "SpecEvents": [
+          {
+            "SpecEventType": "Node",
+            "CodeLocation": {
+              "FileName": "./assertions_test.go",
+              "LineNumber": 55
+            },
+            "TimelineLocation": {
+              "Order": 4,
+              "Time": "2026-12-23T01:07:18.922513147+08:00"
+            },
+            "Message": "Verifies dns access",
+            "NodeType": "It"
+          },
+          {
+            "SpecEventType": "Node (End)",
+            "CodeLocation": {
+              "FileName": "./assertions_test.go",
+              "LineNumber": 55
+            },
+            "TimelineLocation": {
+              "Order": 6,
+              "Time": "2026-12-23T01:07:44.467553438+08:00"
+            },
+            "Message": "Verifies dns access",
+            "Duration": 25545040291,
+            "NodeType": "It"
+          }
+        ]
+      },
+      {
+        "ContainerHierarchyTexts": [
+          "before"
+        ],
+        "ContainerHierarchyLocations": [
+          {
+            "FileName": "./assertions_test.go",
+            "LineNumber": 75
+          }
+        ],
+        "ContainerHierarchyLabels": [
+          []
+        ],
+        "ContainerHierarchySemVerConstraints": [
+          []
+        ],
+        "ContainerHierarchyComponentSemVerConstraints": [
+          {}
+        ],
+        "LeafNodeType": "It",
+        "LeafNodeLocation": {
+          "FileName": "./assertions_test.go",
+          "LineNumber": 76
+        },
+        "LeafNodeLabels": [],
+        "LeafNodeSemVerConstraints": [],
+        "LeafNodeComponentSemVerConstraints": {},
+        "LeafNodeText": "should deploy a test pod",
+        "SpecPriority": 0,
+        "IsSerial": false,
+        "IsInOrderedContainer": true,
+        "State": "skipped",
+        "StartTime": "2026-12-23T01:07:44.46759798+08:00",
+        "EndTime": "0001-01-01T00:00:00Z",
+        "RunTime": 0,
+        "ParallelProcess": 1,
+        "RunningInParallel": false,
+        "NumAttempts": 0,
+        "MaxFlakeAttempts": 0,
+        "MaxMustPassRepeatedly": 0
+      },
+      {
+        "ContainerHierarchyTexts": [
+          "before"
+        ],
+        "ContainerHierarchyLocations": [
+          {
+            "FileName": "./assertions_test.go",
+            "LineNumber": 75
+          }
+        ],
+        "ContainerHierarchyLabels": [
+          []
+        ],
+        "ContainerHierarchySemVerConstraints": [
+          []
+        ],
+        "ContainerHierarchyComponentSemVerConstraints": [
+          {}
+        ],
+        "LeafNodeType": "It",
+        "LeafNodeLocation": {
+          "FileName": "./assertions_test.go",
+          "LineNumber": 84
+        },
+        "LeafNodeLabels": [],
+        "LeafNodeSemVerConstraints": [],
+        "LeafNodeComponentSemVerConstraints": {},
+        "LeafNodeText": "Verifies Daemonset",
+        "SpecPriority": 0,
+        "IsSerial": false,
+        "IsInOrderedContainer": true,
+        "State": "skipped",
+        "StartTime": "2026-12-23T01:07:44.46760248+08:00",
+        "EndTime": "0001-01-01T00:00:00Z",
+        "RunTime": 0,
+        "ParallelProcess": 1,
+        "RunningInParallel": false,
+        "NumAttempts": 0,
+        "MaxFlakeAttempts": 0,
+        "MaxMustPassRepeatedly": 0
+      },
+      {
+        "ContainerHierarchyTexts": [
+          "before"
+        ],
+        "ContainerHierarchyLocations": [
+          {
+            "FileName": "./assertions_test.go",
+            "LineNumber": 75
+          }
+        ],
+        "ContainerHierarchyLabels": [
+          []
+        ],
+        "ContainerHierarchySemVerConstraints": [
+          []
+        ],
+        "ContainerHierarchyComponentSemVerConstraints": [
+          {}
+        ],
+        "LeafNodeType": "It",
+        "LeafNodeLocation": {
+          "FileName": "./assertions_test.go",
+          "LineNumber": 95
+        },
+        "LeafNodeLabels": [],
+        "LeafNodeSemVerConstraints": [],
+        "LeafNodeComponentSemVerConstraints": {},
+        "LeafNodeText": "Verifies dns access",
+        "SpecPriority": 0,
+        "IsSerial": false,
+        "IsInOrderedContainer": true,
+        "State": "skipped",
+        "StartTime": "2026-12-23T01:07:44.46760448+08:00",
+        "EndTime": "0001-01-01T00:00:00Z",
+        "RunTime": 0,
+        "ParallelProcess": 1,
+        "RunningInParallel": false,
+        "NumAttempts": 0,
+        "MaxFlakeAttempts": 0,
+        "MaxMustPassRepeatedly": 0
+      },
+      {
+        "ContainerHierarchyTexts": [
+          "skew"
+        ],
+        "ContainerHierarchyLocations": [
+          {
+            "FileName": "./assertions_test.go",
+            "LineNumber": 32
+          }
+        ],
+        "ContainerHierarchyLabels": [
+          []
+        ],
+        "ContainerHierarchySemVerConstraints": [
+          []
+        ],
+        "ContainerHierarchyComponentSemVerConstraints": [
+          {}
+        ],
+        "LeafNodeType": "It",
+        "LeafNodeLocation": {
+          "FileName": "./assertions_test.go",
+          "LineNumber": 33
+        },
+        "LeafNodeLabels": [],
+        "LeafNodeSemVerConstraints": [],
+        "LeafNodeComponentSemVerConstraints": {},
+        "LeafNodeText": "should deploy a test pod",
+        "SpecPriority": 0,
+        "IsSerial": false,
+        "IsInOrderedContainer": true,
+        "State": "skipped",
+        "StartTime": "2026-12-23T01:07:44.467610813+08:00",
+        "EndTime": "0001-01-01T00:00:00Z",
+        "RunTime": 0,
+        "ParallelProcess": 1,
+        "RunningInParallel": false,
+        "NumAttempts": 0,
+        "MaxFlakeAttempts": 0,
+        "MaxMustPassRepeatedly": 0
+      },
+      {
+        "ContainerHierarchyTexts": [
+          "basics"
+        ],
+        "ContainerHierarchyLocations": [
+          {
+            "FileName": "./assertions_test.go",
+            "LineNumber": 21
+          }
+        ],
+        "ContainerHierarchyLabels": [
+          []
+        ],
+        "ContainerHierarchySemVerConstraints": [
+          []
+        ],
+        "ContainerHierarchyComponentSemVerConstraints": [
+          {}
+        ],
+        "LeafNodeType": "It",
+        "LeafNodeLocation": {
+          "FileName": "./assertions_test.go",
+          "LineNumber": 22
+        },
+        "LeafNodeLabels": [],
+        "LeafNodeSemVerConstraints": [],
+        "LeafNodeComponentSemVerConstraints": {},
+        "LeafNodeText": "should apply local storage volume",
+        "SpecPriority": 0,
+        "IsSerial": false,
+        "IsInOrderedContainer": true,
+        "State": "skipped",
+        "StartTime": "2026-12-23T01:07:44.467613313+08:00",
+        "EndTime": "0001-01-01T00:00:00Z",
+        "RunTime": 0,
+        "ParallelProcess": 1,
+        "RunningInParallel": false,
+        "NumAttempts": 0,
+        "MaxFlakeAttempts": 0,
+        "MaxMustPassRepeatedly": 0
+      },
+      {
+        "ContainerHierarchyTexts": [
+          "basics"
+        ],
+        "ContainerHierarchyLocations": [
+          {
+            "FileName": "./assertions_test.go",
+            "LineNumber": 21
+          }
+        ],
+        "ContainerHierarchyLabels": [
+          []
+        ],
+        "ContainerHierarchySemVerConstraints": [
+          []
+        ],
+        "ContainerHierarchyComponentSemVerConstraints": [
+          {}
+        ],
+        "LeafNodeType": "It",
+        "LeafNodeLocation": {
+          "FileName": "./assertions_test.go",
+          "LineNumber": 26
+        },
+        "LeafNodeLabels": [],
+        "LeafNodeSemVerConstraints": [],
+        "LeafNodeComponentSemVerConstraints": {},
+        "LeafNodeText": "should validate local storage volume",
+        "SpecPriority": 0,
+        "IsSerial": false,
+        "IsInOrderedContainer": true,
+        "State": "skipped",
+        "StartTime": "2026-12-23T01:07:44.467614938+08:00",
+        "EndTime": "0001-01-01T00:00:00Z",
+        "RunTime": 0,
+        "ParallelProcess": 1,
+        "RunningInParallel": false,
+        "NumAttempts": 0,
+        "MaxFlakeAttempts": 0,
+        "MaxMustPassRepeatedly": 0
+      },
+      {
+        "ContainerHierarchyTexts": [
+          "after"
+        ],
+        "ContainerHierarchyLocations": [
+          {
+            "FileName": "./assertions_test.go",
+            "LineNumber": 110
+          }
+        ],
+        "ContainerHierarchyLabels": [
+          []
+        ],
+        "ContainerHierarchySemVerConstraints": [
+          []
+        ],
+        "ContainerHierarchyComponentSemVerConstraints": [
+          {}
+        ],
+        "LeafNodeType": "It",
+        "LeafNodeLocation": {
+          "FileName": "./assertions_test.go",
+          "LineNumber": 111
+        },
+        "LeafNodeLabels": [],
+        "LeafNodeSemVerConstraints": [],
+        "LeafNodeComponentSemVerConstraints": {},
+        "LeafNodeText": "should confirm test pod is still Running",
+        "SpecPriority": 0,
+        "IsSerial": false,
+        "IsInOrderedContainer": true,
+        "State": "skipped",
+        "StartTime": "2026-12-23T01:07:44.467617771+08:00",
+        "EndTime": "0001-01-01T00:00:00Z",
+        "RunTime": 0,
+        "ParallelProcess": 1,
+        "RunningInParallel": false,
+        "NumAttempts": 0,
+        "MaxFlakeAttempts": 0,
+        "MaxMustPassRepeatedly": 0
+      },
+      {
+        "ContainerHierarchyTexts": [
+          "after"
+        ],
+        "ContainerHierarchyLocations": [
+          {
+            "FileName": "./assertions_test.go",
+            "LineNumber": 110
+          }
+        ],
+        "ContainerHierarchyLabels": [
+          []
+        ],
+        "ContainerHierarchySemVerConstraints": [
+          []
+        ],
+        "ContainerHierarchyComponentSemVerConstraints": [
+          {}
+        ],
+        "LeafNodeType": "It",
+        "LeafNodeLocation": {
+          "FileName": "./assertions_test.go",
+          "LineNumber": 116
+        },
+        "LeafNodeLabels": [],
+        "LeafNodeSemVerConstraints": [],
+        "LeafNodeComponentSemVerConstraints": {},
+        "LeafNodeText": "Verifies Daemonset",
+        "SpecPriority": 0,
+        "IsSerial": false,
+        "IsInOrderedContainer": true,
+        "State": "skipped",
+        "StartTime": "2026-12-23T01:07:44.467632438+08:00",
+        "EndTime": "0001-01-01T00:00:00Z",
+        "RunTime": 0,
+        "ParallelProcess": 1,
+        "RunningInParallel": false,
+        "NumAttempts": 0,
+        "MaxFlakeAttempts": 0,
+        "MaxMustPassRepeatedly": 0
+      },
+      {
+        "ContainerHierarchyTexts": [
+          "after"
+        ],
+        "ContainerHierarchyLocations": [
+          {
+            "FileName": "./assertions_test.go",
+            "LineNumber": 110
+          }
+        ],
+        "ContainerHierarchyLabels": [
+          []
+        ],
+        "ContainerHierarchySemVerConstraints": [
+          []
+        ],
+        "ContainerHierarchyComponentSemVerConstraints": [
+          {}
+        ],
+        "LeafNodeType": "It",
+        "LeafNodeLocation": {
+          "FileName": "./assertions_test.go",
+          "LineNumber": 124
+        },
+        "LeafNodeLabels": [],
+        "LeafNodeSemVerConstraints": [],
+        "LeafNodeComponentSemVerConstraints": {},
+        "LeafNodeText": "Verifies dns access",
+        "SpecPriority": 0,
+        "IsSerial": false,
+        "IsInOrderedContainer": true,
+        "State": "skipped",
+        "StartTime": "2026-12-23T01:07:44.467634938+08:00",
+        "EndTime": "0001-01-01T00:00:00Z",
+        "RunTime": 0,
+        "ParallelProcess": 1,
+        "RunningInParallel": false,
+        "NumAttempts": 0,
+        "MaxFlakeAttempts": 0,
+        "MaxMustPassRepeatedly": 0
+      }
+    ]
+  }
+]
