@@ -1,6 +1,7 @@
 // Bounded DeploymentReconcile.tla exploration using the production replica delta.
 namespace deployment_reconcile;
 import std;
+import specs.state_space;
 import src.domain.workload_ctx;
 
 const STALE_WRITE: i64 = 1;
@@ -19,18 +20,9 @@ struct State {
     cycled: bool = false,
 }
 
-fn same(a: const State&, b: const State&) -> bool {
-    return a.owner == b.owner && a.fence == b.fence && a.expired == b.expired &&
-           a.held[..] == b.held[..] && a.active == b.active && a.terminating == b.terminating &&
-           a.ready == b.ready && a.stale == b.stale && a.cycled == b.cycled;
-}
-
-fn enqueue(queue: State[>..]&, next: const State&, generated: i64&) {
-    generated += 1;
-    for j in queue.len {
-        if same(queue[j], next) { return; }
-    }
-    queue.push(next);
+fn enqueue(q: state_space::Queue<State>&, s: const State&) {
+    let hint = s.owner + 5 * s.fence + 23 * s.active + 71 * s.ready + 109 * s.terminating;
+    state_space::enqueue(q, s, hint);
 }
 
 fn valid(s: const State&, actor: i64) -> bool {
@@ -39,19 +31,16 @@ fn valid(s: const State&, actor: i64) -> bool {
 
 fn explore(actors: i64, desired: i64, mutant: i64) -> i64 {
     assert(actors == 2 || actors == 3);
-    var queue: State[>..] = [];
-    queue.push(State {});
-    var generated: i64 = 1;
-    var cursor: i64 = 0;
-    while cursor < queue.len {
-        let s = queue[cursor];
-        cursor += 1;
+    var q = state_space::Queue<State> {};
+    enqueue(q, State {});
+    while q.cursor < q.states.len {
+        let s = state_space::take(q);
         var leaders: i64 = 0;
         for i in actors { if valid(s, i) { leaders += 1; } }
         if s.stale || leaders > 1 { return STALE_WRITE; }
         if s.active > desired { return OVERSHOOT; }
         if s.ready > s.active { return TERMINATING_READY; }
-        let before = generated;
+        let before = q.generated;
         let active = s.active;
         guard active >= 0 else { return -1; }
         let delta = workload_ctx::deployment_reconcile_delta(desired, active);
@@ -65,9 +54,9 @@ fn explore(actors: i64, desired: i64, mutant: i64) -> i64 {
                 next.expired = false;
                 // TLC enumerates each enabled disjunct in AcquireLease, including
                 // overlapping guards. Deduplication happens after generation.
-                if s.fence < 2 { enqueue(queue, next, generated); }
-                if s.active < desired { enqueue(queue, next, generated); }
-                if s.ready != s.active { enqueue(queue, next, generated); }
+                if s.fence < 2 { enqueue(q, next); }
+                if s.active < desired { enqueue(q, next); }
+                if s.ready != s.active { enqueue(q, next); }
             }
             let leader = valid(s, i);
             if s.held[i] > 0 && (leader || mutant == STALE_WRITE) &&
@@ -75,24 +64,24 @@ fn explore(actors: i64, desired: i64, mutant: i64) -> i64 {
                 var next = s;
                 next.active += 1;
                 next.stale = s.stale || !leader;
-                enqueue(queue, next, generated);
+                enqueue(q, next);
             }
             if s.held[i] > 0 && leader && s.ready != s.active {
                 var next = s;
                 next.ready = if mutant == TERMINATING_READY { s.active + s.terminating } else { s.active };
-                enqueue(queue, next, generated);
+                enqueue(q, next);
             }
             if leader && complete {
                 var next = s;
                 next.owner = -1;
                 next.expired = true;
-                enqueue(queue, next, generated);
+                enqueue(q, next);
             }
         }
         if !s.expired && s.owner != -1 && s.fence < 2 {
             var next = s;
             next.expired = true;
-            enqueue(queue, next, generated);
+            enqueue(q, next);
         }
         if s.active > 0 && s.terminating == 0 && !s.cycled {
             var next = s;
@@ -100,20 +89,20 @@ fn explore(actors: i64, desired: i64, mutant: i64) -> i64 {
             next.terminating += 1;
             if next.ready > next.active { next.ready = next.active; }
             next.cycled = true;
-            enqueue(queue, next, generated);
+            enqueue(q, next);
         }
         if s.terminating > 0 {
             var next = s;
             next.terminating -= 1;
-            enqueue(queue, next, generated);
+            enqueue(q, next);
         }
-        if complete && s.owner == -1 { generated += 1; }
-        assert(generated > before);
+        if complete && s.owner == -1 { q.generated += 1; }
+        assert(q.generated > before);
     }
-    print("DeploymentReconcile actors=", actors, " distinct=", queue.len, " generated=", generated);
+    print("DeploymentReconcile actors=", actors, " distinct=", q.states.len, " generated=", q.generated);
     // Counts include the initial state and terminal stuttering steps.
-    if actors == 2 { assert(generated == 511 && queue.len == 211); }
-    else { assert(generated == 1777 && queue.len == 646); }
+    if actors == 2 { assert(q.generated == 511 && q.states.len == 211); }
+    else { assert(q.generated == 1777 && q.states.len == 646); }
     return 0;
 }
 

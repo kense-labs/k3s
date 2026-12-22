@@ -1,6 +1,7 @@
 // Independent bounded exploration of specs/tla/ResourceVersionCAS.tla.
 // Enumerate the complete state (including loaded versions and retry history).
 import std;
+import .state_space;
 
 const INIT: i64 = 0;
 const LOADED: i64 = 1;
@@ -20,12 +21,10 @@ struct State {
     retried: bool[3] = [false; 3],
 }
 
-fn same(a: const State&, b: const State&) -> bool {
-    if a.version != b.version || a.rv != b.rv || a.commits != b.commits || a.outbox != b.outbox { return false; }
-    for i in 3 {
-        if a.pc[i] != b.pc[i] || a.loaded[i] != b.loaded[i] || a.retried[i] != b.retried[i] { return false; }
-    }
-    return true;
+fn enqueue(q: state_space::Queue<State>&, s: const State&) {
+    var hint = s.version;
+    for i in 3 { hint = hint * 13 + s.pc[i] + 4 * s.loaded[i]; }
+    state_space::enqueue(q, s, hint);
 }
 
 fn violation(s: const State&) -> i64 {
@@ -37,17 +36,14 @@ fn violation(s: const State&) -> i64 {
 
 fn explore(actors: i64, mutant: i64) -> i64 {
     assert(actors == 2 || actors == 3);
-    var queue: State[>..] = [];
-    queue.push(State {});
-    var cursor: i64 = 0;
-    var generated: i64 = 1;
-    while cursor < queue.len {
-        let state = queue[cursor];
-        cursor += 1;
+    var q = state_space::Queue<State> {};
+    enqueue(q, State {});
+    while q.cursor < q.states.len {
+        let state = state_space::take(q);
         let failure = violation(state);
         if failure != 0 { return failure; }
         var done: i64 = 0;
-        let before = generated;
+        let before = q.generated;
         for i in actors {
             let pc = state.pc[i];
             if pc == DONE { done += 1; continue; }
@@ -71,21 +67,16 @@ fn explore(actors: i64, mutant: i64) -> i64 {
                     if choice == 0 { next.pc[i] = DONE; }
                     else { next.pc[i] = INIT; next.retried[i] = true; }
                 }
-                generated += 1;
-                var seen = false;
-                for j in queue.len {
-                    if same(queue[j], next) { seen = true; break; }
-                }
-                if !seen { queue.push(next); }
+                enqueue(q, next);
             }
         }
-        if done == actors { generated += 1; } // Done stutters in the TLC model.
-        assert(generated > before);
+        if done == actors { q.generated += 1; } // Done stutters in the TLC model.
+        assert(q.generated > before);
     }
     // Independent TLC counts for the two bounds. A missing branch fails here.
-    if actors == 2 { assert(queue.len == 21 && generated == 28); }
-    else { assert(queue.len == 309 && generated == 497); }
-    print("ResourceVersionCAS actors=", actors, " distinct=", queue.len, " generated=", generated);
+    if actors == 2 { assert(q.states.len == 21 && q.generated == 28); }
+    else { assert(q.states.len == 309 && q.generated == 497); }
+    print("ResourceVersionCAS actors=", actors, " distinct=", q.states.len, " generated=", q.generated);
     return 0;
 }
 
