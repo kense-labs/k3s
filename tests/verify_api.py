@@ -88,7 +88,18 @@ def node_capacity():
     src = ROOT.parent
     api = (src/"application/apiserver_service.k").read_text()
     create = api.split("fn cmd_create_pod_ext(",1)[1].split("\n}",1)[0]
-    orm_src = (src.parent.parent/"kboot/packages/kboot-orm/kboot_orm.k").read_text()
+    import os
+    k_home = Path(os.environ.get("K_HOME", str(Path.home() / ".klang")))
+    orm_path = None
+    for line in (src.parent / "k.lock").read_text().splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 5 and parts[0] == "git" and parts[1] == "kboot_orm":
+            repo = parts[2].replace("https://", "")
+            orm_path = k_home / "pkg" / repo / parts[4][:12] / "kboot_orm.k"
+            break
+    if orm_path is None or not orm_path.is_file():
+        raise ValueError(f"locked kboot_orm source not found in K_HOME ({orm_path})")
+    orm_src = orm_path.read_text()
     require(orm_src, 'let beg = "BEGIN IMMEDIATE;\\0";')
     require(orm_src, 'fn db_begin(db: const Db&) -> kboot_ddd::DomainError { if sqlite_tx_begin_raw(db.handle) != SQLITE_OK {')
     require(create, "let load, count_err = qry_count_node_pods(db,target_node);"
@@ -385,7 +396,7 @@ def rbac_names():
 def node_address():
     source = (ROOT/"cli.k").read_text()
     require(source, 'configured_ip.len == 0 && file_exists("/proc/net/route") && find_on_path("ip",ip_tool)')
-    require(source, 'if !detect_node_ip(ip_tool[..],configured_ip) && cordis_cli::count(inv,F_BIND_ADDR) == 0 {')
+    require(source, 'if !detect_node_ip(ip_tool[..],configured_ip) && kcli::resolved_count(inv,F_BIND_ADDR) == 0 {')
     require(source, 'if dev.len == 0 || dev == "lo" { continue; }')
     require(source, 'if cidr && (preferred.len == 0 || preferred == host) && tls_pki::parse_ipv4(host,octets[..]) { address.append(host); return true; }')
     require(source, 'let end = min(deadline, clock_ns() + 2000000000);')

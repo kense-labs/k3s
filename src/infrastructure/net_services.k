@@ -147,7 +147,7 @@ fn request_frame(buf: const u8[:], hdr_end: i64, first_nl: i64,
 // Parse one HTTP/1.1 request from `buf`, consuming bytes used and populating `req`.
 // Strips any untrusted client `X-K3s-*` headers and injects verified mTLS CN/Org + internal secret.
 // Returns: 1 = complete request parsed, 0 = need more bytes, -1 = malformed.
-fn try_parse_http_request(buf: u8[>..]&, req: kboot_http::Request&,
+fn try_parse_http_request(buf: u8[>..]&, req: kboot_http::RequestSync&,
                           client_cn: const u8[:], client_org: const u8[:],
                           tls_secret: const u8[:], want_close: bool&) -> i32 {
     let hdr_end = find_crlfcrlf(buf[..]);
@@ -170,7 +170,7 @@ fn try_parse_http_request(buf: u8[>..]&, req: kboot_http::Request&,
     let consumed = request_frame(buf[..],hdr_end,first_nl,body_bytes,want_close);
     if consumed <= 0 { return consumed as! i32; }
 
-    // Populate kboot_http::Request cleanly
+    // Populate kboot_http::RequestSync cleanly
     kboot_http::req_reset(req);
     req.method = kboot_ddd::clip(method, 15);
     req.raw_target = kboot_ddd::clip(raw_target, 1023);
@@ -221,7 +221,7 @@ fn try_parse_http_request(buf: u8[>..]&, req: kboot_http::Request&,
     return 1;
 }
 
-fn format_http_response(resp: const kboot_http::Response&, keep_alive: bool, out: u8[>..]&) {
+fn format_http_response(resp: const kboot_http::ResponseSync&, keep_alive: bool, out: u8[>..]&) {
     out.clear();
     let code = if resp.status > 0 { resp.status } else { 200 };
     let reason: const u8[:] = if code == 200 { "OK" }
@@ -1288,7 +1288,7 @@ fn dial_backend(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClient&,
 }
 
 async fn proxy_error(fd: i64, code: i32, msg: const u8[:]) {
-    var resp = kboot_http::Response { .. };
+    var resp = kboot_http::ResponseSync { .. };
     var wire: u8[>..] = [];
     kboot_http::resp_bytes(resp,code,"text/plain",msg);
     format_http_response(resp,false,wire);
@@ -2049,6 +2049,10 @@ fn sync_listeners(db: const kboot_orm::Db&, bind_addr: const u8[:], active: Serv
 
 async fn service_proxy_sync_task(db: kboot_orm::Db, bind_addr: const u8[:], ch: channel::Channel<ServiceProxyConn>,
                                  node_ip6: const u8[:] = "", host_vips: bool = false) {
+    var bind_owned: u8[..127] = [];
+    for bi in bind_addr.len { if bind_owned.len < 127 { bind_owned.push(bind_addr[bi]); } }
+    var ip6_owned: u8[..127] = [];
+    for bi in node_ip6.len { if ip6_owned.len < 127 { ip6_owned.push(node_ip6[bi]); } }
     var active: ServiceListener[>..] = [];
     var vips: HostVipListener[>..] = [];
     var rr_seq: i64 = 0;
@@ -2056,7 +2060,7 @@ async fn service_proxy_sync_task(db: kboot_orm::Db, bind_addr: const u8[:], ch: 
     while !is_cancelled() {
         let now = clock_ns();
         if now >= next_sync {
-            sync_listeners(db,bind_addr,active,node_ip6);
+            sync_listeners(db,bind_owned[..],active,ip6_owned[..]);
             if host_vips { sync_host_vips(db, vips); }
             next_sync = now + 250000000;
         }

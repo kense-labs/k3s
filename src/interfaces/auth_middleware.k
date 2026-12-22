@@ -61,7 +61,7 @@ fn verify_bootstrap_secret(db: const kboot_orm::Db&, tok: const u8[:], id_out: u
     return true;
 }
 
-fn authenticate_full(db: const kboot_orm::Db&, req: const kboot_http::Request&,
+fn authenticate_full(db: const kboot_orm::Db&, req: const kboot_http::RequestSync&,
                      admin_token: const u8[:], jwt_secret: const u8[:],
                      tls_internal_secret: const u8[:], now_sec: i64) -> AuthIdentity {
     // 1. Native OpenSSL 3 mTLS Client Certificate (trusted ONLY with matching internal TLS secret!)
@@ -139,7 +139,7 @@ fn authenticate_full(db: const kboot_orm::Db&, req: const kboot_http::Request&,
     return AuthIdentity { .. };
 }
 
-fn apply_impersonation(db: const kboot_orm::Db&, req: const kboot_http::Request&, id: AuthIdentity&) {
+fn apply_impersonation(db: const kboot_orm::Db&, req: const kboot_http::RequestSync&, id: AuthIdentity&) {
     let imp_u = kboot_http::req_header(req, "Impersonate-User");
     if imp_u.len == 0 || !id.authenticated { return; }
     let can_imp = id.role[..] == "system:masters" || id.role[..] == "admin" ||

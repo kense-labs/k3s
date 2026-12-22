@@ -187,7 +187,7 @@ fn main() {
 
     var chunk_ovf: u8[>..] = [];
     chunk_ovf.append("POST /api/v1/namespaces/default/pods HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\n");
-    var parsed_req = kboot_http::Request { .. };
+    var parsed_req = kboot_http::RequestSync { .. };
     var wclose = false;
     assert(net_services::try_parse_http_request(chunk_ovf, parsed_req, "", "", "", wclose) < 0);
 
@@ -425,14 +425,14 @@ fn main() {
     assert(!kboot_ddd::is_err(apiserver_service::cmd_write_secret(db, hub, "kube-system", "bootstrap-token-07401b", "bootstrap.kubernetes.io/token", bt_plain, corr, bt_sec)));
     var bt_raw_req: u8[>..] = [];
     bt_raw_req.append("GET /api/v1/nodes HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer 07401b.f395accd246ae52d\r\n\r\n");
-    var bt_req = kboot_http::Request { .. };
+    var bt_req = kboot_http::RequestSync { .. };
     var bt_close = false;
     assert(net_services::try_parse_http_request(bt_raw_req, bt_req, "", "", "", bt_close) > 0);
     let bt_id = auth_middleware::authenticate_full(db, bt_req, "admin-secret", "jwt-secret", "tls-secret", 1700000000);
     assert(bt_id.authenticated && bt_id.subject[..] == "system:bootstrap:07401b" && bt_id.role[..] == "system:bootstrappers" && bt_id.method[..] == "bootstrap-token");
     var bt_bad_raw: u8[>..] = [];
     bt_bad_raw.append("GET /api/v1/nodes HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer 07401b.wrongsecret12345\r\n\r\n");
-    var bt_bad_req = kboot_http::Request { .. };
+    var bt_bad_req = kboot_http::RequestSync { .. };
     assert(net_services::try_parse_http_request(bt_bad_raw, bt_bad_req, "", "", "", bt_close) > 0);
     let bt_bad = auth_middleware::authenticate_full(db, bt_bad_req, "admin-secret", "jwt-secret", "tls-secret", 1700000000);
     assert(!bt_bad.authenticated);
@@ -476,11 +476,16 @@ fn main() {
     var sts = enterprise_ctx::StatefulSetAggregate { .. };
     let sts_sec = workload_ctx::PodSecurityPosture { .. };
     assert(!kboot_ddd::is_err(enterprise_service::cmd_create_statefulset(db, "default", "db", "db-hl", 2, "alpine:3.10", "", "", "{}", "app", "db", 5432, sts_sec, sts)));
-    assert(controller_service::reconcile_controllers_once(db, hub, now + 50000) >= 2);
+    assert(controller_service::reconcile_controllers_once(db, hub, now + 50000) >= 1);
     var sts_p0 = workload_ctx::PodAggregate { .. }; var sts_p1 = workload_ctx::PodAggregate { .. };
     let f_p0, _ = apiserver_service::qry_get_pod(db, "default", "db-0", sts_p0);
+    let f_p1_early, _ = apiserver_service::qry_get_pod(db, "default", "db-1", sts_p1);
+    assert(f_p0 && !f_p1_early && sts_p0.owner_uid[..] == sts.meta.id[..]);
+    assert(!kboot_ddd::is_err(kboot_orm::db_exec(db, "UPDATE k3s_pods SET phase='Running', ready=1 WHERE namespace='default' AND name='db-0'")));
+    assert(controller_service::reconcile_controllers_once(db, hub, now + 55000) >= 1);
     let f_p1, _ = apiserver_service::qry_get_pod(db, "default", "db-1", sts_p1);
-    assert(f_p0 && f_p1 && sts_p0.owner_uid[..] == sts.meta.id[..] && sts_p1.owner_uid[..] == sts.meta.id[..]);
+    assert(f_p1 && sts_p1.owner_uid[..] == sts.meta.id[..]);
+    assert(!kboot_ddd::is_err(kboot_orm::db_exec(db, "UPDATE k3s_pods SET phase='Running', ready=1 WHERE namespace='default' AND name='db-1'")));
     assert(!kboot_ddd::is_err(enterprise_service::cmd_scale_statefulset(db, "default", "db", 1, sts)));
     let _ = controller_service::reconcile_controllers_once(db, hub, now + 70000);
     let f_p1_after, _ = apiserver_service::qry_get_pod(db, "default", "db-1", sts_p1);
@@ -608,19 +613,19 @@ fn main() {
         cluster_secret: "unit-raft-sec", peers_csv: "s1=https://10.0.0.1:6443,s2=https://10.0.0.2:6443,s3=https://10.0.0.3:6443",
     };
     assert(raft_cluster::save_meta(rdir, init_rm));
-    var rreq = kboot_http::Request { method: "POST", path: "/_k3s/raft/vote", .. };
+    var rreq = kboot_http::RequestSync { method: "POST", path: "/_k3s/raft/vote", .. };
     rreq.headers.push(kboot_http::HeaderKV { name: "Authorization", value: "Bearer unit-raft-sec" });
     rreq.body.append("{\"term\":3,\"candidateName\":\"s2\",\"lastCommitIndex\":5}");
-    var rresp = kboot_http::Response { .. };
+    var rresp = kboot_http::ResponseSync { .. };
     assert(raft_cluster::handle_raft_rpc(db, rdir, "", rreq, rresp));
     assert(rresp.status == 200 && find(rresp.body[..], "\"voteGranted\":true") >= 0);
     var after_rm = raft_cluster::RaftMeta { .. };
     assert(raft_cluster::load_meta(rdir, after_rm) && after_rm.term == 3 && after_rm.role[..] == "follower" && after_rm.voted_for[..] == "s2");
     // Stale term append must be rejected
-    var areq = kboot_http::Request { method: "POST", path: "/_k3s/raft/append", .. };
+    var areq = kboot_http::RequestSync { method: "POST", path: "/_k3s/raft/append", .. };
     areq.headers.push(kboot_http::HeaderKV { name: "Authorization", value: "Bearer unit-raft-sec" });
     areq.body.append("{\"term\":2,\"leaderName\":\"s1\",\"leaderUrl\":\"https://10.0.0.1:6443\",\"commitIndex\":6}");
-    var aresp = kboot_http::Response { .. };
+    var aresp = kboot_http::ResponseSync { .. };
     assert(raft_cluster::handle_raft_rpc(db, rdir, "", areq, aresp));
     assert(aresp.status == 200 && find(aresp.body[..], "\"ok\":false") >= 0);
     let _ = delete_file("/tmp/k3s-unit-raft-test/raft-meta.json");

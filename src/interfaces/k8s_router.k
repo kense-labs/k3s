@@ -66,13 +66,13 @@ struct ServerCtx {
     krun: cri_runtime::RuntimeClient = cri_runtime::RuntimeClient { .. },
 }
 
-fn reply_err(resp: kboot_http::Response&, err: kboot_ddd::DomainError) {
+fn reply_err(resp: kboot_http::ResponseSync&, err: kboot_ddd::DomainError) {
     var out: u8[>..] = [];
     let code = k8s_format::format_domain_status(err, out);
     kboot_http::resp_json(resp, code, out[..]);
 }
 
-fn reply_auth_err(resp: kboot_http::Response&, code: i32, msg: const u8[:]) {
+fn reply_auth_err(resp: kboot_http::ResponseSync&, code: i32, msg: const u8[:]) {
     var out: u8[>..] = [];
     let reason = if code == 401 { "Unauthorized" } else { "Forbidden" };
     k8s_format::format_k8s_status(code, reason, msg, out);
@@ -88,12 +88,12 @@ fn extract_ns_from_path(path: const u8[:]) -> const u8[:] {
     return if sl > 0 { rest[..sl] } else { "" };
 }
 
-fn wants_table(req: const kboot_http::Request&) -> bool {
+fn wants_table(req: const kboot_http::RequestSync&) -> bool {
     let acc = kboot_http::req_header(req, "Accept");
     return find(acc, "as=Table") >= 0;
 }
 
-fn wants_partial_meta(req: const kboot_http::Request&) -> bool {
+fn wants_partial_meta(req: const kboot_http::RequestSync&) -> bool {
     let acc = kboot_http::req_header(req, "Accept");
     return find(acc, "as=PartialObjectMetadata") >= 0;
 }
@@ -309,7 +309,7 @@ fn matches_pod_fields(p: const workload_ctx::PodAggregate&, fields: const PodFie
     return true;
 }
 
-fn require_access(ctx: const ServerCtx&, db: const kboot_orm::Db&, req: const kboot_http::Request&, resp: kboot_http::Response&,
+fn require_access(ctx: const ServerCtx&, db: const kboot_orm::Db&, req: const kboot_http::RequestSync&, resp: kboot_http::ResponseSync&,
                   resource: const u8[:], id_out: auth_middleware::AuthIdentity&) -> bool {
     return enterprise_router::check_auth(db,req,resp,ctx.admin_token[..],ctx.jwt_secret[..],
                                          ctx.tls_internal_secret[..],ctx.audit_log_path[..],resource,
@@ -489,7 +489,7 @@ root struct WatchFrame {
     data: u8[>..] = [],
 }
 
-fn watch_requested(req: const kboot_http::Request&) -> bool {
+fn watch_requested(req: const kboot_http::RequestSync&) -> bool {
     var flag: u8[>..] = [];
     return query_param(req.query[..],"watch",flag) && (flag[..] == "true" || flag[..] == "1");
 }
@@ -591,8 +591,8 @@ fn populate_watch_from_list(body: const u8[:], api_ver: const u8[:], item_kind: 
     return true;
 }
 
-fn convert_list_to_watch(db: const kboot_orm::Db&, req: const kboot_http::Request&,
-                         resp: kboot_http::Response&, follow: bool, keep_stream: bool, first: WatchFrame&) -> bool {
+fn convert_list_to_watch(db: const kboot_orm::Db&, req: const kboot_http::RequestSync&,
+                         resp: kboot_http::ResponseSync&, follow: bool, keep_stream: bool, first: WatchFrame&) -> bool {
     if !watch_requested(req) || resp.status != 200 || resp.body.len < 12 { return false; }
     var kind_s: u8[>..] = []; var api_s: u8[>..] = [];
     json_item_field(resp.body[..], "kind", kind_s);
@@ -731,7 +731,7 @@ fn watch_delta(old: const WatchFrame&, fresh: const WatchFrame&, rv: i64, out: u
 
 fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                   hub: kboot_realtime::WakeHub&, metrics: kboot_config::Metrics&,
-                  req: kboot_http::Request&, resp: kboot_http::Response&, tls: bool,
+                  req: kboot_http::RequestSync&, resp: kboot_http::ResponseSync&, tls: bool,
                   first: WatchFrame&) -> bool {
     kboot_config::metric_inc(metrics, "k3s_apiserver_requests_total", 1);
     if req.path.len > 1 && req.path[req.path.len - 1] == '/' && find(req.path[..], "/proxy") < 0 {
@@ -850,7 +850,7 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
 // writes NDJSON events to `events_out`, returns true to keep streaming or false when deadline expires.
 fn poll_watch_stream(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                      hub: kboot_realtime::WakeHub&, metrics: kboot_config::Metrics&,
-                     req: kboot_http::Request&, tls: bool, first: WatchFrame&,
+                     req: kboot_http::RequestSync&, tls: bool, first: WatchFrame&,
                      events_out: u8[>..]&) -> bool {
     events_out.clear();
     let rv = schema::current_rv(db);
@@ -886,7 +886,7 @@ fn poll_watch_stream(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     } else if rv != first.rv {
         first.rv = rv;
         var current = WatchFrame { .. };
-        var dummy_resp = kboot_http::Response { .. };
+        var dummy_resp = kboot_http::ResponseSync { .. };
         route(ctx, db, hub, metrics, req, dummy_resp, tls, true, current);
         if dummy_resp.status == 200 {
             if first.generic_list && current.kind.len == 0 {
@@ -914,7 +914,7 @@ fn poll_watch_stream(ctx: const ServerCtx&, db: const kboot_orm::Db&,
 
 fn poll_watch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
               hub: kboot_realtime::WakeHub&, metrics: kboot_config::Metrics&,
-              req: kboot_http::Request&, resp: kboot_http::Response&, tls: bool, first: WatchFrame&) -> bool {
+              req: kboot_http::RequestSync&, resp: kboot_http::ResponseSync&, tls: bool, first: WatchFrame&) -> bool {
     let rv = schema::current_rv(db);
     var events: u8[>..] = [];
     if rv != first.rv {
@@ -2022,8 +2022,8 @@ fn run_agent_http_hook(ctx: const ServerCtx&, db: const kboot_orm::Db&, host: co
     return true;
 }
 
-fn forward_http_proxy(ufd: i64, req: const kboot_http::Request&, pod_ip: const u8[:], pod_port: i32,
-                      sub: const u8[:], resp: kboot_http::Response&, proxy_base: const u8[:] = "", use_tls: bool = false) {
+fn forward_http_proxy(ufd: i64, req: const kboot_http::RequestSync&, pod_ip: const u8[:], pod_port: i32,
+                      sub: const u8[:], resp: kboot_http::ResponseSync&, proxy_base: const u8[:] = "", use_tls: bool = false) {
     if use_tls {
         var full_p: u8[>..] = [];
         format(full_p, "/", sub);
@@ -2137,7 +2137,7 @@ fn resolve_pod_proxy_port(pod: const workload_ctx::PodAggregate&, req_port: cons
 
 fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
             hub: kboot_realtime::WakeHub&, metrics: kboot_config::Metrics&,
-            req: kboot_http::Request&, resp: kboot_http::Response&, tls: bool,
+            req: kboot_http::RequestSync&, resp: kboot_http::ResponseSync&, tls: bool,
             follow: bool, frame: WatchFrame&) {
 
     // 1. Unauthenticated Health & Discovery endpoints (kubectl compatibility)
@@ -3642,7 +3642,7 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         let root, perr = json::parse(req.body[..], nodes, buf);
         if perr.len > 0 { reply_err(resp, kboot_ddd::err_validation("body", perr)); return; }
         let tok = jstr(json::member(root, "spec"), "token");
-        var fake_req = kboot_http::Request { .. };
+        var fake_req = kboot_http::RequestSync { .. };
         if tok.len > 0 {
             var auth_v: u8[>..] = [];
             format(auth_v, "Bearer ", tok);
@@ -7263,7 +7263,7 @@ fn apply_manifest_json(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     var col_path: u8[>..] = [];
     if !manifest_collection_path(db, api_ver, kind, ns, col_path) { return false; }
 
-    var req = kboot_http::Request { .. };
+    var req = kboot_http::RequestSync { .. };
     req.method = "POST";
     req.path = kboot_ddd::clip(col_path[..], 255);
     req.body.append(doc_json);
@@ -7272,7 +7272,7 @@ fn apply_manifest_json(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     req.headers.push(kboot_http::HeaderKV { name: "Authorization", value: kboot_ddd::clip(auth_v[..], 511) });
     req.headers.push(kboot_http::HeaderKV { name: "Content-Type", value: "application/json" });
     req.headers.push(kboot_http::HeaderKV { name: "X-Raft-Forwarded", value: "1" });
-    var resp = kboot_http::Response { .. };
+    var resp = kboot_http::ResponseSync { .. };
     var metrics = kboot_config::Metrics { .. };
     var frame = WatchFrame { .. };
     route(ctx, db, hub, metrics, req, resp, true, false, frame);
@@ -7282,7 +7282,7 @@ fn apply_manifest_json(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         format(put_path, col_path[..], "/", nm_copy[..]);
         req.method = "PUT";
         req.path = kboot_ddd::clip(put_path[..], 255);
-        var resp2 = kboot_http::Response { .. };
+        var resp2 = kboot_http::ResponseSync { .. };
         route(ctx, db, hub, metrics, req, resp2, true, false, frame);
         return resp2.status >= 200 && resp2.status < 300;
     }

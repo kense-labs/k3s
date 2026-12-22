@@ -1,96 +1,126 @@
-"""Check radix-26 Poly1305 arithmetic. No claims about the compiler or TLS state machine."""
+"""Check radix-26 Poly1305 arithmetic against the exact locked kense-labs/k-crypto-tls source. No claims about the compiler or TLS state machine."""
+import os
 from pathlib import Path
 import re
 import subprocess
 
 B = 1 << 26
 P = B**5 - 5
-source = (Path(__file__).resolve().parents[2]/"k-crypto-tls/crypto_tls.k").read_text()
-kernel = source[source.index("fn poly_words"):source.index("fn aead_diagnostic")]
+
+
+def resolve_locked_crypto_tls() -> Path:
+    k3s_root = Path(__file__).resolve().parents[1]
+    k_home = Path(os.environ.get("K_HOME", str(Path.home() / ".klang")))
+    for line in (k3s_root / "k.lock").read_text().splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 5 and parts[0] == "git" and parts[1] == "crypto_tls":
+            repo = parts[2].replace("https://", "")
+            cand = k_home / "pkg" / repo / parts[4][:12] / "crypto_tls.k"
+            if cand.is_file():
+                return cand
+    raise FileNotFoundError("locked crypto_tls source not found in K_HOME from projects/k3s/k.lock")
+
+
+source = resolve_locked_crypto_tls().read_text()
+kernel = source[source.index("inline fn poly_block("):source.index("fn seal_message(")]
 compact = "".join(kernel.split())
 
 
 def require(code):
     if "".join(code.split()) not in compact:
-        raise ValueError("review proof against changed kernel: "+code)
+        raise ValueError("review proof against changed kernel: " + code)
 
 
 def check(logic, statements, bad, expected="unsat"):
     script = "\n".join([f"(set-logic {logic})", *statements, f"(assert {bad})", "(check-sat)"])
-    result = subprocess.run(["z3","-in"],input=script,text=True,capture_output=True,timeout=30)
+    result = subprocess.run(["z3", "-in"], input=script, text=True, capture_output=True, timeout=30)
     if result.returncode or result.stdout.strip() != expected:
-        raise RuntimeError(result.stdout+result.stderr)
+        raise RuntimeError(result.stdout + result.stderr)
 
 
-# Equality of coefficients proves the polynomial identity for every input.
-# m[4] has only 24 bits before adding the bit at position 128.
-require("return [a & POLY_MASK, ((a >> 26) | (b << 6)) & POLY_MASK,"
-        "((b >> 20) | (c << 12)) & POLY_MASK, ((c >> 14) | (d << 18)) & POLY_MASK,d >> 8];")
-if "let POLY_MASK: i64 = 67108863;" not in source:
-    raise ValueError("radix changed")
-coeff = [[0]*5 for _ in range(5)]
-for k,letter in enumerate("abcde"):
-    require(f"let r{k} = r[{k}];")
-    if k:
-        require(f"let f{k} = 5*r{k};")
-    require(f"let {letter} = h[{k}] + m[{k}]"+(" + 16777216" if k==4 else "")+";")
-    require(f"h[{k}] = v{k};")
-    expr = re.search(rf"var v{k} = ([^;]+);",kernel)[1]
+# 1. Verify 128-bit block unpacking into 5 radix-2^26 limbs with 2^128 bit in h4
+require("h0 += t0 & 0x3ffffff;")
+require("h1 += ((t0 >> 26) | (t1 << 6)) & 0x3ffffff;")
+require("h2 += ((t1 >> 20) | (t2 << 12)) & 0x3ffffff;")
+require("h3 += ((t2 >> 14) | (t3 << 18)) & 0x3ffffff;")
+require("h4 += (t3 >> 8) | (1 << 24);")
+require("let s1 = rl1 * 5; let s2 = rl2 * 5; let s3 = rl3 * 5; let s4 = rl4 * 5;")
+
+# 2. Prove exact polynomial convolution identity mod P = 2^130 - 5 and weight bound
+coeff = [[0] * 5 for _ in range(5)]
+for k in range(5):
+    m = re.search(rf"(?:let|var) d{k} = ([^;]+);", kernel)
+    if not m:
+        raise ValueError(f"missing d{k} convolution line")
     weight = 0
-    for product in expr.split("+"):
-        left,kind,right = re.fullmatch(r"([a-e])\*([rf])([0-4])",product.strip()).groups()
-        factor = 5 if kind=="f" else 1
-        coeff["abcde".index(left)][int(right)] += factor*B**k
+    for product in m.group(1).split("+"):
+        hm = re.fullmatch(r"h([0-4]) \* ([rs])([0-4])", product.strip())
+        if not hm:
+            raise ValueError(f"unexpected term in d{k}: {product}")
+        h_idx, kind, r_idx = int(hm.group(1)), hm.group(2), int(hm.group(3))
+        factor = 5 if kind == "s" else 1
+        coeff[h_idx][r_idx] += factor * B**k
         weight += factor
     if weight > 21:
         raise ValueError("product bound exceeded")
 for i in range(5):
     for j in range(5):
-        if (coeff[i][j]-B**(i+j)) % P:
+        if (coeff[i][j] - B**(i + j)) % P:
             raise ValueError("incorrect convolution")
 
 
-def carries(passes,fold):
-    # Encode division with fresh quotient and bounded remainder.
+# 3. Prove carry propagation bounds & mod-P equivalence in poly_block + mac finalization (with 2 negative counterexamples)
+def carries(final_fold: int, full_final: bool):
     statements = []
-    def bounded(name,limit):
-        statements.extend([f"(declare-const {name} Int)",f"(assert (and (<= 0 {name}) (< {name} {limit})))"])
+    def bounded(name, limit):
+        statements.extend([f"(declare-const {name} Int)", f"(assert (and (<= 0 {name}) (< {name} {limit})))"])
         return name
     def value(xs):
-        return "(+ "+" ".join(f"(* {x} {B**i})" for i,x in enumerate(xs))+")"
-    v = [bounded(f"x{i}",42*B*B) for i in range(5)]
+        return "(+ " + " ".join(f"(* {x} {B**i})" for i, x in enumerate(xs)) + ")"
+    # Post-convolution limb bounds (< 42 * B^2 < 2^58, well within u64)
+    v = [bounded(f"d{i}", 42 * B * B) for i in range(5)]
     before = value(v)
     bad, wraps = [], []
-    for t in range(passes*5):
-        i,j = t%5,(t+1)%5
-        q,r = f"q{t}",bounded(f"r{t}",B)
-        statements.extend([f"(declare-const {q} Int)",f"(assert (= {v[i]} (+ {r} (* {B} {q}))))"])
+    # Single pass inside poly_block: d0->d1->d2->d3->d4->(5*c)->h0->h1
+    order = [(0, 1, 1), (1, 2, 1), (2, 3, 1), (3, 4, 1), (4, 0, final_fold), (0, 1, 1)]
+    if full_final:
+        # Final carry propagation in mac(): h1->h2->h3->h4->(5*c)->h0->h1
+        order += [(1, 2, 1), (2, 3, 1), (3, 4, 1), (4, 0, final_fold), (0, 1, 1)]
+    for t, (i, j, fold) in enumerate(order):
+        q, r = f"q{t}", bounded(f"r{t}", B)
+        statements.extend([f"(declare-const {q} Int)", f"(assert (= {v[i]} (+ {r} (* {B} {q}))))"])
         v[i] = r
-        v[j] = f"(+ {v[j]} (* {fold if j==0 else 1} {q}))"
-        bad.extend([f"(< {v[j]} 0)",f"(>= {v[j]} {2**58})"])
-        if j==0:
+        v[j] = f"(+ {v[j]} (* {fold} {q}))"
+        bad.extend([f"(< {v[j]} 0)", f"(>= {v[j]} {2**58})"])
+        if j == 0:
             wraps.append(q)
     bad.extend(f"(>= {x} {B})" for x in v)
     bad.append(f"(distinct {before} (+ {value(v)} (* {P} (+ {' '.join(wraps)}))))")
-    check("QF_LIA",statements,"(or "+" ".join(bad)+")","unsat" if (passes,fold)==(3,5) else "sat")
+    check("QF_LIA", statements, "(or " + " ".join(bad) + ")", "unsat" if (final_fold == 5 and full_final) else "sat")
 
 
-require("for pass in 3 {"+ "".join(f"v{i+1} += v{i} >> 26; v{i} &= POLY_MASK;" for i in range(4))
-        +"v0 += 5 * (v4 >> 26); v4 &= POLY_MASK; }")
-carries(3,5)
-carries(1,5)
-carries(3,4)
+require("var c = d0 >> 26; h0 = d0 & 0x3ffffff;")
+require("d1 += c; c = d1 >> 26; h1 = d1 & 0x3ffffff;")
+require("d2 += c; c = d2 >> 26; h2 = d2 & 0x3ffffff;")
+require("d3 += c; c = d3 >> 26; h3 = d3 & 0x3ffffff;")
+require("d4 += c; c = d4 >> 26; h4 = d4 & 0x3ffffff;")
+require("h0 += c * 5; c = h0 >> 26; h0 &= 0x3ffffff;")
+require("h1 += c;")
+carries(5, True)   # valid: full carry propagation leaves all limbs < 2^26 mod P
+carries(5, False)  # counterexample 1: skipping final carry pass leaves h1 >= 2^26
+carries(4, True)   # counterexample 2: wrong fold factor (4 instead of 5) breaks mod P
 
 
-def extract(x,hi,lo):
+# 4. Prove conditional subtraction of P = 2^130 - 5, 128-bit packing & pad addition (with 1 negative counterexample)
+def extract(x, hi, lo):
     return f"((_ extract {hi} {lo}) {x})"
 
 
-def extend(x,n):
+def extend(x, n):
     return f"((_ zero_extend {n}) {x})"
 
 
-def shift(x,n,op="bvlshr"):
+def shift(x, n, op="bvlshr"):
     return f"({op} {x} (_ bv{n} 64))"
 
 
@@ -101,45 +131,58 @@ def concat(words):
     return result
 
 
-def packing(correction):
-    statements = ["(declare-const h (_ BitVec 130))","(declare-const pad (_ BitVec 128))"]
-    def define(name,expr):
+def packing(sub_offset: int):
+    statements = ["(declare-const h (_ BitVec 130))", "(declare-const pad (_ BitVec 128))"]
+    def define(name, expr):
         statements.append(f"(define-fun {name} () (_ BitVec 64) {expr})")
         return name
-    # Check unpacking a 128-bit block from four little-endian words.
-    w = [extend(extract("pad",32*i+31,32*i),32) for i in range(4)]
-    chunks = [extract(w[0],25,0)]
-    for i in range(1,4):
-        chunks.append(extract(f"(bvor {shift(w[i-1],32-6*i)} {shift(w[i],6*i,'bvshl')})",25,0))
-    chunks.append(extract(shift(w[3],8),25,0))
-    unpack = f"(distinct {concat(chunks)} {extend('pad',2)})"
-    limbs = [extend(extract("h",26*i+25,26*i),38) for i in range(5)]
-    carry = "(_ bv5 64)"
-    for i,x in enumerate(limbs):
-        carry = define(f"c{i}",shift(f"(bvadd {x} {carry})",26))
-    carry = f"(bvmul {carry} (_ bv{correction} 64))"
+    w = [extend(extract("pad", 32 * i + 31, 32 * i), 32) for i in range(4)]
+    chunks = [extract(w[0], 25, 0)]
+    for i in range(1, 4):
+        chunks.append(extract(f"(bvor {shift(w[i - 1], 32 - 6 * i)} {shift(w[i], 6 * i, 'bvshl')})", 25, 0))
+    chunks.append(extract(shift(w[3], 8), 25, 0))
+    unpack = f"(distinct {concat(chunks)} {extend('pad', 2)})"
+
+    limbs = [extend(extract("h", 26 * i + 25, 26 * i), 38) for i in range(5)]
+    # Exact model of g0..g4 conditional subtract in mac()
+    g0_raw = define("g0_raw", f"(bvadd {limbs[0]} (_ bv{sub_offset} 64))")
+    g0 = define("g0", f"(bvand {g0_raw} (_ bv{B - 1} 64))")
+    cg0 = define("cg0", shift(g0_raw, 26))
+    g1_raw = define("g1_raw", f"(bvadd {limbs[1]} {cg0})")
+    g1 = define("g1", f"(bvand {g1_raw} (_ bv{B - 1} 64))")
+    cg1 = define("cg1", shift(g1_raw, 26))
+    g2_raw = define("g2_raw", f"(bvadd {limbs[2]} {cg1})")
+    g2 = define("g2", f"(bvand {g2_raw} (_ bv{B - 1} 64))")
+    cg2 = define("cg2", shift(g2_raw, 26))
+    g3_raw = define("g3_raw", f"(bvadd {limbs[3]} {cg2})")
+    g3 = define("g3", f"(bvand {g3_raw} (_ bv{B - 1} 64))")
+    cg3 = define("cg3", shift(g3_raw, 26))
+    g4 = define("g4", f"(bvadd {limbs[4]} {cg3})")
+    sel = f"(bvuge {g4} (_ bv{B} 64))"
+    gs = [g0, g1, g2, g3, f"(bvand {g4} (_ bv{B - 1} 64))"]
+    hl = [define(f"hl{i}", f"(ite {sel} {gs[i]} {limbs[i]})") for i in range(5)]
+
+    # Exact model of f0..f3 packing & pad addition in mac()
     out = []
+    carry = "(_ bv0 64)"
     for i in range(4):
-        pair = f"(bvor {shift(limbs[i],6*i)} {shift(limbs[i+1],26-6*i,'bvshl')})"
-        word = extend(extract(pair,31,0),32)
-        total = define(f"s{i}",f"(bvadd (bvadd {word} {w[i]}) {carry})")
-        out.append(extract(total,31,0))
-        carry = shift(total,32)
+        pair = f"(bvor {shift(hl[i], 6 * i)} {shift(hl[i + 1], 26 - 6 * i, 'bvshl')})"
+        word = extend(extract(pair, 31, 0), 32)
+        total = define(f"f{i}", f"(bvadd (bvadd {word} {w[i]}) {carry})")
+        out.append(extract(total, 31, 0))
+        carry = shift(total, 32)
+
     mod = f"(ite (bvuge h (_ bv{P} 130)) (bvsub h (_ bv{P} 130)) h)"
-    check("QF_BV",statements,f"(or {unpack} (distinct {concat(out)} (bvadd pad {extract(mod,127,0)})))",
-          "sat" if correction!=5 else "unsat")
+    check("QF_BV", statements, f"(or {unpack} (distinct {concat(out)} (bvadd pad {extract(mod, 127, 0)})))",
+          "sat" if sub_offset != 5 else "unsat")
 
 
-require("""var carry: i64 = 5;
-    for i in 5 { carry = (h[i]+carry) >> 26; }
-    carry *= 5;
-    var out: u8[16] = [0; 16];
-    for i in 4 {
-        let word = ((h[i] >> (6*i)) | (h[i+1] << (26-6*i))) & 4294967295;
-        let sum = word + load32(one,16+4*i) + carry;
-        for j in 4 { out[4*i+j] = (sum >> (8*j)) as! u8; }
-        carry = sum >> 32;
-    }""")
+require("var g0 = h0 + 5; c = g0 >> 26; g0 &= 0x3ffffff;")
+require("if g4 >= (1 << 26) { h0 = g0; h1 = g1; h2 = g2; h3 = g3; h4 = g4 & 0x3ffffff; }")
+require("let f0 = ((h0 | (h1 << 26)) & 0xffffffff) + (load32(one[..], 16) as u64);")
+require("let f1 = (((h1 >> 6) | (h2 << 20)) & 0xffffffff) + (load32(one[..], 20) as u64) + (f0 >> 32);")
+require("let f2 = (((h2 >> 12) | (h3 << 14)) & 0xffffffff) + (load32(one[..], 24) as u64) + (f1 >> 32);")
+require("let f3 = (((h3 >> 18) | (h4 << 8)) & 0xffffffff) + (load32(one[..], 28) as u64) + (f2 >> 32);")
 packing(5)
-packing(4)
+packing(4)  # counterexample 3: wrong offset 4 fails conditional subtract mod 2^130 - 5
 print("PASS Poly1305 convolution, carry bounds, modular reduction, packing and pad addition, 3 counterexamples")

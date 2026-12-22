@@ -31,7 +31,7 @@ fn is_apply_patch_ct(mime: const u8[:]) -> bool {
     return mime == "application/apply-patch+yaml" || starts_with(mime, "application/apply-patch+yaml;");
 }
 
-fn prepare_patch_body(req: const kboot_http::Request&, current: const u8[:],
+fn prepare_patch_body(req: const kboot_http::RequestSync&, current: const u8[:],
                       out_body: u8[>..]&, is_full_replace: bool&) -> kboot_ddd::DomainError {
     out_body.clear();
     is_full_replace = false;
@@ -349,7 +349,7 @@ fn apply_json_patch(current_json: const u8[:], patch_body: const u8[:], out_json
     return true;
 }
 
-fn check_identity(req: const kboot_http::Request&, root: json::Node?, ns: const u8[:],
+fn check_identity(req: const kboot_http::RequestSync&, root: json::Node?, ns: const u8[:],
                   name: const u8[:], current: const kboot_ddd::AggregateMeta&, metadata: bool = false,
                   global_rv: i64 = 0) -> kboot_ddd::DomainError {
     if !object(root) { return kboot_ddd::err_validation("body","object required"); }
@@ -501,7 +501,7 @@ recursive fn same_value(a: json::Node?, b: json::Node?, depth: i32) -> bool {
     }
 }
 
-fn metadata_update(req: const kboot_http::Request&, db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
+fn metadata_update(req: const kboot_http::RequestSync&, db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                    resource: apiserver_service::MetaResource, ns: const u8[:], name: const u8[:], actor: const u8[:],
                    current: const u8[:], meta: kboot_ddd::AggregateMeta&,
                    labels: u8[..511]&, annotations: u8[..4095]&) -> kboot_ddd::DomainError {
@@ -635,7 +635,7 @@ fn parse_taints_array(taints: json::Node?, out: u8[>..]&) -> bool {
     return true;
 }
 
-fn edit_node(req: const kboot_http::Request&, node: cluster_ctx::NodeAggregate&) -> kboot_ddd::DomainError {
+fn edit_node(req: const kboot_http::RequestSync&, node: cluster_ctx::NodeAggregate&) -> kboot_ddd::DomainError {
     var current: u8[>..] = [];
     k8s_format::format_node(node,current);
     var eff_body: u8[>..] = [];
