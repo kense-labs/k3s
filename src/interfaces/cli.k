@@ -3590,6 +3590,10 @@ fn detect_node_ip6(ip: const u8[:], address: u8[>..]&) -> bool {
 }
 
 fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocation&) -> i64 {
+    // An explicit endpoint never spawns a gateway. Apply the policy before
+    // allocating configuration and PKI buffers in this case.
+    let runtime_sock = cli_get(app, inv, F_RUNTIME_ENDPOINT);
+    if runtime_sock.len > 0 { runtime_host::configure_worker_memory(); }
     tls_pki::install_signals();
     var cfg = kboot_config::Config { .. };
     let _ = kboot_config::config_load_dotenv_file(cfg, ".env", false);
@@ -3960,7 +3964,6 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
         }
     }
 
-    let runtime_sock = cli_get(app, inv, F_RUNTIME_ENDPOINT);
     var dns_p, _ = cli_get_int(app, inv, F_DNS_PORT);
     if dns_p < 0 || dns_p > 65535 {
         write_stderr("Invalid --dns-port\n");
@@ -3980,6 +3983,7 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
     let child: i64 = if disable_agent { 0 } else { runtime_host::acquire(runtime,data_dir,runtime_sock,dns_p,rt,true,api_p,preg_buf[..],pod_cidr_buf[..]) };
     if child < 0 { return 1; }
     defer runtime_host::release(child);
+    if runtime_sock.len == 0 { runtime_host::configure_worker_memory(); }
 
     if pod_cidr_buf.len > 0 && !file_exists(pod_cidr_file[..]) {
         let _ = tls_pki::write_file_text(pod_cidr_file[..], pod_cidr_buf[..]);
@@ -4340,7 +4344,6 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
         runtime_host::reset_pinned_images(data_dir);
     }
 
-    runtime_host::configure_worker_memory();
     let pull_t0 = thread_spawn(cri_runtime::pull_worker,rt.socket_path[..]);
     let pull_t1 = thread_spawn(cri_runtime::pull_worker,rt.socket_path[..]);
     let pull_t2 = thread_spawn(cri_runtime::pull_worker,rt.socket_path[..]);
