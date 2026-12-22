@@ -1,0 +1,23 @@
+k v0.9.2 (runtime 2cc3ef25422c)
+fn state_space::bucket (specs/state_space.k:13)
+  [SMT-Verified (builtin)] ensures in_range: ((state_space::result >= 0) && (state_space::result < 256)) (line 14) -> proved overflow-free and postcondition valid, witness sat, mutant caught
+stats: functions=1 obligations=1 solver=builtin
+summary: compiler_proved=0 smt_verified=1 cached=0 counterexamples=0 vacuous=0 weak_spec=0 unknown=0 failed=0 assumed_ffi=0
+DeploymentReconcile actors=2 distinct=211 generated=511
+DeploymentReconcile actors=3 distinct=646 generated=1777
+PASS DeploymentReconcile 2 bounds, 3 mutants per bound
+ResourceVersionCAS actors=2 distinct=21 generated=28
+ResourceVersionCAS actors=3 distinct=309 generated=497
+PASS ResourceVersionCAS 2 bounds, 3 mutants per bound
+AgentJoinAndLeaseFailover actors=2 distinct=88 generated=177
+AgentJoinAndLeaseFailover actors=3 distinct=256 generated=841
+PASS AgentJoinAndLeaseFailover 2 bounds, 3 mutants per bound
+fn workload_ctx::deployment_reconcile_delta (src/domain/workload_ctx.k:479)
+  [Compiler-Proved] requires line 480: flow facts prove (workload_ctx::active_non_terminating >= 0)
+  [SMT-Verified (builtin)] ensures delta: (((workload_ctx::desired < 0) && (workload_ctx::result == -workload_ctx::active_non_terminating)) || ((workload_ctx::desired >= 0) && (workload_ctx::result == (workload_ctx::desired - workload_ctx::active_non_terminating)))) (line 481) -> proved overflow-free and postcondition valid, witness sat, mutant caught
+  [SMT-Verified (builtin)] ensures bounded_cleanup: (workload_ctx::result >= -workload_ctx::active_non_terminating) (line 483) -> proved overflow-free and postcondition valid, witness sat, mutant caught
+stats: functions=1 obligations=3 solver=builtin
+summary: compiler_proved=1 smt_verified=2 cached=0 counterexamples=0 vacuous=0 weak_spec=0 unknown=0 failed=0 assumed_ffi=0
+PvcBindingAndJobCompletion claims=2 distinct=161 generated=419
+PvcBindingAndJobCompletion claims=3 distinct=1462 generated=4996
+PASS PvcBindingAndJobCompletion 2 bounds, 3 mutants per bound

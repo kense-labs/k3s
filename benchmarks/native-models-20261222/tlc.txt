@@ -1,0 +1,48 @@
+[DeploymentReconcile — base]
+checks: SingleLeaderReconcile ReplicaUpperBound NoTerminatingCountedAsReady
+deadlock check: on
+states: 511 generated, 211 distinct, 0 left on queue, depth 14
+actions (times enabled): AcquireLease=188 Done=18 FencedCreateReplica=66 LeaseExpire=36 PodBeginTerminating=46 PodFinishTerminating=72 ReleaseLease=18 SyncReadyReplicas=66
+VERDICT: PASS
+reason: 211 distinct states, every action enabled, checks hold: SingleLeaderReconcile ReplicaUpperBound NoTerminatingCountedAsReady
+[ResourceVersionCAS — base]
+checks: NoLostUpdate MonotonicResourceVersion OutboxMatchesCommittedWrites
+deadlock check: on
+states: 28 generated, 21 distinct, 0 left on queue, depth 8
+actions (times enabled): CasScaleCommit=10 Done=5 LoadDeployment=8 RetryAfter409=2 Surface409=2
+VERDICT: PASS
+reason: 21 distinct states, every action enabled, checks hold: NoLostUpdate MonotonicResourceVersion OutboxMatchesCommittedWrites
+[AgentJoinAndLeaseFailover — base]
+checks: NoUnauthenticatedAgentJoin NoSplitBrainDualContainer StaleAgentCasRejected
+deadlock check: on
+states: 177 generated, 88 distinct, 0 left on queue, depth 9
+actions (times enabled): AgentCommitStatusCAS=16 AgentFinalizeAndCleanup=24 AgentJoinInvalid=24 AgentJoinValid=48 AgentStartContainer=8 DeletePod=24 Done=24 ScheduleToJoinedAgent=8
+VERDICT: PASS
+reason: 88 distinct states, every action enabled, checks hold: NoUnauthenticatedAgentJoin NoSplitBrainDualContainer StaleAgentCasRejected
+[PvcBindingAndJobCompletion — base]
+checks: PvcBoundAtMostOnce JobActiveWithinParallelism JobTerminalConvergence
+deadlock check: on
+states: 419 generated, 161 distinct, 0 left on queue, depth 11
+actions (times enabled): BindPvc=184 Done=10 DrainInFlightJobPod=14 JobPodFail=70 JobPodSucceed=70 JobSpawnPod=70
+VERDICT: PASS
+reason: 161 distinct states, every action enabled, checks hold: PvcBoundAtMostOnce JobActiveWithinParallelism JobTerminalConvergence
+[DeploymentReconcile — +1 size]
+states: 1777 generated, 646 distinct, 0 left on queue, depth 15
+actions (times enabled): AcquireLease=708 Done=45 FencedCreateReplica=258 LeaseExpire=90 PodBeginTerminating=147 PodFinishTerminating=225 ReleaseLease=45 SyncReadyReplicas=258
+VERDICT: PASS
+reason: 646 distinct states, every action enabled, checks hold: SingleLeaderReconcile ReplicaUpperBound NoTerminatingCountedAsReady
+[ResourceVersionCAS — +1 size]
+states: 497 generated, 309 distinct, 0 left on queue, depth 14
+actions (times enabled): CasScaleCommit=189 Done=43 LoadDeployment=126 RetryAfter409=63 Surface409=75
+VERDICT: PASS
+reason: 309 distinct states, every action enabled, checks hold: NoLostUpdate MonotonicResourceVersion OutboxMatchesCommittedWrites
+[AgentJoinAndLeaseFailover — +1 size]
+states: 841 generated, 256 distinct, 0 left on queue, depth 10
+actions (times enabled): AgentCommitStatusCAS=48 AgentFinalizeAndCleanup=72 AgentJoinInvalid=264 AgentJoinValid=264 AgentStartContainer=24 DeletePod=72 Done=72 ScheduleToJoinedAgent=24
+VERDICT: PASS
+reason: 256 distinct states, every action enabled, checks hold: NoUnauthenticatedAgentJoin NoSplitBrainDualContainer StaleAgentCasRejected
+[PvcBindingAndJobCompletion — +1 size]
+states: 4996 generated, 1462 distinct, 0 left on queue, depth 16
+actions (times enabled): BindPvc=2709 Done=42 DrainInFlightJobPod=102 JobPodFail=714 JobPodSucceed=714 JobSpawnPod=714
+VERDICT: PASS
+reason: 1462 distinct states, every action enabled, checks hold: PvcBoundAtMostOnce JobActiveWithinParallelism JobTerminalConvergence
