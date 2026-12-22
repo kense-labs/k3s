@@ -4,6 +4,7 @@ import std;
 import krun_client.wire;
 import src.domain.cluster_ctx;
 import src.interfaces.k8s_format;
+import src.interfaces.k8s_proto;
 import json;
 import base64;
 import kboot_ddd;
@@ -508,7 +509,6 @@ fn validate_update_fields(root: json::Node?, kind: const u8[:]) -> kboot_ddd::Do
         let value, valid = json::as_string(supplied);
         if !valid || value != kind { return kboot_ddd::err_validation("kind", "resource kind differs from URL"); }
     }
-    if kind == "Pod" { return kboot_ddd::ok_err(); }
     let finalizers = json::member(json::member(root, "metadata"), "finalizers");
     if finalizers && !is_null(finalizers) {
         match finalizers.val { Arr => {}, _ => { return kboot_ddd::err_validation("finalizers", "expected array"); }, }
@@ -527,7 +527,9 @@ fn validate_update_fields(root: json::Node?, kind: const u8[:]) -> kboot_ddd::Do
         var field .= spec.first;
         while field {
             let key = field.key;
-            let valid = if kind == "Service" {
+            let valid = if kind == "Pod" {
+                k8s_proto::pod_spec_field(key)
+            } else if kind == "Service" {
                 key == "ports" || key == "selector" || key == "clusterIP" || key == "clusterIPs" ||
                 key == "type" || key == "externalIPs" || key == "sessionAffinity" || key == "loadBalancerIP" ||
                 key == "loadBalancerSourceRanges" || key == "externalName" || key == "externalTrafficPolicy" ||

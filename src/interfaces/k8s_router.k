@@ -4712,6 +4712,8 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
             var pn: json::Node[>..] = []; var pb: u8[>..] = [];
             let proot, ppe = json::parse(eff_p[..], pn, pb);
             if ppe.len == 0 && proot {
+                let validation = api_write::validate_update_fields(proot, "Pod");
+                if kboot_ddd::is_err(validation) { reply_err(resp, validation); return; }
                 // Handle metadata.finalizers and metadata.ownerReferences updates without prematurely bumping version before CAS check
                 let pmeta_fin = json::member(proot, "metadata");
                 let pfin_n = json::member(pmeta_fin, "finalizers");

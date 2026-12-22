@@ -729,6 +729,17 @@ fn is_map_kind(k: i32) -> bool {
     return k == K_MAP_SS || k == K_MAP_SB || k == K_MAP_SQ || k == K_MAP_SM;
 }
 
+fn pod_spec_field(name: const u8[:]) -> bool {
+    let spec = lookup_field(root_msg_id("v1", "Pod"), 2);
+    if spec.kind != K_MSG || spec.sub <= 0 { return false; }
+    var i = MSG_START[spec.sub];
+    while i < MSG_END[spec.sub] {
+        if FIELD_ROWS[i].name == name { return true; }
+        i += 1;
+    }
+    return false;
+}
+
 fn tag_seen(seen: const u32[:], cnt: i64, t: u32) -> bool {
     for i in cnt { if seen[i] == t { return true; } }
     return false;
