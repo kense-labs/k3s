@@ -692,6 +692,7 @@ fn valid_probe(pr: json::Node?) -> bool {
 }
 
 fn valid_sub_container(sc: json::Node?) -> bool {
+    if json::member(sc,"hostPort") { return false; }
     guard sc else { return false; }
     match sc.val { Obj => {}, _ => { return false; }, }
     let nm = field(sc, "name");
@@ -844,6 +845,7 @@ fn container(spec: json::Node?, result: Container&, deployment: bool = false) ->
     match list.val { Arr => {}, _ => { return false; }, }
     var c = list.first;
     if !c { return false; }
+    if json::member(c,"hostPort") { return false; }
     // Validate optional sidecar containers (`containers[1..]`, max 7 sidecars, unique names per K8s spec)
     let c0_nm_raw = field(c, "name");
     let c0_nm: const u8[:] = if c0_nm_raw.len > 0 { c0_nm_raw } else { "main" };
@@ -891,7 +893,7 @@ fn container(spec: json::Node?, result: Container&, deployment: bool = false) ->
     var port: i64 = 0; var host: i64 = 0;
     let ports = json::member(c,"ports");
     if ports {
-        match ports.val { Arr => {}, _ => { return false; }, }
+        if !valid_ports(ports) { return false; }
         var first = ports.first;
         if first {
             let n, ok = json::as_i64(json::member(first,"containerPort"));

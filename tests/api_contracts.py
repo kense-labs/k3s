@@ -461,10 +461,19 @@ def pod_lifecycle(api):
                          ("env",[{"name":"X"},{"name":"X"}]),
                          ("env",[{"name":"X","value":"x","valueFrom":{}}]),
                          ("env",[{"name":"X","valueFrom":{"fieldRef":{"fieldPath":"unknown"}}}]),
-                         ("ports",{}),("ports",[{"containerPort":80},{"containerPort":81}]),
-                         ("ports",[{"containerPort":80,"hostPort":-1}]),("args",["x"*512]), ("command",["x"*256]), ("env",[{"name":"X","value":"v"*1024}])):
+                         ("ports",{}),("ports",[{"containerPort":80},{"containerPort":65536}]),
+                         ("ports",[{"containerPort":80,"hostPort":-1}]),("args",["x"*8192]), ("command",["x"*4096]), ("env",[{"name":"X","value":"v"*1024}])):
         invalid = {"metadata":payload["metadata"],"spec":{"containers":[{**container,field:value}]}}
         api.call(pods,"POST",invalid,(422,))
+    extended = {"name":"extended","image":"alpine:3.10","command":["x"*256],"args":["x"*512],
+                "ports":[{"containerPort":80},{"containerPort":81}]}
+    api.call(pods,"POST",{"metadata":{"name":"extended"},
+                          "spec":{"nodeSelector":{"test":"offline"},"containers":[extended]}},(201,))
+    stored = api.call(pods+"/extended")["spec"]["containers"][0]
+    for key, value in extended.items():
+        assert stored[key] == value, key
+    api.call(pods+"/extended","DELETE",status=(200,202,204))
+    wait_for(api,pods+"/extended",None)
     api.call(pods,"POST",payload,(201,))
     first = wait_for(api,target,"Running")
     exec_contract(api,target,True)
