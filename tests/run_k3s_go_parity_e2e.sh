@@ -163,7 +163,8 @@ run_one_pass() {
   }
   assert_grep "STATUS: pass" "$K3S_BIN" check-config --container-runtime-endpoint "$K3S_TEST_CRI"
 
-  "$K3S_BIN" server --container-runtime-endpoint "$K3S_TEST_CRI" \
+  # This local fixture asserts the loopback LoadBalancer address below.
+  "$K3S_BIN" server --node-ip 127.0.0.1 --container-runtime-endpoint "$K3S_TEST_CRI" \
     --data-dir "$d1" \
     --https-listen-port "$p_https" \
     --dns-port "$p_dns" \
@@ -178,7 +179,7 @@ run_one_pass() {
   # Join second worker node (`k3s agent`) using a generated join token!
   local join_tok
   join_tok="$("$K3S_BIN" token create --node "$agt_node" --data-dir "$d1" --ttl=10m --description="s1-agent")"
-  "$K3S_BIN" agent --container-runtime-endpoint "$K3S_TEST_CRI" \
+  "$K3S_BIN" agent --node-ip 127.0.0.1 --container-runtime-endpoint "$K3S_TEST_CRI" \
     --server "https://127.0.0.1:${p_https}" \
     --token "$join_tok" \
     --ca-cert "$d1/tls/server-ca.crt" \
