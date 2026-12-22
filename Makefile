@@ -66,3 +66,12 @@ verify-go-parity:
 	python3 -B tests/go_parity.py --check "$(GO_EVIDENCE)" --run "$(RUN_ID)"
 	python3 -B tests/linux_coverage.py --run "$(RUN_ID)" --check "$(GO_EVIDENCE)/coverage-linux-x86_64.json" "$(GO_EVIDENCE)/coverage-linux-aarch64.json"
 	$(MAKE) verify
+
+.PHONY: verify-conformance
+verify-conformance:
+	@test -n "$(CONFORMANCE_EVIDENCE)" && test -n "$(RUN_ID)"
+	@set -eu; for arch in aarch64 x86_64; do \
+		dir="$(CONFORMANCE_EVIDENCE)/$$arch"; \
+		python3 -B tests/check_conformance.py "$$dir" --binary "$$dir/k3s" \
+		  --commit "$$(git rev-parse HEAD)" --arch "$$arch" --run "$(RUN_ID)"; \
+	done

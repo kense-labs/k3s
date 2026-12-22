@@ -56,10 +56,11 @@ jobs:
       - name: Check upstream inventory and reject incomplete parity reports
         working-directory: k3s
         run: python3 -B tests/test_go_parity.py
-      - name: Verify official CNCF v1.37.3 Conformance 462/462 report
+      - name: Check historical totals and test the candidate evidence validator
         working-directory: k3s
         run: |
-          python3 -c 'import json; d=json.load(open("benchmarks/conformance-v1.37.10-linux-arm64.json")); assert d["passed"]==462 and d["failed"]==0 and d["breakdown"]=={"parallel_non_serial":433,"serial":29}, d; print("PASS CNCF Conformance report:", d["passed"], "/", d["total_conformance_specs"])'
+          python3 -B tests/test_conformance.py
+          python3 -c 'import json; d=json.load(open("benchmarks/conformance-v1.37.10-linux-arm64.json")); assert d["passed"]==462 and d["failed"]==0 and d["breakdown"]=={"parallel_non_serial":433,"serial":29}, d; print("Historical summary including retries, not candidate verification:", d["passed"], "/", d["total_conformance_specs"])'
       - name: Download TLA2Tools
         working-directory: k3s
         run: |
