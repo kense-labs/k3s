@@ -307,8 +307,18 @@ fn commit_pod_start(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClie
         eff_cid,if phase == "Running" { state.ip_address[..] } else { "" },code,msg,
         pod.meta.loaded_version,pod.meta.id[..],pod.node_name[..],saved,pod.node_uid[..],corr,ip6[..]);
     if kboot_ddd::is_err(err) {
-        // A recovered instance may already belong to a successful earlier write.
-        if !recovered { let _ = cri_runtime::remove_sandbox(rt,state.sandbox_id[..]); }
+        // Another reconciliation can adopt this exact CID before the creator
+        // publishes its status. A failed CAS alone never authorizes teardown.
+        // Leave uncertain ownership to inventory recovery and orphan collection.
+        if !recovered {
+            var current = workload_ctx::PodAggregate { .. };
+            let found, read_err = apiserver_service::qry_get_pod(db,pod.ns[..],pod.name[..],current);
+            if found && !kboot_ddd::is_err(read_err) &&
+               (current.meta.id[..] != pod.meta.id[..] ||
+                (current.runtime_container_id.len > 0 && current.runtime_container_id[..] != eff_cid)) {
+                let _ = cri_runtime::remove_sandbox(rt,state.sandbox_id[..]);
+            }
+        }
         return false;
     }
     pod = saved;

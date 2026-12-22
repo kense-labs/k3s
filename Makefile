@@ -66,3 +66,12 @@ verify-go-parity:
 	python3 -B tests/go_parity.py --check "$(GO_EVIDENCE)" --run "$(RUN_ID)"
 	python3 -B tests/linux_coverage.py --run "$(RUN_ID)" --check "$(GO_EVIDENCE)/coverage-linux-x86_64.json" "$(GO_EVIDENCE)/coverage-linux-aarch64.json"
 	$(MAKE) verify
+
+.PHONY: verify-start-ownership check-start-recovery
+verify-start-ownership:
+	python3 -B specs/ownership/verify.py
+
+check-start-recovery: build verify-start-ownership
+	KRUN_BIN="$(CURDIR)/build/runtime/krun" KRUN_KNIX_BIN="$(CURDIR)/build/runtime/knix" K="$(K)" python3 -B tests/start_counts.py
+	KRUN_BIN="$(CURDIR)/build/runtime/krun" KRUN_KNIX_BIN="$(CURDIR)/build/runtime/knix" K="$(K)" python3 -B tests/local_start_recovery.py
+	KRUN_BIN="$(CURDIR)/build/runtime/krun" KRUN_KNIX_BIN="$(CURDIR)/build/runtime/knix" K="$(K)" python3 -B tests/first_notfound.py
