@@ -9,6 +9,7 @@ import platform
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 from unittest.mock import patch
 
@@ -35,10 +36,12 @@ def instrument_rpc(path):
 
 
 def build_gateway(work, instrument_gateway=None):
-    for name in ('krun/src','krun/cmd','krun/sdks/k','kcli/src'):
-        shutil.copytree(ROOT.parent/name, work/name)
-    for name in ('krun/Makefile','kcli/kcli.k'):
-        shutil.copyfile(ROOT.parent/name, work/name)
+    sys.path.insert(0, str(ROOT / "scripts"))
+    try:
+        from runtime import stage_sources
+    finally:
+        sys.path.pop(0)
+    stage_sources(work, ("krun",))
     project = work/'krun'
     gateway = project/'src/application/cri_gateway.k'
     call = '        if !gw_start_container(gw, cid[..], err_msg_out) {'
@@ -62,8 +65,8 @@ def build_gateway(work, instrument_gateway=None):
     inject(session, log, '''        if data.len > 0 && !os::append_file(str(trace[..],".main"),data[..]) { exit(92); }
 '''+log)
     # Patch the generator, not the generated C file that make can overwrite.
-    parent = '    setpgid(pid, pid);\n    close(out_p[1]);'
-    inject(infra/'abi_gen.k', parent, '''    if (g_supervisor) {
+    parent = '    int isolated = setpgid(pid, pid) == 0 || getpgid(pid) == pid;'
+    inject(infra/'abi_unix.k', parent, '''    if (g_supervisor) {
         char path[1024];
         int n = snprintf(path, sizeof(path), "%s/%d.fork", getenv("START_TRACE"), getpid());
         if (n < 0 || n >= sizeof(path)) abort();

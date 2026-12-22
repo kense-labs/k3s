@@ -1,6 +1,6 @@
 KLOCK	1
 project	k3s	.	1.37.10	7fe97e45aef314b17c35c4affb40d0dd69b0bfc3e72b68e7ba47641c2778244b
-path	krun_client	../krun/sdks/k	2.2.0		9ef437e4b3490d37f3dd67f08f89130781a91cd9937280006228863fda5b0631	
+path	krun_client	../krun/sdks/k	2.2.0		ccb3c43e72e1f3ea8a6ddaa59a800ead1be2b26ddcebb9ac457422f2a395f580	
 git	kboot_ddd	https://github.com/kense-labs/kboot-ddd	0.5.0	002573435e9016687f04bf25c868a04f494f7605	8f74273d9db86148d5b320bbd16589bf5ecef761835a2b22abfe578a3613befc	main
 git	kboot_config	https://github.com/kense-labs/kboot-config	0.5.0	747d096357b10c71f9c95208d3f875aade875368	1f59bde2e9017aa6e8f80b281ceed26376c491ae957155fd060769240354abd6	main
 git	kboot_validation	https://github.com/kense-labs/kboot-validation	0.5.0	a6a42c893d3f9c7d524f9f8953b21c50573d2488	353f21b1899e5cbf98d6a48d6fad29ce5592bb2fceaa76641a9197abf21a5192	main
@@ -28,4 +28,4 @@ edge	6	4	run	main
 edge	7	2	run	main
 edge	8	2	run	main
 edge	8	6	run	main
-checksum	92971f33d94cd93fd92b56dc8ca42be965d3683e09f474a6b1e8f1d7c9d493f9
+checksum	eda605926ae37fca6ffc7324857ca8996c003141ba5b11b67e926f31f8a80820

@@ -32,13 +32,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: kense-labs/krun
-          ref: 53027aab7441c0daa2ca9fe74d908fdc74b63bf2
+          ref: 5b5ede7363943695869af663c7cd691e1229656a
           path: krun
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: kense-labs/knix
-          ref: 120320d663204946f0b4cdea500dc1830a061040
+          ref: 9029f92e8aa3e342d1523e9458fe4c8b6541a3f2
           path: knix
           persist-credentials: false
       - uses: actions/setup-java@v4
@@ -88,13 +88,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: kense-labs/krun
-          ref: 53027aab7441c0daa2ca9fe74d908fdc74b63bf2
+          ref: 5b5ede7363943695869af663c7cd691e1229656a
           path: krun
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: kense-labs/knix
-          ref: 120320d663204946f0b4cdea500dc1830a061040
+          ref: 9029f92e8aa3e342d1523e9458fe4c8b6541a3f2
           path: knix
           persist-credentials: false
       - uses: actions/checkout@v4
