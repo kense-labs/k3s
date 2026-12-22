@@ -32,6 +32,7 @@ def launch(api, serial):
 
 
 def verify(api, sock, names):
+    published = []
     def converged():
         api.call("/k3s/reconcile","POST")
         records = api.call(PODS)["items"]
@@ -40,6 +41,8 @@ def verify(api, sock, names):
         wanted = {(p["metadata"]["name"],p["metadata"]["uid"],p["status"]["podIP"]) for p in records}
         assert {n for n,_,_ in wanted} == set(names)
         ep = api.call(NS+"endpoints/"+NAME)["subsets"][0]["addresses"]
+        published[:] = [(p["metadata"]["uid"],p["status"]["containerStatuses"][0]["containerID"])
+                        for p in records]
         return len(ep)==len(wanted) and {(e["pod"],e["uid"],e["ip"]) for e in ep} == wanted
     until(converged,"incomplete Pod or Service inventory")
     inventory = {}
@@ -48,6 +51,8 @@ def verify(api, sock, names):
     containers = inventory["ListContainers"]
     assert total == 2*len(names), (total, len(names), inventory)
     assert len(set(sandboxes)) == len(names) and sorted(sandboxes) == sorted(containers), inventory
+    assert sorted(inventory["ListPodSandboxOwners"]) == sorted(inventory["ListContainersOwners"]), inventory
+    assert sorted(published) == sorted(inventory["runtimeIds"]), (published,inventory)
     api.conn.request("GET",NS+"services/"+NAME+"/proxy/raw")
     reply = api.conn.getresponse()
     assert reply.status == 200 and reply.read()==b"raw-proxy"

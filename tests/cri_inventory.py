@@ -16,6 +16,9 @@ def count(sock, node=None, *, details=None):
             raise RuntimeError((method, status))
         if details is not None:
             details[method] = []
+            details[method+"Owners"] = []
+            if method == "ListContainers":
+                details["runtimeIds"] = []
         for field, wire, item in pb_fields(data):
             if field != 1 or wire != 2:
                 raise ValueError("unexpected CRI list entry")
@@ -29,7 +32,13 @@ def count(sock, node=None, *, details=None):
                 if details is not None:
                     fields = dict((k, v) for k, _, v in pb_fields(item))
                     sandbox = fields[1 if method == "ListPodSandbox" else 2]
-                    details[method].append(sandbox.decode("ascii"))
+                    sid = sandbox.decode("ascii")
+                    details[method].append(sid)
+                    uid = tags[b"k3s.io/uid"].decode("ascii")
+                    details[method+"Owners"].append((sid,uid))
+                    if method == "ListContainers":
+                        cid = fields[1].decode("ascii")
+                        details["runtimeIds"].append((uid,"krun://"+cid))
     client.close()
     return total
 
