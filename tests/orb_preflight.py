@@ -18,14 +18,14 @@ def receive(stream, size):
     return bytes(data)
 
 
-def probe(kind):
+def probe(kind, port):
     # The dedicated cluster uses the default Service CIDR. Query the local
     # listener on the agent as well as the authoritative server.
     question = b"\x0akubernetes\x07default\x03svc\x07cluster\x05local\0\0\1\0\1"
     query = struct.pack("!6H", 123, 256, 1, 0, 0, 0) + question
     with socket.socket(socket.AF_INET, kind) as client:
         client.settimeout(4)
-        client.connect(("127.0.0.1", 10053))
+        client.connect(("127.0.0.1", port))
         if kind == socket.SOCK_STREAM:
             client.sendall(struct.pack("!H", len(query)) + query)
             reply = receive(client, int.from_bytes(receive(client, 2), "big"))
@@ -39,7 +39,7 @@ def probe(kind):
             reply[-6:] == b"\0\4" + socket.inet_aton("10.43.0.1"), "wrong kubernetes Service answer")
 
 
-def check(run, binary, role):
+def check(run, binary, role, server_dns_port):
     require(re.fullmatch("[a-z0-9-]+", run), "invalid run")
     pid = subprocess.check_output(["systemctl", "--user", "show", f"k3s-{run}.service",
                                    "-p", "MainPID", "--value"], text=True).strip()
@@ -49,7 +49,7 @@ def check(run, binary, role):
             "wrong running executable")
     require((process / "cmdline").read_bytes().split(b"\0")[1:2] == [role.encode()], "wrong node role")
     for kind in (socket.SOCK_DGRAM, socket.SOCK_STREAM):
-        probe(kind)
+        probe(kind, server_dns_port if role == "server" else 10053)
     print(f"PASS {role} {digest(candidate)} UDP+TCP kubernetes.default.svc.cluster.local 10.43.0.1")
 
 
@@ -58,4 +58,5 @@ if __name__ == "__main__":
     parser.add_argument("--run", required=True)
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--role", choices=("server", "agent"), required=True)
+    parser.add_argument("--server-dns-port", type=int, default=10053)
     check(**vars(parser.parse_args()))
