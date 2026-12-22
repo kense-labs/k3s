@@ -1,0 +1,3 @@
+{"replicas": 16, "ready_s": 0.237, "sha256": "8a67b9a18a92ff679822a647298eada1115b05f0e0d93644feed1491c0d14969", "server_rss_kib": 40416, "server_threads": 54, "server_fds": 92}
+{"cycles": 5, "seconds": 60, "worst_s": 0.14, "peak_wal": 4128272, "server_rss_kib": 47548, "server_threads": 54, "server_fds": 93}
+{"cycles": 9, "seconds": 120, "worst_s": 0.14, "peak_wal": 4128272, "server_rss_kib": 55268, "server_threads": 54, "server_fds": 93}

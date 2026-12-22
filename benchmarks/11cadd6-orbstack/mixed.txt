@@ -1,0 +1,8 @@
+NAME          STATUS   ROLES                  VERSION         RUNTIME
+arm64-agent   Ready    control-plane,worker   v1.37.10+k3s1   krun://2.2.0-k
+pod/mixed-echo created
+pod/mixed-echo condition met
+NAME         READY   STATUS    RESTARTS   IP          NODE
+mixed-echo   1/1     Running   0          10.88.1.2   arm64-agent
+mixed-exec-ok
+pod "mixed-echo" deleted from default namespace

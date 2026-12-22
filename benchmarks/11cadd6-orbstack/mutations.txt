@@ -1,0 +1,159 @@
+Error: Invariant NoLivePurge is violated.
+Error: Invariant NoLivePurge is violated.
+Error: Invariant NoLivePurge is violated.
+Error: Invariant NameReserved is violated.
+Error: Invariant NoOrphan is violated.
+Error: Invariant NoStaleObjects is violated.
+Error: Invariant NoStaleObjects is violated.
+Error: Invariant Readable is violated.
+Error: Invariant Readable is violated.
+Error: Invariant Readable is violated.
+Error: Invariant PayloadLengthsPreserved is violated.
+Error: Invariant WrappedKeys is violated.
+Error: Invariant Fresh is violated.
+Error: Invariant Fresh is violated.
+Error: Invariant Fresh is violated.
+Error: Invariant OneEvent is violated.
+Error: Invariant ExclusiveDir is violated.
+Error: Invariant ExclusiveSocket is violated.
+Error: Invariant OnlyOwnChild is violated.
+Error: Invariant BorrowedSurvives is violated.
+Error: Invariant NoAbandonedSocket is violated.
+Error: Invariant Fresh is violated.
+Error: Invariant Fresh is violated.
+Error: Invariant AtomicFields is violated.
+Error: Invariant ExactEvents is violated.
+Error: Invariant PrivateRead is violated.
+Error: Invariant BoundWriter is violated.
+Error: Invariant BoundWriter is violated.
+Error: Invariant CurrentAssignment is violated.
+Error: Invariant CurrentAssignment is violated.
+Error: Invariant CurrentAssignment is violated.
+Error: Invariant PrivateEnvironment is violated.
+Error: Invariant PrivateEnvironment is violated.
+Error: Invariant PrivateEnvironment is violated.
+Error: Invariant PrivateEnvironment is violated.
+Error: Invariant PrivateEnvironment is violated.
+Error: Invariant CurrentOwner is violated.
+Error: Invariant CurrentOwner is violated.
+Error: Invariant RetiredGrants is violated.
+Error: Invariant PrivatePod is violated.
+Error: Invariant CurrentLease is violated.
+Error: Invariant SingleInstance is violated.
+Error: Invariant UncertainRetained is violated.
+Error: Invariant CommittedExists is violated.
+Error: Invariant CommittedExists is violated.
+Error: Invariant CurrentOwner is violated.
+Error: Invariant CurrentOwner is violated.
+Error: Invariant NoActiveOrphan is violated.
+Error: Invariant KeepFinalizers is violated.
+Error: Invariant Rollback is violated.
+Error: Invariant CompleteEvents is violated.
+Error: Invariant NoSilentReplacement is violated.
+Error: Invariant NoSilentReplacement is violated.
+Error: Invariant TrustedRoot is violated.
+Error: Invariant ServerPair is violated.
+Error: Invariant AdminPair is violated.
+Error: Invariant Owned is violated.
+Error: Invariant Owned is violated.
+Error: Invariant Owned is violated.
+Error: Invariant Unambiguous is violated.
+Error: Invariant Unambiguous is violated.
+Error: Invariant Resume is violated.
+Error: Invariant Intact is violated.
+Error: Invariant NoDuplicate is violated.
+Error: Invariant NoAmbiguousDelete is violated.
+Error: Invariant OnlyKrun is violated.
+Error: Invariant OnlyKrun is violated.
+Error: Invariant FreshProbe is violated.
+Error: Invariant SameClaim is violated.
+Error: Invariant SameRevision is violated.
+Error: Invariant SameClaim is violated.
+Error: Invariant SameRevision is violated.
+Error: Invariant Detached is violated.
+Error: Invariant KeepMounted is violated.
+Error: Invariant KeepReplacement is violated.
+Error: Invariant NoLostWork is violated.
+Error: Invariant NoLostWork is violated.
+Error: Invariant ExclusiveWriter is violated.
+Error: Invariant Recoverable is violated.
+Error: Invariant KeepCreated is violated.
+Error: Invariant SingleExecution is violated.
+Error: Invariant SingleBinding is violated.
+Error: Invariant SingleEvent is violated.
+Error: Invariant DurableCID is violated.
+Error: Invariant OnlyCreatedStarts is violated.
+Error: Invariant OneStart is violated.
+Error: Invariant RetainInstance is violated.
+Error: Invariant AccurateBinding is violated.
+Error: Invariant AtomicVersion is violated.
+Error: Invariant NoLostStop is violated.
+Error: Invariant NoLostStop is violated.
+Error: Invariant UnboundRetry is violated.
+Error: Invariant BoundInstance is violated.
+Error: Invariant CurrentInstance is violated.
+Error: Invariant CurrentInstance is violated.
+Error: Invariant ConsistentExit is violated.
+Error: Invariant ConfirmedLoss is violated.
+Error: Invariant AtomicRollback is violated.
+Error: Invariant OneEvent is violated.
+Error: Invariant InOrder is violated.
+Error: Invariant InOrder is violated.
+Error: Invariant Drained is violated.
+Error: Invariant Drained is violated.
+Error: Invariant NonRoot is violated.
+Error: Invariant GroupHasUser is violated.
+Error: Invariant Preserved is violated.
+Error: Invariant Preserved is violated.
+Error: Invariant Preserved is violated.
+Error: Invariant Preserved is violated.
+Error: Invariant ExactSnapshot is violated.
+Error: Invariant ExactSnapshot is violated.
+Error: Invariant ExactSnapshot is violated.
+Error: Invariant NoStaleDial is violated.
+Error: Invariant NoStaleDial is violated.
+Error: Invariant NoStaleDial is violated.
+Error: Invariant Exclusive is violated.
+Error: Invariant SameLifetime is violated.
+Error: Invariant SameLifetime is violated.
+Error: Invariant NoLiveRemoval is violated.
+Error: Invariant NoExcessReplicas is violated.
+Error: Invariant NoPartialResponse is violated.
+mutant: PodLifecycleFinalizer.tla:45 'phase = "Pending" /\ boundNode = "NONE"' -> 'phase \in {"Pending", "Scheduled"}' : VIOLATION
+mutant: PodLifecycleFinalizer.tla:102 '/\ ~kiriAlive' -> '/\ TRUE' : VIOLATION
+mutant: PodLifecycleFinalizer.tla:70 'IF dbVer = kubeletLoadedVer /\ phase = "Scheduled" /\ ~deleted' -> 'IF TRUE' : VIOLATION
+mutant: PodLifecycleFinalizer.tla:105 'finalizer' = FALSE' -> 'UNCHANGED finalizer' : VIOLATION
+mutant: DeploymentReconcile.tla:65 '/\ HasValidLease(c)' -> '/\ TRUE' : VIOLATION
+mutant: DeploymentReconcile.tla:66 '/\ activePods < Desired' -> '/\ activePods <= Desired' : VIOLATION
+mutant: DeploymentReconcile.tla:93 'readyReplicas' = activePods' -> 'readyReplicas' = activePods + terminatingPods' : VIOLATION
+mutant: ResourceVersionCAS.tla:47 'IF dbVersion = loadedVer[a]' -> 'IF TRUE' : VIOLATION
+mutant: ResourceVersionCAS.tla:49 'globalRv' = globalRv + 1' -> 'globalRv' = globalRv' : VIOLATION
+mutant: ResourceVersionCAS.tla:51 'outboxCount' = outboxCount + 1' -> 'outboxCount' = outboxCount' : VIOLATION
+mutant: SecretEncryptionAtRest.tla:55 'storedFormat' = "encrypted"' -> 'storedFormat' = "plaintext"' : VIOLATION
+mutant: SecretEncryptionAtRest.tla:104 'IF ~tampered /\ k = storedKey /\ kid = storedKeyId' -> 'IF k = storedKey /\ kid = storedKeyId' : VIOLATION
+mutant: SecretEncryptionAtRest.tla:104 'IF ~tampered /\ k = storedKey /\ kid = storedKeyId' -> 'IF ~tampered /\ kid = storedKeyId' : VIOLATION
+mutant: SecretEncryptionAtRest.tla:106 'lastDecryptVal' = storedPlaintext' -> 'lastDecryptVal' = "CORRUPT"' : VIOLATION
+mutant: SecretEncryptionAtRest.tla:56 'diskKey' = "wrapped"' -> 'diskKey' = "raw"' : VIOLATION
+mutant: SecretEncryptionAtRest.tla:104 'supplied = "correct"' -> 'TRUE' : VIOLATION
+mutant: AgentJoinAndLeaseFailover.tla:64 '/\ joined[a]' -> '/\ TRUE' : VIOLATION
+mutant: AgentJoinAndLeaseFailover.tla:76 '/\ podNode = a' -> '/\ TRUE' : VIOLATION
+mutant: AgentJoinAndLeaseFailover.tla:89 'IF podVer = agentLoadedVer[a] /\ ~podDeleted /\ podPhase = "Scheduled"' -> 'IF TRUE' : VIOLATION
+mutant: PvcBindingAndJobCompletion.tla:40 '/\ volOwner[v] = "NONE"' -> '/\ TRUE' : VIOLATION
+mutant: PvcBindingAndJobCompletion.tla:49 '/\ jobActive < Parallelism' -> '/\ jobActive <= Parallelism' : VIOLATION
+mutant: PvcBindingAndJobCompletion.tla:61 'IF jobSucceeded + 1 >= MaxCompletions THEN "Complete" ELSE "Active"' -> '"Complete"' : VIOLATION
+mutant: K3sRaftHA.tla:34 '/\ Quorum(voters)' -> '/\ TRUE' : VIOLATION
+mutant: K3sRaftHA.tla:63 'globalCommitted' = IF nextC > globalCommitted THEN nextC ELSE globalCommitted' -> 'UNCHANGED globalCommitted' : VIOLATION
+mutant: K3sRaftHA.tla:40 '/\ applied[s] >= applied[v]' -> '/\ TRUE' : VIOLATION
+mutant: K3sRaftHA.tla:54 '/\ Quorum(acks)' -> '/\ TRUE' : VIOLATION
+mutant: K3sCrossNodeNet.tla:34 '/\ \A other \in Nodes : nodeSlot[other] /= sl' -> '/\ TRUE' : VIOLATION
+mutant: K3sCrossNodeNet.tla:56 'podIpSlot' = [podIpSlot EXCEPT ![p] = nodeSlot[n]]' -> 'podIpSlot' = [podIpSlot EXCEPT ![p] = 1]' : VIOLATION
+mutant: K3sCrossNodeNet.tla:54 '/\ (~nodeTainted[n] \/ podTolerates[p])' -> '/\ TRUE' : VIOLATION
+mutant: K3sCrossNodeNet.tla:61 '/\ t = ValidRelaySecret' -> '/\ TRUE' : VIOLATION
+mutant: K3sRaftDeltaPreVote.tla:38 'disrupted' = FALSE' -> 'disrupted' = TRUE' : VIOLATION
+mutant: K3sRaftDeltaPreVote.tla:50 '/\ \A p \in acks : (p = leader \/ (applied[p] = prevI /\ baseCrc[p] = prevI))' -> '/\ TRUE' : VIOLATION
+mutant: K3sRaftDeltaPreVote.tla:64 'baseCrc' = [baseCrc EXCEPT ![f] = baseCrc[leader]]' -> 'UNCHANGED baseCrc' : VIOLATION
+mutant: K3sRaftDeltaPreVote.tla:71 '/\ m /= leader' -> '/\ TRUE' : VIOLATION
+mutant: K3sNetPolicyAndSched.tla:47 'pktAllowed' = (inCidr /\ ~inExc /\ (~egressIsolated \/ wl))' -> 'pktAllowed' = (inCidr /\ (~egressIsolated \/ wl))' : VIOLATION
+mutant: K3sNetPolicyAndSched.tla:47 'pktAllowed' = (inCidr /\ ~inExc /\ (~egressIsolated \/ wl))' -> 'pktAllowed' = (inCidr /\ ~inExc)' : VIOLATION
+mutant: K3sNetPolicyAndSched.tla:32 '/\ usedCap[n] + 1 <= NodeCap' -> '/\ TRUE' : VIOLATION
+mutant: K3sNetPolicyAndSched.tla:39 '/\ healthy > MinAvail' -> '/\ healthy >= MinAvail' : VIOLATION

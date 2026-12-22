@@ -1,0 +1,8 @@
+  [PASS] Suite 1 & 2 (validatecluster + basics + localstorage)
+  [PASS] Suite 3 (token & bootstraptoken)
+  [PASS] Suite 4 (secretsencryption)
+  [PASS] Suite 5 (snapshotrestore)
+  [PASS] Suite 6 (cacerts & certrotation)
+  [PASS] Suite 7 (hardened)
+  [PASS] Suite 8 (startup & 12-pod scale + 0 leaks)
+ALL 8 k3s-go ENTERPRISE GA E2E PARITY SUITES PASSED (1/1 RUNS)!
