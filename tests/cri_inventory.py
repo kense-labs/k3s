@@ -7,13 +7,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "krun/tests"))
 from cri_soak_chaos import H2GrpcClient, pb_fields, pb_bytes
 
 
-def count(sock, node=None):
+def count(sock, node=None, *, details=None):
     client = H2GrpcClient(sock)
     total = 0
     for method, labels in (("ListPodSandbox", 5), ("ListContainers", 8)):
         status, data = client.call("/runtime.v1.RuntimeService/" + method, b"")
         if status:
             raise RuntimeError((method, status))
+        if details is not None:
+            details[method] = []
         for field, wire, item in pb_fields(data):
             if field != 1 or wire != 2:
                 raise ValueError("unexpected CRI list entry")
@@ -24,6 +26,10 @@ def count(sock, node=None):
                     tags[entry[1]] = entry.get(2, b"")
             if node is None or tags.get(b"k3s.io/node") == node.encode():
                 total += 1
+                if details is not None:
+                    fields = dict((k, v) for k, _, v in pb_fields(item))
+                    sandbox = fields[1 if method == "ListPodSandbox" else 2]
+                    details[method].append(sandbox.decode("ascii"))
     client.close()
     return total
 

@@ -42,7 +42,12 @@ def verify(api, sock, names):
         ep = api.call(NS+"endpoints/"+NAME)["subsets"][0]["addresses"]
         return len(ep)==len(wanted) and {(e["pod"],e["uid"],e["ip"]) for e in ep} == wanted
     until(converged,"incomplete Pod or Service inventory")
-    assert count(sock)==2*len(names)
+    inventory = {}
+    total = count(sock, details=inventory)
+    sandboxes = inventory["ListPodSandbox"]
+    containers = inventory["ListContainers"]
+    assert total == 2*len(names), (total, len(names), inventory)
+    assert len(set(sandboxes)) == len(names) and sorted(sandboxes) == sorted(containers), inventory
     api.conn.request("GET",NS+"services/"+NAME+"/proxy/raw")
     reply = api.conn.getresponse()
     assert reply.status == 200 and reply.read()==b"raw-proxy"
