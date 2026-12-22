@@ -1,0 +1,3 @@
+K_VERIFY_LOCK_V1
+FN	workload_ctx::deployment_reconcile_delta	none	2b081314444be802774b4784164de194a2e2afdf17d020c083be40c6b3f38392	flags=none|req:(workload_ctx::active_non_terminating >= 0)|ens:delta=(((workload_ctx::desired < 0) && (workload_ctx::result == -workload_ctx::active_non_terminating)) || ((workload_ctx::desired >= 0) && (workload_ctx::result == (workload_ctx::desired - workload_ctx::active_non_terminating))))|ens:bounded_cleanup=(workload_ctx::result >= -workload_ctx::active_non_terminating)
+BUNDLE_SHA256	ee8bd0f01c8c406bf1327b1ac70ff948a0dbb434bbbd98a1dfded968913cf707

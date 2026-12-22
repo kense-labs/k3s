@@ -476,7 +476,12 @@ fn deployment_change(dep: DeploymentAggregate&, replicas: i64, image: const u8[:
 }
 
 // Compute exact replica delta: >0 means create N pods, <0 means terminate |N| pods, 0 means converged.
-fn deployment_reconcile_delta(desired: i64, active_non_terminating: i64) -> i64 {
+fn deployment_reconcile_delta(desired: i64, active_non_terminating: i64) -> i64
+    requires active_non_terminating >= 0
+    ensures delta: (desired < 0 && result == -active_non_terminating) ||
+                   (desired >= 0 && result == desired - active_non_terminating)
+    ensures bounded_cleanup: result >= -active_non_terminating
+{
     if desired < 0 { return -active_non_terminating; }
     return desired - active_non_terminating;
 }

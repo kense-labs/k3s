@@ -48,7 +48,15 @@ coverage: runtime
 	K="$(K)" KRUN_BIN="$(CURDIR)/build/runtime/krun" KRUN_KNIX_BIN="$(CURDIR)/build/runtime/knix" K3S_GO_ROOT="$${K3S_GO_ROOT:-$(CURDIR)/../k3s-go}" python3 -B tests/coverage_live.py
 	python3 -B tests/coverage_live.py --check build/live-coverage.json
 
-verify:
+# Fast local proof over production code. Full verification always recomputes it.
+.PHONY: verify-native
+verify-native:
+	"$(K)" verify verify_workload.k --solver builtin --stats \
+		--only workload_ctx::deployment_reconcile_delta --check-freeze specs/workload.lock $(NATIVE_VERIFY_FLAGS)
+	"$(K)" run specs/resource_version_cas.k
+
+verify: override NATIVE_VERIFY_FLAGS = --no-cache
+verify: verify-native
 	python3 -B tests/verify_poly1305.py
 	python3 -B tests/verify_api.py
 	python3 -B tests/verify_darwin_elf.py
