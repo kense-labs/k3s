@@ -1738,8 +1738,12 @@ fn cmd_write_secret(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     col_str(keys,1,kid); col_str(keys,2,key);
     kboot_orm::sqlite_finalize(keys);
     var blob: u8[>..] = [];
+    var dek: u8[>..] = [];
+    if !secret_cipher::open_key(kid[..],key[..],dek) || (secret_cipher::external_keys() && (!encrypt || dek.len != 64)) {
+        return kboot_ddd::err_infra("enc_state","invalid Secret key");
+    }
     if encrypt {
-        let err = secret_cipher::encrypt_secret(key[..],kid[..],body,blob,secret_cipher::MAX_SECRET_BYTES);
+        let err = secret_cipher::encrypt_secret(dek[..],kid[..],body,blob,secret_cipher::MAX_SECRET_BYTES);
         if kboot_ddd::is_err(err) { return err; }
     } else {
         kid.clear(); kid.append("plain");
@@ -1798,10 +1802,13 @@ fn secret_row(stmt: u64, meta_out: config_ctx::SecretAggregate&, plaintext_out: 
     var pkid: u8[>..] = []; var pk: u8[>..] = []; var prev_id: u8[>..] = []; var prev: u8[>..] = [];
     col_str(stmt,10,pkid); col_str(stmt,11,pk); col_str(stmt,12,prev_id); col_str(stmt,13,prev);
     let encrypted = kboot_orm::sqlite_col_int(stmt,9) != 0;
-    if pk.len < 16 || encrypted == starts_with(blob[..],secret_cipher::PLAIN_PREFIX) {
+    var primary: u8[>..] = []; var previous: u8[>..] = [];
+    if !secret_cipher::open_key(pkid[..],pk[..],primary) ||
+       !secret_cipher::open_key(prev_id[..],prev[..],previous) ||
+       (secret_cipher::external_keys() && !encrypted) || primary.len < 16 || encrypted == starts_with(blob[..],secret_cipher::PLAIN_PREFIX) {
         return kboot_ddd::err_infra("enc_state","inconsistent Secret encryption state");
     }
-    let derr = secret_cipher::decrypt_secret_with_fallback(pk[..],pkid[..],prev[..],prev_id[..],blob[..],plaintext_out);
+    let derr = secret_cipher::decrypt_secret_with_fallback(primary[..],pkid[..],previous[..],prev_id[..],blob[..],plaintext_out);
     if kboot_ddd::is_err(derr) { return derr; }
     meta_out = config_ctx::SecretAggregate {
         meta: kboot_ddd::aggregate_reconstitute(id[..], ver, c_at, u_at, 0),

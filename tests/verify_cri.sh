@@ -62,9 +62,11 @@ for size in 2 3; do
     check_rotation "rotation$size" || { cat "rotation$size.log"; exit 1; }
     grep -E 'No error has been found|distinct states found' "rotation$size.log"
 done
-for fault in overwrite premature partial truncate; do
+for fault in overwrite premature partial truncate discard; do
     invariant=Readable
     case "$fault" in
+        discard) sed "/^Promote(k) ==/,/^Begin(k) ==/s/wrapped' = {primary,k}/wrapped' = {k}/" rotation >SecretRotation.tla
+                 invariant=WrappedKeys ;;
         truncate) sed 's/= sizes\[i\]/= 1800/' rotation >SecretRotation.tla
                   invariant=PayloadLengthsPreserved ;;
         overwrite) sed 's/stage # "rotate"/TRUE/g' rotation >SecretRotation.tla ;;

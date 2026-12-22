@@ -76,6 +76,7 @@ let CMD_CHECK_CONFIG: i64      = 29;
 let CMD_VERSION: i64           = 30;
 let CMD_KUBECTL: i64           = 31;
 let CMD_KACT: i64              = 32;
+let CMD_MIGRATE_KEYS: i64      = 33;
 
 // Flag indices (must match `CLI_FLAGS` array order)
 let F_DATA_DIR: i64         = 0;
@@ -163,7 +164,9 @@ let F_ETCD_S3_SKIP_SSL: i64 = 81;
 let F_FORCE: i64            = 82;
 let F_SKIP: i64             = 83;
 
-let CLI_FLAGS: const kcli::FlagSpec[84] = [
+let F_KEK_FILE: i64 = 84;
+let F_MIGRATION_OUTPUT: i64 = 85;
+let CLI_FLAGS: const kcli::FlagSpec[86] = [
     kcli::FlagSpec { name: "data-dir", short: 'd', kind: kcli::KIND_TEXT, value_name: "DIR", default_value: "./k3s-data", has_default: true, inherit: true, summary: "Cluster state directory (DB, TLS PKI, local-path storage)" },
     kcli::FlagSpec { name: "db", kind: kcli::KIND_TEXT, value_name: "PATH", inherit: true, summary: "Explicit SQLite WAL database path (defaults to <data-dir>/state.db)" },
     kcli::FlagSpec { name: "container-runtime-endpoint", kind: kcli::KIND_TEXT, value_name: "PATH", inherit: true, summary: "Connect to an existing krun CRI v1 Unix socket (krun only)" },
@@ -248,6 +251,8 @@ let CLI_FLAGS: const kcli::FlagSpec[84] = [
     kcli::FlagSpec { inherit: true, name: "etcd-s3-skip-ssl-verify", repeatable: true, summary: "Skip TLS certificate verification for S3 endpoint" },
     kcli::FlagSpec { command: CMD_SECRETS_REENCRYPT, name: "force", short: 'f', summary: "Force secrets reencryption" },
     kcli::FlagSpec { command: CMD_SECRETS_REENCRYPT, name: "skip", summary: "Skip secret reencryption stage check" },
+    kcli::FlagSpec { inherit: true, name: "secrets-encryption-key-file", kind: kcli::KIND_TEXT, value_name: "FILE", summary: "External 32-byte hex KEK for standalone encrypted stores" },
+    kcli::FlagSpec { command: CMD_MIGRATE_KEYS, name: "output", kind: kcli::KIND_TEXT, value_name: "FILE", summary: "New database path for offline Secret key migration" },
 ];
 
 fn cli_get(app: const kcli::AppSpec&, inv: const kcli::Invocation&, fid: i64) -> const u8[:] {
@@ -1232,6 +1237,9 @@ fn cmd_secrets_encrypt(app: kcli::AppSpec&, inv: kcli::Invocation&, mode: i32) -
         return 1;
     }
 
+    if secret_cipher::external_keys() && (mode == 2 || raft_cluster::is_enabled(data_dir[..])) {
+        write_stderr("fatal: external Secret key forbids disable and Raft sync\n"); return 1;
+    }
     var local_st = enterprise_service::EncStateRecord { .. };
     var local_hash: u8[>..] = [];
     let has_local = load_local_enc_state(data_dir[..], local_st, local_hash);
@@ -3631,15 +3639,11 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
             return 1;
         }
         let s3 = build_s3_config(app, inv);
-        let _ = delete_file(str(db_path[..], "-wal")[..]);
-        let _ = delete_file(str(db_path[..], "-shm")[..]);
         let rerr = restore_snapshot_any(rpath, db_path[..], s3);
         if kboot_ddd::is_err(rerr) {
             write_stderr(str("k3s server --cluster-reset failed: ", rerr.message[..], "\n"));
             return 1;
         }
-        let _ = delete_file(str(db_path[..], "-wal")[..]);
-        let _ = delete_file(str(db_path[..], "-shm")[..]);
         var rm = raft_cluster::RaftMeta { .. };
         if raft_cluster::load_meta(data_dir, rm) && rm.enabled {
             rm.role = "leader";
@@ -3854,6 +3858,10 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
     else if cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "server", y_js) && y_js.len > 0 { join_srv_buf.append(y_js[..]); }
     else if env("K3S_URL", js_env) && js_env.len > 0 { join_srv_buf.append(trim(js_env[..])); }
 
+    if secret_cipher::external_keys() && (cluster_init || join_srv_buf.len > 0 ||
+       raft_cluster::is_enabled(data_dir) || cli_get(app,inv,F_ENC_KEY).len > 0) {
+        write_stderr("fatal: external Secret key requires standalone mode without --enc-key\n"); return 1;
+    }
     var join_ca_buf: u8[>..] = [];
     let jca_cli = cli_get(app, inv, F_CA_CERT);
     var y_jca: u8[>..] = [];
@@ -4094,6 +4102,9 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
     // Initialize `k3s_enc_state` if not yet persisted (ensures `secrets-encrypt status` is always accurate)
     var enc_st = enterprise_service::EncStateRecord { .. };
     if !enterprise_service::qry_get_enc_state(db, enc_st) {
+        if enc_st.exists {
+            write_stderr("fatal: invalid persisted encryption state or wrong external Secret key\n"); return 1;
+        }
         var enc_key: u8[>..] = [];
         if enc_in.len > 0 { enc_key.append(enc_in); }
         else if !gen_random_key_hex(enc_key) { write_stderr("fatal: CSPRNG unavailable\n"); return 1; }
@@ -4605,8 +4616,61 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
     return 0;
 }
 
+fn migrate_secret_keys(app: kcli::AppSpec&, inv: kcli::Invocation&) -> i64 {
+    let key = cli_get(app,inv,F_KEK_FILE);
+    let output = cli_get(app,inv,F_MIGRATION_OUTPUT);
+    var source: u8[>..] = [];
+    resolve_db_path(app,inv,source);
+    if key.len == 0 || output.len == 0 || kcli::resolved_count(inv,F_DATA_DIR) == 0 ||
+       stat_kind(source[..],false) != 1 || stat_kind(output,false) != 0 ||
+       raft_cluster::is_enabled(cli_get(app,inv,F_DATA_DIR)) {
+        write_stderr("fatal: migration requires offline standalone --data-dir, external key and unused --output\n");
+        return 1;
+    }
+    for suffix in ["-wal","-shm","-journal"] {
+        if stat_kind(str(source[..],suffix)[..],false) != 0 || stat_kind(str(output,suffix)[..],false) != 0 {
+            write_stderr("fatal: stop the server and checkpoint SQLite before migration\n"); return 1;
+        }
+    }
+    var db, oerr = kboot_orm::db_open_sqlite(":memory:");
+    if kboot_ddd::is_err(oerr) { return 1; }
+    defer kboot_orm::db_close(db);
+    if kboot_ddd::is_err(kboot_orm::db_restore_from_file(db,source[..])) {
+        write_stderr("fatal: cannot copy legacy database\n"); return 1;
+    }
+    var fresh: u8[>..] = [];
+    if !gen_random_key_hex(fresh) { return 1; }
+    let next = enterprise_service::EncStateRecord {
+        exists: true, enabled: true,
+        primary_key_id: kboot_ddd::clip(str("key-",kboot_ddd::now_ms())[..],31),
+        primary_key: kboot_ddd::clip(fresh[..],127), ..
+    };
+    var count: i64 = 0;
+    let err = enterprise_service::rewrite_secret_rows(db,next,count,key);
+    if kboot_ddd::is_err(err) {
+        write_stderr("fatal: cannot migrate Secret records\n"); return 1;
+    }
+    var rows: apiserver_service::SecretView[>..] = [];
+    if kboot_ddd::is_err(apiserver_service::qry_list_secrets(db,"",rows)) || rows.len != count ||
+       kboot_ddd::is_err(tls_pki::publish_snapshot(db,output,true,true)) {
+        write_stderr("fatal: migrated database verification or publication failed\n"); return 1;
+    }
+    print("verified offline rebuild, secrets=",count,"\n");
+    return 0;
+}
+
 fn dispatch_cli(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocation&) -> i64 {
     let cmd = inv.command;
+    if cmd == CMD_MIGRATE_KEYS { return migrate_secret_keys(app,inv); }
+    let path = cli_get(app,inv,F_KEK_FILE);
+    if (kcli::resolved_count(inv,F_KEK_FILE) > 0 && path.len == 0) ||
+       !secret_cipher::configure_keys(path) {
+        write_stderr("fatal: invalid external Secret key file (expected 64 hex digits, mode 0400 or 0600)\n");
+        return 1;
+    }
+    if path.len > 0 && kcli::resolved_count(inv,F_DATA_DIR) == 0 {
+        write_stderr("fatal: external Secret key requires explicit --data-dir\n"); return 1;
+    }
     if cmd == CMD_VERSION { print("k3s ", VERSION); return 0; }
     if cmd == CMD_DOCTOR { return cmd_doctor(app, inv, false); }
     if cmd == CMD_CHECK_CONFIG { return cmd_doctor(app, inv, true); }
@@ -4670,6 +4734,7 @@ fn main_cli(runtime: const u8[:][:]) -> i64 {
         kcli::CommandSpec { name: "version", summary: "Print K3s version and architecture info." },
         kcli::CommandSpec { name: "kubectl", summary: "Run kubectl pre-configured against this K3s cluster." },
         kcli::CommandSpec { name: "kact", summary: "Run the bundled independent kact CLI (kact.kcl dev loop & Actions runner)." },
+        kcli::CommandSpec { name: "migrate", parent: CMD_SECRETS, summary: "Rebuild an offline legacy store into a new externally wrapped database." },
     ];
     var app = kcli::AppSpec { version: kcli::clip_str(VERSION, 63), .. };
     for c in commands { app.commands.push(c); }

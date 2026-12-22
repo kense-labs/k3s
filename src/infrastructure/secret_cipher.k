@@ -177,3 +177,60 @@ fn decrypt_secret_with_fallback(primary_key: const u8[:], primary_kid: const u8[
     }
     return e1;
 }
+
+// One invocation owns one store. Publish the immutable wrapping context
+// before worker startup. All subsequent access is read-only.
+// Never put a key path or a KEK in SQLite.
+struct KeyContext { wrapping: u8[..32] = "", configured: bool = false }
+var g_key_context = KeyContext { .. };
+let WRAPPED_PREFIX: const u8[:] = "k3s:dek:v1:";
+
+fn configure_keys(path: const u8[:]) -> bool {
+    if g_key_context.configured { return false; }
+    var ctx = KeyContext { configured: true, .. };
+    if path.len > 0 {
+        let mode = stat_mode(path,false);
+        let size = stat_size(path,false);
+        if stat_kind(path,false) != 1 || (mode != 384 && mode != 256) || (size != 64 && size != 65) { return false; }
+        var raw: u8[>..] = []; var key: u8[>..] = [];
+        if !read_file(path,raw) || raw.len != size || (size == 65 && raw[64] != 10) ||
+           !kboot_auth::hex_decode(raw[..64],key) || key.len != 32 { return false; }
+        let derived = kboot_auth::hmac_sha256(key[..],"k3s:dek-wrap:v1");
+        ctx.wrapping = kboot_ddd::clip(derived[..],32);
+    }
+    g_key_context = ctx;
+    return true;
+}
+
+fn external_keys() -> bool {
+    let ctx = g_key_context;
+    return ctx.wrapping.len != 0;
+}
+
+fn store_key(kid: const u8[:], key: const u8[:], out: u8[>..]&) -> bool {
+    out.clear();
+    let ctx = g_key_context;
+    if ctx.wrapping.len == 0 { out.append(key); return true; }
+    if key.len == 0 { return kid.len == 0; }
+    if key.len != 64 || !valid_key_id(kid) { return false; }
+    var wrapped: u8[>..] = [];
+    let err = encrypt_secret(ctx.wrapping[..],kid,key,wrapped,64);
+    if kboot_ddd::is_err(err) { return false; }
+    out.append(WRAPPED_PREFIX);
+    out.append(wrapped[..]);
+    return true;
+}
+
+fn open_key(kid: const u8[:], stored: const u8[:], out: u8[>..]&) -> bool {
+    out.clear();
+    let ctx = g_key_context;
+    if ctx.wrapping.len == 0 {
+        if stored.len > 127 || starts_with(stored,WRAPPED_PREFIX) { return false; }
+        out.append(stored);
+        return true;
+    }
+    if stored.len == 0 { return kid.len == 0; }
+    if !valid_key_id(kid) || !starts_with(stored,WRAPPED_PREFIX) || stored.len > 320 { return false; }
+    let err = decrypt_secret(ctx.wrapping[..],kid,stored[WRAPPED_PREFIX.len..],out);
+    return !kboot_ddd::is_err(err) && out.len == 64;
+}

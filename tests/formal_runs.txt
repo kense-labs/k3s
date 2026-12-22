@@ -17,6 +17,7 @@ Error: Invariant Readable is violated.
 Error: Invariant Readable is violated.
 Error: Invariant Readable is violated.
 Error: Invariant PayloadLengthsPreserved is violated.
+Error: Invariant WrappedKeys is violated.
 
 MetadataWrite — TLC passed both sizes (82, 1704 distinct states)
 Error: Invariant Fresh is violated.
@@ -158,7 +159,7 @@ reason: 211 distinct states, every action enabled, checks hold: SingleLeaderReco
 [ResourceVersionCAS — base]
 reason: 21 distinct states, every action enabled, checks hold: NoLostUpdate MonotonicResourceVersion OutboxMatchesCommittedWrites
 [SecretEncryptionAtRest — base]
-reason: 514 distinct states, every action enabled, checks hold: NoPlaintextPersisted TamperAlwaysRejected WrongKeyRejected DecryptMatchesPlaintext
+reason: 1346 distinct states, every action enabled, checks hold: NoPlaintextPersisted TamperAlwaysRejected WrongKeyRejected DecryptMatchesPlaintext WrappedOnly ExternalRequired
 [AgentJoinAndLeaseFailover — base]
 reason: 88 distinct states, every action enabled, checks hold: NoUnauthenticatedAgentJoin NoSplitBrainDualContainer StaleAgentCasRejected
 [PvcBindingAndJobCompletion — base]
@@ -170,7 +171,7 @@ reason: 646 distinct states, every action enabled, checks hold: SingleLeaderReco
 [ResourceVersionCAS — +1 size]
 reason: 309 distinct states, every action enabled, checks hold: NoLostUpdate MonotonicResourceVersion OutboxMatchesCommittedWrites
 [SecretEncryptionAtRest — +1 size]
-reason: 3620 distinct states, every action enabled, checks hold: NoPlaintextPersisted TamperAlwaysRejected WrongKeyRejected DecryptMatchesPlaintext
+reason: 9938 distinct states, every action enabled, checks hold: NoPlaintextPersisted TamperAlwaysRejected WrongKeyRejected DecryptMatchesPlaintext WrappedOnly ExternalRequired
 [AgentJoinAndLeaseFailover — +1 size]
 reason: 256 distinct states, every action enabled, checks hold: NoUnauthenticatedAgentJoin NoSplitBrainDualContainer StaleAgentCasRejected
 [PvcBindingAndJobCompletion — +1 size]
@@ -185,10 +186,12 @@ mutant: DeploymentReconcile.tla:93 'readyReplicas' = activePods' -> 'readyReplic
 mutant: ResourceVersionCAS.tla:47 'IF dbVersion = loadedVer[a]' -> 'IF TRUE' : VIOLATION
 mutant: ResourceVersionCAS.tla:49 'globalRv' = globalRv + 1' -> 'globalRv' = globalRv' : VIOLATION
 mutant: ResourceVersionCAS.tla:51 'outboxCount' = outboxCount + 1' -> 'outboxCount' = outboxCount' : VIOLATION
-mutant: SecretEncryptionAtRest.tla:52 'storedFormat' = "encrypted"' -> 'storedFormat' = "plaintext"' : VIOLATION
-mutant: SecretEncryptionAtRest.tla:96 'IF ~tampered /\ k = storedKey /\ kid = storedKeyId' -> 'IF k = storedKey /\ kid = storedKeyId' : VIOLATION
-mutant: SecretEncryptionAtRest.tla:96 'IF ~tampered /\ k = storedKey /\ kid = storedKeyId' -> 'IF ~tampered /\ kid = storedKeyId' : VIOLATION
-mutant: SecretEncryptionAtRest.tla:98 'lastDecryptVal' = storedPlaintext' -> 'lastDecryptVal' = "CORRUPT"' : VIOLATION
+mutant: SecretEncryptionAtRest.tla:55 'storedFormat' = "encrypted"' -> 'storedFormat' = "plaintext"' : VIOLATION
+mutant: SecretEncryptionAtRest.tla:104 'IF ~tampered /\ k = storedKey /\ kid = storedKeyId' -> 'IF k = storedKey /\ kid = storedKeyId' : VIOLATION
+mutant: SecretEncryptionAtRest.tla:104 'IF ~tampered /\ k = storedKey /\ kid = storedKeyId' -> 'IF ~tampered /\ kid = storedKeyId' : VIOLATION
+mutant: SecretEncryptionAtRest.tla:106 'lastDecryptVal' = storedPlaintext' -> 'lastDecryptVal' = "CORRUPT"' : VIOLATION
+mutant: SecretEncryptionAtRest.tla:56 'diskKey' = "wrapped"' -> 'diskKey' = "raw"' : VIOLATION
+mutant: SecretEncryptionAtRest.tla:104 'supplied = "correct"' -> 'TRUE' : VIOLATION
 mutant: AgentJoinAndLeaseFailover.tla:64 '/\ joined[a]' -> '/\ TRUE' : VIOLATION
 mutant: AgentJoinAndLeaseFailover.tla:76 '/\ podNode = a' -> '/\ TRUE' : VIOLATION
 mutant: AgentJoinAndLeaseFailover.tla:89 'IF podVer = agentLoadedVer[a] /\ ~podDeleted /\ podPhase = "Scheduled"' -> 'IF TRUE' : VIOLATION
@@ -452,3 +455,10 @@ Z3 checks include branch displacement, ADR/ADRP immediate encoding and all
 15 nonempty combinations of register fields for the Darwin x18 substitution.
 These arithmetic checks do not prove the complete loader or guest execution.
 Separate knix CBMC security proofs passed and detected all three mutants.
+
+2026-12-22 +0800  make verify  PASS
+26 extended models with 52 positive TLC checks and 121 expected mutant violations.
+10 models with 38 invariants and 38 expected mutant violations. Six freeze checks passed. Zero escape hatches.
+32 Z3 checks passed. SecretEncryptionAtRest explored 1346 and 9938 distinct states.
+SecretRotation explored 651 and 2475. The models abstract key wrapping and access
+as state transitions. They do not prove the cryptography or physical media erasure.

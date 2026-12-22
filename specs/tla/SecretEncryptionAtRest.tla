@@ -27,13 +27,16 @@ CONSTANTS Keys, KeyIds, Plaintexts
 \* anchor lastDecryptKeyId: src/infrastructure/secret_cipher.k:168@ddc5a0a1f0af
 \* anchor lastDecryptVal: src/infrastructure/secret_cipher.k:168@ddc5a0a1f0af
 \* anchor checkedCount: model-only — bounds decrypt probes so state space terminates cleanly
-VARIABLES storedFormat, storedPlaintext, storedKey, storedKeyId, tampered, rotated,
+\* anchor diskKey: model-only — storedKey denotes the logical DEK, not disk bytes
+\* anchor access: model-only — outcome of authenticating the external wrapping key
+VARIABLES diskKey, access, storedFormat, storedPlaintext, storedKey, storedKeyId, tampered, rotated,
           lastDecryptStatus, lastDecryptKey, lastDecryptKeyId, lastDecryptVal, checkedCount
 
-vars == <<storedFormat, storedPlaintext, storedKey, storedKeyId, tampered, rotated,
+vars == <<diskKey, access, storedFormat, storedPlaintext, storedKey, storedKeyId, tampered, rotated,
           lastDecryptStatus, lastDecryptKey, lastDecryptKeyId, lastDecryptVal, checkedCount>>
 
 Init ==
+    /\ diskKey = "none" /\ access = "none"
     /\ storedFormat = "none"
     /\ storedPlaintext = "NONE"
     /\ storedKey = "NONE"
@@ -50,6 +53,7 @@ Init ==
 EncryptAndPersist(k, kid, pt) ==
     /\ storedFormat = "none"
     /\ storedFormat' = "encrypted"
+    /\ diskKey' = "wrapped" /\ access' = "none"
     /\ storedPlaintext' = pt
     /\ storedKey' = k
     /\ storedKeyId' = kid
@@ -65,6 +69,7 @@ RotateSecretKey(newK, newKid) ==
     /\ storedKey' = newK
     /\ storedKeyId' = newKid
     /\ storedFormat' = "encrypted"
+    /\ diskKey' = "wrapped" /\ access' = "none"
     /\ rotated' = TRUE
     /\ lastDecryptStatus' = "idle"
     /\ lastDecryptVal' = "NONE"
@@ -72,6 +77,7 @@ RotateSecretKey(newK, newKid) ==
 
 \* anchor RejectUnencryptedWrite: src/domain/config_ctx.k:123-126@ddc5a0a1f0af
 RejectUnencryptedWrite ==
+    /\ UNCHANGED <<diskKey,access>>
     /\ storedFormat = "none"
     /\ checkedCount = 0
     /\ checkedCount' = 1
@@ -79,6 +85,7 @@ RejectUnencryptedWrite ==
 
 \* anchor TamperDiskEnvelope: model-only — adversary mutates ciphertext/MAC bytes in SQLite
 TamperDiskEnvelope ==
+    /\ UNCHANGED <<diskKey,access>>
     /\ storedFormat = "encrypted"
     /\ ~tampered
     /\ tampered' = TRUE
@@ -87,13 +94,14 @@ TamperDiskEnvelope ==
     /\ UNCHANGED <<storedFormat, storedPlaintext, storedKey, storedKeyId, rotated, lastDecryptKey, lastDecryptKeyId, checkedCount>>
 
 \* anchor DecryptAttempt: src/infrastructure/secret_cipher.k:110-165@ddc5a0a1f0af
-DecryptAttempt(k, kid) ==
+DecryptAttempt(k, kid, supplied) ==
+    /\ access' = supplied /\ UNCHANGED diskKey
     /\ storedFormat = "encrypted"
     /\ checkedCount < 2
     /\ lastDecryptKey' = k
     /\ lastDecryptKeyId' = kid
     /\ checkedCount' = checkedCount + 1
-    /\ IF ~tampered /\ k = storedKey /\ kid = storedKeyId
+    /\ IF ~tampered /\ k = storedKey /\ kid = storedKeyId /\ supplied = "correct"
        THEN /\ lastDecryptStatus' = "ok"
             /\ lastDecryptVal' = storedPlaintext
        ELSE /\ lastDecryptStatus' = "rejected"
@@ -111,7 +119,7 @@ Next ==
     \/ \E k \in Keys, kid \in KeyIds : RotateSecretKey(k, kid)
     \/ RejectUnencryptedWrite
     \/ TamperDiskEnvelope
-    \/ \E k \in Keys, kid \in KeyIds : DecryptAttempt(k, kid)
+    \/ \E k \in Keys, kid \in KeyIds, supplied \in {"correct","wrong","missing"} : DecryptAttempt(k, kid, supplied)
     \/ Done
 
 Spec == Init /\ [][Next]_vars
@@ -120,4 +128,6 @@ NoPlaintextPersisted == storedFormat \in {"none", "encrypted"}
 TamperAlwaysRejected == tampered => (lastDecryptStatus /= "ok")
 WrongKeyRejected == (lastDecryptStatus = "ok") => (lastDecryptKey = storedKey /\ lastDecryptKeyId = storedKeyId)
 DecryptMatchesPlaintext == (lastDecryptStatus = "ok") => (lastDecryptVal = storedPlaintext /\ ~tampered)
+WrappedOnly == storedFormat = "encrypted" => diskKey = "wrapped"
+ExternalRequired == lastDecryptStatus = "ok" => access = "correct"
 ====

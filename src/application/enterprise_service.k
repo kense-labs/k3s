@@ -1680,21 +1680,35 @@ fn qry_get_enc_state(db: const kboot_orm::Db&, out: EncStateRecord&) -> bool {
     var stg: u8[>..] = []; var prv: u8[>..] = []; var pkid: u8[>..] = []; var pk: u8[>..] = [];
     var okid: u8[>..] = []; var ok: u8[>..] = [];
     col_s(st, 1, stg); col_s(st, 2, prv); col_s(st, 3, pkid); col_s(st, 4, pk); col_s(st, 5, okid); col_s(st, 6, ok);
+    out.exists = true;
+    var primary: u8[>..] = []; var previous: u8[>..] = [];
+    if !secret_cipher::open_key(pkid[..],pk[..],primary) ||
+       !secret_cipher::open_key(okid[..],ok[..],previous) ||
+       (secret_cipher::external_keys() && (primary.len != 64 || kboot_orm::sqlite_col_int(st,0) != 1)) {
+        kboot_orm::sqlite_finalize(st);
+        return false;
+    }
     out = EncStateRecord {
         exists: true,
         enabled: kboot_orm::sqlite_col_int(st, 0) != 0,
         stage: kboot_ddd::clip(stg[..], 31),
         provider: kboot_ddd::clip(prv[..], 31),
         primary_key_id: kboot_ddd::clip(pkid[..], 31),
-        primary_key: kboot_ddd::clip(pk[..], 127),
+        primary_key: kboot_ddd::clip(primary[..], 127),
         prev_key_id: kboot_ddd::clip(okid[..], 31),
-        prev_key: kboot_ddd::clip(ok[..], 127),
+        prev_key: kboot_ddd::clip(previous[..], 127),
     };
     kboot_orm::sqlite_finalize(st);
     return true;
 }
 
 fn cmd_save_enc_state(db: const kboot_orm::Db&, rec: const EncStateRecord&, initialize: bool = false) -> kboot_ddd::DomainError {
+    var primary: u8[>..] = []; var previous: u8[>..] = [];
+    if (secret_cipher::external_keys() && (!rec.enabled || rec.primary_key.len != 64)) ||
+       !secret_cipher::store_key(rec.primary_key_id[..],rec.primary_key[..],primary) ||
+       !secret_cipher::store_key(rec.prev_key_id[..],rec.prev_key[..],previous) {
+        return kboot_ddd::err_infra("enc_state_wrap","cannot wrap Secret data keys");
+    }
     let sql: const u8[:] = if initialize {
         "INSERT INTO k3s_enc_state (id,enabled,stage,provider,primary_key_id,primary_key,prev_key_id,prev_key,updated_at_ms) SELECT 1,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM k3s_secrets)"
     } else {
@@ -1706,9 +1720,9 @@ fn cmd_save_enc_state(db: const kboot_orm::Db&, rec: const EncStateRecord&, init
     let _ = kboot_orm::sqlite_bind_text(st, 2, rec.stage[..]);
     let _ = kboot_orm::sqlite_bind_text(st, 3, rec.provider[..]);
     let _ = kboot_orm::sqlite_bind_text(st, 4, rec.primary_key_id[..]);
-    let _ = kboot_orm::sqlite_bind_text(st, 5, rec.primary_key[..]);
+    let _ = kboot_orm::sqlite_bind_text(st, 5, primary[..]);
     let _ = kboot_orm::sqlite_bind_text(st, 6, rec.prev_key_id[..]);
-    let _ = kboot_orm::sqlite_bind_text(st, 7, rec.prev_key[..]);
+    let _ = kboot_orm::sqlite_bind_text(st, 7, previous[..]);
     let _ = kboot_orm::sqlite_bind_int(st, 8, kboot_ddd::now_ms());
     let rc = kboot_orm::sqlite_step(st);
     kboot_orm::sqlite_finalize(st);
@@ -2238,6 +2252,14 @@ fn cmd_delete_custom_object(db: const kboot_orm::Db&, group_name: const u8[:], a
 fn cmd_apply_enc_state(db: const kboot_orm::Db&,
                        next_state: const EncStateRecord&,
                        updated_out: i64&) -> kboot_ddd::DomainError {
+    return rewrite_secret_rows(db,next_state,updated_out,"");
+}
+
+// Migration runs only on the private in-memory backup, before any workers.
+// Authenticate the source with the legacy state and switch to external
+// wrapping exactly once, before writing the first new envelope.
+fn rewrite_secret_rows(db: const kboot_orm::Db&, next_state: const EncStateRecord&,
+                       updated_out: i64&, migration_key: const u8[:]) -> kboot_ddd::DomainError {
     updated_out = 0;
     let eb = kboot_orm::db_begin(db);
     if kboot_ddd::is_err(eb) { return eb; }
@@ -2246,6 +2268,9 @@ fn cmd_apply_enc_state(db: const kboot_orm::Db&,
     var cur = EncStateRecord { .. };
     if !qry_get_enc_state(db,cur) || cur.primary_key.len < 16 {
         return kboot_ddd::err_infra("enc_state","missing encryption state");
+    }
+    if migration_key.len > 0 && !secret_cipher::configure_keys(migration_key) {
+        return kboot_ddd::err_infra("migration_key","cannot load external key");
     }
     // Freeze only row identifiers. Never update through an active scan of
     // the same table or retain the entire Secret payload set in memory.

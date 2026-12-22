@@ -12,6 +12,7 @@ import kboot_ddd;
 import kboot_auth;
 import kboot_orm;
 import crypto_tls;
+import src.infrastructure.secret_cipher;
 
 // ---------------------------------------------------------------------------
 // 1. OS Signals & Filesystem Helpers (Pure K via stdlib/os.k)
@@ -63,6 +64,47 @@ fn append_file_text(path: const u8[:], data: const u8[:]) -> bool {
 // 2. Crash-Consistent SQLite Online Snapshot (`VACUUM INTO`, Pure SQL / Zero C)
 // ---------------------------------------------------------------------------
 
+// Only for private VACUUM output or the offline restore target. Never
+// ignore a WAL on the live source. immutable=1 avoids creating new sidecars
+// during validation, including when the platform defaults to persistent WAL.
+fn snapshot_keys_match(path: const u8[:]) -> bool {
+    for suffix in ["-wal","-shm","-journal"] {
+        if stat_kind(str(path,suffix)[..],false) != 0 { return false; }
+    }
+    var absolute: u8[>..] = [];
+    if !realpath(path,absolute) { return false; }
+    var uri: u8[>..] = []; uri.append("file:");
+    let hex = "0123456789ABCDEF";
+    for c in absolute {
+        if c == '%' || c == '?' || c == '#' {
+            uri.push('%'); uri.push(hex[c >> 4]); uri.push(hex[c & 15]);
+        } else { uri.push(c); }
+    }
+    uri.append("?immutable=1"); uri.push(0);
+    let readonly_uri: i32 = 65;
+    var reader: u64 = 0;
+    defer { if reader != 0 { let _ = kboot_orm::raw_sqlite3_close_v2(reader); } }
+    if kboot_orm::raw_sqlite3_open_v2(uri[0],reader,readonly_uri,0) != kboot_orm::SQLITE_OK { return false; }
+    let schema = "SELECT COUNT(*) FROM sqlite_master WHERE name='k3s_enc_state'";
+    var check: u64 = 0;
+    if kboot_orm::raw_sqlite3_prepare_v2(reader,schema[0],schema.len as! i32,check,0) != kboot_orm::SQLITE_OK { return false; }
+    defer { let _ = kboot_orm::raw_sqlite3_finalize(check); }
+    if kboot_orm::sqlite_step(check) != kboot_orm::SQLITE_ROW { return false; }
+    if kboot_orm::sqlite_col_int(check,0) == 0 { return !secret_cipher::external_keys(); }
+    let query = "SELECT enabled,primary_key_id,primary_key,prev_key_id,prev_key FROM k3s_enc_state WHERE id=1";
+    var st: u64 = 0;
+    if kboot_orm::raw_sqlite3_prepare_v2(reader,query[0],query.len as! i32,st,0) != kboot_orm::SQLITE_OK { return false; }
+    defer { let _ = kboot_orm::raw_sqlite3_finalize(st); }
+    if kboot_orm::sqlite_step(st) != kboot_orm::SQLITE_ROW { return false; }
+    var kid: u8[>..] = []; var key: u8[>..] = []; var prev_id: u8[>..] = []; var prev: u8[>..] = [];
+    kboot_orm::stmt_text(st,1,kid); kboot_orm::stmt_text(st,2,key);
+    kboot_orm::stmt_text(st,3,prev_id); kboot_orm::stmt_text(st,4,prev);
+    var plain: u8[>..] = [];
+    return (!secret_cipher::external_keys() || kboot_orm::sqlite_col_int(st,0) == 1) &&
+           secret_cipher::open_key(kid[..],key[..],plain) && plain.len >= 16 &&
+           secret_cipher::open_key(prev_id[..],prev[..],plain);
+}
+
 fn sqlite_snapshot(src_db: const u8[:], dst_file: const u8[:], saving: bool = false) -> kboot_ddd::DomainError {
     if src_db.len == 0 || dst_file.len == 0 || !file_exists(src_db) {
         return kboot_ddd::err_infra("snapshot_failed", "source database does not exist");
@@ -99,6 +141,11 @@ fn sqlite_snapshot(src_db: const u8[:], dst_file: const u8[:], saving: bool = fa
         }
     }
 
+    return publish_snapshot(db,dst_file,saving);
+}
+
+fn publish_snapshot(db: const kboot_orm::Db&, dst_file: const u8[:], saving: bool = false,
+                    migrating: bool = false) -> kboot_ddd::DomainError {
     var nonce: u8[16] = [0;16];
     if !random_bytes(nonce[..]) { return kboot_ddd::err_infra("snapshot_failed","cannot allocate snapshot name"); }
     var tag: u8[>..] = [];
@@ -118,6 +165,17 @@ fn sqlite_snapshot(src_db: const u8[:], dst_file: const u8[:], saving: bool = fa
     if kboot_ddd::is_err(eerr) {
         let _ = delete_file(tmp_dst[..]);
         return kboot_ddd::err_infra("snapshot_failed", "SQLite online VACUUM INTO snapshot failed");
+    }
+    if (migrating && stat_kind(dst_file,false) != 0) || !snapshot_keys_match(tmp_dst[..]) || (!saving && file_exists(dst_file) &&
+       stat_size(dst_file,true) > 0 && !snapshot_keys_match(dst_file)) {
+        let _ = delete_file(tmp_dst[..]);
+        return kboot_ddd::err_infra("snapshot_failed","snapshot Secret key verification failed");
+    }
+    for suffix in ["-wal","-shm","-journal"] {
+        if stat_kind(str(dst_file,suffix)[..],false) != 0 {
+            let _ = delete_file(tmp_dst[..]);
+            return kboot_ddd::err_validation("snapshot","target must have no SQLite sidecars");
+        }
     }
     if !chmod(tmp_dst[..],384) || !rename_file(tmp_dst[..], dst_file) {
         let _ = delete_file(tmp_dst[..]);

@@ -29,7 +29,7 @@ TMP_CFGS="$(mktemp -d "/tmp/k3s-tla-large-XXXXXX")"
 trap 'rm -rf "$TMP_CFGS"' EXIT
 export JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:-} -Djava.io.tmpdir=$TMP_CFGS"
 
-echo "=== K3s Enterprise GA Formal Verification Suite (10 TLA+ Specs / 36 Invariants, sync=$BASE_REF) ==="
+echo "=== K3s Enterprise GA Formal Verification Suite (10 TLA+ Specs / 38 Invariants, sync=$BASE_REF) ==="
 
 echo ""
 echo "--- [1/5] Code Anchor Verification (anchors.sh) ---"
@@ -86,6 +86,8 @@ INVARIANT NoPlaintextPersisted
 INVARIANT TamperAlwaysRejected
 INVARIANT WrongKeyRejected
 INVARIANT DecryptMatchesPlaintext
+INVARIANT WrappedOnly
+INVARIANT ExternalRequired
 CFG
 
 cat > "$TMP_CFGS/AgentJoinAndLeaseFailover.large.cfg" <<'CFG'
@@ -216,20 +218,28 @@ run_mutant "ResourceVersionCAS / OutboxMatchesCommittedWrites" \
     "outboxCount' = outboxCount + 1" "outboxCount' = outboxCount"
 
 run_mutant "SecretEncryptionAtRest / NoPlaintextPersisted" \
-    specs/tla/SecretEncryptionAtRest.tla specs/tla/SecretEncryptionAtRest.cfg 52 \
+    specs/tla/SecretEncryptionAtRest.tla specs/tla/SecretEncryptionAtRest.cfg 55 \
     'storedFormat'\'' = "encrypted"' 'storedFormat'\'' = "plaintext"'
 
 run_mutant "SecretEncryptionAtRest / TamperAlwaysRejected" \
-    specs/tla/SecretEncryptionAtRest.tla specs/tla/SecretEncryptionAtRest.cfg 96 \
+    specs/tla/SecretEncryptionAtRest.tla specs/tla/SecretEncryptionAtRest.cfg 104 \
     'IF ~tampered /\ k = storedKey /\ kid = storedKeyId' 'IF k = storedKey /\ kid = storedKeyId'
 
 run_mutant "SecretEncryptionAtRest / WrongKeyRejected" \
-    specs/tla/SecretEncryptionAtRest.tla specs/tla/SecretEncryptionAtRest.cfg 96 \
+    specs/tla/SecretEncryptionAtRest.tla specs/tla/SecretEncryptionAtRest.cfg 104 \
     'IF ~tampered /\ k = storedKey /\ kid = storedKeyId' 'IF ~tampered /\ kid = storedKeyId'
 
 run_mutant "SecretEncryptionAtRest / DecryptMatchesPlaintext" \
-    specs/tla/SecretEncryptionAtRest.tla specs/tla/SecretEncryptionAtRest.cfg 98 \
+    specs/tla/SecretEncryptionAtRest.tla specs/tla/SecretEncryptionAtRest.cfg 106 \
     "lastDecryptVal' = storedPlaintext" 'lastDecryptVal'\'' = "CORRUPT"'
+
+run_mutant "SecretEncryptionAtRest / WrappedOnly" \
+    specs/tla/SecretEncryptionAtRest.tla specs/tla/SecretEncryptionAtRest.cfg 56 \
+    "diskKey' = \"wrapped\"" "diskKey' = \"raw\""
+
+run_mutant "SecretEncryptionAtRest / ExternalRequired" \
+    specs/tla/SecretEncryptionAtRest.tla specs/tla/SecretEncryptionAtRest.cfg 104 \
+    'supplied = "correct"' 'TRUE'
 
 run_mutant "AgentJoinAndLeaseFailover / NoUnauthenticatedAgentJoin" \
     specs/tla/AgentJoinAndLeaseFailover.tla specs/tla/AgentJoinAndLeaseFailover.cfg 64 \
@@ -327,4 +337,4 @@ done
 "$SCRIPTS/escape-hatches.sh" "$BASE_REF"
 
 echo ""
-echo "=== ALL 10 TLA+ SPECS (36/36 INVARIANTS) VERIFIED WITH 0 ESCAPE HATCHES ==="
+echo "=== ALL 10 TLA+ SPECS (38/38 INVARIANTS) VERIFIED WITH 0 ESCAPE HATCHES ==="

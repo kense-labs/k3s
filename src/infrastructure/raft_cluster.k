@@ -1,6 +1,7 @@
 namespace raft_cluster;
 
 import std;
+import src.infrastructure.secret_cipher;
 import os;
 import json;
 import base64;
@@ -758,6 +759,9 @@ fn handle_raft_rpc(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path
         return true;
     }
     if req.path[..] == "/_k3s/raft/enc-sync" {
+        if secret_cipher::external_keys() {
+            kboot_http::resp_json(resp,403,"{}"); return true;
+        }
         if m.role[..] != "leader" {
             kboot_http::resp_json(resp, 409, "{\"error\":\"not leader\"}");
             return true;
