@@ -45,7 +45,8 @@ def delivery_proxy(agent, root, port):
                     return
                 if self.path == "/api/v1/pods" and response.status == 200:
                     items = json.loads(data)["items"]
-                    scheduled.extend(p["metadata"]["name"] for p in items if p["status"]["phase"]=="Scheduled")
+                    scheduled.extend(p["metadata"]["name"] for p in items
+                                     if p["status"]["phase"] in ("Scheduled", "Pending") and p.get("spec", {}).get("nodeName"))
                     observed.update(p["metadata"]["name"] for p in items
                                     if p["status"]["phase"] == "Running")
                 self.send_response(response.status)

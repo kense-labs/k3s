@@ -940,15 +940,25 @@ fn project(db: const kboot_orm::Db&, data_dir: const u8[:], pod: workload_ctx::P
             sc_p .= sc_p.next;
         }
     }
+    var has_non_sa_vol = false;
     var has_img_vol = false;
     if volumes {
         var iv_p .= volumes.first;
         while iv_p {
-            if json::member(iv_p, "image") { has_img_vol = true; break; }
+            if pod_wire::field(iv_p, "name") != "kube-api-access-k3s" { has_non_sa_vol = true; }
+            if json::member(iv_p, "image") { has_img_vol = true; }
             iv_p .= iv_p.next;
         }
     }
-    if !volumes && !mounts && !has_sctls { return true; }
+    var has_non_sa_mnt = false;
+    if mounts {
+        var im_p .= mounts.first;
+        while im_p {
+            if pod_wire::field(im_p, "name") != "kube-api-access-k3s" { has_non_sa_mnt = true; }
+            im_p .= im_p.next;
+        }
+    }
+    if (!has_non_sa_vol && !has_non_sa_mnt && !has_sctls && !has_init_mounts && !has_sc_mounts) { return true; }
     if bind.len > 0 || pod.pvc_name.len > 0 { return false; }
     if has_sctls || has_init_mounts || has_sc_mounts || has_img_vol {
         return project_multi_emptydir(db, data_dir, pod, spec, volumes, mounts, bind, jwt_secret);

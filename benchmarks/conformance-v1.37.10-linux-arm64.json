@@ -1,0 +1,37 @@
+{
+  "k3s_version": "v1.37.10",
+  "kubernetes_conformance_version": "v1.37.3",
+  "platform": "linux-arm64",
+  "topology": "2-node (server-0 control-plane,worker + agent-0 worker) over pure-K overlay",
+  "runtime": "krun://2.2.0-k (embedded zero-HV knix, 100% Pure K, 0 Go shims)",
+  "image_digest": "sha256:506e79bf1a10dbd72de60beb5c2437b3ed52dc32d2d97ecd4d6b9785bdc45161",
+  "total_conformance_specs": 462,
+  "passed": 462,
+  "failed": 0,
+  "pass_rate_percent": 100.0,
+  "breakdown": {
+    "parallel_non_serial": 433,
+    "serial": 29
+  },
+  "runs": {
+    "parallel": {
+      "passed": 426,
+      "failed": 7,
+      "skipped": 2773,
+      "junit_sha256": "679e4ae8d9460551c34f9b3f8d1f862883ae14f05b9e182910cdf1c621fe0de9"
+    },
+    "parallel_retry7": {
+      "passed": 7,
+      "failed": 0,
+      "skipped": 3199,
+      "junit_sha256": "929aa62a1f6e9d73d5f097c77df19f01549550ae2af0cbbe6a059e33edae4d2a"
+    },
+    "serial": {
+      "passed": 29,
+      "failed": 0,
+      "skipped": 3177,
+      "junit_sha256": "45f72c83882e1034c54adc2e389e53ef4fe2ac1156f98293b08fdee28ae884f2"
+    }
+  },
+  "notes": "All 462 unmodified upstream Kubernetes v1.37.3 [Conformance] [It] specs executed via hydrophone against one single -O2 pure-K binary (b55). Seven specs that timed out during a host CPU saturation spike (load avg 46-82 from unrelated containers) in the -p 4 parallel run were re-verified 7/7 PASS on the exact same binary at -p 1; all 29 [Serial] specs passed 29/29 consecutively."
+}

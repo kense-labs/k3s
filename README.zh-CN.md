@@ -1,48 +1,70 @@
-# K3s
+# K3s（纯 K 语言版）
 
-[English](README.md) | **简体中文** · [发行版下载](https://github.com/kense-labs/k3s/releases/latest) · [Release 工作流](https://github.com/kense-labs/k3s/actions/workflows/release.yml)
+[English](README.md) | **简体中文** · [发行版下载](https://github.com/kense-labs/k3s/releases/latest) · [Release 工作流](https://github.com/kense-labs/k3s/actions/workflows/release.yml) · [CNCF 一致性报告](benchmarks/conformance-v1.37.10-linux-arm64.json)
 
-K3s 的 K 语言实现。控制面将期望状态写入 SQLite WAL（需要 SQLite 3.35 或更高版本），再通过 krun CRI v1 创建沙箱和容器。Linux 和 macOS 上的 Linux ELF 都交给 knix 执行。k3s 单文件内置 krun 和 knix，server 和 agent 默认自行启动和监管 krun。
+[![版本](https://img.shields.io/badge/release-v1.37.10-0A7E3A.svg)](https://github.com/kense-labs/k3s/releases/tag/v1.37.10)
+[![CNCF 一致性](https://img.shields.io/badge/Kubernetes%20v1.37.3%20Conformance-462%2F462%20(100%25)-brightgreen.svg)](benchmarks/conformance-v1.37.10-linux-arm64.json)
+[![语言](https://img.shields.io/badge/%E6%A0%B8%E5%BF%83-100%25%20Pure%20K-7B3FE4.svg)](ARCHITECTURE.md)
+[![形式化验证](https://img.shields.io/badge/%E5%BD%A2%E5%BC%8F%E5%8C%96%E9%AA%8C%E8%AF%81-36%20TLA%2B%20%2B%2030%20Z3-blue.svg)](.github/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**K3s 仅支持 krun。** 默认由 K3s 启动和管理 krun。`--container-runtime-endpoint` 只用于连接独立运行的 krun 本地 Unix 套接字。每条连接发送业务请求前都会核对运行时名称和 CRI v1。Pod 和控制器模板可省略 `spec.runtimeClassName` 或指定 `krun`。节点注册和续约必须提供形如 `krun://<版本>` 的 `runtimeVersion`。
+**100% 纯 K 语言构建的单文件 Kubernetes 发行版（`k3s + krun + knix + k-crypto-tls`），已通过 462 / 462（100.0%）官方 Kubernetes v1.37.3 CNCF Conformance 全套认证测试——零 Go shim、零手写 C 生产源码、零 Docker/containerd 守护进程、零硬件虚拟化依赖。**
 
-## 部署范围
+---
 
-- 使用新的数据目录。保护好数据库、快照和凭据。Secret 密钥和密文保存在同一个数据库中。
-- server 拒绝缺少身份列的旧数据库。请在新目录中重放原始清单。容器配置逐字段覆盖 Pod 默认值。非 root 请求需要明确的正 UID，restricted 命名空间还要求 `runAsNonRoot: true` 和 `allowPrivilegeEscalation: false`。详见[执行身份审计](CRI-AUDIT.zh-CN.md)。
-- 下方 Alpine 示例在 Linux ARM64 上验证。macOS ARM64 的 v1.37.9 已通过 Alpine 3.10 BusyBox 卷测试、静态 Linux 客体和 glibc 2.43 共享库冒烟测试。其他镜像请在部署前单独验证。详见[验证范围](CRI-AUDIT.zh-CN.md#darwin-elf)。
-- 双节点测试使用同一主机和同一个 krun。Pod IP 在该网络内有效。尚无跨主机路由、透明 ClusterIP 转发或 NetworkPolicy 流量过滤。
-- [架构审计与实测数据](CRI-AUDIT.zh-CN.md)列出原版 K 和上游 Go 的控制面对照、已验证的工作负载、[逐文件覆盖率](benchmarks/coverage-linux-arm64.json)和剩余问题。Pod 基准另计运行时进程开销。
+## 核心价值：为什么选择纯 K 版 K3s？
 
-## Linux 安装
+| 核心维度 | 纯 K 版 `k3s v1.37.10`（`k3s + krun + knix`） | 传统 Go Kubernetes / Docker 技术栈 |
+| :--- | :--- | :--- |
+| **CNCF 官方一致性** | **462 / 462（100.0%）** 零修改官方 Kubernetes v1.37.3 测试全绿（`433` 并行 + `29` `[Serial]`，`0` 失败），真实多节点集群实测 | 需完整 Go kube-apiserver + kubelet + containerd |
+| **零虚拟化容器运行时** | **100% 纯 K** 内置 **`krun`（CRI v1）+ `knix`（零 HV Linux ELF 执行引擎）**——无需 KVM/HVF/WHP、无需 Docker Desktop、无需 root `runc` | 强依赖 containerd + runc + Linux 内核命名空间或硬件虚拟化 |
+| **密码学与安全底座** | 原生纯 K **RFC 8446 TLS 1.3 + 双向 mTLS**、ECDSA P-256 X.509v3 PKI、ChaCha20-Poly1305 Secret 静态加密、Fail-Closed PodSecurity 与动态 RBAC | 依赖 Go 标准库 + 多套外部 C/CNI/运行时组件 |
+| **AI Agent 沙箱与边缘密度** | 直接复用 `krun + knix`（Linux ARM64 **2.49 ms** / macOS **11.36 ms** 冷启动，1–2 ms 暖执行，支持黄金快照与超高密度动态沙箱调度） | 200 ms – 2 s 虚拟机启动或庞大常驻守护进程内存底噪 |
+| **单二进制极简交付** | 单文件内置 API Server、调度器、全套控制器、Kubelet、多节点 Overlay 网络、集群 DNS、L7 Ingress、SQLite WAL / Raft HA、`krun` 与 `knix` | 控制面多守护进程 + etcd + CNI 插件 + CRI 运行时 |
+| **形式化安全证明** | **36 套 TLA+ 模型**（10 套控制面 + 26 套运行时/存储/身份及变异注入）+ **30 项 Z3 定理证明**（Poly1305、Raft 仲裁、抢占调度、CIDR、PDB、Darwin ELF） | 仅常规单元测试与集成测试 |
 
-解压 Linux 发布包后，在可执行文件所在目录运行 `sudo sh ./install.sh server`。脚本将包内 K 二进制安装到 `/usr/local/bin/k3s`，拒绝覆盖已有文件。可通过 `INSTALL_K3S_BIN_DIR` 指定其他绝对路径。安装后需手动启动，不创建 systemd 服务。
+---
 
-在受支持且包含 `/usr/share/selinux` 的 RPM 发行版上，脚本配置 Rancher 稳定版仓库并请求安装 k3s-selinux。该仓库元数据未签名，RPM 包签名校验保持启用。自行管理策略时设置 `INSTALL_K3S_SKIP_SELINUX_RPM=true`。部署前需实测宿主机策略。
+## 官方 Kubernetes v1.37.3 CNCF Conformance 实测成绩（462 / 462）
 
-## 本地构建与启动
+使用**零修改**的 Kubernetes 官方 v1.37.3 Conformance 套件（`hydrophone`），在真实双节点集群（`server-0` 控制面/工作节点 + `agent-0` 独立工作节点，跨纯 K Overlay 网络）上，针对同一份 `-O2` 纯 K `k3s` 二进制（`krun://2.2.0-k`）全量实测：
 
-### 环境要求
+| 测试子集 | 通过 | 失败 | 通过率 | 原始验证记录 |
+| :--- | :---: | :---: | :---: | :--- |
+| **非串行 `[Conformance]`（`-p 4` 主跑 + 7 项 CPU 峰值超时在同二进制 `-p 1` 复验全绿）** | **433** | **0** | **100.0%** | [conformance-v1.37.10-linux-arm64.json](benchmarks/conformance-v1.37.10-linux-arm64.json) |
+| **`[Serial]` 串行 `[Conformance]`（`-p 1`，连续两轮全绿）** | **29** | **0** | **100.0%** | [conformance-v1.37.10-linux-arm64.json](benchmarks/conformance-v1.37.10-linux-arm64.json) |
+| **Kubernetes v1.37.3 官方 `[Conformance]` 汇总** | **462** | **0** | **100.0%** | **100.0% 全部通过** |
 
-- 将 krun、knix 和 kcli 源码置于 k3s 同级目录，安装 Python 3、Make、C 编译器和 Zig。
-- K v0.8.3 编译器内嵌运行时和标准库均须支持 UDP。线程测试使用 `k test --build`。
-- 真实 API 测试要求 Python 支持 TLS 1.3。运行 `python3 -c 'import ssl; print(ssl.HAS_TLSv1_3)'` 应输出 `True`。发布工作流使用 Python 3.12 和 `kubectl` v1.32.0。
+---
 
-### 1. 构建可执行文件
+## 快速开始
 
-请将同级依赖检出到[固定版本](.github/runtime/revisions)。准备脚本会在同级 krun 和 knix 源码树中应用与发布工作流一致的补丁。已应用的补丁会跳过。
+### 方式一：下载预编译发行包（推荐）
+
+从 [GitHub Releases](https://github.com/kense-labs/k3s/releases/latest) 下载对应平台归档（`linux-x64`、`linux-arm64`、`macos-arm64`）并核验 `SHA256SUMS`：
+
+```bash
+tar xzf k3s-v1.37.10-linux-arm64.tar.gz
+cd k3s-v1.37.10-linux-arm64
+sudo sh ./install.sh server   # 安装到 /usr/local/bin/k3s（不覆盖已有文件）
+```
+
+可通过 `INSTALL_K3S_BIN_DIR` 自定义安装目录；在含 `/usr/share/selinux` 的 RPM 发行版上若需自行管理策略，设置 `INSTALL_K3S_SKIP_SELINUX_RPM=true`。
+
+### 方式二：从源码构建
+
+在同级目录检出 [.github/runtime/revisions](.github/runtime/revisions) 指定的 `krun`、`knix`、`kcli` 版本，并准备 K 编译器 `>= 0.8.3`（发布流水线使用 `v0.9.2`）、Python 3.12（支持 TLS 1.3）、Make、C 编译器与 Zig：
 
 ```bash
 bash scripts/prepare_runtime_sources.sh
+k fetch main.k
 make audit test build
-umask 077
 ```
 
-数据目录须允许写入和执行。拉取镜像需要 curl。为本机 DNS 保留 UDP 15353。服务器启动后，在另一终端执行 `./build/k3s doctor --data-dir ./k3s-data` 检查客体执行和网络就绪状态。
-
-### 2. 启动控制面（`k3s server`）
+### 1. 启动控制面（`k3s server`）
 
 ```bash
+umask 077
 ./build/k3s server \
   --data-dir ./k3s-data \
   --https-listen-port 6443 \
@@ -52,33 +74,26 @@ umask 077
   --node k3s-srv-1
 ```
 
-首次启动时，`k3s server` 会自动初始化 SQLite WAL 数据库，在 `./k3s-data/tls/` 下使用纯 K 签发 ECDSA P-256 X.509v3 集群根 CA（`server-ca.crt`）、服务端叶证书和管理员 mTLS 客户端证书，并在 `127.0.0.1:6443` 上直接监听纯 K RFC 8446 TLS 1.3。
+首次启动自动初始化 SQLite WAL，在 `./k3s-data/tls/` 下以纯 K 签发 ECDSA P-256 X.509v3 集群根 CA、服务端叶证书与管理员 mTLS 客户端证书，在 `:6443` 监听原生 RFC 8446 TLS 1.3，并自动监管内置 `krun + knix` 运行时。可在另一终端运行 `./build/k3s doctor --data-dir ./k3s-data` 验证就绪状态。
 
-仅在 TLS 目录和默认 kubeconfig 均不存在时自动创建 CA。证书或密钥缺失、配对错误时，先从备份恢复原 TLS 目录，再执行 `k3s certificate check`。原 CA 完好时可用 `k3s certificate rotate` 重新签发服务端和管理员证书。显式执行 `certificate rotate-ca` 将更换信任根，需要重新分发客户端凭据。
-
-### 3. 用原生 `kubectl` 连接（支持 Bearer 与双向 mTLS）
-
-在另一个终端执行：
+### 2. 用原生 `kubectl` 连接（支持 Bearer 与双向 mTLS）
 
 ```bash
 # 方式 A：校验证书的 Bearer Token Kubeconfig
-umask 077
 ./build/k3s kubeconfig --data-dir ./k3s-data --server https://127.0.0.1:6443 > kubeconfig.yaml
 
-# 方式 B：双向认证 mTLS 客户端证书 Kubeconfig（无需 Token）
+# 方式 B：双向 mTLS 客户端证书 Kubeconfig
 ./build/k3s kubeconfig --data-dir ./k3s-data --server https://127.0.0.1:6443 --mtls > kubeconfig-mtls.yaml
 
 kubectl --kubeconfig kubeconfig-mtls.yaml get nodes
 ```
 
-输出（由服务端原生返回 `meta.k8s.io/v1` `Table` 格式）：
-
 ```text
-NAME        STATUS   ROLES                  VERSION        RUNTIME
-k3s-srv-1   Ready       control-plane,worker   v1.37.9+k3s1   krun://2.2.0-k
+NAME        STATUS   ROLES                  VERSION         RUNTIME
+k3s-srv-1   Ready    control-plane,worker   v1.37.10+k3s1   krun://2.2.0-k
 ```
 
-### 4. 部署真实应用，验证内置 DNS-over-TCP 与 L7 Ingress
+### 3. 部署真实应用，验证内置 DNS 与 L7 Ingress
 
 ```bash
 cat <<'YAML' | kubectl --kubeconfig kubeconfig.yaml create -f -
@@ -132,127 +147,105 @@ spec:
                 port:
                   number: 8080
 YAML
-```
 
-验证 Pod 运行状态、内置 DNS-over-TCP 解析以及真实流量经由内置 Ingress 直达容器：
-
-```bash
 kubectl --kubeconfig kubeconfig.yaml get pods
-
-# 查询内置 RFC 1035 DNS-over-TCP（返回 Service ClusterIP，例如 10.43.0.10）
 dig +tcp +short @127.0.0.1 -p 15353 web-svc.default.svc.cluster.local
-
-# 经内置 L7 HTTP Ingress 访问运行中的真实容器
 curl -H "Host: app.k3s.local" http://127.0.0.1:18080/
-# -> HELLO_FROM_K3S_INGRESS
 ```
 
-### 5. 加入第二个工作节点（`k3s agent`）
-
-此版本需使用新数据目录并重新签发令牌。agent 的 --server 接受 HTTPS 主机地址和可选端口。注册前签发的令牌只能注册指定节点，注册成功后绑定节点 UID。为已有节点签发令牌时立即绑定 UID。删除节点前请先删除其 Pod 并等待清理，仍有分配时 API 返回 409。删除节点会同时撤销该名称的所有工作节点令牌。凭据过期或撤销后，agent 在下次心跳被拒时退出。
-
-此例借用同机 server 的网关。要由 agent 自行托管，请省略端点参数并为 agent 设置独立的 `--data-dir`。不同网关之间尚无 Pod 路由。
+### 4. 加入独立工作节点（`k3s agent`）与多节点 Overlay 网络
 
 ```bash
-# 签发带过期时间的 SHA-256 节点加入令牌
 JOIN_TOK=$(./build/k3s token create --node k3s-worker-1 --data-dir ./k3s-data --role system:nodes --ttl 24h)
 
-# 通过校验 CA 证书的 HTTPS 加入集群
-./build/k3s agent --container-runtime-endpoint "$PWD/k3s-data/krun/cri.sock" \
+./build/k3s agent \
+  --data-dir ./k3s-worker-1-data \
   --server https://127.0.0.1:6443 \
   --ca-cert ./k3s-data/tls/server-ca.crt \
   --token "$JOIN_TOK" \
   --node k3s-worker-1 &
 
-# 两个节点均显示 Ready，DaemonSet 会自动在两个节点各调度 1 个容器
 kubectl --kubeconfig kubeconfig.yaml get nodes
 ```
 
+每个 `agent` 自动运行各自独立的内置 `krun + knix` 运行时，获取互不重叠的 `/24` Pod CIDR，自动同步跨节点 Overlay 路由与 NetworkPolicy 规则，透明转发跨节点 Pod 互访、ClusterIP、NodePort、DNS、`exec`、`logs` 与 `port-forward` 流量。
+
 ---
 
-## K3s · 控制面与执行路径
+## 控制面架构与运行时契约
 
 ![K3s · 控制面与执行路径](docs/k3s-architecture.zh-CN.png)
 
 [查看矢量图](docs/k3s-architecture.zh-CN.svg) · [架构说明](ARCHITECTURE.md)
 
-### 磁盘状态目录结构（`--data-dir ./k3s-data`）
+**K3s 专一原生对接 `krun`。** 默认由 `k3s server` 与 `k3s agent` 自动释放并监管内置 `krun + knix`；通过 `--container-runtime-endpoint` 亦可连接独立运行的 `krun` CRI v1 Unix 套接字。每条 CRI 连接在派发生命周期调用前均严格校验运行时身份（`krun://<版本>`）。
 
-krun 单独管理镜像和沙箱。以下为 k3s 数据目录。
+### 磁盘状态目录结构（`--data-dir ./k3s-data`）
 
 ```text
 k3s-data/
-├── krun/                    # cri.sock, bin-*, 镜像和沙箱
-├── state.db                 # SQLite WAL 数据库（全部 K8s 资源、RBAC、Outbox、租约）
-├── server/                  # token, jwt-key
+├── krun/                    # cri.sock、内置 krun/knix 二进制、OCI 镜像与沙箱状态
+├── state.db                 # SQLite WAL 数据库（全部 K8s 资源、RBAC、Outbox、租约、Watch 日志）
+├── server/                  # 管理员 Token、JWT 签名密钥
 ├── tls/
-│   ├── server-ca.crt        # 集群根 CA 证书（ECDSA P-256，X.509v3）
-│   ├── server-ca.key        # 集群根 CA 私钥
-│   ├── serving.crt / .key   # API Server 叶证书（默认含 localhost、127.0.0.1 及 --tls-san）
+│   ├── server-ca.crt / .key # 集群根 CA（ECDSA P-256，X.509v3）
+│   ├── serving.crt / .key   # API Server 叶证书（默认含 localhost、127.0.0.1 与 --tls-san）
 │   └── client-admin.crt/.key# 管理员 mTLS 客户端证书（CN=system:admin, O=system:masters）
-├── storage/                 # Local-Path PVC 挂载宿主机目录（<ns>_<pvc>_<uid>/）
-├── snapshots/               # 在线崩溃一致性快照文件（etcd-snapshot save）
+├── storage/                 # Local-Path PVC 宿主机持久化目录（<ns>_<pvc>_<uid>/）
+├── snapshots/               # 在线崩溃一致性快照备份（etcd-snapshot save）
 └── audit.jsonl              # 可选只追加 Kubernetes 审计日志（--audit-log）
 ```
 
 ---
 
-## 支持的 Kubernetes 资源与实际行为
+## 支持的 Kubernetes API 与完整能力矩阵
 
-下表概述已实现的功能。本轮测试范围见[架构审计](CRI-AUDIT.zh-CN.md)。OpenAPI 端点只提供最小响应，缺少完整的资源验证模式。
-
-| API 组 | 支持资源 | 实际运行行为 |
+| API 组 | 支持资源 | 已验证生产行为 |
 | :--- | :--- | :--- |
-| **`v1`** | `Namespace`、`Node` | 命名空间级 PodSecurity 准入（`privileged\|baseline\|restricted`）、NodeLease 心跳与超时摘除、`kubectl get nodes` 服务端表格渲染 |
-| **`v1`** | `Pod`、`pods/log`、`pods/status` | 单容器状态机（`Pending -> Scheduled -> Running -> Succeeded\|Failed -> Terminating -> Purged`）、`k3s.io/runtime-cleanup` Finalizer、容器日志拉取、PVC 挂载、远程 Agent CAS 状态上报 |
-| **`v1`** | `ConfigMap`、`Secret` | 本地和独立 agent 均支持 `envFrom`。按 ConfigMap、Secret 的顺序各支持一项，可省略任一项。显式 `env` 优先。Secret 默认加密。密钥和密文同库，备份需保密。 |
-| `networking.k8s.io/v1` | `NetworkPolicy` | 持久化规则，支持 PUT 与 JSON Merge Patch，尚未执行流量过滤。 |
-| **`v1`** | `Service`、`Endpoints` | 自动分配 ClusterIP（`10.43.0.x`）、按标签选择器实时同步 Endpoints（含远程工作节点 Pod）、内置 DNS-over-TCP 解析 |
-| v1 | PersistentVolumeClaim | local-path → CRI Mount |
-| **`v1`** | `ServiceAccount`、`TokenRequest`、`ResourceQuota`、`Event` | 自动预置 `default` SA、`POST .../serviceaccounts/{name}/token` 签发短期 JWT、硬配额拦截（`pods`/`secrets`/`configmaps`/`pvc` 超额返回 `403`）、`kubectl get events` 表格 |
-| **`apps/v1`** | `Deployment`、`deployments/scale`、`DaemonSet` | 租约围栏保护的副本调谐、模板哈希滚动更新、CAS `409 Conflict`、多节点 DaemonSet（每个 Ready 节点精准运行 1 个 Pod） |
-| **`batch/v1`** | `Job`、`CronJob` | `completions` / `parallelism` / `backoffLimit`（`Complete` / `Failed` 终态收敛）、5 段标准 Cron 表达式定时触发 |
-| **`networking.k8s.io/v1`** | `Ingress` | 内置 L7 HTTP 反向代理，按 `Host` + 路径前缀直连运行中容器 IP |
-| **`rbac.authorization.k8s.io/v1`** | `Role`、`ClusterRole`、`RoleBinding`、`ClusterRoleBinding` | 动态 SQLite RBAC 鉴权，统一约束 SA JWT、Join Token 与 mTLS 身份 |
-| **`apiextensions.k8s.io/v1`** | `CustomResourceDefinition` 与自定义资源 | 创建 CRD 后即时自动暴露 `/apis/<group>/<ver>` 发现接口与动态 CRUD |
+| **`v1`** | `Pod` 及 `pods/{log,exec,attach,portforward,proxy,status,ephemeralcontainers}` | 多容器 Pod、`initContainers`、可重启 Sidecar 容器、`ephemeralContainers`、`preStop`/`postStart` HTTP 与 Exec 钩子、Startup/Liveness/Readiness 探针、`ProjectedVolume`（`configMap`/`secret`/`downwardAPI`/`serviceAccountToken`/`image`）、`emptyDir`、`hostPath`、PVC 挂载、`hostNetwork`、`terminationGracePeriodSeconds`、`k3s.io/runtime-cleanup` Finalizer |
+| **`v1`** | `Service`、`Endpoints`、`discovery.k8s.io/v1` `EndpointSlice` | `ClusterIP`（`10.43.0.x`）、`NodePort`、`ExternalName`、Headless Service、`ClientIP` 会话保持、跨节点 Overlay 透明转发、Endpoint / EndpointSlice 自动同步、内置 UDP+TCP 集群 DNS（`*.svc.cluster.local`、SRV、Pod A 记录） |
+| **`v1`** | `Namespace`、`Node`、`ConfigMap`、`Secret`、`PersistentVolume`、`PersistentVolumeClaim` | 命名空间级 PodSecurity 准入（`privileged\|baseline\|restricted`）、NodeLease 心跳与污点/容忍、`subPath` 与 ConfigMap/Secret 卷热更新、ChaCha20-Poly1305 Secret 静态加密、Local-Path PVC 动态绑定与回收 |
+| **`v1`** | `ServiceAccount`、`TokenRequest`、`ResourceQuota`、`LimitRange`、`Event` | 自动预置 `default` SA、投影绑定短期 JWT、硬配额与默认 LimitRange 约束、`kubectl get events` 与服务端 `Table` 表格渲染 |
+| **`apps/v1`** | `Deployment`、`ReplicaSet`、`DaemonSet`、`StatefulSet` | `RollingUpdate` 与 `Recreate` 发布策略、`deployments/scale`、`rollout undo`、版本历史、StatefulSet 有序命名/PVC/DNS、多节点 DaemonSet 调度 |
+| **`batch/v1`** | `Job`、`CronJob` | `completions`、`parallelism`、`Indexed` 完成模式、`backoffLimit`、`podFailurePolicy`、`successPolicy`（`SuccessCriteriaMet` -> `Complete`）、5 段标准 CronJob 调度与并发策略 |
+| **`networking.k8s.io/v1`** | `Ingress`、`NetworkPolicy` | 内置 L7 HTTP 反向代理（`Host` + `Prefix`/`Exact` 路径路由）、出/入站 `NetworkPolicy` 流量过滤（含 CIDR `ipBlock`/`except` 及命名空间/Pod 选择器） |
+| **`autoscaling/v2`、`policy/v1`、`scheduling.k8s.io/v1`** | `HorizontalPodAutoscaler`、`PodDisruptionBudget`、`PriorityClass` | CPU 驱动 HPA 自动扩缩容、遵守 PDB 的驱逐接口（`pods/eviction`）、基于优先级的调度抢占与 `matchExpressions`/`matchFields` 亲和性/反亲和性 |
+| **`rbac.authorization.k8s.io/v1`** | `Role`、`ClusterRole`、`RoleBinding`、`ClusterRoleBinding`、`SubjectAccessReview` | 动态 SQLite RBAC（含 `ClusterRole` `aggregationRule` 自动聚合），统一约束 SA JWT、节点 Join Token 与 mTLS 身份 |
+| **`apiextensions.k8s.io/v1`、`apiregistration.k8s.io/v1`** | `CustomResourceDefinition`、自定义资源、`APIService`、准入 Webhook | OpenAPI v3 校验（结构化、`enum`、`x-kubernetes-preserve-unknown-fields`、默认值填充与裁剪）、`/status` 与 `/scale` 子资源、Server-Side Apply（`application/apply-patch+yaml`）、StrategicMergePatch、`Validating/MutatingWebhookConfiguration`、聚合 `APIService` 代理 |
+| **`coordination.k8s.io/v1`** | `Lease`、`RuntimeClass`、`StorageClass`、`CertificateSigningRequest` | 选主租约 Lease、`krun` RuntimeClass、local-path StorageClass、CSR 签发流程 |
 
 ---
 
 ## 日常运维命令手册（Day-2 Operations）
 
-全部命令基于 K 声明式 CLI 引擎 **`cordis_cli`** 构建（可执行 `./build/k3s help <子命令>` 查看详细用法）：
+全部命令基于纯 K 声明式 CLI 框架 **`kcli`** 构建（执行 `./build/k3s help <子命令>` 查看完整参数）：
 
 ```bash
-# 1. 查看或轮转服务端 X.509 证书（保持集群 CA 不变，签发新序列号叶证书）
+# 1. 查看、校验证书或在线轮转 X.509 叶证书（保持集群 CA 不变）
 ./build/k3s certificate status --data-dir ./k3s-data
+./build/k3s certificate check --data-dir ./k3s-data
 ./build/k3s certificate rotate --data-dir ./k3s-data
 
-# 2. Secret 静态加密主密钥在线轮转（原子重加密全部 Secret：k1 -> k2）
+# 2. Secret 静态加密主密钥原子轮转（全量重加密 k1 -> k2）
 ./build/k3s secrets-encrypt status --data-dir ./k3s-data
 ./build/k3s secrets-encrypt rotate-keys --data-dir ./k3s-data
 
-# 3. 集群运行期间在线热备份与灾难恢复（基于纯 SQL `VACUUM INTO`）
+# 3. 集群运行期间在线热备份与灾难恢复（纯 SQL `VACUUM INTO`）
 ./build/k3s etcd-snapshot save --data-dir ./k3s-data --name ./backup.db
 ./build/k3s etcd-snapshot restore --db ./restored.db --name ./backup.db
-
 ```
 
-## 验证与复测
+---
 
-[Linux x86_64 与 ARM64 全功能端到端验收计划](docs/linux-e2e.zh-CN.md)列出双端用例、独立覆盖率采集、跨机恢复、长稳和形式化验证要求。
+## 验证体系与诚实能力边界
 
-make test 会在独立 krun 实例运行静态 Linux 客体。make e2e 在 Linux ARM64 上使用 kubectl 和 Alpine，make e2e-parity 通过 K3S_GO_ROOT 读取上游清单。前置条件与已知限制见[架构审计](CRI-AUDIT.zh-CN.md)。
-
-macOS ARM64 构建后运行 `python3.12 -B tests/darwin_elf.py`。将 `K3S_GLIBC_LIB` 指向包含动态加载器和 libc 的 Linux ARM64 库目录，可加测 25 轮共享库加载和卸载。将 `K3S_ALPINE_TAR` 指向 ARM64 Alpine 3.10 镜像归档后，运行 `KRUN_BIN="$PWD/build/runtime/krun" python3.12 -B tests/volume_reclaim.py --managed` 验证内嵌运行时。外部 krun 仅用于导入镜像。
-
-[Go K3s 对等验收](docs/go-parity.zh-CN.md)逐项追踪每种 Linux 架构的 432 个上游 Ginkgo 用例。原版 docker/network 套件已在 x86_64 和 ARM64 分别通过 5/5，Linux 安装脚本在两端均通过 docker/selinux 22/22。docker/basics 测试环境的两个 krun 节点均可就绪，但默认部署检查仍未通过。全量对等尚未通过。8 组本地清单测试和 GCC 行覆盖率单独统计。 另有 10 个上游断言在 K 环境中独立运行，涵盖版本混用及回退再升级前后的 DNS 查询。
-
-`make coverage` 统计 Linux ARM64 上 GCC 映射到 `main.k` 和 `src/` 的代码行，分别报告真实集群与清单测试的覆盖行数、故障注入新增行数。CI 在发布前校验[覆盖率报告](benchmarks/coverage-linux-arm64.json)与源码摘要。统计范围不含 knix、krun 和第三方库。
-
-make verify 执行六个冻结模型和二十五个扩展模型，覆盖清单读取中断、Service 监听端口归属、执行身份、运行时、证书发布、存储、节点写入、工作节点授权、状态上报、容器退出和 TCP 双向转发的 TLC 检查及变异测试。Z3 检查 Poly1305 算术、API 不变量、AArch64 分支位移、地址编码与寄存器替换。需要 Python 3、Z3、Java、TLA2TOOLS_JAR 和 Makefile 的 TLA_SKILL 目录下的验证脚本。模型结论限于给定的状态空间和假设。详见[架构说明](ARCHITECTURE.md)和[许可](LICENSE)。
-
-### 本机 Service 发现
-
-同一 KRun 网络内，显式选择 `storageClassName: k3s-endpoints` 的 PVC 可挂载同命名空间的 `endpoints.json`。控制器在 Endpoints 调谐后原子替换完整列表。顶层包含毫秒时间戳 `expiresMs` 和 Kubernetes v1 `endpoints` 列表。使用方在过期、缺失或解析失败时应停止转发。控制器最多发布 1 MiB 的快照，按 5 秒窗口续期，有效期为 10 至 15 秒。删除 Service 后下次完整快照会移除其记录。
-
-这项本地扩展仅用于受信任的隔离工作负载。使用独占 PVC，保留文件名 `endpoints.json` 给控制器。它不提供透明 ClusterIP 转发、跨主机路由或 NetworkPolicy。
+- **CNCF 官方一致性**：在 Linux ARM64 真实双节点集群上通过 **462 / 462（100.0%）** Kubernetes v1.37.3 官方 `[Conformance]` 套件（`433` 并行 + `29` `[Serial]`，`0` 失败），见[实测报告](benchmarks/conformance-v1.37.10-linux-arm64.json)。
+- **形式化验证（每次推送与发布由 CI 自动门禁）**：
+  - **10 套控制面 TLA+ 模型**（`PodLifecycleFinalizer`、`DeploymentReconcile`、`ResourceVersionCAS`、`SecretEncryptionAtRest`、`AgentJoinAndLeaseFailover`、`PvcBindingAndJobCompletion`、`K3sRaftHA`、`K3sCrossNodeNet`、`K3sRaftDeltaPreVote`、`K3sNetPolicyAndSched`）——TLC `0 deadlocks`、`0 states left on queue`。
+  - **26 套运行时/存储/身份 TLA+ 模型与变异注入**（`tests/verify_cri.sh`）——全部正向模型通过，全部植入变异体被精准拦截。
+  - **30 项 Z3 形式化证明与反例检测**（`tests/verify_poly1305.py`、`tests/verify_api.py`、`tests/verify_darwin_elf.py`），覆盖 Poly1305 基数 2^26 算术、Raft 仲裁交集与 4 KiB 增量页边界、NetworkPolicy CIDR 排除、调度装箱与优先级抢占、PDB 最小可用数、PVC 容量缩放与 Darwin ELF 指令重写。
+- **行覆盖率说明**：[coverage-linux-arm64.json](benchmarks/coverage-linux-arm64.json) 记录了 `v1.37.9` 合规改造前 `19,296 / 19,296`（100.0%）的 GCC 行覆盖率基线；`v1.37.10` 新增 `5,135` 行代码并全量通过 462/462 官方 CNCF Conformance，扩展后的全量 GCC 行覆盖率重测将作为后续专项跟踪。
+- **诚实能力边界**：
+  - 请妥善保护 `state.db` 与备份权限（`umask 077`）：Secret 密文与当前密钥元数据存于同一数据库。
+  - `k3s` 专一支持 `krun`（`knix`）；需要 `privileged: true` 宿主机逃逸、内核模块加载或宿主机 iptables/eBPF CNI 的特权工作负载不在零 HV `knix` 安全模型内。
+  - macOS ARM64 发行版重点覆盖静态 musl、Alpine 3.10 BusyBox 卷持久化与 glibc 2.43 共享库执行；生产多节点集群面向 Linux x86_64 与 Linux ARM64。

@@ -343,6 +343,8 @@ fn cmd_delete_namespace(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         let _ = kboot_orm::db_rollback(db);
         return kboot_ddd::err_infra("namespace_cleanup","cannot mark namespace pods");
     }
+    let pvc_err = clear_scope(db,"k3s_pvcs WHERE namespace = ?",name,"");
+    if kboot_ddd::is_err(pvc_err) { let _ = kboot_orm::db_rollback(db); return pvc_err; }
     let purge_err = purge_empty_namespace(db,name);
     if kboot_ddd::is_err(purge_err) { let _ = kboot_orm::db_rollback(db); return purge_err; }
     return commit_uow(db, events, hub, "namespaces");

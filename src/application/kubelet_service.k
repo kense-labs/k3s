@@ -482,6 +482,16 @@ fn start_scheduled_pod(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeC
     resolve_pull_auth(db, pod, pull_auth);
     var cid: u8[>..] = []; var state = runtime_ctx::ContainerState { .. };
     if !cri_runtime::start_pod(rt,pod,cm_env[..],sec_env[..],bind_host_path[..],node.internal_ip[..],cid,state,sa_dir[..],pull_auth[..]) {
+        if state.image_rejected {
+            // Exponential-style backoff so non-existent images (e.g. webserver:404) never starve the server loop.
+            let bst, berr = kboot_orm::db_prepare(db, "UPDATE k3s_pods SET backoff_until_ms=?, message='ImagePullBackOff' WHERE id=?");
+            if !kboot_ddd::is_err(berr) {
+                let _ = kboot_orm::sqlite_bind_int(bst, 1, kboot_ddd::now_ms() + 30000);
+                let _ = kboot_orm::sqlite_bind_text(bst, 2, pod.meta.id[..]);
+                let _ = kboot_orm::sqlite_step(bst);
+                kboot_orm::sqlite_finalize(bst);
+            }
+        }
         return false;
     }
     return commit_pod_start(db,rt,hub,pod,cid[..],state,corr,false,cluster_cidr6,local_node,relay_secret);
@@ -1061,15 +1071,6 @@ fn sync_observed(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClient&
                 if commit_pod_start(db,rt,hub,pod,state.id[..],state,corr,true,cluster_cidr6,node_name,relay_secret) { ops += 1; }
             } else if start_scheduled_pod(db,rt,hub,pod,corr,cluster_cidr6,node_name,relay_secret) {
                 ops += 1;
-            } else {
-                // Exponential-style backoff so non-existent images (e.g. webserver:404) never starve the server loop.
-                let bst, berr = kboot_orm::db_prepare(db, "UPDATE k3s_pods SET backoff_until_ms=?, message='ImagePullBackOff' WHERE id=?");
-                if !kboot_ddd::is_err(berr) {
-                    let _ = kboot_orm::sqlite_bind_int(bst, 1, now_ms + 30000);
-                    let _ = kboot_orm::sqlite_bind_text(bst, 2, pod.meta.id[..]);
-                    let _ = kboot_orm::sqlite_step(bst);
-                    kboot_orm::sqlite_finalize(bst);
-                }
             }
         } else if pod.node_uid.len > 0 && pod.phase[..] == "Running" {
             if rt.socket_path.len > 0 && inspect_running_pod(db,rt,hub,pod,corr,observations) { ops += 1; }

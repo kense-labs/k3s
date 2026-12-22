@@ -18,7 +18,10 @@ def resolve_locked_crypto_tls() -> Path:
             cand = k_home / "pkg" / repo / parts[4][:12] / "crypto_tls.k"
             if cand.is_file():
                 return cand
-    raise FileNotFoundError("locked crypto_tls source not found in K_HOME from projects/k3s/k.lock")
+    sibling = k3s_root.parent / "k-crypto-tls" / "crypto_tls.k"
+    if sibling.is_file():
+        return sibling
+    raise FileNotFoundError("locked crypto_tls source not found in K_HOME or sibling ../k-crypto-tls")
 
 
 source = resolve_locked_crypto_tls().read_text()

@@ -289,6 +289,8 @@ fn environment(msg: u8[>..]&, root: json::Node?, pod: const workload_ctx::PodAgg
                     let _ = lookup_json_str(pod.labels_json[..], path[17..path.len - 2], dyn);
                 } else if starts_with(path, "metadata.annotations['") && ends_with(path, "']") && path.len > 24 {
                     let _ = lookup_json_str(pod.annotations_json[..], path[22..path.len - 2], dyn);
+                } else {
+                    return false;
                 }
                 krun_cri::pb_write_kv_entry(msg,6,key,dyn[..]);
                 if rk.len < 64 { rk.push(kboot_ddd::clip(key, 127)); rv.push(kboot_ddd::clip(dyn[..], 255)); }
@@ -1018,13 +1020,13 @@ fn start_pod(rt: const RuntimeClient&, pod: const workload_ctx::PodAggregate&, c
     resp.clear(); err.clear();
     if rpc(rt,"ImageStatus",req[..],resp,err) != 0 { return false; }
     if !value(resp[..],1,image) {
-        if pull_policy[..] == "Never" { return false; }
+        if pull_policy[..] == "Never" { st.image_rejected = true; return false; }
         if rt.background_pull {
             let _, available = qpoll<PullSlot>();
             if available { qput(PullRequest { image: pod.image }); }
             return false;
         }
-        if rpc(rt,"PullImage",pull_req[..],resp,err) != 0 { return false; }
+        if rpc(rt,"PullImage",pull_req[..],resp,err) != 0 { st.image_rejected = true; return false; }
     }
     var sid: u8[>..] = [];
     var cleanup = true;

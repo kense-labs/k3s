@@ -4,10 +4,7 @@ import subprocess
 
 # Run from a k3s-only checkout or from the prepared sibling workspace.
 root = Path(__file__).resolve().parents[1]
-patch = (root / ".github/runtime/knix-darwin.patch").read_text()
-text = patch.split("diff --git a/src/application/darwin_text.k ", 1)[1]
-source = "".join(line[1:] for line in text.splitlines() if line.startswith("+"))
-source = "".join(source.split())
+source = "".join((root.parent / "knix/src/application/darwin_text.k").read_text().split())
 
 
 def require(fragment):
@@ -31,8 +28,9 @@ def bv(n):
     return f"(_ bv{n % (1 << 32)} 32)"
 
 
-require("let value = delta - shift/4;")
-require("if value < -bound || value >= bound { return false; }")
+require("var value = delta - shift/4;")
+require("if value < -bound || value >= bound {")
+require("if distance >= bound || far < -33554432 || far >= 33554432 { return false; }")
 require("if (mask & 1) == 0 { bits = bits << 5; }")
 require("(w & ~mask) | (bits & mask)")
 for width, offset in [(26, 0), (19, 5), (14, 5)]:
@@ -82,7 +80,7 @@ print("PASS Z3 branch displacement, ADR/ADRP encoding and 15 register field comb
 
 # The backward scan accepts SP-based stores and matched load/spill pairs.
 # Check the mask against the instruction fields, independently of spill count.
-oci = (root / '.github/runtime/knix-oci-image.patch').read_text()
+oci = (root / 'tests/fixtures/knix-oci-image.patch').read_text()
 source = ''.join(oci.split('+fn go_switch(', 1)[1].split('+}', 1)[0].split())
 require('while branch_at >= lo+8 && (read_le32(code,branch_at) & 0x3fc003e0) == 0x390003e0')
 require('branch_at -= 4;')

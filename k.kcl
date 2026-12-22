@@ -1,6 +1,6 @@
 package {
     name = "k3s"
-    version = "1.37.3"
+    version = "1.37.10"
     license = "MIT"
 }
 

@@ -25,12 +25,16 @@ struct PodSecurityPosture {
     gid: i64 = -1,
     deny_escalation: bool = false,
     read_only_root_fs: bool = false,
+    host_network: bool = false,
 }
 
 @kboot_ddd::Policy("pod", "pod_security_admission")
 fn spec_pod_security(ns_level: const u8[:], posture: const PodSecurityPosture&) -> kboot_ddd::SpecResult {
     if posture.privileged && ns_level != "privileged" {
         return kboot_ddd::spec_fail("knix does not support privileged containers");
+    }
+    if posture.host_network && ns_level != "privileged" {
+        return kboot_ddd::spec_fail("hostNetwork is forbidden in baseline and restricted namespaces");
     }
     if posture.uid < -1 || posture.uid > 2147483647 || posture.gid < -1 || posture.gid > 2147483647 ||
        (posture.gid >= 0 && posture.uid < 0) || (posture.run_as_non_root && posture.uid <= 0) {

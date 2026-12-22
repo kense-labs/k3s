@@ -466,7 +466,7 @@ def maintenance(root):
     token("create","--node","BAD",error="requires --node")
     token("create","--role","viewer","--node","worker",error="--node requires")
     token("create","--ttl","invalid",error="invalid --ttl")
-    token("delete",error="missing positional arguments")
+    token("delete",error="missing required argument")
     token("create","--node","worker","bad.id",error="bootstrap token")
     token("create","--node","worker","abc",error="token too short")
     for explicit in ("abcd", "userprovided"):

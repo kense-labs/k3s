@@ -98,7 +98,13 @@ def node_capacity():
             orm_path = k_home / "pkg" / repo / parts[4][:12] / "kboot_orm.k"
             break
     if orm_path is None or not orm_path.is_file():
-        raise ValueError(f"locked kboot_orm source not found in K_HOME ({orm_path})")
+        for fallback in (src.parent.parent / "kboot-orm" / "kboot_orm.k",
+                         src.parent.parent / "kboot/packages/kboot-orm/kboot_orm.k"):
+            if fallback.is_file():
+                orm_path = fallback
+                break
+    if orm_path is None or not orm_path.is_file():
+        raise ValueError(f"locked kboot_orm source not found in K_HOME ({orm_path}) or sibling kboot-orm")
     orm_src = orm_path.read_text()
     require(orm_src, 'let beg = "BEGIN IMMEDIATE;\\0";')
     require(orm_src, 'fn db_begin(db: const Db&) -> kboot_ddd::DomainError { if sqlite_tx_begin_raw(db.handle) != SQLITE_OK {')
@@ -211,7 +217,7 @@ def gc_lower_bound():
 
 def dynamic_arena():
     # The grant uses zero to select a default. Check the entire valid range.
-    patch = (ROOT.parents[1]/".github/runtime/knix-linux-time.patch").read_text()
+    patch = (ROOT.parents[2]/"knix/src/application/run.k").read_text()
     require(patch, "if machine == knix_elf::X86_64 && plan.interpreter_base != 0 &&")
     require(patch, "net_cfg.pod.id.len > 0 && scheduling.mem_limit_mb == 0")
     require(patch, "effective.mem_limit_mb = 128;")
@@ -238,7 +244,7 @@ def dynamic_arena():
 def udp_payload():
     # Inductive step over load_iov output. Start with off=0. Only accepted
     # spans can increase the length. Check the full unsigned 64-bit domain.
-    patch = (ROOT.parents[1]/".github/runtime/knix-linux-family.patch").read_text()
+    patch = (ROOT.parents[2]/"knix/src/application/linux_net.k").read_text()
     require(patch, "if span.size > ((65507 - off) as u64) { return true, knix_abi::ERR_MSGSIZE; }")
     require(patch, "buf.resize(off + (span.size as i64), 0);")
     model = """
@@ -260,8 +266,8 @@ def udp_payload():
 def socket_family():
     # Model the AF_INET/AF_INET6 branch for supported socket types. A zero
     # result denotes fall-through to h_socket, not successful host allocation.
-    patch = (ROOT.parents[1]/".github/runtime/knix-linux-family.patch").read_text()
-    require(patch, "+ if pod && dom != AF_INET { return true, knix_abi::ERR_AFNOSUPPORT; }")
+    patch = (ROOT.parents[2]/"knix/src/application/linux_net.k").read_text()
+    require(patch, "if pod && dom != AF_INET { return true, knix_abi::ERR_AFNOSUPPORT; }")
     model = """
 (declare-const pod Bool)
 (declare-const offline Bool)
@@ -282,10 +288,11 @@ def socket_family():
 def worker_reply():
     # Validated header, one slot per active job. Prove that all accepted
     # prefixes fit their slot and that publication requires a complete frame.
-    patch = (ROOT.parents[1]/".github/runtime/krun-replies.patch").read_text()
-    require(patch, "let cap: i64 = 12 + 65536 + 4194304;")
+    patch = (ROOT.parents[2]/"krun/src/adapters/cri_transport.k").read_text()
+    require(patch, "let ASYNC_REPLY_CAP: i64 = 16777216;")
+    require(patch, "let cap: i64 = ASYNC_REPLY_CAP;")
     require(patch, "let start = jslot * cap;")
-    require(patch, "if !fits || mlen > 65536 || plen > 4194304 || received > expected")
+    require(patch, "if !fits || mlen > 65536 || plen > (ASYNC_REPLY_CAP - 12) || received > expected")
     require(patch, "else if received < expected")
     require(patch, "aj.reply_len[jslot] = 0;")
     model = """
@@ -293,11 +300,11 @@ def worker_reply():
 (declare-const msg Int)
 (declare-const payload Int)
 (declare-const received Int)
-(define-fun cap () Int (+ 12 65536 4194304))
+(define-fun cap () Int 16777216)
 (define-fun start () Int (* slot cap))
 (define-fun expected () Int (+ 12 msg payload))
 (assert (and (<= 0 slot) (< slot 16) (<= 0 msg 65536)
-             (<= 0 payload 4194304) (<= 12 received cap)))
+             (<= 0 payload (- cap 12)) (<= 12 received cap)))
 (define-fun deliver () Bool (and (not (> received expected)) (not (< received expected))))
 (assert (and deliver (or (distinct received expected)
                          (> (+ start expected) (* (+ slot 1) cap)))))
@@ -310,8 +317,8 @@ def worker_reply():
 def exec_poll():
     # The K process API reports readable stdout/stderr in bits 0/1 and exit
     # in bit 2. Model valid polls only. Kill and error handling are separate.
-    patch = (ROOT.parents[1]/".github/runtime/krun-exec.patch").read_text()
-    require(patch, "+        if st < 0 || (st & 4) != 0 { break; }")
+    patch = (ROOT.parents[2]/"krun/src/infrastructure/posix.k").read_text()
+    require(patch, "if st < 0 || (st & 4) != 0 { break; }")
     model = """
 (declare-const stdout Bool)
 (declare-const stderr Bool)

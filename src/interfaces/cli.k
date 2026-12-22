@@ -40,7 +40,7 @@ import src.interfaces.k8s_router;
 import src.interfaces.api_write;
 import src.domain.cluster_ctx;
 
-let VERSION: const u8[:] = "v1.37.3+k3s1 (100% Pure-K KBoot DDD + Native Pure-K TLS 1.3/mTLS + krun Runtime)";
+let VERSION: const u8[:] = "v1.37.10+k3s1 (100% Pure-K KBoot DDD + Native Pure-K TLS 1.3/mTLS + krun Runtime)";
 
 // Command indices (must match `commands` array order in `main_cli`)
 let CMD_ROOT: i64              = 0;
@@ -3324,8 +3324,16 @@ thread_fn reconcile_bg_thread(tick_ms: i32, sctx: k8s_router::ServerCtx, db_path
     while true {
         let _, stop = qpoll<ReconcileStop>();
         if stop { break; }
-        sleep_ms(if tick_ms > 0 { tick_ms as i64 } else { 100 });
-        let _, stop2 = qpoll<ReconcileStop>();
+        let target_wait: i64 = if tick_ms > 0 { tick_ms as i64 } else { 100 };
+        var waited: i64 = 0;
+        var stop2 = false;
+        while waited < target_wait {
+            let step = if target_wait - waited > 50 { 50 } else { target_wait - waited };
+            sleep_ms(step);
+            waited += step;
+            let _, stp = qpoll<ReconcileStop>();
+            if stp { stop2 = true; break; }
+        }
         if stop2 { break; }
         let now = kboot_ddd::now_ms();
         stats.clear();

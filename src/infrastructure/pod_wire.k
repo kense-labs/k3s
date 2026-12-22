@@ -836,8 +836,8 @@ struct Container {
 fn container(spec: json::Node?, result: Container&, deployment: bool = false) -> bool {
     let runtime_class = json::member(spec,"runtimeClassName");
     if runtime_class {
-        let rc_s = field(spec,"runtimeClassName");
-        if rc_s.len > 0 && !cluster_ctx::dns_subdomain_valid(rc_s) { return false; }
+        let rc_s, rc_ok = json::as_string(runtime_class);
+        if !rc_ok || rc_s.len == 0 || !cluster_ctx::dns_subdomain_valid(rc_s) { return false; }
     }
     let list = json::member(spec,"containers");
     if !list { return false; }
@@ -912,6 +912,7 @@ fn container(spec: json::Node?, result: Container&, deployment: bool = false) ->
         let hnf, hnok = json::as_bool(hn_node);
         if !hnok { return false; }
         host_net = hnf;
+        security.host_network = hnf;
     }
     for key in ["hostPID","hostIPC"] {
         let field_node = json::member(spec,key);

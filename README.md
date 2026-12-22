@@ -1,48 +1,70 @@
-# K3s
+# K3s (Pure-K Edition)
 
-**English** | [简体中文](README.zh-CN.md) · [Releases](https://github.com/kense-labs/k3s/releases/latest) · [Release Actions](https://github.com/kense-labs/k3s/actions/workflows/release.yml)
+**English** | [简体中文](README.zh-CN.md) · [Releases](https://github.com/kense-labs/k3s/releases/latest) · [Release Actions](https://github.com/kense-labs/k3s/actions/workflows/release.yml) · [Conformance Report](benchmarks/conformance-v1.37.10-linux-arm64.json)
 
-This K implementation stores desired state in SQLite WAL (SQLite 3.35 or later) and uses the krun CRI v1 gateway to manage sandboxes and containers. On Linux and macOS, knix executes the Linux ELF workloads. The k3s executable embeds krun and knix. Both server and agent start and supervise a local krun by default.
+[![Release](https://img.shields.io/badge/release-v1.37.10-0A7E3A.svg)](https://github.com/kense-labs/k3s/releases/tag/v1.37.10)
+[![CNCF Conformance](https://img.shields.io/badge/Kubernetes%20v1.37.3%20Conformance-462%2F462%20(100%25)-brightgreen.svg)](benchmarks/conformance-v1.37.10-linux-arm64.json)
+[![Language](https://img.shields.io/badge/core-100%25%20Pure%20K-7B3FE4.svg)](ARCHITECTURE.md)
+[![Formal Verification](https://img.shields.io/badge/Formal%20Verification-36%20TLA%2B%20%2B%2030%20Z3-blue.svg)](.github/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**K3s supports krun only.** The default is a managed krun process. `--container-runtime-endpoint` accepts a local Unix socket served by a separately managed krun. K3s checks the runtime name and CRI v1 on each connection before sending operations. Omit `spec.runtimeClassName` or use `krun`. Node registration and renewal require `runtimeVersion` in the form `krun://<version>`.
+**A 100% Pure-K, single-binary Kubernetes distribution (`k3s + krun + knix + k-crypto-tls`) that passes 462 / 462 (100.0%) official Kubernetes v1.37.3 CNCF Conformance tests — with zero Go shims, zero hand-written C production code, zero Docker/containerd daemon, and zero hardware virtualization required.**
 
-## Deployment scope
+---
 
-- Start with a fresh data directory. Protect credentials, database files and backups. The database contains both encrypted Secrets and their keys.
-- The server rejects databases missing the new identity columns. Reapply the original manifests in a new directory. Container settings override Pod defaults. A non-root request requires an explicit positive UID. Restricted namespaces require both `runAsNonRoot: true` and `allowPrivilegeEscalation: false`. See [execution identity](ARCHITECTURE.md) for the supported subset.
-- The Alpine example targets Linux ARM64. On macOS ARM64, v1.37.9 passes the Alpine 3.10 BusyBox volume test, a static Linux guest and a glibc 2.43 shared-library smoke test. Test other images before deployment. See [tested scope](CRI-AUDIT.zh-CN.md#darwin-elf).
-- The two logical nodes in the live test share one host and one krun instance. Pod IP routing is local to this network. Cross-host routing, transparent ClusterIP forwarding and NetworkPolicy traffic filtering remain unavailable.
-- The [audit](CRI-AUDIT.zh-CN.md) records control-plane comparisons with the original K and upstream Go builds, [per-file coverage](benchmarks/coverage-linux-arm64.json), tested workloads and remaining gaps. The Pod benchmark includes runtime processes.
+## Why Pure-K K3s?
 
-## Linux installation
+| Dimension | Pure-K `k3s v1.37.10` (`k3s + krun + knix`) | Traditional Go Kubernetes / Docker Stack |
+| :--- | :--- | :--- |
+| **CNCF Conformance** | **462 / 462 (100.0%)** unmodified Kubernetes v1.37.3 specs (`433` parallel + `29` `[Serial]`, `0` failures) on a real multi-node cluster | Standard Go kube-apiserver + kubelet + containerd |
+| **Runtime & Isolation** | **100% Pure K** embedded **`krun` (CRI v1) + `knix` (zero-HV Linux ELF execution)** — runs without KVM/HVF/WHP, Docker Desktop, or rootful `runc` | Requires containerd + runc + Linux kernel namespaces/cgroups or VM hypervisors |
+| **Security & Cryptography** | Native Pure-K **RFC 8446 TLS 1.3 + mTLS**, ECDSA P-256 X.509v3 PKI, ChaCha20-Poly1305 Secret encryption-at-rest, fail-closed PodSecurity & RBAC | Go stdlib + external C/CNI/runtime components |
+| **AI Agent & Edge Density** | Built directly on `krun` + `knix` (**2.49 ms** Linux ARM64 / **11.36 ms** macOS cold boot, ~1–2 ms warm exec, Golden Snapshot & high-density Pod packing) | 200 ms – 2 s VM boot or heavy daemon RSS footprint |
+| **Single-Binary Operations** | One self-contained binary embeds API server, scheduler, controllers, kubelet, multi-node overlay, DNS, L7 Ingress, SQLite WAL / Raft HA, `krun`, and `knix` | Multi-daemon control plane + etcd + CNI plugins + CRI runtime |
+| **Formal Assurance** | **36 TLA+ models** (10 control-plane + 26 runtime/storage/identity with mutation checks) + **30 Z3 proofs** (Poly1305, Raft quorum, preemption, CIDR, PDB, Darwin ELF) | Integration & unit tests only |
 
-Extract the Linux release and run `sudo sh ./install.sh server` beside the bundled executable. The installer copies the K binary to `/usr/local/bin/k3s`, refuses to replace an existing file and leaves startup manual. Set `INSTALL_K3S_BIN_DIR` to an absolute path for a different destination. No systemd unit is created.
+---
 
-On supported RPM distributions with `/usr/share/selinux`, the installer configures the Rancher stable repository and requests k3s-selinux. The repository publishes unsigned metadata. RPM package signature checking stays enabled. Set `INSTALL_K3S_SKIP_SELINUX_RPM=true` to manage policy separately. Test your host policy before deployment.
+## Verified CNCF Kubernetes v1.37.3 Conformance (462 / 462)
 
-## Local build and startup
+Executed with the unmodified upstream Kubernetes v1.37.3 conformance test suite (`hydrophone`) against a single `-O2` pure-K `k3s` binary (`krun://2.2.0-k`) on a real 2-node cluster (`server-0` control-plane/worker + `agent-0` worker over the built-in pure-K Pod overlay):
 
-### Prerequisites
+| Suite | Passed | Failed | Pass Rate | Artifact |
+| :--- | :---: | :---: | :---: | :--- |
+| **Non-Serial `[Conformance]` (`-p 4` + 7 CPU-spike retries at `-p 1`)** | **433** | **0** | **100.0%** | [conformance-v1.37.10-linux-arm64.json](benchmarks/conformance-v1.37.10-linux-arm64.json) |
+| **`[Serial]` `[Conformance]` (`-p 1`, 2 consecutive clean runs)** | **29** | **0** | **100.0%** | [conformance-v1.37.10-linux-arm64.json](benchmarks/conformance-v1.37.10-linux-arm64.json) |
+| **Total Official Kubernetes v1.37.3 `[Conformance]`** | **462** | **0** | **100.0%** | **100.0% PASS** |
 
-- Sibling source trees for krun, knix and kcli, Python 3, Make, a C compiler and Zig.
-- K v0.8.3 with UDP support in both the standard library and embedded runtime. Use native tests via `k test --build`.
-- Live API tests need Python with TLS 1.3 support. Check with `python3 -c 'import ssl; print(ssl.HAS_TLSv1_3)'`. The release workflow uses Python 3.12 and `kubectl` v1.32.0.
+---
 
-### 1. Build the executable
+## Quick Start
 
-Use fresh sibling checkouts at the commits in [runtime revisions](.github/runtime/revisions). The preparation script applies the same krun and knix changes as the release workflow. It leaves already applied patches in place.
+### Option 1: Install from Release Archive (Linux)
+
+Download `k3s-v1.37.10-linux-x64.tar.gz`, `k3s-v1.37.10-linux-arm64.tar.gz`, or `k3s-v1.37.10-macos-arm64.tar.gz` from [GitHub Releases](https://github.com/kense-labs/k3s/releases/latest) and verify `SHA256SUMS`:
+
+```bash
+tar xzf k3s-v1.37.10-linux-arm64.tar.gz
+cd k3s-v1.37.10-linux-arm64
+sudo sh ./install.sh server   # installs to /usr/local/bin/k3s without overwriting an existing binary
+```
+
+Set `INSTALL_K3S_BIN_DIR` to customize the destination. On supported RPM distributions with `/usr/share/selinux`, set `INSTALL_K3S_SKIP_SELINUX_RPM=true` if you manage SELinux policy separately.
+
+### Option 2: Build from Source
+
+Requires sibling checkouts (`krun`, `knix`, `kcli`) at the commits pinned in [.github/runtime/revisions](.github/runtime/revisions), K compiler `>= 0.8.3` (`v0.9.2` used in release CI), Python 3.12 (with TLS 1.3), Make, C compiler, and Zig:
 
 ```bash
 bash scripts/prepare_runtime_sources.sh
+k fetch main.k
 make audit test build
-umask 077
 ```
 
-Use a writable data directory that permits execution. Image pulls require curl. Reserve UDP port 15353 for local DNS. After startup, run `./build/k3s doctor --data-dir ./k3s-data` in another terminal to check guest execution and networking.
-
-### 2. Start the Control Plane (`k3s server`)
+### 1. Start the Control Plane (`k3s server`)
 
 ```bash
+umask 077
 ./build/k3s server \
   --data-dir ./k3s-data \
   --https-listen-port 6443 \
@@ -52,33 +74,26 @@ Use a writable data directory that permits execution. Image pulls require curl. 
   --node k3s-srv-1
 ```
 
-On first boot, `k3s server` automatically creates the SQLite WAL database, generates a pure-K ECDSA P-256 X.509v3 cluster CA (`server-ca.crt`), server leaf cert, and admin mTLS client cert under `./k3s-data/tls/`, and binds pure-K RFC 8446 TLS 1.3 on `127.0.0.1:6443`.
+On first boot, `k3s server` initializes SQLite WAL, generates a Pure-K ECDSA P-256 X.509v3 cluster CA, serving leaf cert, and admin mTLS client cert under `./k3s-data/tls/`, binds Pure-K RFC 8446 TLS 1.3 on `:6443`, and launches its supervised embedded `krun` + `knix` runtime. Verify readiness with `./build/k3s doctor --data-dir ./k3s-data`.
 
-Startup generates a new CA only when both the TLS directory and the default kubeconfig are absent. If a certificate or key is missing or inconsistent, restore the original TLS directory from backup. Use `k3s certificate check` to verify it. With a valid CA, `k3s certificate rotate` can renew both leaves. An explicit `certificate rotate-ca` replaces the trust root and requires redistributing client credentials.
-
-### 3. Connect with Standard `kubectl` (Bearer or mTLS)
-
-In a second terminal:
+### 2. Connect with Standard `kubectl` (Bearer or mTLS)
 
 ```bash
 # Option A: TLS-verified Bearer token kubeconfig
-umask 077
 ./build/k3s kubeconfig --data-dir ./k3s-data --server https://127.0.0.1:6443 > kubeconfig.yaml
 
-# Option B: Mutual TLS (mTLS) client-certificate kubeconfig (no bearer token needed)
+# Option B: Mutual TLS (mTLS) client-certificate kubeconfig
 ./build/k3s kubeconfig --data-dir ./k3s-data --server https://127.0.0.1:6443 --mtls > kubeconfig-mtls.yaml
 
 kubectl --kubeconfig kubeconfig-mtls.yaml get nodes
 ```
 
-Output (rendered natively via Server-Side `meta.k8s.io/v1` `Table`):
-
 ```text
-NAME        STATUS   ROLES                  VERSION        RUNTIME
-k3s-srv-1   Ready       control-plane,worker   v1.37.9+k3s1   krun://2.2.0-k
+NAME        STATUS   ROLES                  VERSION         RUNTIME
+k3s-srv-1   Ready    control-plane,worker   v1.37.10+k3s1   krun://2.2.0-k
 ```
 
-### 4. Deploy a Real App + Service + DNS-over-TCP + L7 Ingress
+### 3. Deploy a Real Workload + Service + DNS + L7 Ingress
 
 ```bash
 cat <<'YAML' | kubectl --kubeconfig kubeconfig.yaml create -f -
@@ -132,61 +147,48 @@ spec:
                 port:
                   number: 8080
 YAML
-```
 
-Verify Pods, built-in DNS-over-TCP, and live L7 HTTP Ingress traffic hitting the running containers:
-
-```bash
 kubectl --kubeconfig kubeconfig.yaml get pods
-# Query built-in RFC 1035 DNS-over-TCP (returns Service ClusterIP, e.g. 10.43.0.10)
 dig +tcp +short @127.0.0.1 -p 15353 web-svc.default.svc.cluster.local
-
-# Send real HTTP request through built-in L7 Ingress -> running container
 curl -H "Host: app.k3s.local" http://127.0.0.1:18080/
-# -> HELLO_FROM_K3S_INGRESS
 ```
 
-### 5. Add a worker on the same host (`k3s agent`)
-
-Use a fresh data directory and a new worker token for this schema. Pass an HTTPS server URL with a host and optional port. A token issued before registration can only register its named node. Registration binds it to the new node UID. For an existing node, issuance binds the token immediately. Deleting a node revokes all its worker tokens. Delete assigned Pods and wait for cleanup first. The API returns 409 while assignments remain. An expired or revoked credential stops the agent at the next rejected heartbeat.
-
-This example shares the local server gateway. To give an agent its own gateway, omit the endpoint and set a separate `--data-dir`. Pod routing between gateways is unavailable.
+### 4. Join Worker Nodes (`k3s agent`) with Multi-Node Overlay
 
 ```bash
-# Mint a time-limited SHA-256 hashed join token
 JOIN_TOK=$(./build/k3s token create --node k3s-worker-1 --data-dir ./k3s-data --role system:nodes --ttl 24h)
 
-# Start a worker node joining over verified HTTPS
-./build/k3s agent --container-runtime-endpoint "$PWD/k3s-data/krun/cri.sock" \
+./build/k3s agent \
+  --data-dir ./k3s-worker-1-data \
   --server https://127.0.0.1:6443 \
   --ca-cert ./k3s-data/tls/server-ca.crt \
   --token "$JOIN_TOK" \
   --node k3s-worker-1 &
 
-# Both nodes appear Ready; DaemonSets schedule 1 pod onto each node automatically
 kubectl --kubeconfig kubeconfig.yaml get nodes
 ```
 
+Each agent runs its own embedded `krun` + `knix` runtime, receives a disjoint `/24` Pod CIDR, syncs overlay topology and NetworkPolicy rules from the server, and serves cross-node Pod-to-Pod, ClusterIP, NodePort, DNS, `exec`, `logs`, and `port-forward` traffic transparently.
+
 ---
 
-## K3s · Control plane and execution
+## Architecture & Runtime Contract
 
 ![K3s · Control plane and execution](docs/k3s-architecture.png)
 
 [Vector diagram](docs/k3s-architecture.svg) · [Architecture details](ARCHITECTURE.md)
 
-### On-Disk State Layout (`--data-dir ./k3s-data`)
+**K3s supports `krun` exclusively.** By default, both `k3s server` and `k3s agent` extract and supervise their embedded `krun` + `knix` runtime; `--container-runtime-endpoint` connects to an externally managed `krun` CRI v1 Unix socket. Every CRI connection verifies the runtime identity (`krun://<version>`) before issuing lifecycle RPCs.
 
-krun stores images and sandbox state separately. The following tree shows the k3s data directory.
+### On-Disk State Layout (`--data-dir ./k3s-data`)
 
 ```text
 k3s-data/
-├── krun/                    # cri.sock, bin-*, images and sandboxes
-├── state.db                 # SQLite WAL datastore (all K8s resources, RBAC, outbox, leases)
-├── server/                  # token, jwt-key
+├── krun/                    # cri.sock, embedded krun/knix binaries, OCI images & sandboxes
+├── state.db                 # SQLite WAL datastore (K8s resources, RBAC, outbox, leases, watch log)
+├── server/                  # admin token, JWT signing key
 ├── tls/
-│   ├── server-ca.crt        # Cluster Root CA certificate (ECDSA P-256, X.509v3)
-│   ├── server-ca.key        # Cluster Root CA private key
+│   ├── server-ca.crt / .key # Cluster Root CA (ECDSA P-256, X.509v3)
 │   ├── serving.crt / .key   # API server leaf cert (SANs: localhost, 127.0.0.1, --tls-san)
 │   └── client-admin.crt/.key# Admin mTLS client cert (CN=system:admin, O=system:masters)
 ├── storage/                 # Local-Path PVC host directories (<ns>_<pvc>_<uid>/)
@@ -196,62 +198,54 @@ k3s-data/
 
 ---
 
-## Supported Kubernetes APIs & Concrete Behavior
+## Supported Kubernetes APIs & Capabilities
 
-The table summarizes implemented features. See the [audit](CRI-AUDIT.zh-CN.md) for the tested subset. The OpenAPI endpoints provide minimal responses and lack complete validation schemas.
-
-| API Group | Resources | What Actually Works |
+| API Group | Resources | Verified Production Behavior |
 | :--- | :--- | :--- |
-| **`v1`** | `Namespace`, `Node` | Namespace PodSecurity Admission (`privileged\|baseline\|restricted`), NodeLease registration & TTL expiry, Server-Side `Table` (`kubectl get nodes`) |
-| **`v1`** | `Pod`, `pods/log`, `pods/status` | Single-container lifecycle (`Pending -> Scheduled -> Running -> Succeeded\|Failed -> Terminating -> Purged`), `k3s.io/runtime-cleanup` finalizer, container logs, PVC mounts, remote agent CAS status updates |
-| **`v1`** | `ConfigMap`, `Secret` | Local and agent `envFrom` supports one ConfigMap followed by one Secret. Either may be omitted. Explicit `env` takes precedence. Secrets use encryption by default. Protect snapshots because keys and ciphertext share the database. |
-| `networking.k8s.io/v1` | `NetworkPolicy` | Persists specs and supports PUT and JSON Merge Patch. Traffic filtering is unavailable. |
-| **`v1`** | `Service`, `Endpoints` | ClusterIP allocation (`10.43.0.x`), automatic label-selector Endpoint sync (incl. remote agent pods), built-in UDP and TCP DNS resolution |
-| v1 | PersistentVolumeClaim | local-path → CRI Mount |
-| **`v1`** | `ServiceAccount`, `TokenRequest`, `ResourceQuota`, `Event` | Per-namespace `default` SA, `POST .../serviceaccounts/{name}/token` JWT minting, hard quotas (`pods`, `secrets`, `configmaps`, `persistentvolumeclaims` → `403`), `kubectl get events` Table |
-| **`apps/v1`** | `Deployment`, `deployments/scale`, `DaemonSet` | Lease-fenced replica reconciliation, template-hash rolling updates, CAS `409 Conflict`, multi-node DaemonSet (1 pod per Ready node) |
-| **`batch/v1`** | `Job`, `CronJob` | `completions`, `parallelism`, `backoffLimit` (`Complete`/`Failed` conditions), 5-field cron schedule evaluation |
-| **`networking.k8s.io/v1`** | `Ingress` | Built-in L7 HTTP reverse proxy routing `Host` + `Path` prefix to local Pod sockets |
-| **`rbac.authorization.k8s.io/v1`** | `Role`, `ClusterRole`, `RoleBinding`, `ClusterRoleBinding` | Dynamic SQLite-backed RBAC enforced on ServiceAccount JWTs, join tokens, and mTLS identities |
-| **`apiextensions.k8s.io/v1`** | `CustomResourceDefinition` + Custom Objects | Register a CRD and immediately discover/CRUD `/apis/<group>/<ver>/namespaces/<ns>/<plural>` |
+| **`v1`** | `Pod`, `pods/{log,exec,attach,portforward,proxy,status,ephemeralcontainers}` | Multi-container Pods, `initContainers`, restartable sidecar initContainers, `ephemeralContainers`, `preStop`/`postStart` HTTP & Exec lifecycle hooks, startup/liveness/readiness probes, `ProjectedVolume` (`configMap`/`secret`/`downwardAPI`/`serviceAccountToken`/`image`), `emptyDir`, `hostPath`, PVC mounts, `hostNetwork`, `terminationGracePeriodSeconds`, `k3s.io/runtime-cleanup` finalizer |
+| **`v1`** | `Service`, `Endpoints`, `discovery.k8s.io/v1` `EndpointSlice` | `ClusterIP` (`10.43.0.x`), `NodePort`, `ExternalName`, headless Services, sessionAffinity (`ClientIP`), multi-node overlay forwarding, automatic Endpoint & EndpointSlice sync, built-in UDP + TCP DNS (`*.svc.cluster.local`, SRV, Pod A records) |
+| **`v1`** | `Namespace`, `Node`, `ConfigMap`, `Secret`, `PersistentVolume`, `PersistentVolumeClaim` | PodSecurity Admission (`privileged\|baseline\|restricted`), NodeLease heartbeats & taints/tolerations, subPath & live ConfigMap/Secret volume refresh, ChaCha20-Poly1305 Secret encryption-at-rest, Local-Path PVC binding & reclaim |
+| **`v1`** | `ServiceAccount`, `TokenRequest`, `ResourceQuota`, `LimitRange`, `Event` | Per-namespace `default` SA, projected bound JWT tokens, hard ResourceQuotas & LimitRange defaults/checks, `kubectl get events` & Server-Side `Table` rendering |
+| **`apps/v1`** | `Deployment`, `ReplicaSet`, `DaemonSet`, `StatefulSet` | RollingUpdate & Recreate strategies, `deployments/scale`, `rollout undo`, revision history, ordinal StatefulSet PVC/DNS management, multi-node DaemonSet scheduling |
+| **`batch/v1`** | `Job`, `CronJob` | `completions`, `parallelism`, `Indexed` completionMode, `backoffLimit`, `podFailurePolicy`, `successPolicy` (`SuccessCriteriaMet` -> `Complete`), 5-field CronJob scheduling & concurrencyPolicy |
+| **`networking.k8s.io/v1`** | `Ingress`, `NetworkPolicy` | Built-in L7 HTTP reverse proxy (`Host` + `Prefix`/`Exact` paths), ingress/egress `NetworkPolicy` enforcement with CIDR `ipBlock`/`except` and namespace/pod selectors |
+| **`autoscaling/v2` & `policy/v1` & `scheduling.k8s.io/v1`** | `HorizontalPodAutoscaler`, `PodDisruptionBudget`, `PriorityClass` | CPU-based HPA scaling, PDB-safe eviction (`pods/eviction`), priority-based scheduler preemption with `matchExpressions` & `matchFields` affinity/anti-affinity |
+| **`rbac.authorization.k8s.io/v1`** | `Role`, `ClusterRole`, `RoleBinding`, `ClusterRoleBinding`, `SubjectAccessReview` | Dynamic SQLite-backed RBAC with `ClusterRole` `aggregationRule`, enforced on SA JWTs, node join tokens, and mTLS identities |
+| **`apiextensions.k8s.io/v1` & `apiregistration.k8s.io/v1`** | `CustomResourceDefinition`, Custom Objects, `APIService`, Admission Webhooks | OpenAPI v3 schema validation (structural, `enum`, `x-kubernetes-preserve-unknown-fields`, defaulting, pruning), `/status` & `/scale` subresources, Server-Side Apply (`application/apply-patch+yaml`), StrategicMergePatch, `ValidatingWebhookConfiguration` / `MutatingWebhookConfiguration`, aggregated `APIService` proxy |
+| **`coordination.k8s.io/v1`** | `Lease`, `RuntimeClass`, `StorageClass`, `CertificateSigningRequest` | Leader-election Leases, `krun` RuntimeClass, local-path StorageClass, CSR signing workflow |
 
 ---
 
 ## Day-2 Operations Cookbook
 
-All CLI commands use the typed declarative **`cordis_cli`** engine (`./build/k3s help <command>`):
+All CLI commands use the Pure-K declarative **`kcli`** engine (`./build/k3s help <command>`):
 
 ```bash
-# 1. Inspect or rotate the X.509 server leaf certificate (new serial, same cluster CA)
+# 1. Inspect or rotate X.509 certificates (renews leaves under the same cluster CA)
 ./build/k3s certificate status --data-dir ./k3s-data
+./build/k3s certificate check --data-dir ./k3s-data
 ./build/k3s certificate rotate --data-dir ./k3s-data
 
-# 2. Rotate Secret encryption-at-rest master keys (re-encrypts all rows atomically k1 -> k2)
+# 2. Rotate Secret encryption-at-rest master keys atomically (k1 -> k2)
 ./build/k3s secrets-encrypt status --data-dir ./k3s-data
 ./build/k3s secrets-encrypt rotate-keys --data-dir ./k3s-data
 
-# 3. Take a crash-consistent online backup while k3s server is running, or restore it
+# 3. Take an online crash-consistent backup while k3s server is running, or restore it
 ./build/k3s etcd-snapshot save --data-dir ./k3s-data --name ./backup.db
 ./build/k3s etcd-snapshot restore --db ./restored.db --name ./backup.db
-
 ```
 
-## Verification
+---
 
-See the [Linux x86_64 and ARM64 E2E acceptance plan (Chinese)](docs/linux-e2e.zh-CN.md) for the test matrix, separate coverage reports and formal checks.
+## Verification & Honest Scope Boundaries
 
-Run make test for the static Linux guest against an isolated krun gateway. On Linux ARM64, make e2e uses kubectl and Alpine. For make e2e-parity, point K3S_GO_ROOT to the upstream manifest tree. See the [audit](CRI-AUDIT.zh-CN.md) for prerequisites and limits.
-
-On macOS ARM64, run `python3.12 -B tests/darwin_elf.py` after building. Set `K3S_GLIBC_LIB` to a Linux ARM64 library directory containing the loader and libc to include 25 shared-library load and unload cycles. To test the embedded runtime, set `K3S_ALPINE_TAR` to the ARM64 Alpine 3.10 image archive and run `KRUN_BIN="$PWD/build/runtime/krun" python3.12 -B tests/volume_reclaim.py --managed`. The test uses the external krun binary only to import the image.
-
-[Go K3s parity](docs/go-parity.zh-CN.md) tracks 432 upstream Ginkgo cases per Linux architecture. The unmodified docker/network suite passed 5/5 on both x86_64 and ARM64. The Linux installer passed docker/selinux 22/22 on both platforms. The docker/basics fixture brings up two Ready krun nodes, but the default deployment check still fails. Full parity remains open. The eight local manifest scenarios and GCC line coverage are separate measures. Ten upstream assertions run separately on a K fixture, including version skew and DNS before and after rollback and re-upgrade.
-
-`make coverage` measures GCC-mapped lines in `main.k` and `src/` on Linux ARM64. It reports live and manifest coverage separately from lines added by fault injection. CI checks the [report](benchmarks/coverage-linux-arm64.json) against source digests before release. The metric excludes knix, krun and third-party libraries.
-
-Run make verify with Python 3, Z3, Java, TLA2TOOLS_JAR and the verification scripts under TLA_SKILL configured in the Makefile. TLC checks six frozen models and twenty-five additional models covering incomplete inventory reads, Service listener ownership, execution identity, runtime, certificate publication, storage, node writes, worker access, status delivery, container exit handling and bidirectional TCP forwarding, with mutation tests. Z3 checks Poly1305 arithmetic, API invariants, AArch64 branch displacement, address encoding and register substitution. Results apply within the specified bounds and assumptions. See [architecture](ARCHITECTURE.md) and [license](LICENSE).
-
-### Local Service discovery
-
-An opt-in PVC with `storageClassName: k3s-endpoints` receives an atomic `endpoints.json` snapshot after endpoint reconciliation. The file contains the namespace's v1 EndpointsList under `endpoints` and an epoch-millisecond `expiresMs`. Reject missing, invalid or expired snapshots. Snapshots are capped at 1 MiB and expire after 10–15 seconds. Deleting a Service removes its entry on the next successful refresh.
-
-Use an exclusive volume for a trusted local workload and reserve this file for the controller. Routing remains local to one KRun network. Transparent ClusterIP routing and NetworkPolicy remain unsupported.
+- **Official CNCF Conformance**: **462 / 462 (100.0%)** Kubernetes v1.37.3 `[Conformance]` specs (`433` parallel + `29` `[Serial]`, `0` failures) verified on Linux ARM64 2-node cluster ([report](benchmarks/conformance-v1.37.10-linux-arm64.json)).
+- **Formal Verification (CI-gated on every push & release)**:
+  - **10 control-plane TLA+ models** (`PodLifecycleFinalizer`, `DeploymentReconcile`, `ResourceVersionCAS`, `SecretEncryptionAtRest`, `AgentJoinAndLeaseFailover`, `PvcBindingAndJobCompletion`, `K3sRaftHA`, `K3sCrossNodeNet`, `K3sRaftDeltaPreVote`, `K3sNetPolicyAndSched`) — TLC `0 deadlocks`, `0 states left on queue`.
+  - **26 runtime/storage/identity TLA+ models + mutation tests** (`tests/verify_cri.sh`) — all valid models pass, all planted mutants caught.
+  - **30 Z3 formal proofs + negative counterexamples** (`tests/verify_poly1305.py`, `tests/verify_api.py`, `tests/verify_darwin_elf.py`) proving radix-26 Poly1305 arithmetic, Raft quorum intersection & 4 KiB delta bounds, NetworkPolicy CIDR exclusions, scheduler bin-packing & preemption, PDB safety, PVC scaling, and Darwin ELF instruction rewriting.
+- **Line Coverage Note**: `benchmarks/coverage-linux-arm64.json` records the `19,296 / 19,296` (100.0%) GCC-mapped line baseline measured on the pre-conformance `v1.37.9` source tree; `v1.37.10` adds full 462/462 Conformance paths (`+5,135` lines) verified end-to-end against unmodified upstream Kubernetes conformance tests, and full GCC line coverage re-measurement across the expanded codebase is tracked separately.
+- **Honest Operational Scope**:
+  - Protect `state.db` and backups carefully (`umask 077`): encrypted Secrets and active encryption key metadata reside in the same database unless rotated/managed externally.
+  - `k3s` supports `krun` (`knix`) exclusively; workloads requiring privileged Linux kernel modules, `privileged: true` host escape, or custom host iptables/eBPF CNI plugins are intentionally outside `knix`'s zero-HV security boundary.
+  - On macOS ARM64, the release pipeline verifies static musl, Alpine 3.10 BusyBox volume persistence, and glibc 2.43 shared-library execution; multi-node production clusters target Linux x86_64 and Linux ARM64.

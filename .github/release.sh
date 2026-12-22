@@ -5,17 +5,17 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 case "$PLATFORM" in
-  macos-arm64) target=macos-arm64-core; digest=006050e44d5a1a729a3da52ae12bd4560f5e88c4573c25bb13040137d58b088e ;;
-  linux-x64) target=linux-x64; digest=e14d868ac432f4f6ad74ab97cee197c2bb3ca20fbca2fe8409323cc31e270bec ;;
-  linux-arm64) target=linux-arm64-cloud; digest=38e0f7b5dd0f8082669fb24554feb8126c6d2d0b2c710ee6ce81057417db9c0c ;;
+  macos-arm64) target=macos-arm64-core; digest=acb87faa289a53690edf270f94e678c4124cbd1c87af5722b4d2140ca7e166c0 ;;
+  linux-x64) target=linux-x64; digest=e03f5b66f6137d6a42528d12a6ee815df984afdb4ce8a8550986fe29b1562145 ;;
+  linux-arm64) target=linux-arm64-cloud; digest=f8be527349e08572be7b3ef9401db16fe5a4807727a50a240fdf20ff18640cf6 ;;
   *) echo "Unsupported PLATFORM=$PLATFORM" >&2; exit 1 ;;
 esac
 
-compiler=klang-v0.8.3-$target
+compiler=klang-v0.9.2-$target
 if [[ -n "${K3S_COMPILER_ARCHIVE:-}" ]]; then
   cp "$K3S_COMPILER_ARCHIVE" "$work/k.tar.gz"
 else
-  curl -fsSL --retry 3 "https://github.com/kense-labs/klang/releases/download/v0.8.3/$compiler.tar.gz" -o "$work/k.tar.gz"
+  curl -fsSL --retry 3 "https://github.com/kense-labs/klang/releases/download/v0.9.2/$compiler.tar.gz" -o "$work/k.tar.gz"
 fi
 echo "$digest  $work/k.tar.gz" | shasum -a 256 -c -
 tar xzf "$work/k.tar.gz" -C "$work"
@@ -24,6 +24,7 @@ mkdir -p build dist
 K="$work/$compiler/k"
 python=${PYTHON:-python3}
 "$python" -B scripts/runtime.py --compiler "$K" --target "$PLATFORM"
+"$K" fetch main.k
 "$K" build --locked --offline -O2 main.k -o build/k3s
 
 # Run all non-container pure-K test suites against the exact release compiler
@@ -53,7 +54,7 @@ mkdir -p "$work/$bundle"
 mkdir -p "$work/$bundle/benchmarks" "$work/$bundle/tests"
 cp tests/formal_runs.txt tests/e2e_runs.txt "$work/$bundle/tests/"
 cp benchmarks/managed-linux-arm64.json benchmarks/managed-macos-arm64.json "$work/$bundle/benchmarks/"
-cp benchmarks/knix-staging-linux-arm64.json benchmarks/stream-buffers-linux-arm64.json benchmarks/knix-macos-arm64.jsonl benchmarks/pods-linux-arm64.jsonl benchmarks/coverage-linux-arm64.json benchmarks/control-plane-linux-arm64.jsonl benchmarks/upstream-linux-arm64.json "$work/$bundle/benchmarks/"
+cp benchmarks/knix-staging-linux-arm64.json benchmarks/stream-buffers-linux-arm64.json benchmarks/knix-macos-arm64.jsonl benchmarks/pods-linux-arm64.jsonl benchmarks/coverage-linux-arm64.json benchmarks/conformance-v1.37.10-linux-arm64.json benchmarks/control-plane-linux-arm64.jsonl benchmarks/upstream-linux-arm64.json "$work/$bundle/benchmarks/"
 if [[ "$PLATFORM" == linux-* ]]; then
   bash tests/install_linux.sh build/k3s
   cp install.sh "$work/$bundle/"

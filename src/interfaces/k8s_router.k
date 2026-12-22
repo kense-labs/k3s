@@ -1402,7 +1402,7 @@ fn build_openapi_v2_pb(db: const kboot_orm::Db&, out: u8[>..]&) {
     krun_cri::pb_write_string_field(out, 1, "2.0");
     var info: u8[>..] = [];
     krun_cri::pb_write_string_field(info, 1, "Kubernetes");
-    krun_cri::pb_write_string_field(info, 2, "v1.37.3+k3s1");
+    krun_cri::pb_write_string_field(info, 2, "v1.37.10+k3s1");
     krun_cri::pb_write_submsg_always(out, 2, info[..]);
     var defs: u8[>..] = [];
     let st, err = kboot_orm::db_prepare(db, "SELECT body_json FROM k3s_generic_docs WHERE gvk_key='apiextensions.k8s.io/v1/customresourcedefinitions' ORDER BY name ASC");
@@ -1462,7 +1462,7 @@ fn build_openapi_v2_pb(db: const kboot_orm::Db&, out: u8[>..]&) {
 
 fn build_openapi_v2_json(db: const kboot_orm::Db&, out: u8[>..]&) {
     out.clear();
-    out.append("{\"swagger\":\"2.0\",\"info\":{\"title\":\"Kubernetes\",\"version\":\"v1.37.3+k3s1\"},\"paths\":{},\"definitions\":{");
+    out.append("{\"swagger\":\"2.0\",\"info\":{\"title\":\"Kubernetes\",\"version\":\"v1.37.10+k3s1\"},\"paths\":{},\"definitions\":{");
     let st, err = kboot_orm::db_prepare(db, "SELECT body_json FROM k3s_generic_docs WHERE gvk_key='apiextensions.k8s.io/v1/customresourcedefinitions' ORDER BY name ASC");
     if !kboot_ddd::is_err(err) {
         var doc: u8[>..] = [];
@@ -1633,7 +1633,7 @@ fn build_openapi_v3_gv(db: const kboot_orm::Db&, grp: const u8[:], ver: const u8
         }
         kboot_orm::sqlite_finalize(st);
     }
-    out.append("{\"openapi\":\"3.0.0\",\"info\":{\"title\":\"Kubernetes\",\"version\":\"v1.37.3+k3s1\"},\"paths\":{");
+    out.append("{\"openapi\":\"3.0.0\",\"info\":{\"title\":\"Kubernetes\",\"version\":\"v1.37.10+k3s1\"},\"paths\":{");
     out.append(paths_buf[..]);
     out.append("},\"components\":{\"schemas\":{");
     out.append(schemas_buf[..]);
@@ -2146,7 +2146,7 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         return;
     }
     if kboot_http::match_route("GET", "/version", req) {
-        kboot_http::resp_json(resp, 200, "{\"major\":\"1\",\"minor\":\"37\",\"gitVersion\":\"v1.37.3+k3s1\",\"platform\":\"k3s/krun\"}");
+        kboot_http::resp_json(resp, 200, "{\"major\":\"1\",\"minor\":\"37\",\"gitVersion\":\"v1.37.10+k3s1\",\"platform\":\"k3s/krun\"}");
         return;
     }
     if kboot_http::match_route("GET", "/cacerts", req) {
@@ -2841,14 +2841,19 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
             if kboot_ddd::is_err(nse) { reply_err(resp, nse); return; }
             if !nsf { reply_err(resp, kboot_ddd::err_not_found("namespace", name)); return; }
             let now = kboot_ddd::now_ms();
-            let trv, _ = schema::next_rv(db);
-            let tst, terr = kboot_orm::db_prepare(db, "UPDATE k3s_namespaces SET phase='Terminating', rv=?, version=version+1, updated_at_ms=? WHERE name=?");
-            if !kboot_ddd::is_err(terr) {
-                let _ = kboot_orm::sqlite_bind_int(tst, 1, trv);
-                let _ = kboot_orm::sqlite_bind_int(tst, 2, now);
-                let _ = kboot_orm::sqlite_bind_text(tst, 3, name);
-                let _ = kboot_orm::sqlite_step(tst);
-                kboot_orm::sqlite_finalize(tst);
+            if !has_custom_fin {
+                let derr = apiserver_service::cmd_delete_namespace(db, hub, name, corr, uid[..], version[..]);
+                if kboot_ddd::is_err(derr) { reply_err(resp, derr); return; }
+            } else {
+                let trv, _ = schema::next_rv(db);
+                let tst, terr = kboot_orm::db_prepare(db, "UPDATE k3s_namespaces SET phase='Terminating', rv=?, version=version+1, updated_at_ms=? WHERE name=?");
+                if !kboot_ddd::is_err(terr) {
+                    let _ = kboot_orm::sqlite_bind_int(tst, 1, trv);
+                    let _ = kboot_orm::sqlite_bind_int(tst, 2, now);
+                    let _ = kboot_orm::sqlite_bind_text(tst, 3, name);
+                    let _ = kboot_orm::sqlite_step(tst);
+                    kboot_orm::sqlite_finalize(tst);
+                }
             }
             var cur_ns: u8[>..] = [];
             let has_ov, _ = generic_store::qry_get(db, "core/v1/namespaces_ov", "", name, cur_ns);
