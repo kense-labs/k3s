@@ -1,6 +1,6 @@
 KLOCK	1
-project	k3s	.	1.37.10	078c56d9d7a65a38534f41d3f90aa224ac9bae071c05cc321a60bfc510730313
-path	krun_client	../krun/sdks/k	2.2.0		9ef437e4b3490d37f3dd67f08f89130781a91cd9937280006228863fda5b0631	
+project	k3s	.	1.37.10	1c31ddb480a9ed2401eba22b0a9f2722207c0bc8c2015b79c6cdf053e43002aa
+git	krun_client	https://github.com/kense-labs/krun	2.2.0	06cee15f6fc797f11fc2784aef84ee355fcef717	41d3c3041d2e96566d6f23f9293eb11e8c5f56cf4555805d58f0b450d75fe0aa	06cee15f6fc797f11fc2784aef84ee355fcef717
 git	kboot_ddd	https://github.com/kense-labs/kboot-ddd	0.5.0	002573435e9016687f04bf25c868a04f494f7605	8f74273d9db86148d5b320bbd16589bf5ecef761835a2b22abfe578a3613befc	main
 git	kboot_config	https://github.com/kense-labs/kboot-config	0.5.0	747d096357b10c71f9c95208d3f875aade875368	1f59bde2e9017aa6e8f80b281ceed26376c491ae957155fd060769240354abd6	main
 git	kboot_validation	https://github.com/kense-labs/kboot-validation	0.5.0	a6a42c893d3f9c7d524f9f8953b21c50573d2488	353f21b1899e5cbf98d6a48d6fad29ce5592bb2fceaa76641a9197abf21a5192	main
@@ -10,7 +10,7 @@ git	kboot_orm	https://github.com/kense-labs/kboot-orm	0.5.0	0a89651d7fbe4420ff9d
 git	kboot_realtime	https://github.com/kense-labs/kboot-realtime	0.5.0	8e953c010bcc0a80fbc0f556617fa502ea90be0d	25bea4e44e050e1df910fe90a035c187c172b45916df813d7c1894b0073ec1e7	main
 git	kcli	https://github.com/kense-labs/kcli	1.0.0	d6cab72b2f38af7b4a11cbb1b8cb967410cd448a	6d8274daedd2c704ef150d3edc21f5a4644271b2977234ba2f9d76846491c79b	main
 git	crypto_tls	https://github.com/kense-labs/k-crypto-tls	0.2.3	29f2e0da2bf881c4fae6deb760835d9bec8971a6	181768012a4382d478aac5039008ca791509b123025338d88ead100cd4225745	v0.2.3
-edge	0	1	run	
+edge	0	1	run	06cee15f6fc797f11fc2784aef84ee355fcef717
 edge	0	2	run	main
 edge	0	3	run	main
 edge	0	4	run	main
@@ -28,4 +28,4 @@ edge	6	4	run	main
 edge	7	2	run	main
 edge	8	2	run	main
 edge	8	6	run	main
-checksum	6316b386ab939691fc80fe1c07cd908f45296b51c325a7f71fd6bd2fe65c626f
+checksum	5065815eba4c4530920cba97a25be5a19a339e46bd88eec875bee43fdd0ede5c

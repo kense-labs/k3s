@@ -16,8 +16,16 @@ def compile_runtime(k, work):
     inputs = {
         "krun": ("Makefile","cmd","src","sdks/k"),
         "knix": ("Makefile","knix_linux.k","knix_bootstrap.k","knix_darwin.k","src","scripts","tests/abi"),
-        "kcli": ("kcli.k","src"),
     }
+    # CI also builds historical runtime pins predating package manifests.
+    for project in ("krun", "knix"):
+        root = ROOT.parent / project
+        if (root / "k.kcl").exists() or (root / "k.lock").exists():
+            inputs[project] += ("k.kcl", "k.lock")
+            if project == "krun":
+                inputs[project] += ("abi_gen.k", "krun.k")
+        else:
+            inputs["kcli"] = ("kcli.k", "src")
     for project, paths in inputs.items():
         for name in paths:
             source = ROOT.parent/project/name

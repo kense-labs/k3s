@@ -5,7 +5,7 @@ package {
 }
 
 dependencies {
-    krun_client = { path = "../krun/sdks/k" }
+    krun_client = { git = "kense-labs/krun" ref = "06cee15f6fc797f11fc2784aef84ee355fcef717" }
     kboot_ddd = { git = "kense-labs/kboot-ddd" ref = "main" }
     kboot_config = { git = "kense-labs/kboot-config" ref = "main" }
     kboot_validation = { git = "kense-labs/kboot-validation" ref = "main" }
