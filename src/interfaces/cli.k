@@ -3206,7 +3206,7 @@ thread_fn accept_https_thread(https_fd: i64, sup_fd: i64, ch: channel::Channel<i
 
 // Spawn on the main reactor so every OS thread inherits the initialized
 // program globals. Only the listener tracks overlapping connections.
-async fn tls_pool_task(https_fd: i64, sup_fd: i64, ch: channel::Channel<i64>,
+async fn tls_pool_task(https_fd: i64, sup_fd: i64, ch: channel::Channel<i64>, grow: channel::Channel<i64>,
                        sctx: k8s_router::ServerCtx, db_path: const u8[:], srv_der: const u8[:],
                        srv_key: const u8[:], ca_der: const u8[:], extra_chain_der: const u8[:],
                        prev_ca_der: const u8[:]) {
@@ -3215,7 +3215,6 @@ async fn tls_pool_task(https_fd: i64, sup_fd: i64, ch: channel::Channel<i64>,
         channel::close(ch);
         return;
     }
-    let grow = channel::open<i64>(16);
     let done = channel::open<i64>(384);
     var workers: i64[16] = [0; 16];
     var count: i64 = 0;
@@ -3227,8 +3226,6 @@ async fn tls_pool_task(https_fd: i64, sup_fd: i64, ch: channel::Channel<i64>,
         for i in count { thread_wait(workers[i]); }
         channel::close(done);
         channel::release(done);
-        channel::close(grow);
-        channel::release(grow);
     };
     while !is_cancelled() && accept_tid > 0 {
         while count < target && count < 16 && !is_cancelled() {
@@ -3238,12 +3235,9 @@ async fn tls_pool_task(https_fd: i64, sup_fd: i64, ch: channel::Channel<i64>,
             workers[count] = tid;
             count += 1;
         }
-        // The listener is joined during teardown and cannot close grow to
-        // wake this task. Bound the wait so cancellation can reach the join.
-        if count == 16 { let _ = await delay_ms(100); continue; }
-        let next, status = channel::try_recv<i64>(grow);
-        if status < 0 { break; }
-        if status == 0 { let _ = await delay_ms(2); continue; }
+        if is_cancelled() { break; }
+        let next, ok = await channel::recv_async<i64>(grow);
+        if !ok { break; }
         target = next;
     }
 }
@@ -3352,10 +3346,12 @@ async fn ingress_tls_worker_task(ch: channel::Channel<i64>, db: kboot_orm::Db, r
     }
 }
 
-async fn watch_runtime(child: i64) {
-    if child <= 0 { return; }
+async fn watch_runtime(child: i64, grow: channel::Channel<i64>) {
+    // Wake an idle TLS manager on shutdown, including external CRI mode.
+    // The enclosing scope owns the channel until the listener has joined.
+    defer channel::close(grow);
     while !is_cancelled() {
-        if runtime_host::stopped(child) {
+        if child > 0 && runtime_host::stopped(child) {
             write_stderr("k3s: managed krun exited unexpectedly\n");
             request_cancel();
             return;
@@ -4576,9 +4572,11 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
         qput(ReconcileStop { stop: true });
         thread_wait(reconcile_thread);
     };
+    let grow = channel::open<i64>(16);
+    defer channel::release(grow);
     task_scope(
         accept_to_channel_task(http_fd, http_ch),
-        tls_pool_task(https_fd, sup_fd, tls_ch, sctx, db_path[..], srv_der[..], srv_key[..],
+        tls_pool_task(https_fd, sup_fd, tls_ch, grow, sctx, db_path[..], srv_der[..], srv_key[..],
                       ca_der[..], extra_chain_der[..], prev_ca_der[..]),
         http_worker_task(http_ch, sctx, db),
         http_worker_task(http_ch, sctx, db),
@@ -4598,7 +4596,7 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
         net_services::service_proxy_worker_task(proxy_ch, db, rt, local_nd_buf[..], relay_sec_buf[..]),
         net_services::service_proxy_worker_task(proxy_ch, db, rt, local_nd_buf[..], relay_sec_buf[..]),
         net_services::service_proxy_worker_task(proxy_ch, db, rt, local_nd_buf[..], relay_sec_buf[..]),
-        watch_runtime(child),
+        watch_runtime(child, grow),
     ) { scope =>
         scope.join();
     }

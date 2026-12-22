@@ -20,6 +20,24 @@ def ports():
 
 def main():
     binary = os.environ.get("K3S_BIN", str(Path(__file__).resolve().parents[1] / "build/k3s"))
+    # Closing an idle grow channel must unblock the manager before join.
+    with tempfile.TemporaryDirectory() as data:
+        api, http, dns, ingress, supervisor = ports()
+        proc, log, _, _ = start_k3s_k(binary, data, api, http, dns, ingress, [
+            "--supervisor-port", str(supervisor),
+            "--container-runtime-endpoint", os.path.join(data, "absent.sock")])
+        try:
+            time.sleep(0.25)
+            if proc.poll() is not None:
+                raise RuntimeError("idle TLS server exited early")
+            proc.terminate()
+            if proc.wait(timeout=5) != 0:
+                raise RuntimeError("idle TLS server failed graceful shutdown")
+        finally:
+            if proc.poll() is None:
+                stop_proc(proc)
+            log.close()
+
     with tempfile.TemporaryDirectory() as data:
         api, http, dns, ingress, supervisor = ports()
         proc, log, ctx, _ = start_k3s_k(binary, data, api, http, dns, ingress, [
