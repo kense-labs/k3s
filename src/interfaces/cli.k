@@ -166,7 +166,8 @@ let F_SKIP: i64             = 83;
 
 let F_KEK_FILE: i64 = 84;
 let F_MIGRATION_OUTPUT: i64 = 85;
-let CLI_FLAGS: const kcli::FlagSpec[86] = [
+let F_SERVER_DNS_PORT: i64 = 86;
+let CLI_FLAGS: const kcli::FlagSpec[87] = [
     kcli::FlagSpec { name: "data-dir", short: 'd', kind: kcli::KIND_TEXT, value_name: "DIR", default_value: "./k3s-data", has_default: true, inherit: true, summary: "Cluster state directory (DB, TLS PKI, local-path storage)" },
     kcli::FlagSpec { name: "db", kind: kcli::KIND_TEXT, value_name: "PATH", inherit: true, summary: "Explicit SQLite WAL database path (defaults to <data-dir>/state.db)" },
     kcli::FlagSpec { name: "container-runtime-endpoint", kind: kcli::KIND_TEXT, value_name: "PATH", inherit: true, summary: "Connect to an existing krun CRI v1 Unix socket (krun only)" },
@@ -253,6 +254,7 @@ let CLI_FLAGS: const kcli::FlagSpec[86] = [
     kcli::FlagSpec { command: CMD_SECRETS_REENCRYPT, name: "skip", summary: "Skip secret reencryption stage check" },
     kcli::FlagSpec { inherit: true, name: "secrets-encryption-key-file", kind: kcli::KIND_TEXT, value_name: "FILE", summary: "External 32-byte hex KEK for standalone encrypted stores" },
     kcli::FlagSpec { command: CMD_MIGRATE_KEYS, name: "output", kind: kcli::KIND_TEXT, value_name: "FILE", summary: "New database path for offline Secret key migration" },
+    kcli::FlagSpec { command: CMD_AGENT, name: "server-dns-port", kind: kcli::KIND_INTEGER, value_name: "PORT", default_value: "10053", has_default: true, summary: "Forward agent DNS to the remote server --dns-port" },
 ];
 
 fn cli_get(app: const kcli::AppSpec&, inv: const kcli::Invocation&, fid: i64) -> const u8[:] {
@@ -1718,6 +1720,11 @@ fn cmd_snapshot(app: kcli::AppSpec&, inv: kcli::Invocation&, mode: i32) -> i64 {
 }
 
 fn cmd_agent(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocation&) -> i64 {
+    let server_dns_port, valid_dns_port = cli_get_int(app, inv, F_SERVER_DNS_PORT);
+    if !valid_dns_port || server_dns_port < 1 || server_dns_port > 65535 {
+        write_stderr("Invalid --server-dns-port\n");
+        return kcli::EXIT_USAGE;
+    }
     var cfg_yaml: u8[>..] = [];
     if file_exists("/etc/rancher/k3s/config.yaml") {
         let _ = tls_pki::read_file_text("/etc/rancher/k3s/config.yaml", cfg_yaml);
@@ -1891,8 +1898,8 @@ fn cmd_agent(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocation
     if agent_dns_p > 0 {
         var dh1: u8[>..] = []; dh1.append(host[..]);
         var dh2: u8[>..] = []; dh2.append(host[..]);
-        agent_dns_u_tid = thread_spawn(net_services::forward_dns_udp, agent_dns_udp, dh1[..], 10053);
-        agent_dns_t_tid = thread_spawn(net_services::forward_dns_tcp, agent_dns_tcp, dh2[..], 10053);
+        agent_dns_u_tid = thread_spawn(net_services::forward_dns_udp, agent_dns_udp, dh1[..], server_dns_port as! i32);
+        agent_dns_t_tid = thread_spawn(net_services::forward_dns_tcp, agent_dns_tcp, dh2[..], server_dns_port as! i32);
     }
     defer if agent_dns_p > 0 {
         qput(net_services::DnsStop { stop: true });

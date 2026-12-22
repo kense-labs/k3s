@@ -594,6 +594,8 @@ def main(root):
     ENV.update(KRUN_BIN=str(root/"missing"),KRUN_KNIX_BIN=str(root/"missing"))
     assert not sock.exists()
     reject(command(root,"--dns-port","65536"),b"Invalid --dns-port")
+    for invalid in ("0", "65536"):
+        reject([BIN, "agent", "--data-dir", root, "--server-dns-port", invalid], b"Invalid --server-dns-port")
     reject(command(root,"--container-runtime-endpoint","relative"),b"external krun unavailable")
     reject(command(root/("x"*105)),b"socket path too long")
     redirected = root/"redirected"
