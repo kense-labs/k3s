@@ -31,7 +31,22 @@ def main():
                 if status != 200:
                     raise RuntimeError(f"GET on {port} returned {status}")
 
+            # Hold more connections than two eight-task workers can service.
+            # Both listeners must still answer while those connections are idle.
+            def hold(port):
+                raw = socket.create_connection(("127.0.0.1", port), timeout=5)
+                try:
+                    return ctx.wrap_socket(raw, server_hostname="127.0.0.1")
+                except BaseException:
+                    raw.close()
+                    raise
+
             with ThreadPoolExecutor(max_workers=32) as workers:
+                with ExitStack() as held:
+                    for conn in workers.map(hold, [api, supervisor] * 16):
+                        held.enter_context(conn)
+                    read(api)
+                    read(supervisor)
                 for first in (supervisor, api):
                     time.sleep(0.25)
                     read(first)
@@ -40,6 +55,8 @@ def main():
         finally:
             stop_proc(proc)
             log.close()
+            if proc.returncode != 0:
+                raise RuntimeError(f"TLS server failed graceful shutdown: {proc.returncode}")
 
 
 if __name__ == "__main__":

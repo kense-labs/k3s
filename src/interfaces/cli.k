@@ -3168,27 +3168,83 @@ async fn handle_plain_http_connection(fd: i64, sctx: k8s_router::ServerCtx, db: 
 
 struct AcceptStop { stop: bool }
 
-thread_fn accept_https_thread(https_fd: i64, sup_fd: i64, ch: channel::Channel<i64>) {
+thread_fn accept_https_thread(https_fd: i64, sup_fd: i64, ch: channel::Channel<i64>,
+                              grow: channel::Channel<i64>, done: channel::Channel<i64>) {
+    var pending: i64 = 0;
+    var requested: i64 = 2;
     loop {
         let _, stopped = qpoll<AcceptStop>();
         if stopped { break; }
+        while pending > 0 {
+            let _, status = channel::try_recv<i64>(done);
+            if status != 1 { break; }
+            pending -= 1;
+        }
+        if requested < 16 && requested < pending {
+            let target = if pending > 16 { 16 } else { pending };
+            if channel::try_send<i64>(grow, target) == 1 { requested = target; }
+        }
         var got = false;
         if https_fd > 0 {
             let fd = net::accept(https_fd, 0);
             if fd > 0 {
                 got = true;
-                if channel::try_send<i64>(ch, fd) != 1 { net::close(fd); }
+                if channel::try_send<i64>(ch, fd) != 1 { net::close(fd); } else { pending += 1; }
             }
         }
         if sup_fd > 0 {
             let sfd = net::accept(sup_fd, 0);
             if sfd > 0 {
                 got = true;
-                if channel::try_send<i64>(ch, sfd) != 1 { net::close(sfd); }
+                if channel::try_send<i64>(ch, sfd) != 1 { net::close(sfd); } else { pending += 1; }
             }
         }
         // Readiness wakes either listener immediately. Bound the wait for AcceptStop.
         if !got && net::poll_multi(https_fd, 1, 0, sup_fd, 100) < 0 { sleep_ms(10); }
+    }
+}
+
+// Spawn on the main reactor so every OS thread inherits the initialized
+// program globals. Only the listener tracks overlapping connections.
+async fn tls_pool_task(https_fd: i64, sup_fd: i64, ch: channel::Channel<i64>,
+                       sctx: k8s_router::ServerCtx, db_path: const u8[:], srv_der: const u8[:],
+                       srv_key: const u8[:], ca_der: const u8[:], extra_chain_der: const u8[:],
+                       prev_ca_der: const u8[:]) {
+    if https_fd <= 0 {
+        while !is_cancelled() { let _ = await delay_ms(200); }
+        channel::close(ch);
+        return;
+    }
+    let grow = channel::open<i64>(16);
+    let done = channel::open<i64>(384);
+    var workers: i64[16] = [0; 16];
+    var count: i64 = 0;
+    var target: i64 = 2;
+    let accept_tid = thread_spawn(accept_https_thread, https_fd, sup_fd, ch, grow, done);
+    defer {
+        if accept_tid > 0 { qput(AcceptStop { stop: true }); thread_wait(accept_tid); }
+        channel::close(ch);
+        for i in count { thread_wait(workers[i]); }
+        channel::close(done);
+        channel::release(done);
+        channel::close(grow);
+        channel::release(grow);
+    };
+    while !is_cancelled() && accept_tid > 0 {
+        while count < target && count < 16 && !is_cancelled() {
+            let tid = thread_spawn(tls_os_worker_thread, ch, done, sctx, db_path,
+                                   srv_der, srv_key, ca_der, extra_chain_der, prev_ca_der);
+            if tid <= 0 { let _ = await delay_ms(100); continue; }
+            workers[count] = tid;
+            count += 1;
+        }
+        // The listener is joined during teardown and cannot close grow to
+        // wake this task. Bound the wait so cancellation can reach the join.
+        if count == 16 { let _ = await delay_ms(100); continue; }
+        let next, status = channel::try_recv<i64>(grow);
+        if status < 0 { break; }
+        if status == 0 { let _ = await delay_ms(2); continue; }
+        target = next;
     }
 }
 
@@ -3228,17 +3284,18 @@ root struct TlsCertBundle {
 }
 var g_tls_certs = TlsCertBundle { .. };
 
-async fn tls_worker_task_mt(ch: channel::Channel<i64>, sctx: k8s_router::ServerCtx, db: kboot_orm::Db,
+async fn tls_worker_task_mt(ch: channel::Channel<i64>, done: channel::Channel<i64>, sctx: k8s_router::ServerCtx, db: kboot_orm::Db,
                             srv_der: const u8[:], srv_key: const u8[:], ca_der: const u8[:],
                             extra_chain_der: const u8[:], prev_ca_der: const u8[:]) {
     while !is_cancelled() {
         let fd, ok = await channel::recv_async<i64>(ch);
         if !ok { break; }
         await handle_tls_connection(fd, sctx, db, srv_der, srv_key, ca_der, extra_chain_der, prev_ca_der);
+        let _ = channel::try_send<i64>(done, 1);
     }
 }
 
-thread_fn tls_os_worker_thread(ch: channel::Channel<i64>, sctx: k8s_router::ServerCtx, db_path: u8[],
+thread_fn tls_os_worker_thread(ch: channel::Channel<i64>, done: channel::Channel<i64>, sctx: k8s_router::ServerCtx, db_path: u8[],
                                srv_der: u8[], srv_key: u8[], ca_der: u8[],
                                extra_chain_der: u8[], prev_ca_der: u8[]) {
     var wdb, oerr = kboot_orm::db_open_sqlite(db_path[..]);
@@ -3246,14 +3303,14 @@ thread_fn tls_os_worker_thread(ch: channel::Channel<i64>, sctx: k8s_router::Serv
     defer kboot_orm::db_close(wdb);
     let _ = kboot_orm::db_exec(wdb, "PRAGMA busy_timeout=5000;");
     task_scope(
-        tls_worker_task_mt(ch, sctx, wdb, srv_der[..], srv_key[..], ca_der[..], extra_chain_der[..], prev_ca_der[..]),
-        tls_worker_task_mt(ch, sctx, wdb, srv_der[..], srv_key[..], ca_der[..], extra_chain_der[..], prev_ca_der[..]),
-        tls_worker_task_mt(ch, sctx, wdb, srv_der[..], srv_key[..], ca_der[..], extra_chain_der[..], prev_ca_der[..]),
-        tls_worker_task_mt(ch, sctx, wdb, srv_der[..], srv_key[..], ca_der[..], extra_chain_der[..], prev_ca_der[..]),
-        tls_worker_task_mt(ch, sctx, wdb, srv_der[..], srv_key[..], ca_der[..], extra_chain_der[..], prev_ca_der[..]),
-        tls_worker_task_mt(ch, sctx, wdb, srv_der[..], srv_key[..], ca_der[..], extra_chain_der[..], prev_ca_der[..]),
-        tls_worker_task_mt(ch, sctx, wdb, srv_der[..], srv_key[..], ca_der[..], extra_chain_der[..], prev_ca_der[..]),
-        tls_worker_task_mt(ch, sctx, wdb, srv_der[..], srv_key[..], ca_der[..], extra_chain_der[..], prev_ca_der[..]),
+        tls_worker_task_mt(ch, done, sctx, wdb, srv_der[..], srv_key[..], ca_der[..], extra_chain_der[..], prev_ca_der[..]),
+        tls_worker_task_mt(ch, done, sctx, wdb, srv_der[..], srv_key[..], ca_der[..], extra_chain_der[..], prev_ca_der[..]),
+        tls_worker_task_mt(ch, done, sctx, wdb, srv_der[..], srv_key[..], ca_der[..], extra_chain_der[..], prev_ca_der[..]),
+        tls_worker_task_mt(ch, done, sctx, wdb, srv_der[..], srv_key[..], ca_der[..], extra_chain_der[..], prev_ca_der[..]),
+        tls_worker_task_mt(ch, done, sctx, wdb, srv_der[..], srv_key[..], ca_der[..], extra_chain_der[..], prev_ca_der[..]),
+        tls_worker_task_mt(ch, done, sctx, wdb, srv_der[..], srv_key[..], ca_der[..], extra_chain_der[..], prev_ca_der[..]),
+        tls_worker_task_mt(ch, done, sctx, wdb, srv_der[..], srv_key[..], ca_der[..], extra_chain_der[..], prev_ca_der[..]),
+        tls_worker_task_mt(ch, done, sctx, wdb, srv_der[..], srv_key[..], ca_der[..], extra_chain_der[..], prev_ca_der[..]),
     ) { sc =>
         sc.join();
     }
@@ -4519,21 +4576,10 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
         qput(ReconcileStop { stop: true });
         thread_wait(reconcile_thread);
     };
-    var tls_threads: i64[16] = [0; 16];
-    for ti in (if https_fd > 0 { 16 } else { 0 }) {
-        tls_threads[ti] = thread_spawn(tls_os_worker_thread, tls_ch, sctx, db_path[..],
-                                       srv_der[..], srv_key[..], ca_der[..], extra_chain_der[..], prev_ca_der[..]);
-    }
-    let accept_tid = if https_fd > 0 { thread_spawn(accept_https_thread, https_fd, sup_fd, tls_ch) } else { 0 };
-    defer {
-        if accept_tid > 0 { qput(AcceptStop { stop: true }); thread_wait(accept_tid); }
-        channel::close(tls_ch);
-        for ti in 16 {
-            if tls_threads[ti] > 0 { thread_wait(tls_threads[ti]); }
-        }
-    };
     task_scope(
         accept_to_channel_task(http_fd, http_ch),
+        tls_pool_task(https_fd, sup_fd, tls_ch, sctx, db_path[..], srv_der[..], srv_key[..],
+                      ca_der[..], extra_chain_der[..], prev_ca_der[..]),
         http_worker_task(http_ch, sctx, db),
         http_worker_task(http_ch, sctx, db),
         http_worker_task(http_ch, sctx, db),

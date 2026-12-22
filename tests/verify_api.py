@@ -82,6 +82,42 @@ def filter_step():
     check(model.replace("(+ k 1)", "(+ k 2)"), "sat")
 
 
+def tls_growth():
+    """Prove bounded growth for one listener step with up to two accepts."""
+    source = (ROOT / "cli.k").read_text()
+    listener = source.split("thread_fn accept_https_thread(", 1)[1].split("\n}", 1)[0]
+    require(listener, "var requested: i64 = 2;")
+    require(listener, """if requested < 16 && requested < pending {
+        let target = if pending > 16 { 16 } else { pending };
+        if channel::try_send<i64>(grow, target) == 1 { requested = target; }
+    }""")
+    require(source, "let grow = channel::open<i64>(16);")
+    require(source, "var workers: i64[16] = [0; 16];")
+    require(source, "while count < target && count < 16 && !is_cancelled() {")
+    if listener.count("pending += 1;") != 2:
+        raise ValueError("review the listener count")
+    # At most one request per increase. Even if the manager has not yet
+    # consumed any requests, an increase always has a free channel slot.
+    model = """
+(set-logic QF_LIA)
+(declare-const requested Int)
+(declare-const queued Int)
+(declare-const pending Int)
+(assert (and (<= 2 requested) (<= requested 16) (>= pending 0)
+             (<= 0 queued) (<= queued (- requested 2))))
+(define-fun grow () Bool (and (< requested 16) (< requested pending)))
+(define-fun target () Int (ite (> pending 16) 16 pending))
+(define-fun next () Int (ite grow target requested))
+(define-fun after () Int (ite grow (+ queued 1) queued))
+(assert (or (> next 16) (< next requested) (> after 16)
+            (> after (- next 2)) (and grow (<= next requested))))
+"""
+    check(model)
+    check(model.replace("16 pending)", "17 pending)"), "sat")
+    check(model.replace("(< requested pending)", "(<= requested pending)"), "sat")
+    check(model.replace("(+ queued 1)", "(+ queued 2)"), "sat")
+
+
 def pool_capacity(source):
     """Model one serialized allocation for every possible active-slot bitmap."""
     require(source, "let ORM_POOL_CAP: i64 = 32;")
@@ -683,5 +719,7 @@ if __name__ == "__main__":
     storage()
     filter_step()
     print("PASS PVC quantity bounds and MiB rounding for 9 scales, stable Pod compaction step, 4 counterexamples")
+    tls_growth()
+    print("PASS TLS growth request capacity and monotonic worker targets, 3 counterexamples")
     node_capacity()
     print("PASS serialized scheduler and DaemonSet capacity checks, 3 counterexamples")
