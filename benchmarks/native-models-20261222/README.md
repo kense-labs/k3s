@@ -50,3 +50,17 @@ fn main() {
     }
 }
 ```
+
+## 外部验证和故障注入
+
+同一轮执行的 make audit verify 返回 0。外部验证包括 32 条 Z3 PASS、36 套 TLA+ 模型各两个规模、121 + 38 个预期变异和 0 个逃逸项。该轮完整命令启动后新增的 PVC / Job 原生入口另行通过 make audit verify-native NATIVE_VERIFY_FLAGS=--no-cache，随后与同一轮 TLC 日志进行比对。WrappedOnly 和 ExternalRequired 参与检查，尚未加入冻结基线。
+
+在临时目录对队列进行[额外故障注入](queue-probes.txt)。未修改的对照通过。只比较桶号会丢失状态，读取第二个状态时触发边界检查。截断碰撞链和重复取首元素均触发断言。此处的 3 个故障独立于 24 个模型变异。
+
+Linux ARM64 端到端检查使用与基线相同的 K v0.9.2 和 GCC -O0 构建产物，运行时与生产源码未变。通过 tests/tls_dispatch.py 和 tests/run_cri_e2e.py 调用 tests/run_live_krun_e2e.sh。此前三次运行依次遇到以下失败，保留原 HTTP 状态断言。
+
+- Guest 日志被移走后仍返回 200。等待实际输出出现，再移走文件，在要求 500 的请求前后都检查文件不存在。
+- 配额探针清理时 Pod 并发变更返回 409。保留第二个 Pod 被 403 拒绝的检查，等待首个 Pod 运行后只删除一次，并确认对象消失。
+- Raft 加入快照故障返回 409，目标已不再是 Leader。故障注入前重新获取一主两从，确保目录和请求都针对当时的主节点，仍要求 500。
+
+[最终整套复测](linux-e2e.txt) 退出码为 0。三轮全部通过，每轮都确认 Pod、容器和沙箱归零。未重新运行官方 462 项 CNCF Conformance。

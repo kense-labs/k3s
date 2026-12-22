@@ -2031,10 +2031,17 @@ def run_block3_raft_ha_and_crossnode_relay(tmp: Path, demo_tar: Path, tag: str):
                    "s1 caught up cm-failover", timeout=20.0)
 
         # 5) Raft RPC negative probes + backup/apply/join errors AFTER catch-up + standalone follower with empty leaderUrl -> 503 + candidate higher-term step-down (660-665!)
-        st_roles2 = {pp: api_json(pp, "GET", "/_k3s/raft/status", tok, ca_path=ca1)[1].get("role") for pp in (p1, p2, p3)}
-        l2 = next((pp for pp, r in st_roles2.items() if r == "leader"), p2)
-        f2 = next((pp for pp, r in st_roles2.items() if r != "leader"), p1)
-        l2_dir = {p1: d1, p2: d2, p3: d3}[l2]
+        def current_pair():
+            roles = {port: api_json(port, "GET", "/_k3s/raft/status", tok, ca_path=ca1)[1]["role"]
+                     for port in (p1, p2, p3)}
+            leaders = [port for port, role in roles.items() if role == "leader"]
+            followers = [port for port, role in roles.items() if role == "follower"]
+            if len(leaders) == 1 and len(followers) == 2:
+                return leaders[0], followers[0]
+
+        l2, f2 = wait_until(current_pair, "one leader and two followers after catch-up")
+        directories = {p1: d1, p2: d2, p3: d3}
+        l2_dir = directories[l2]
         # Replicate snapshot backup fail (raft_cluster:349!)
         block_rep_dir = l2_dir / ".raft-snap.db"
         block_rep_dir.mkdir(exist_ok=True)
@@ -2052,7 +2059,10 @@ def run_block3_raft_ha_and_crossnode_relay(tmp: Path, demo_tar: Path, tag: str):
             "--token", tok, "--ca-cert", str(ca1),
         ], capture_output=True, timeout=20).returncode != 0
         # Join snapshot backup fail (raft_cluster:224-225,483) + bad SQLite apply (257-258)
-        block_join_dir = l2_dir / ".raft-join.db"
+        # The failed bootstrap can span an election. Target the current
+        # leader and block the snapshot on that same member before the RPC.
+        l2, f2 = wait_until(current_pair, "one leader and two followers after failed bootstrap")
+        block_join_dir = directories[l2] / ".raft-join.db"
         block_join_dir.mkdir(exist_ok=True)
         try:
             api_json(l2, "POST", "/_k3s/raft/join", tok, {"name": "fail-join", "url": "https://127.0.0.1:1"}, expected=(500,), ca_path=ca1)

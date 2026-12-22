@@ -181,7 +181,11 @@ run_one() (
     [ "$(curl -s --cacert "$ca_crt" -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $token" -H "Content-Type: application/json" \
         -d '{"metadata":{"name":"qp2"},"spec":{"containers":[{"name":"c","image":"alpine:3.10","command":["/bin/sh","-c"],"args":["sleep 60"]}]}}' \
         "https://127.0.0.1:${https_port}/api/v1/namespaces/quota-ns/pods")" = "403" ]
+    # The quota probe races the scheduler if we delete while qp1 is binding.
+    # Require a real Running transition, then exercise one strict delete.
+    "${K[@]}" -n quota-ns wait --for=jsonpath='{.status.phase}'=Running --timeout=30s pod/qp1 >/dev/null
     "${K[@]}" -n quota-ns delete --wait=false pod qp1 >/dev/null
+    "${K[@]}" -n quota-ns wait --for=delete --timeout=30s pod/qp1 >/dev/null
     echo "  [OK] PSA restricted, ServiceAccount TokenRequest + Dynamic RBAC (403->200/403), ResourceQuota (403)"
 
     # 7. ConfigMap + Encrypted-at-Rest Secret + Zero-Leak Audit

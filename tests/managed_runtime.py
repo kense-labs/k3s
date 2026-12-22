@@ -495,11 +495,15 @@ def observation_cases(root,tag,archive):
                     db.execute("DROP TRIGGER reject_observation")
                 if kind=="vanish":
                     log = state/"logs"/(cid+".log")
-                    # The guest log is opened asynchronously after CRI reports Running.
-                    until(log.is_file, "guest log before simulated removal", proc)
+                    # krun creates an empty file before the supervisor opens it.
+                    # Wait for guest output so a late open cannot undo the removal.
+                    until(lambda: log.is_file() and b"LIVE:" in log.read_bytes(),
+                          "guest output before simulated log removal", proc)
                     hidden = log.rename(log.with_suffix(".hidden"))
                     try:
+                        assert not log.exists()
                         api.call(path+"/log",status=(500,))
+                        assert not log.exists()
                         assert record()==started and events()==baseline
                     finally:
                         hidden.rename(log)
