@@ -1,15 +1,43 @@
 """Test two distinct Linux builds against the same isolated store, including rollback."""
 from contextlib import closing
 import hashlib
+import os
 from pathlib import Path
 import sqlite3
 import subprocess
 import sys
 import tempfile
 
-from managed_runtime import Api, BIN, ENV, command, free_port, process, serving, until
+from managed_runtime import Api, BIN, ENV, RUN, command, count, free_port, process, serving, until, wait_for
 
 NS = "/api/v1/namespaces/default/"
+
+
+def check_guest(root, api, step):
+    name = f"reader-{step}"
+    pod = NS+"pods/"+name
+    guest = dict(name="main", image="alpine:3.10", command=["/bin/sleep", "120"],
+                 volumeMounts=[dict(name="disk", mountPath="/data")])
+    volume = dict(name="disk", persistentVolumeClaim=dict(claimName="upgrade"))
+    api.create(NS+"pods", name, spec=dict(containers=[guest], volumes=[volume]))
+    wait_for(api, pod, "Running")
+    api.call(NS+"persistentvolumeclaims/upgrade", "DELETE", status=(409,))
+    def execute(*args):
+        return subprocess.check_output([os.getenv("KUBECTL") or "kubectl", "--kubeconfig",
+                                        root/"kubeconfig.yaml", "-n", "default", "exec", name,
+                                        "--", *args], timeout=10)
+
+    assert execute("/bin/cat", "/data/sub/item") == b"baseline"
+    # A database snapshot must not roll the separately backed PVC data back.
+    marker = "/data/sub/guest"
+    if step:
+        assert execute("/bin/cat", marker) == str(step-1).encode()
+    execute("/bin/sh", "-c", f"printf %s {step} > {marker}")
+    assert execute("/bin/cat", marker) == str(step).encode()
+    api.call(pod, "DELETE")
+    wait_for(api, pod, None)
+    assert count(str(root/"krun/cri.sock")) == 0
+    print(f"PASS stage {step} guest read/write, in-use PVC protection and CRI cleanup")
 
 
 def check(root, previous):
@@ -17,6 +45,8 @@ def check(root, previous):
     assert hashes[0] != hashes[1], "baseline and candidate must differ"
     print("baseline and candidate", *hashes)
     db_path = root/"state.db"
+    subprocess.run([RUN, "cri", "load", os.environ["K3S_ALPINE_TAR"], "--tag", "alpine:3.10",
+                    "--state-dir", root/"krun"], check=True, timeout=30)
     saved = {}
     extra = NS+"configmaps/new-build"
     claims = NS+"persistentvolumeclaims"
@@ -49,6 +79,7 @@ def check(root, previous):
                 assert (backing/"sub/item").read_text()=="baseline"
                 for path, obj in saved.items():
                     assert api.call(path) == obj, path
+                check_guest(root, api, step)
                 if step == 1:
                     added = api.create(NS+"configmaps","new-build",data={"phase":"candidate"})
                 elif step in (2,3):

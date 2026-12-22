@@ -1,0 +1,7 @@
+baseline and candidate c8676f487d323f2a15609c89e3af8bf01cb365107ceae2094d3bc487018c2edc 8a67b9a18a92ff679822a647298eada1115b05f0e0d93644feed1491c0d14969
+PASS stage 0 guest read/write, in-use PVC protection and CRI cleanup
+PASS stage 1 guest read/write, in-use PVC protection and CRI cleanup
+PASS stage 2 guest read/write, in-use PVC protection and CRI cleanup
+PASS stage 3 guest read/write, in-use PVC protection and CRI cleanup
+PASS stage 4 guest read/write, in-use PVC protection and CRI cleanup
+PASS upgrade, downgrade, re-upgrade, snapshot restore, PVC continuity and reclaim, object identity and SQLite integrity

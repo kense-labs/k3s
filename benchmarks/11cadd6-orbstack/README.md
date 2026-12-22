@@ -29,3 +29,7 @@
 - [清单适配](parity.txt) 在 7eb0306 使用上游 77c474604bef328a4fd421fd5161c9ab3acedf32 清单，显式配置同机两个节点回环地址后通过 8 组一次。原始 Ginkgo 套件仍需独立验证。
 - [混合架构](mixed.txt) 由转译 amd64 控制面关闭本地 Agent，ARM64 Agent 运行 BusyBox、exec 并删除。两台实例共享物理宿主机。转译 amd64 的 mTLS 与外部 KEK 测试通过，但 [knix 探针](amd64-knix.json) 失败，[独立 CRI](amd64-cri.json) 运行时和网络均未就绪，托管模式两次拒绝启动。原生 x86_64 待验。
 - [长稳启动样本](soak-start.jsonl) 仅供追溯。72 小时长稳、v1.37.3 官方完整套件、双架构 GCC 零遗漏和 100 沙箱突发均未在本记录中验收。不得据此宣布认证、企业 GA 或通用集群可直接替换。
+
+### 容器内升级回滚复验
+
+[五阶段实测](upgrade.txt) 使用 tests/upgrade_roundtrip.py、K3S_ALPINE_TAR 和托管 krun。每次启动都创建新 Alpine Pod，读取卷中初始文件和上一个阶段写入的标记，再写入本阶段标记。最后一次恢复旧数据库后，Pod 仍能读取再升级阶段写入的标记。各阶段都拒绝删除使用中的 PVC，删除 Pod 后 CRI 清零。该结果依赖原有本地卷目录持续可用，数据库快照本身不备份卷数据。
