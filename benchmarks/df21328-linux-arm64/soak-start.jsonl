@@ -1,0 +1,2 @@
+{"replicas": 16, "ready_s": 0.144, "sha256": "c8676f487d323f2a15609c89e3af8bf01cb365107ceae2094d3bc487018c2edc", "server_rss_kib": 40564, "server_threads": 54, "server_fds": 92}
+{"cycles": 5, "seconds": 60, "worst_s": 0.039, "peak_wal": 4120032, "server_rss_kib": 47624, "server_threads": 54, "server_fds": 93}

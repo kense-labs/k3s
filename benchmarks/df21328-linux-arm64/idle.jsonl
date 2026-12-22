@@ -1,0 +1,2 @@
+{"sha256": "c8676f487d323f2a15609c89e3af8bf01cb365107ceae2094d3bc487018c2edc", "disable_thp": false, "kib": {"Rss": 13628, "Pss": 11052, "Anonymous": 7496, "AnonHugePages": 0}, "threads": 21, "thp_policy": "default", "server_thp_enabled": 0}
+{"sha256": "c8676f487d323f2a15609c89e3af8bf01cb365107ceae2094d3bc487018c2edc", "disable_thp": false, "kib": {"Rss": 50640, "Pss": 48076, "Anonymous": 44520, "AnonHugePages": 40960}, "threads": 21, "thp_policy": "inherit", "server_thp_enabled": 1}
