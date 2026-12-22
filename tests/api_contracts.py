@@ -562,7 +562,7 @@ def policies(api, ns):
     api.call(path, status=(404,))
 
 
-def data_writes(api, ns):
+def data_writes(api, ns, db, *, interleave):
     for resource in ("configmaps", "secrets"):
         secret = resource == "secrets"
         endpoint = "/api/v1/namespaces/"+ns+"/"+resource
@@ -572,6 +572,12 @@ def data_writes(api, ns):
         if secret:
             body["stringData"] = {"keep":"override"}
         first = api.call(endpoint,"POST",body,(201,))
+        def stored_version(obj):
+            row = db.execute(f"SELECT version,rv FROM k3s_{resource} WHERE id=? AND namespace=? AND name='write'",
+                             (obj["metadata"]["uid"], ns)).fetchone()
+            assert row and int(obj["metadata"]["resourceVersion"]) == row[0 if secret else 1], row
+            return row
+        version, revision = stored_version(first)
         api.call(endpoint,"POST",body,(409,))
         assert api.call(path) == first
         assert first["data"]["keep"] == encode("override" if secret else "alpha")
@@ -597,12 +603,21 @@ def data_writes(api, ns):
         assert api.call(path) == first
         patch = {"metadata":{"resourceVersion":first["metadata"]["resourceVersion"]},
                  "data":{"drop":None,"added":encode("one")}}
+        if interleave and not secret:
+            other = api.create(endpoint, "interleaved", data={"key":"value"})
+            assert int(other["metadata"]["resourceVersion"]) > revision
         second = api.call(path,"PATCH",patch)
         assert second["data"] == {"keep":first["data"]["keep"],"added":encode("one")}
         assert second == api.call(path)
         assert second["metadata"]["uid"] == first["metadata"]["uid"]
         assert second["metadata"]["creationTimestamp"] == first["metadata"]["creationTimestamp"]
-        assert int(second["metadata"]["resourceVersion"]) == int(first["metadata"]["resourceVersion"])+1
+        updated_version, updated_revision = stored_version(second)
+        assert updated_version == version + 1 and updated_revision > revision
+        if interleave and not secret:
+            assert updated_revision > int(other["metadata"]["resourceVersion"])
+            api.call(endpoint+"/interleaved", "DELETE")
+        else:
+            assert int(second["metadata"]["resourceVersion"]) == int(first["metadata"]["resourceVersion"])+1
         api.call(path,"PUT",first,(409,))
         second["data"] = {"only":encode("replacement")}
         third = api.call(path,"PUT",second)
@@ -617,7 +632,7 @@ def data_writes(api, ns):
         api.call(path,"DELETE")
 
 
-def namespace_lifecycle(api):
+def namespace_lifecycle(api, db_path):
     root = "/api/v1/namespaces"
     ns = "lifetime"
     path = root+"/"+ns
@@ -635,7 +650,8 @@ def namespace_lifecycle(api):
     api.call(root, "POST", {"metadata":{"name":ns}}, (409,))
     api.call(root+"/default", "DELETE", status=(403,))
     policies(api, ns)
-    data_writes(api, ns)
+    with closing(sqlite3.connect(db_path)) as db:
+        data_writes(api, ns, db, interleave=True)
     api.create(widgets, "old", apiVersion="apps.k3s.io/v1", kind="Widget", spec={"tier":"red"})
     api.create(path+"/configmaps", "old", data={"key":"before"})
     api.create(path+"/serviceaccounts", "old")
@@ -680,7 +696,7 @@ if __name__ == "__main__":
         discovery(server)
         node_writes(server,Path(sys.argv[2]).parent/"state.db")
         representations(server)
-        namespace_lifecycle(server)
+        namespace_lifecycle(server, Path(sys.argv[2]).parent/"state.db")
         pod_lifecycle(server)
     finally:
         server.conn.close()

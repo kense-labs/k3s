@@ -4,6 +4,7 @@ from pathlib import Path
 import sqlite3
 import tempfile
 
+from api_contracts import data_writes
 from watch_contracts import Api, DEPS, SPEC, command, process, serving, until
 
 
@@ -15,6 +16,9 @@ def check(root):
         until(lambda: (root/"kubeconfig.yaml").exists() and serving(root, port), "API", server)
         api = Api(port, root/"tls")
         with closing(api.conn), closing(sqlite3.connect(root/"state.db", isolation_level=None)) as db:
+            # With the controller idle, also check exact adjacent ConfigMap revisions.
+            data_writes(api, "default", db, interleave=False)
+            data_writes(api, "default", db, interleave=True)
             # A different Deployment with the same object version is already too old.
             api.create(DEPS, "old", spec=SPEC)
             db.execute("UPDATE k3s_seq SET rv=rv+20000 WHERE id=1")
