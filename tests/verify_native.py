@@ -1,0 +1,63 @@
+"""Run the same frozen K obligations with either compiler interface."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+SCOPES = {
+    "workload_ctx::deployment_reconcile_delta": ("workload", ("delta", "bounded_cleanup")),
+    "state_space::bucket": ("state_space", ("in_range",)),
+    "workload_ctx::watch_history_expired": ("watch_history", ("expired",)),
+}
+
+
+def validate(name, report, uncached):
+    summary = report["summary"]
+    function, = report["functions"]
+    clauses = SCOPES[name][1]
+    proved = [o["clause"] for o in function["obligations"]
+              if o["kind"] == "ensures" and o["tier"] == "SMT-Verified"]
+    if (report["ok"] is not True or report["solver"] != "builtin" or
+            summary["freeze_ok"] is not True or report["escape_hatches"] or report["assumed_ffi"] or
+            function["name"] != name or tuple(proved) != clauses or summary["smt_verified"] != len(clauses)
+            or any(summary[key] != 0 for key in ("counterexamples", "weak_spec", "vacuous", "unknown",
+                                                 "failed", "bounded_checked", "assumed_ffi"))
+            or (uncached and summary["cached_hits"] != 0)):
+        raise ValueError(f"unexpected proof result for {name}: {summary}")
+    print(f"PASS {name} builtin frozen={','.join(proved)} cached={summary['cached_hits']}", flush=True)
+
+
+def verify(compiler, flags):
+    command = [compiler, "verify", "verify_workload.k", "--solver", "builtin", "--json", "--stats", *flags]
+    help_text = subprocess.run([compiler, "verify", "--help"], cwd=ROOT, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, text=True, check=True).stdout
+
+    def run(prefix, lock):
+        result = subprocess.run([*command, "--only", prefix, "--check-freeze", lock],
+                                cwd=ROOT, stdout=subprocess.PIPE, text=True)
+        if result.returncode:
+            raise SystemExit(result.stdout or f"K verification failed ({result.returncode})")
+        return json.loads(result.stdout)
+
+    uncached = "--no-cache" in flags
+    # Older releases expose only a single prefix. Never retry a failed proof.
+    if "--only @file" not in help_text:
+        for name, (lock, _) in SCOPES.items():
+            validate(name, run(name, ROOT / "specs" / (lock + ".lock")), uncached)
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        manifest = Path(tmp) / "scopes"
+        manifest.write_text("\n".join(SCOPES) + "\n")
+        for i, (lock, _) in enumerate(SCOPES.values()):
+            (Path(tmp) / f"mod_{i}.lock").symlink_to(ROOT / "specs" / (lock + ".lock"))
+        batch = run("@" + str(manifest), tmp)
+    if batch["ok"] is not True or [s["prefix"] for s in batch["scopes"]] != list(SCOPES):
+        raise ValueError("incomplete or failed K verification batch")
+    for scope in batch["scopes"]:
+        validate(scope["prefix"], scope["result"], uncached)
+
+
+if __name__ == "__main__":
+    verify(sys.argv[1], sys.argv[2:])

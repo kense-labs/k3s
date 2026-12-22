@@ -51,15 +51,8 @@ coverage: runtime
 # Fast local proof over production code. Full verification always recomputes it.
 .PHONY: verify-native
 verify-native:
-	"$(K)" verify verify_workload.k --solver builtin --stats \
-		--only workload_ctx::deployment_reconcile_delta --check-freeze specs/workload.lock $(NATIVE_VERIFY_FLAGS)
-	"$(K)" verify verify_workload.k --solver builtin --stats --only state_space::bucket --check-freeze specs/state_space.lock $(NATIVE_VERIFY_FLAGS)
-	"$(K)" verify verify_workload.k --solver builtin --stats --only workload_ctx::watch_history_expired --check-freeze specs/watch_history.lock $(NATIVE_VERIFY_FLAGS)
-	"$(K)" run verify_workload.k
-	"$(K)" run specs/resource_version_cas.k
-	"$(K)" run specs/agent_join.k
-	"$(K)" run verify_job.k
-	"$(K)" run specs/secret_rotation.k
+	python3 -B tests/verify_native.py "$(K)" $(NATIVE_VERIFY_FLAGS)
+	"$(K)" run verify_models.k
 
 # Keep each comparison tied to a single uncached run, including concurrent CI jobs.
 verify: SHELL := /bin/bash
