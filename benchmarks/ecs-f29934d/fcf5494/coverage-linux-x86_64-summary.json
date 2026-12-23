@@ -1,0 +1,349 @@
+{
+  "scope": "k3s server and agent, GCC mapped lines in main.k and src/",
+  "hit": 32284,
+  "total": 40110,
+  "percent": 80.49,
+  "elf_machine": 62,
+  "live_hit": 32196,
+  "fault_tests": {
+    "tests/entropy_failures.py": {
+      "src/application/enterprise_service.k": [
+        213
+      ],
+      "src/infrastructure/secret_cipher.k": [
+        81
+      ],
+      "src/infrastructure/tls_pki.k": [
+        733,
+        749
+      ],
+      "src/interfaces/cli.k": [
+        1099,
+        1117,
+        4288,
+        4378,
+        4379
+      ]
+    },
+    "tests/sqlite_failures.py": {
+      "src/application/apiserver_service.k": [
+        126,
+        512,
+        532,
+        568,
+        569,
+        623,
+        624,
+        770,
+        824,
+        1114,
+        1439,
+        1690,
+        1736,
+        1781,
+        1991,
+        2308,
+        2368,
+        2471,
+        2492,
+        2797
+      ],
+      "src/application/configmap_projection.k": [
+        60
+      ],
+      "src/application/controller_service.k": [
+        137,
+        2584,
+        2585,
+        2586
+      ],
+      "src/application/enterprise_service.k": [
+        314,
+        1120,
+        1279,
+        1476,
+        1897,
+        2325,
+        2340,
+        2354,
+        2656,
+        2768
+      ],
+      "src/application/generic_store.k": [
+        523,
+        528,
+        532,
+        588,
+        589,
+        592,
+        593,
+        816
+      ],
+      "src/application/kubelet_service.k": [
+        1003,
+        1004,
+        1012
+      ],
+      "src/application/scheduler_service.k": [
+        765
+      ],
+      "src/domain/cluster_ctx.k": [
+        269
+      ],
+      "src/domain/config_ctx.k": [
+        78,
+        315
+      ],
+      "src/domain/enterprise_ctx.k": [
+        282,
+        334,
+        836
+      ],
+      "src/domain/workload_ctx.k": [
+        156,
+        210,
+        213,
+        217,
+        239,
+        243,
+        406
+      ],
+      "src/infrastructure/net_services.k": [
+        348
+      ],
+      "src/infrastructure/schema.k": [
+        934
+      ],
+      "src/infrastructure/tls_pki.k": [
+        122,
+        135,
+        136,
+        137,
+        138,
+        140
+      ],
+      "src/interfaces/cli.k": [
+        789,
+        790,
+        791
+      ],
+      "src/interfaces/enterprise_router.k": [
+        730,
+        874,
+        1385
+      ],
+      "src/interfaces/k8s_router.k": [
+        1752
+      ]
+    },
+    "tests/gateway_stop.py": {
+      "src/infrastructure/runtime_host.k": [
+        130,
+        166,
+        167,
+        168
+      ]
+    }
+  },
+  "suites": [
+    "tests/run_live_krun_e2e.sh",
+    "tests/run_k3s_go_parity_e2e.sh"
+  ],
+  "files": {
+    "main.k": {
+      "total": 3,
+      "missed_count": 0,
+      "hit": 3
+    },
+    "src/application/agent_service.k": {
+      "total": 1499,
+      "missed_count": 520,
+      "hit": 979
+    },
+    "src/application/apiserver_service.k": {
+      "total": 1964,
+      "missed_count": 112,
+      "hit": 1852
+    },
+    "src/application/configmap_projection.k": {
+      "total": 882,
+      "missed_count": 274,
+      "hit": 608
+    },
+    "src/application/controller_service.k": {
+      "total": 2021,
+      "missed_count": 522,
+      "hit": 1499
+    },
+    "src/application/endpoint_view.k": {
+      "total": 130,
+      "missed_count": 20,
+      "hit": 110
+    },
+    "src/application/enterprise_service.k": {
+      "total": 2119,
+      "missed_count": 121,
+      "hit": 1998
+    },
+    "src/application/generic_store.k": {
+      "total": 606,
+      "missed_count": 113,
+      "hit": 493
+    },
+    "src/application/kubelet_service.k": {
+      "total": 1061,
+      "missed_count": 393,
+      "hit": 668
+    },
+    "src/application/pod_identity.k": {
+      "total": 219,
+      "missed_count": 6,
+      "hit": 213
+    },
+    "src/application/raft_cluster.k": {
+      "total": 1173,
+      "missed_count": 220,
+      "hit": 953
+    },
+    "src/application/scheduler_service.k": {
+      "total": 661,
+      "missed_count": 152,
+      "hit": 509
+    },
+    "src/application/service_routes.k": {
+      "total": 90,
+      "missed_count": 0,
+      "hit": 90
+    },
+    "src/domain/cluster_ctx.k": {
+      "total": 176,
+      "missed_count": 3,
+      "hit": 173
+    },
+    "src/domain/config_ctx.k": {
+      "total": 290,
+      "missed_count": 8,
+      "hit": 282
+    },
+    "src/domain/enterprise_ctx.k": {
+      "total": 437,
+      "missed_count": 13,
+      "hit": 424
+    },
+    "src/domain/raft_ctx.k": {
+      "total": 24,
+      "missed_count": 7,
+      "hit": 17
+    },
+    "src/domain/runtime_ctx.k": {
+      "total": 20,
+      "missed_count": 0,
+      "hit": 20
+    },
+    "src/domain/workload_ctx.k": {
+      "total": 266,
+      "missed_count": 2,
+      "hit": 264
+    },
+    "src/infrastructure/cri_runtime.k": {
+      "total": 1117,
+      "missed_count": 188,
+      "hit": 929
+    },
+    "src/infrastructure/ieee_crc.k": {
+      "total": 2,
+      "missed_count": 0,
+      "hit": 2
+    },
+    "src/infrastructure/net_services.k": {
+      "total": 1935,
+      "missed_count": 318,
+      "hit": 1617
+    },
+    "src/infrastructure/network_policy_store.k": {
+      "total": 49,
+      "missed_count": 1,
+      "hit": 48
+    },
+    "src/infrastructure/node_relay.k": {
+      "total": 364,
+      "missed_count": 90,
+      "hit": 274
+    },
+    "src/infrastructure/pod_wire.k": {
+      "total": 1009,
+      "missed_count": 74,
+      "hit": 935
+    },
+    "src/infrastructure/runtime_host.k": {
+      "total": 207,
+      "missed_count": 2,
+      "hit": 205
+    },
+    "src/infrastructure/schema.k": {
+      "total": 163,
+      "missed_count": 6,
+      "hit": 157
+    },
+    "src/infrastructure/secret_cipher.k": {
+      "total": 163,
+      "missed_count": 0,
+      "hit": 163
+    },
+    "src/infrastructure/snapshot_io.k": {
+      "total": 462,
+      "missed_count": 0,
+      "hit": 462
+    },
+    "src/infrastructure/tls_pki.k": {
+      "total": 727,
+      "missed_count": 62,
+      "hit": 665
+    },
+    "src/infrastructure/yaml_parser.k": {
+      "total": 263,
+      "missed_count": 0,
+      "hit": 263
+    },
+    "src/interfaces/api_write.k": {
+      "total": 565,
+      "missed_count": 58,
+      "hit": 507
+    },
+    "src/interfaces/auth_middleware.k": {
+      "total": 134,
+      "missed_count": 7,
+      "hit": 127
+    },
+    "src/interfaces/cli.k": {
+      "total": 4836,
+      "missed_count": 610,
+      "hit": 4226
+    },
+    "src/interfaces/enterprise_router.k": {
+      "total": 6051,
+      "missed_count": 1837,
+      "hit": 4214
+    },
+    "src/interfaces/k8s_format.k": {
+      "total": 1803,
+      "missed_count": 231,
+      "hit": 1572
+    },
+    "src/interfaces/k8s_proto.k": {
+      "total": 636,
+      "missed_count": 343,
+      "hit": 293
+    },
+    "src/interfaces/k8s_router.k": {
+      "total": 5973,
+      "missed_count": 1513,
+      "hit": 4460
+    },
+    "src/interfaces/proto_layout.k": {
+      "total": 10,
+      "missed_count": 0,
+      "hit": 10
+    }
+  }
+}
