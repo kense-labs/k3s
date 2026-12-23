@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from bench_efficiency import bench, measure
 
 PARAMS = dict(rate=250, clients=8, seconds=60, warmup=30, write_every=10, trace_latency=True)
+ACCESS = ("identity", "namespace", "audit")
 FRONT = ("routing", "access", "quota", "admission")
 PHASES = ("begin", "revision", "publish", "commit", "command")
 
@@ -30,8 +31,12 @@ def unique_assignment(options, count):
     return assigned
 
 
-def summarize(row, events, params=PARAMS, *, front=False):
+def summarize(row, events, params=PARAMS, *, front=False, access_detail=False):
     expected = PHASES + FRONT if front else PHASES
+    if access_detail:
+        if not front:
+            raise ValueError("missing router instrumentation")
+        expected += ACCESS
     points = row["dispatch_and_total_ms"]
     rate, every = params["rate"], params["write_every"]
     start = row["sample_start_mono_ns"]
@@ -76,15 +81,20 @@ def summarize(row, events, params=PARAMS, *, front=False):
                 if prefix[0][1] != prefix[1][0]:
                     raise ValueError("disconnected route")
                 times = [t for pair in prefix for t in pair] + times
+            detail = [nested[k] for k in ACCESS] if access_detail else []
+            if detail:
+                bounds = [prefix[1][0], *(v for pair in detail for v in pair), prefix[1][1]]
+                if sorted(bounds) != bounds:
+                    raise ValueError("access check out of order")
             if sorted(times) != times:
                 raise ValueError("invalid phase order")
             matches = [i for i,(left,right,_,_) in enumerate(requests) if left <= times[0] and b <= right]
-            commands.append((matches,a,b,begin,rev,publish,commit,prefix))
+            commands.append((matches,a,b,begin,rev,publish,commit,prefix,detail))
             nested = {}
         if nested:
             raise ValueError("orphan phases")
     assignment = unique_assignment([c[0] for c in commands],len(requests))
-    for j,(_,a,b,begin,rev,publish,commit,prefix) in enumerate(commands):
+    for j,(_,a,b,begin,rev,publish,commit,prefix,detail) in enumerate(commands):
         idx = assignment[j]
         left,right,lag,total = requests[idx]
         samples.append(dict(dispatch=lag, before=(a-left)/1e6,
@@ -106,6 +116,9 @@ def summarize(row, events, params=PARAMS, *, front=False):
                 toAdmission=(admission[0]-quota[1])/1e6,
                 admission=(admission[1]-admission[0])/1e6,
                 toCommand=(a-admission[1])/1e6)
+        if detail:
+            samples[-1].update({k:(y-x)/1e6 for k,(x,y) in zip(ACCESS,detail)})
+            samples[-1]["accessOther"] = (access[1]-access[0]-sum(y-x for x,y in detail))/1e6
     slow = [s for s in samples if s["total"] > 3.5]
     return dict(sha256=row["sha256"],writes=len(samples),slow=len(slow),
                 p99Ms={k:bench.pct([s[k] for s in samples],99) for k in samples[0]},
@@ -122,7 +135,7 @@ if __name__=="__main__":
     else:
         row=json.loads((args.path/"trace.json").read_text())
         lines=(args.path/"events").read_text().splitlines()
-        if not lines or lines[0] not in ("ready","ready-v2") or (args.path/"probe.log").stat().st_size:
+        if not lines or lines[0] not in ("ready","ready-v2","ready-v3") or (args.path/"probe.log").stat().st_size:
             raise ValueError("probe setup or loss")
-        data=summarize(row,lines[1:],front=lines[0]=="ready-v2")
+        data=summarize(row,lines[1:],front=lines[0]!="ready",access_detail=lines[0]=="ready-v3")
     print(json.dumps(data,indent=2))

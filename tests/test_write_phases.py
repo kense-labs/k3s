@@ -36,6 +36,21 @@ class PhaseTest(unittest.TestCase):
         self.assertAlmostEqual(sum(parts[k] for k in (
             "toRouter","routing","access","toQuota","quota","toAdmission",
             "admission","toCommand")),parts["before"])
+        detail = ["4 identity 1500120100 1500121000",
+                  "4 namespace 1500122000 1500123000",
+                  "4 audit 1500124000 1500125000"]
+        def checked(events):
+            return summarize(self.row,self.spans+front+events,self.params,
+                             front=True,access_detail=True)["p99Ms"]
+        sub = checked(detail[::-1])
+        self.assertAlmostEqual(sum(sub[k] for k in (
+            "identity","namespace","audit","accessOther")),parts["access"])
+        for bad in ([],detail[1:],detail*2,
+                    ["4 identity 1500119900 1500121000"]+detail[1:],
+                    detail[:-1]+["4 audit 1500124000 1500130001"],
+                    detail[:-1]+["4 audit 1500122500 1500125000"]):
+            with self.subTest(bad=bad),self.assertRaises(ValueError):
+                checked(bad)
         for bad in ([],front[1:],front*2,
                     ["4 routing 1500090000 1500120000"]+front[1:],
                     ["4 routing 1500110000 1500115000"]+front[1:],
