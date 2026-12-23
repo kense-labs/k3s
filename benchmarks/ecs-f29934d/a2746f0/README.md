@@ -40,3 +40,9 @@ knix 的 K 客体测试确认设备目录拒绝新文件，预建终止日志仍
 
 - [Ginkgo](ginkgo.json.gz) 35e560fe0da4b394078b17748cf9c6c9d91595954f2864377f7e4bb4bd8c16b1
 - [JUnit](junit.xml.gz) 0a4e47ec8b94521f5dcc287311c0f1bd9483e3bd0776126e1c09855cc6299423
+
+## 版本回归范围
+
+[Linux 专项](linux-release.txt)在 node2 独立网络命名空间下退出 0。覆盖外置密钥、错误密钥拒绝启动、轮转恢复、分配节点身份、挂载权限、同机多进程 Raft 切主与两次 128 路 mTLS 等场景。跨 ECS 的 HA 容灾仍需独立验证。
+
+[本机门禁摘录](native.txt)来自 K v0.9.3-3-g3b7fb1f-dirty。6 组测试及 30 个生产函数的 41 项冻结契约通过，缓存命中为 0。首次运行后续 TLC 时隔离目录缺少工具包，指向原有 tla2tools.jar 后重新执行验证。此摘录仅覆盖所列项目。
