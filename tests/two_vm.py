@@ -61,9 +61,7 @@ def run_worker(ip, root):
                 child.send_signal(signal.SIGCONT)
 
 
-def worker_vm(ip, params):
-    args = ["orb","-m",os.environ.get("K3S_WORKER_VM","krun-arm64"),"python3","-B",
-            "tests/two_vm.py","worker",ip,str(BASE)]
+def worker_vm(args, params):
     worker = subprocess.Popen(args,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
     worker.stdin.write(json.dumps(params)+"\n")
     worker.stdin.flush()
@@ -175,10 +173,15 @@ def host():
     vms = [os.environ.get("K3S_SERVER_VM","krun-x86"),os.environ.get("K3S_WORKER_VM","krun-arm64")]
     ips = [subprocess.check_output(["orb","-m",vm,"hostname","-I"],text=True).split()[0] for vm in vms]
     assert ips[0]!=ips[1]
-    with subprocess.Popen(["orb","-m",vms[0],"python3","-B","tests/two_vm.py","control",*ips,str(BASE)],
-                          stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as control:
+    control = ["orb","-m",vms[0],"python3","-B","tests/two_vm.py","control",*ips,str(BASE)]
+    worker = ["orb","-m",vms[1],"python3","-B","tests/two_vm.py","worker",ips[1],str(BASE)]
+    bridge(control, worker)
+
+
+def bridge(control_args, worker_args):
+    with subprocess.Popen(control_args, stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as control:
         settings = json.loads(read_message(control))
-        with worker_vm(ips[1],settings) as worker:
+        with worker_vm(worker_args,settings) as worker:
             try:
                 while True:
                     line = read_message(worker)
