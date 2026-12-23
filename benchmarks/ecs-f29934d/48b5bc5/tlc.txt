@@ -1,0 +1,7 @@
+Model checking completed. No error has been found.
+Progress(9) at 2026-12-23 13:22:58: 4,142 states generated, 517 distinct states found, 0 states left on queue.
+4142 states generated, 517 distinct states found, 0 states left on queue.
+CAUGHT TlsWorkerDb missed_checkout
+CAUGHT TlsWorkerDb premature_close
+CAUGHT TlsWorkerDb stale_timer
+CAUGHT TlsWorkerDb no_reap
