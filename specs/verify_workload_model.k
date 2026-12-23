@@ -10,6 +10,9 @@ import src.domain.cluster_ctx;
 import src.domain.config_ctx;
 
 fn check_model() {
+    assert(!cluster_ctx::proxy_thread_started(-1));
+    assert(cluster_ctx::proxy_thread_started(0));
+    assert(cluster_ctx::proxy_thread_started(1));
     assert(cluster_ctx::proxy_should_forward(1,false,false));
     assert(!cluster_ctx::proxy_should_forward(0,false,false));
     assert(!cluster_ctx::proxy_should_forward(-1,false,false));

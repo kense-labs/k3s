@@ -7,6 +7,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SCOPES = {
+    "cluster_ctx::proxy_thread_started": ("agent_proxy_thread", ("valid",)),
     "cluster_ctx::proxy_should_forward": ("agent_proxy", ("live",)),
     "config_ctx::configmap_value_fits": ("configmap_value", ("bounded",)),
     "cluster_ctx::admitted_extra_fits": ("admitted_extra", ("complete",)),

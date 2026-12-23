@@ -1924,8 +1924,8 @@ fn cmd_agent(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocation
     let child = runtime_host::acquire(runtime,agent_dd,sock,agent_dns_p,rt,false,agent_api_p,preg_buf[..],pod_cidr_buf[..]);
     if child < 0 { return 1; }
     defer runtime_host::release(child);
-    var agent_dns_u_tid: i64 = 0;
-    var agent_dns_t_tid: i64 = 0;
+    var agent_dns_u_tid: i64 = -1;
+    var agent_dns_t_tid: i64 = -1;
     if agent_dns_p > 0 {
         var dh1: u8[>..] = []; dh1.append(host[..]);
         var dh2: u8[>..] = []; dh2.append(host[..]);
@@ -1935,8 +1935,8 @@ fn cmd_agent(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocation
     defer if agent_dns_p > 0 {
         qput(net_services::DnsStop { stop: true });
         qput(net_services::DnsTcpStop { stop: true });
-        if agent_dns_u_tid > 0 { thread_wait(agent_dns_u_tid); }
-        if agent_dns_t_tid > 0 { thread_wait(agent_dns_t_tid); }
+        if cluster_ctx::proxy_thread_started(agent_dns_u_tid) { thread_wait(agent_dns_u_tid); }
+        if cluster_ctx::proxy_thread_started(agent_dns_t_tid) { thread_wait(agent_dns_t_tid); }
     };
     if child > 0 {
         var imported: u8[..255][>..] = [];

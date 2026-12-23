@@ -1890,7 +1890,7 @@ thread_fn agent_api_proxy_thread(api_fd: i64, dst_host: u8[], dst_port: i32) {
         if cluster_ctx::proxy_should_forward(capi,stopped,shutdown) {
             var dh: u8[>..] = []; dh.append(dst_host[..]);
             let worker = thread_spawn(agent_tcp_fwd_thread, capi, dh[..], dst_port);
-            if worker <= 0 { net::close(capi); }
+            if !cluster_ctx::proxy_thread_started(worker) { net::close(capi); }
         } else if capi > 0 { net::close(capi); }
         if stopped { break; }
         // Stop accepting immediately on a signal. The owner sends exactly one
@@ -1943,14 +1943,14 @@ fn run_agent_forever(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClie
         if ing443_fd6 > 0 { net::close(ing443_fd6); }
     }
     let interval = if cfg.tick_ms >= 100 { cfg.tick_ms } else { 500 };
-    var proxy_tid: i64 = 0;
+    var proxy_tid: i64 = -1;
     if cfg.api_proxy_fd > 0 {
         var api_dh: u8[>..] = []; api_dh.append(cfg.server_host[..]);
         proxy_tid = thread_spawn(agent_api_proxy_thread, cfg.api_proxy_fd, api_dh[..], cfg.server_port);
-        if proxy_tid <= 0 { write_stderr("k3s agent: cannot start API proxy\n"); return 1; }
+        if !cluster_ctx::proxy_thread_started(proxy_tid) { write_stderr("k3s agent: cannot start API proxy\n"); return 1; }
     }
     defer {
-        if proxy_tid > 0 {
+        if cluster_ctx::proxy_thread_started(proxy_tid) {
             qput(AgentProxyStop { .. });
             thread_wait(proxy_tid);
         }
