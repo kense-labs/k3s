@@ -12,6 +12,10 @@ import src.domain.enterprise_ctx;
 import src.domain.config_ctx;
 
 fn check_model() {
+    assert(workload_ctx::deletion_generation(0)==0);
+    assert(workload_ctx::deletion_generation(1)==2);
+    assert(workload_ctx::deletion_generation(9223372036854775806)==9223372036854775807);
+    assert(workload_ctx::deletion_generation(9223372036854775807)==0);
     assert(workload_ctx::allow_host_ports(true,true,true,0,32));
     assert(!workload_ctx::allow_host_ports(false,true,true,0,32));
     assert(!workload_ctx::allow_host_ports(true,false,true,0,32));

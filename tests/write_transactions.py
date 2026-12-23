@@ -465,6 +465,45 @@ def projected_create(api, db):
     print("PASS StorageClass projection failure rolls back document, event and revision before retry")
 
 
+def delete_during_status_write(api,db):
+    pods = "/api/v1/namespaces/default/pods"
+    name = "delete-race"
+    path = pods+"/"+name
+    pod = api.create(pods,name,spec={"containers":[{"name":"main","image":"krun-demo:test",
+                      "args":["retain", "nested"],"ports":[{"containerPort":9090}]}]})
+    uid = pod["metadata"]["uid"]
+    for field,value in (("uid","other"),("resourceVersion","0")):
+        api.call(path,"DELETE",{"preconditions":{field:value}},(409,))
+    with reject(db,"UPDATE OF template_extra ON k3s_pods","ABORT"):
+        api.call(path,"DELETE",status=(500,))
+    with reject(db,"INSERT ON _kboot_outbox"):
+        api.call(path,"DELETE",status=(500,))
+
+    # A writer owns the WAL write lock, leaving the previous version visible
+    # to readers. Dispatch the request on a warm TLS connection before COMMIT.
+    original = api.call(path)
+    assert original["metadata"]["generation"] == 1
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        assert db.execute("UPDATE k3s_pods SET version=version+1 WHERE id=?",(uid,)).rowcount == 1
+        api.conn.request("DELETE",path,headers={"Accept":"application/json"})
+        time.sleep(.15)
+    response = api.conn.getresponse()
+    data = response.read()
+    assert response.status == 200,(response.status,data[:200])
+    current = api.call(path)
+    assert current["metadata"]["generation"]==2 and current["metadata"]["uid"]==uid
+    assert int(current["metadata"]["resourceVersion"])==int(original["metadata"]["resourceVersion"])+2
+    assert current["spec"] == original["spec"]
+    before = snapshot(db)
+    api.call(path,"DELETE")
+    assert snapshot(db)==before
+    assert api.call(path)["metadata"]["generation"]==2
+    assert db.execute("SELECT count(*) FROM _kboot_outbox WHERE aggregate_id=? AND "
+                      "event_type='workload.pod.terminating'",(uid,)).fetchone()==(1,)
+    print("PASS Pod DELETE waits for status writer, one generation and event, stale preconditions rejected")
+
+
 def main(root):
     args = command(root)
     port = int(args[args.index("--https-listen-port")+1])
@@ -479,6 +518,7 @@ def main(root):
             static_service_ips(api,db)
             address_capacity(api,db)
             check(api,db)
+            delete_during_status_write(api,db)
     print("PASS atomic revision, outbox, rollout, scale, cascade, finalizers and UID reuse")
 
 

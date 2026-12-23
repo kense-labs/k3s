@@ -594,3 +594,12 @@ fn allow_host_ports(exclusive: bool, assigned: bool, running: bool, deleting_ms:
     if !exclusive || !assigned || deleting_ms != 0 { return false; }
     return running && sid_len == 32;
 }
+
+// Zero signals an invalid or exhausted persisted generation.
+fn deletion_generation(current: i64) -> i64
+    ensures rejected: (result == 0) == (current < 1 || current == 9223372036854775807)
+    ensures successor: result == 0 || (result > 1 && result - 1 == current)
+{
+    if current < 1 || current == 9223372036854775807 { return 0; }
+    return current + 1;
+}

@@ -5112,42 +5112,6 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         if kboot_ddd::is_err(aderr) { reply_err(resp, aderr); return; }
         let err = apiserver_service::cmd_delete_pod(db, hub, ns, name, kboot_ddd::now_ms(), corr, pod, uid[..], version[..]);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
-        // Kubernetes 1.35+: graceful pod deletion bumps metadata.generation by 1
-        {
-            var cur_gen: i64 = 1;
-            var nexd: u8[>..] = [];
-            nexd.push('{');
-            var f_d = true;
-            if pod.extra.len > 2 && pod.extra[0] == '{' {
-                var en1: json::Node[>..] = []; var eb1: u8[>..] = [];
-                let er1, ee1 = json::parse(pod.extra[..], en1, eb1);
-                if ee1.len == 0 && er1 {
-                    let gv1, gok1 = json::as_i64(json::member(er1, "_podGen"));
-                    if gok1 && gv1 > 0 { cur_gen = gv1; }
-                    var ef1 .= er1.first;
-                    while ef1 {
-                        if ef1.key != "_podGen" {
-                            if !f_d { nexd.push(','); }
-                            f_d = false;
-                            json::format_string(nexd, ef1.key); nexd.push(':');
-                            pod_wire::append_raw_json(ef1, nexd, 0);
-                        }
-                        ef1 .= ef1.next;
-                    }
-                }
-            }
-            if !f_d { nexd.push(','); }
-            format(nexd, "\"_podGen\":", cur_gen + 1, "}");
-            pod.extra = kboot_ddd::clip(nexd[..], 65535);
-            let dst, derr = kboot_orm::db_prepare(db, "UPDATE k3s_pods SET template_extra=? WHERE namespace=? AND name=?");
-            if !kboot_ddd::is_err(derr) {
-                let _ = kboot_orm::sqlite_bind_text(dst, 1, pod.extra[..]);
-                let _ = kboot_orm::sqlite_bind_text(dst, 2, ns);
-                let _ = kboot_orm::sqlite_bind_text(dst, 3, name);
-                let _ = kboot_orm::sqlite_step(dst);
-                kboot_orm::sqlite_finalize(dst);
-            }
-        }
         // Cycle-safe GC cascade for Pod->Pod ownerReferences (unless propagationPolicy=Orphan)
         if find(req.body[..], "\"Orphan\"") < 0 && find(req.query[..], "Orphan") < 0 && pod.meta.id.len > 0 {
             var q_uids: u8[..63][>..] = [];

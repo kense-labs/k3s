@@ -1228,6 +1228,12 @@ fn cmd_delete_pod(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                   corr: const kboot_ddd::CorrelationContext&,
                   out: workload_ctx::PodAggregate&,
                   uid: const u8[:], version: const u8[:]) -> kboot_ddd::DomainError {
+    // Acquire the SQLite writer before reading the CAS version. A status
+    // commit that wins the writer lock must be visible to this deletion.
+    let eb = kboot_orm::db_begin(db);
+    if kboot_ddd::is_err(eb) { return eb; }
+    var committing = false;
+    defer { if !committing { let _ = kboot_orm::db_rollback(db); } }
     var pod = workload_ctx::PodAggregate { .. };
     let found, qerr = qry_get_pod(db, ns, name, pod);
     if kboot_ddd::is_err(qerr) { return qerr; }
@@ -1242,18 +1248,54 @@ fn cmd_delete_pod(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         out = pod;
         return kboot_ddd::ok_err();
     }
-    let eb = kboot_orm::db_begin(db);
-    if kboot_ddd::is_err(eb) { return eb; }
 
     let rv, rerr = schema::next_rv(db);
-    if kboot_ddd::is_err(rerr) { let _ = kboot_orm::db_rollback(db); return rerr; }
+    if kboot_ddd::is_err(rerr) { return rerr; }
 
     let err = mark_pod_terminating(db,pod,now_ms,rv,events,corr);
-    if kboot_ddd::is_err(err) { let _ = kboot_orm::db_rollback(db); return err; }
+    if kboot_ddd::is_err(err) { return err; }
+    committing = true;
     let ec = commit_uow(db, events, hub, "pods");
     if kboot_ddd::is_err(ec) { return ec; }
     out = pod;
     return kboot_ddd::ok_err();
+}
+
+// Rewrite only the internal generation. Preserve nested values verbatim.
+fn advance_deletion_generation(pod: workload_ctx::PodAggregate&) -> bool {
+    var next: u8[>..] = [];
+    next.push('{');
+    var current: i64 = 1;
+    var seen = false;
+    if pod.extra.len > 0 {
+        var reader = json::reader(pod.extra[..]);
+        json::each_member(reader) { key =>
+            let start = reader.pos;
+            json::skip_value(reader);
+            if key == "_podGen" {
+                if seen { return false; }
+                seen = true;
+                var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
+                let node, err = json::parse(pod.extra[start..reader.pos],nodes,buf);
+                if err.len > 0 || !node { return false; }
+                let value, ok = json::as_i64(node);
+                if !ok { return false; }
+                current = value;
+            } else {
+                json::format_string(next,key);
+                next.push(':');
+                next.append(pod.extra[start..reader.pos]);
+                next.push(',');
+            }
+        }
+        if !json::finish(reader) { return false; }
+    }
+    let generation = workload_ctx::deletion_generation(current);
+    if generation == 0 { return false; }
+    format(next,"\"_podGen\":",generation,"}");
+    if next.len > 65535 { return false; }
+    pod.extra = kboot_ddd::clip(next[..],65535);
+    return true;
 }
 
 // The caller owns the write transaction and publishes events only after commit.
@@ -1261,10 +1303,13 @@ fn mark_pod_terminating(db: const kboot_orm::Db&, pod: workload_ctx::PodAggregat
                         now_ms: i64, rv: i64, events: kboot_ddd::EventCollector&,
                         corr: const kboot_ddd::CorrelationContext&) -> kboot_ddd::DomainError {
     if pod.deletion_timestamp_ms > 0 { return kboot_ddd::ok_err(); }
+    if !advance_deletion_generation(pod) {
+        return kboot_ddd::err_infra("pod_generation","cannot persist deletion generation");
+    }
     let err = workload_ctx::pod_request_delete(pod,now_ms,events,corr);
     if kboot_ddd::is_err(err) { return err; }
     let stmt, perr = kboot_orm::db_prepare(db,
-        "UPDATE k3s_pods SET phase='Terminating',deletion_timestamp_ms=?,message=?,rv=?,version=?,updated_at_ms=? WHERE id=? AND version=? AND deletion_timestamp_ms=0");
+        "UPDATE k3s_pods SET phase='Terminating',deletion_timestamp_ms=?,message=?,rv=?,version=?,updated_at_ms=?,template_extra=? WHERE id=? AND version=? AND deletion_timestamp_ms=0");
     if kboot_ddd::is_err(perr) { return perr; }
     defer kboot_orm::sqlite_finalize(stmt);
     if kboot_orm::sqlite_bind_int(stmt,1,pod.deletion_timestamp_ms) != 0 ||
@@ -1272,8 +1317,9 @@ fn mark_pod_terminating(db: const kboot_orm::Db&, pod: workload_ctx::PodAggregat
        kboot_orm::sqlite_bind_int(stmt,3,rv) != 0 ||
        kboot_orm::sqlite_bind_int(stmt,4,pod.meta.version) != 0 ||
        kboot_orm::sqlite_bind_int(stmt,5,pod.meta.updated_at_ms) != 0 ||
-       kboot_orm::sqlite_bind_text(stmt,6,pod.meta.id[..]) != 0 ||
-       kboot_orm::sqlite_bind_int(stmt,7,pod.meta.loaded_version) != 0 ||
+       kboot_orm::sqlite_bind_text(stmt,6,pod.extra[..]) != 0 ||
+       kboot_orm::sqlite_bind_text(stmt,7,pod.meta.id[..]) != 0 ||
+       kboot_orm::sqlite_bind_int(stmt,8,pod.meta.loaded_version) != 0 ||
        kboot_orm::sqlite_step(stmt) != kboot_orm::SQLITE_DONE {
         return kboot_ddd::err_infra("pod_delete","cannot mark pod for cleanup");
     }
