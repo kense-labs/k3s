@@ -1,0 +1,30 @@
+AssertionError: {'cursor': '9', 'watches': ['13', '14'], 'collection': '14', 'elapsed_s': 0.27029285207390785}
+PASS rollback on missing revision and 12 watchers converged in 0.056s
+PASS delayed heartbeat after Deployment 11, collection 14
+PASS rollback on missing revision and 12 watchers converged in 0.308s
+PASS rollback on missing revision and 12 watchers converged in 0.055s
+PASS delayed heartbeat after Deployment 11, collection 14
+PASS rollback on missing revision and 12 watchers converged in 0.306s
+PASS rollback on missing revision and 12 watchers converged in 0.056s
+PASS delayed heartbeat after Deployment 11, collection 14
+PASS rollback on missing revision and 12 watchers converged in 0.307s
+PASS watch lifecycle, scope, timeout, bookmark, stale cursor and kubectl wait 1
+PASS retained Deployment cursor after 20000 writes, selector isolation and stale rejection
+PASS assigned worker projected keys, refresh, wrong node/UID/version/source, deletion and CRI drain
+  [OK] Block 3: 3-Server Raft HA, Follower forwarding, Dual-Stack Agent, Cross-Node Relay/Overlay, Live Leader Failover + Catch-Up
+CAUGHT SnapshotWatch uncounted
+CAUGHT SnapshotWatch publish_active
+CAUGHT SnapshotWatch stale
+CAUGHT SnapshotWatch ignore_deadline
+fn cluster_ctx::defer_snapshot (src/domain/cluster_ctx.k:292)
+  [SMT-Verified (builtin)] ensures bounded: (cluster_ctx::result == ((cluster_ctx::in_flight > 0) && (cluster_ctx::now_ns < cluster_ctx::deadline_ns))) (line 293) -> proved overflow-free and postcondition valid, witness sat, mutant caught
+freeze: wrote specs/snapshot_barrier.lock
+stats: functions=1 obligations=1 solver=builtin
+summary: compiler_proved=0 smt_verified=1 cached=0 counterexamples=0 vacuous=0 weak_spec=0 unknown=0 failed=0 assumed_ffi=0
+60ad5f564da174faffe06132cca19f2bcc5dec1cad457ded401834e57ea49f87  watchbase.log
+0e4a20f344f5c40553e2cdf84549d52fd0ef21f55e4299a1ff8ab0ac9f386478  w12.log
+cd6f4d6aa05d3784b4d28aad2fa6951f1efa9a4a22151d69a46dfc30cee4e1e9  ha12b.log
+ff02c80f17cd60218ba3eb37587c3aca4374f32e204f911efc97481f52079f34  snapshot12.log
+4820e33f3e30226b425dba9e7f3c88ddbcb1379635edd4a73da847f3365d539f  native12.log
+029e081d8ff9cf80abdfbf289aafb4dd4912c50fe5246156b779a0c49d4bff21  gates12.log
+59ac5a7c5d1f65a044f7f255d2825cbb62490b5eea5d6ab90c2b9553e617530d  owner12.log
