@@ -804,7 +804,8 @@ fn cmd_create_pod_ext(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                       corr: const kboot_ddd::CorrelationContext&,
                       out: workload_ctx::PodAggregate&,
                       extra: const u8[:] = "", annotations_json: const u8[:] = "{}", target_uid: const u8[:] = "",
-                      deployment_version: i64 = 0, container_name: const u8[:] = "main") -> kboot_ddd::DomainError {
+                      deployment_version: i64 = 0, container_name: const u8[:] = "main",
+                      daemonset_version: i64 = 0) -> kboot_ddd::DomainError {
     let eb = kboot_orm::db_begin(db);
     if kboot_ddd::is_err(eb) { return eb; }
     var committing = false;
@@ -834,7 +835,24 @@ fn cmd_create_pod_ext(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
 
     // A reconcile pass may still hold a deleted or superseded Deployment snapshot.
     // Negative deployment_version allows proportional scale-up of an older RS while still fencing on Deployment version.
-    if template_hash.len > 0 {
+    if daemonset_version != 0 {
+        if target_node.len == 0 || owner_uid.len == 0 || deployment_version != 0 {
+            return kboot_ddd::err_concurrency("invalid daemonset binding");
+        }
+        // The controller may have selected a target before a concurrent
+        // deletion, rollout or another controller's successful placement.
+        let placement, ge = kboot_orm::db_prepare(db,
+            "SELECT version,EXISTS(SELECT 1 FROM k3s_pods WHERE owner_uid=?1 AND node_name=?3 AND deletion_timestamp_ms=0) FROM k3s_daemonsets WHERE id=?1 AND namespace=?2");
+        if kboot_ddd::is_err(ge) { return ge; }
+        let valid = kboot_orm::sqlite_bind_text(placement,1,owner_uid) == 0 &&
+                    kboot_orm::sqlite_bind_text(placement,2,ns_name) == 0 &&
+                    kboot_orm::sqlite_bind_text(placement,3,target_node) == 0 &&
+                    kboot_orm::sqlite_step(placement) == kboot_orm::SQLITE_ROW &&
+                    workload_ctx::can_place_daemon(daemonset_version,kboot_orm::sqlite_col_int(placement,0),
+                                                   kboot_orm::sqlite_col_int(placement,1) != 0);
+        kboot_orm::sqlite_finalize(placement);
+        if !valid { return kboot_ddd::err_concurrency("daemonset owner or placement changed"); }
+    } else if template_hash.len > 0 {
         let check_hash = deployment_version >= 0;
         let check_ver: i64 = if deployment_version < 0 { -deployment_version } else { deployment_version };
         let sql_own: const u8[:] = if check_hash {

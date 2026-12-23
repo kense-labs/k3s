@@ -99,6 +99,7 @@ fn main() {
         let owner = if ds_pods[i].node_name[..] == n1.name[..] { n1.meta.id[..] } else { n2.meta.id[..] };
         assert(ds_pods[i].security.uid == 405 && ds_pods[i].security.gid == 100);
         assert(ds_pods[i].node_uid[..] == owner);
+        assert(ds_pods[i].template_hash[..] == "v1" && ds_pods[i].liveness_cmd.len == 0);
     }
 
     // 4. Quota now blocks additional pod in `default` (hard_pods=2, already 2) including controller spawns
@@ -673,5 +674,57 @@ fn main() {
     assert(find(pw_c.extra[..], "\"initContainers\"") >= 0 && find(pw_c.extra[..], "\"sidecars\"") >= 0);
     assert(find(pw_c.extra[..], "\"emptyDir\"") >= 0 && find(pw_c.extra[..], "\"readinessProbe\"") >= 0);
 
+    check_daemon_deletion();
     print("test_enterprise OK");
+}
+
+// Use fresh node leases, independent of the simulated expiry above.
+fn check_daemon_deletion() {
+    var db, eopen = kboot_orm::db_open_sqlite(":memory:");
+    assert(!kboot_ddd::is_err(eopen));
+    defer kboot_orm::db_close(db);
+    assert(!kboot_ddd::is_err(schema::migrate_all(db)));
+
+    var hub = kboot_realtime::WakeHub { .. };
+    let corr = kboot_ddd::correlation_new("user", "admin", "cluster");
+    let now = kboot_ddd::now_ms();
+
+    var n1 = cluster_ctx::NodeAggregate { .. };
+    var n2 = cluster_ctx::NodeAggregate { .. };
+    assert(!kboot_ddd::is_err(apiserver_service::cmd_register_or_renew_node(db, hub, "srv-1", "10.0.0.1", "krun://1", "arm64", 60000, now, corr, n1,true)));
+    assert(!kboot_ddd::is_err(apiserver_service::cmd_register_or_renew_node(db, hub, "worker-1", "10.0.0.2", "krun://1", "arm64", 60000, now, corr, n2,true)));
+
+    var ds = enterprise_ctx::DaemonSetAggregate { .. };
+    let template_security = workload_ctx::PodSecurityPosture { uid: 405, gid: 100, .. };
+    assert(!kboot_ddd::is_err(enterprise_service::cmd_create_daemonset(db, hub, "default", "node-agent", "alpine:3.10", "[\"/bin/sh\"]", "[\"sleep 30\"]", "{}", "app", "agent", 0, template_security, corr, ds)));
+    assert(controller_service::reconcile_controllers_ext(db,hub,"/tmp/k3s-unit-storage",now) >= 2);
+    var ds_pods: workload_ctx::PodAggregate[>..] = [];
+    // Force a storage error after both children have been updated. Neither
+    // those updates nor the controller deletion may escape the transaction.
+    assert(!kboot_ddd::is_err(kboot_orm::db_exec(db,
+        "CREATE TEMP TRIGGER reject_daemon BEFORE DELETE ON k3s_daemonsets BEGIN SELECT RAISE(ABORT,'delete failed'); END;")));
+    assert(kboot_ddd::is_err(enterprise_service::cmd_delete_daemonset(db,hub,"default","node-agent",now,corr)));
+    var controllers: enterprise_ctx::DaemonSetAggregate[>..] = [];
+    assert(!kboot_ddd::is_err(enterprise_service::qry_list_daemonsets(db,"default",controllers,"node-agent")));
+    assert(controllers.len == 1 && controllers[0].meta.id[..] == ds.meta.id[..]);
+    ds_pods.clear();
+    assert(!kboot_ddd::is_err(apiserver_service::qry_list_pods_by_owner(db,ds.meta.id[..],ds_pods)));
+    assert(ds_pods.len == 2);
+    for i in ds_pods.len { assert(ds_pods[i].deletion_timestamp_ms == 0); }
+    assert(!kboot_ddd::is_err(kboot_orm::db_exec(db,"DROP TRIGGER reject_daemon;")));
+    var stale_ds = workload_ctx::PodAggregate { .. };
+    for phase in 2 {
+        if phase == 1 {
+            assert(!kboot_ddd::is_err(enterprise_service::cmd_delete_daemonset(db,hub,"default","node-agent",now,corr)));
+            ds_pods.clear();
+            assert(!kboot_ddd::is_err(apiserver_service::qry_list_pods_by_owner(db,ds.meta.id[..],ds_pods)));
+            assert(ds_pods.len == 2);
+            for i in ds_pods.len { assert(ds_pods[i].deletion_timestamp_ms == now); }
+        }
+        // A concurrent decision can race another placement or final deletion.
+        let denied = apiserver_service::cmd_create_pod_ext(db,hub,"default","stale-daemon",ds.image[..],
+            ds.command[..],ds.args[..],"{}","{}","","",0,0,"Always",ds.meta.id[..],"","","v1","",
+            n1.name[..],ds.security,corr,stale_ds,"{}","{}",n1.meta.id[..],0,"main",ds.meta.version);
+        assert(kboot_ddd::is_err(denied) && denied.message[..] == "daemonset owner or placement changed");
+    }
 }

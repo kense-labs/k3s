@@ -559,3 +559,11 @@ fn certificate_lifetime(present: bool, value: i64) -> i64
     if value < 3600 || value > 7862400 { return 0; }
     return value;
 }
+
+fn can_place_daemon(expected: i64, current_version: i64, occupied: bool) -> bool
+    ensures current: !result || (expected > 0 && expected == current_version && !occupied)
+    ensures available: expected <= 0 || expected != current_version || occupied || result
+{
+    if occupied || expected < 1 { return false; }
+    return expected == current_version;
+}

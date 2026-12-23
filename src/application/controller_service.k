@@ -719,7 +719,7 @@ fn reconcile_daemonsets(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                 for pi in owned.len {
                     if owned[pi].deletion_timestamp_ms == 0 && owned[pi].node_name[..] == nd.name[..] {
                         var del_o = workload_ctx::PodAggregate { .. };
-                        if !kboot_ddd::is_err(apiserver_service::cmd_delete_pod(db, hub, ds.ns[..], owned[pi].name[..], now_ms, corr, del_o, "", "")) {
+                        if !kboot_ddd::is_err(apiserver_service::cmd_delete_pod(db, hub, ds.ns[..], owned[pi].name[..], now_ms, corr, del_o, owned[pi].meta.id[..], str(owned[pi].meta.version)[..])) {
                             actions += 1;
                         }
                     }
@@ -732,7 +732,7 @@ fn reconcile_daemonsets(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                 if owned[pi].deletion_timestamp_ms == 0 && owned[pi].node_name[..] == nd.name[..] {
                     if owned[pi].phase[..] == "Failed" || owned[pi].phase[..] == "Succeeded" {
                         var del_f = workload_ctx::PodAggregate { .. };
-                        if !kboot_ddd::is_err(apiserver_service::cmd_delete_pod(db, hub, ds.ns[..], owned[pi].name[..], now_ms, corr, del_f, "", "")) {
+                        if !kboot_ddd::is_err(apiserver_service::cmd_delete_pod(db, hub, ds.ns[..], owned[pi].name[..], now_ms, corr, del_f, owned[pi].meta.id[..], str(owned[pi].meta.version)[..])) {
                             actions += 1;
                         }
                         has_pod = true;
@@ -744,7 +744,7 @@ fn reconcile_daemonsets(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                         let pod_rdy = owned[pi].phase[..] == "Running" && owned[pi].ready != 0;
                         if !pod_rdy || unavail_cnt < ds_max_unavail {
                             var del_s = workload_ctx::PodAggregate { .. };
-                            if !kboot_ddd::is_err(apiserver_service::cmd_delete_pod(db, hub, ds.ns[..], owned[pi].name[..], now_ms, corr, del_s, "", "")) {
+                            if !kboot_ddd::is_err(apiserver_service::cmd_delete_pod(db, hub, ds.ns[..], owned[pi].name[..], now_ms, corr, del_s, owned[pi].meta.id[..], str(owned[pi].meta.version)[..])) {
                                 actions += 1;
                                 if pod_rdy { unavail_cnt += 1; }
                             }
@@ -814,7 +814,8 @@ fn reconcile_daemonsets(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                 if !kboot_ddd::is_err(apiserver_service::cmd_create_pod_ext(
                     db, hub, ds.ns[..], pname[..], ds.image[..], ds.command[..], ds.args[..],
                     ds.env_json[..], lbl[..], "", "", ds.container_port, 0, "Always",
-                    ds.meta.id[..], "", "", "", ds_hash[..], nd.name[..], ds.security, corr, created, ds_extra[..], "{}", nd.meta.id[..],
+                    ds.meta.id[..], "", "", ds_hash[..], "", nd.name[..], ds.security, corr, created, ds_extra[..], "{}", nd.meta.id[..],
+                    0, pod_wire::container_name(ds_extra[..])[..], ds.meta.version,
                 )) {
                     enterprise_service::emit_k8s_event(db, ds.ns[..], "DaemonSet", ds.name[..], "SuccessfulCreate", str("Created pod ", pname[..], " on node ", nd.name[..])[..], "Normal");
                     actions += 1;

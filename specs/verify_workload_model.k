@@ -13,6 +13,9 @@ fn check_model() {
     assert(!cluster_ctx::dns_proxy_ready(0,0));
     assert(!cluster_ctx::dns_proxy_ready(53,54));
     assert(!cluster_ctx::dns_proxy_ready(65536,65536));
+    assert(workload_ctx::can_place_daemon(1,1,false));
+    assert(!workload_ctx::can_place_daemon(1,2,false));
+    assert(!workload_ctx::can_place_daemon(1,1,true));
     assert(workload_ctx::certificate_lifetime(false,0) == 86400);
     assert(workload_ctx::certificate_lifetime(true,3600) == 3600);
     assert(workload_ctx::certificate_lifetime(true,7862401) == 0);

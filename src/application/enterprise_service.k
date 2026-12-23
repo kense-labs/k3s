@@ -1118,6 +1118,10 @@ fn qry_list_daemonsets(db: const kboot_orm::Db&, ns: const u8[:],
 fn cmd_delete_daemonset(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                         ns: const u8[:], name: const u8[:], now_ms: i64,
                         corr: const kboot_ddd::CorrelationContext&) -> kboot_ddd::DomainError {
+    let begin = kboot_orm::db_begin(db);
+    if kboot_ddd::is_err(begin) { return begin; }
+    var committing = false;
+    defer { if !committing { let _ = kboot_orm::db_rollback(db); } }
     var list: enterprise_ctx::DaemonSetAggregate[>..] = [];
     let read_err = qry_list_daemonsets(db, ns, list, name);
     if kboot_ddd::is_err(read_err) { return read_err; }
@@ -1127,17 +1131,23 @@ fn cmd_delete_daemonset(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     var owned: workload_ctx::PodAggregate[>..] = [];
     let inventory = apiserver_service::qry_list_pods_by_owner(db, found_id[..], owned);
     if kboot_ddd::is_err(inventory) { return inventory; }
+    var events = kboot_ddd::EventCollector { .. };
     for i in owned.len {
-        var dummy = workload_ctx::PodAggregate { .. };
-        let _ = apiserver_service::cmd_delete_pod(db, hub, owned[i].ns[..], owned[i].name[..], now_ms, corr, dummy, owned[i].meta.id[..], str(owned[i].meta.version)[..]);
+        if owned[i].deletion_timestamp_ms != 0 { continue; }
+        let rv, re = schema::next_rv(db);
+        if kboot_ddd::is_err(re) { return re; }
+        let err = apiserver_service::mark_pod_terminating(db,owned[i],now_ms,rv,events,corr);
+        if kboot_ddd::is_err(err) { return err; }
     }
     let stmt, perr = kboot_orm::db_prepare(db, "DELETE FROM k3s_daemonsets WHERE id = ?");
     if kboot_ddd::is_err(perr) { return perr; }
-    let _ = kboot_orm::sqlite_bind_text(stmt, 1, found_id[..]);
-    let rc = kboot_orm::sqlite_step(stmt);
+    let saved = kboot_orm::sqlite_bind_text(stmt,1,found_id[..]) == 0 &&
+                kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_DONE;
     kboot_orm::sqlite_finalize(stmt);
-    if rc != kboot_orm::SQLITE_DONE { return kboot_ddd::err_infra("daemonset_delete_failed", "failed deleting daemonset"); }
-    return kboot_ddd::ok_err();
+    if !saved { return kboot_ddd::err_infra("daemonset_delete_failed", "failed deleting daemonset"); }
+    if kboot_orm::sqlite_changes(db.handle) != 1 { return kboot_ddd::err_concurrency("daemonset changed"); }
+    committing = true;
+    return apiserver_service::commit_uow(db,events,hub,"daemonsets");
 }
 
 fn cmd_update_daemonset(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
