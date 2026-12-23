@@ -39,6 +39,22 @@ def probe(kind, port):
             reply[-6:] == b"\0\4" + socket.inet_aton("10.43.0.1"), "wrong kubernetes Service answer")
 
 
+def agent_port(process):
+    # Match the managed gateway to this specific agent. A different
+    # cluster on the same host may still answer on the old fixed port.
+    children = {pid for task in (process/"task").iterdir()
+                for pid in (task/"children").read_text().split()}
+    ports = []
+    for child in children:
+        env = (process.parent/child/"environ").read_bytes().split(b"\0")
+        for setting in env:
+            match = re.fullmatch(rb"KRUN_DNS_PROXY=10\.43\.0\.10:([0-9]+)",setting)
+            if match:
+                ports.append(int(match.group(1)))
+    require(len(ports) == 1 and 0 < ports[0] <= 65535, "expected one managed agent DNS proxy")
+    return ports[0]
+
+
 def check(run, binary, role, server_dns_port):
     require(re.fullmatch("[a-z0-9-]+", run), "invalid run")
     pid = subprocess.check_output(["systemctl", "--user", "show", f"k3s-{run}.service",
@@ -48,8 +64,9 @@ def check(run, binary, role, server_dns_port):
     require((process / "exe").samefile(candidate) and digest(binary) == digest(candidate),
             "wrong running executable")
     require((process / "cmdline").read_bytes().split(b"\0")[1:2] == [role.encode()], "wrong node role")
+    port = server_dns_port if role == "server" else agent_port(process)
     for kind in (socket.SOCK_DGRAM, socket.SOCK_STREAM):
-        probe(kind, server_dns_port if role == "server" else 10053)
+        probe(kind, port)
     print(f"PASS {role} {digest(candidate)} UDP+TCP kubernetes.default.svc.cluster.local 10.43.0.1")
 
 

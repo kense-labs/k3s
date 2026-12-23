@@ -9,6 +9,10 @@ import src.domain.raft_ctx;
 import src.domain.cluster_ctx;
 
 fn check_model() {
+    assert(cluster_ctx::dns_proxy_ready(65535,65535));
+    assert(!cluster_ctx::dns_proxy_ready(0,0));
+    assert(!cluster_ctx::dns_proxy_ready(53,54));
+    assert(!cluster_ctx::dns_proxy_ready(65536,65536));
     assert(workload_ctx::projection_lifetime(599) == 0);
     assert(workload_ctx::projection_lifetime(86401) == 86400);
     assert(workload_ctx::allow_pod_identity(true,true,true,true,false,false,true));
