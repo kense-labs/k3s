@@ -152,6 +152,7 @@ def measure(kind, binary, args):
                         qps_per_mib=qps/mean, p99_ms=bench.pct(lat,99),
                         p999_ms=bench.pct(lat,99.9), max_ms=max(lat))
             if args.trace_latency:
+                row["sample_start_mono_ns"] = round(start * 1e9)
                 row["dispatch_and_total_ms"] = timeline(
                     (point for job in jobs for point in job.result()[2]), len(lat))
             return row

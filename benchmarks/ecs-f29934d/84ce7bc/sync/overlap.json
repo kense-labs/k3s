@@ -1,0 +1,36 @@
+{
+  "k": {
+    "calls": 147,
+    "read": {
+      "n": 13500,
+      "overlapping": 223,
+      "slow": 179,
+      "slow_overlapping": 9,
+      "slow_majority": 9
+    },
+    "write": {
+      "n": 1500,
+      "overlapping": 63,
+      "slow": 34,
+      "slow_overlapping": 11,
+      "slow_majority": 7
+    }
+  },
+  "go": {
+    "calls": 52,
+    "read": {
+      "n": 13500,
+      "overlapping": 172,
+      "slow": 470,
+      "slow_overlapping": 15,
+      "slow_majority": 6
+    },
+    "write": {
+      "n": 1500,
+      "overlapping": 38,
+      "slow": 414,
+      "slow_overlapping": 37,
+      "slow_majority": 35
+    }
+  }
+}

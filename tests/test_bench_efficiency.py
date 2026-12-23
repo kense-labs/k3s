@@ -5,9 +5,28 @@ import unittest
 from bench_efficiency import compare, timeline
 from check_efficiency import check, check_series
 from inspect_latency import inspect
+from inspect_sync import intervals, overlap
 
 
 class EfficiencyTest(unittest.TestCase):
+    def test_sync_intervals(self):
+        entry = " 7 10.010000000: syscalls:sys_enter_fdatasync: fd: 0x3"
+        leave = " 7 10.013000000: syscalls:sys_exit_fdatasync: 0x0"
+        self.assertEqual(intervals([entry, leave]), [(10010000000, 10013000000)])
+        for events in ([], [entry], [leave], [entry, entry], [entry, leave[:-1]+"1"],
+                       [entry, leave.replace("fdatasync", "fsync")], [entry, "lost events"]):
+            with self.assertRaises(ValueError):
+                intervals(events)
+
+    def test_concurrent_sync_counted_once(self):
+        # A late first dispatch cannot advance the cursor past the next request.
+        points = [[9, 10], [0, 8]]
+        spans = [(1000000, 4000000), (2000000, 5000000)]
+        result = overlap(points, 0, 1000, 2, 3.5, spans)
+        self.assertEqual(result["read"]["slow_overlapping"], 0)
+        self.assertEqual(result["write"]["slow_overlapping"], 1)
+        self.assertEqual(result["write"]["slow_majority"], 0)
+
     def test_trace_replay(self):
         row = dict(dispatch_and_total_ms=[[4, 5], [1, 8]], n=2, writes=1,
                    p99_ms=8, p999_ms=8, max_ms=8, write_p99_ms=8)
