@@ -1,0 +1,34 @@
+[
+  {
+    "reply_before_audit_over_3ms": 29,
+    "max_reply_lead_ns": 18286787,
+    "round": 1,
+    "accepted_s": 0.28527291119098663,
+    "ready_s": 11.631511501967907,
+    "sandbox_to_create_sum_s": 3.903708719,
+    "create_to_launch_sum_s": 4.104620527,
+    "overlapping_neighbors": 0,
+    "drain_s": 6.636192552745342,
+    "pss_mib_per_pod": 2.459853515625,
+    "fd_delta": {
+      "server": 0,
+      "gateway": 0
+    }
+  },
+  {
+    "reply_before_audit_over_3ms": 31,
+    "max_reply_lead_ns": 29545651,
+    "round": 2,
+    "accepted_s": 0.2425622157752514,
+    "ready_s": 12.759457923471928,
+    "sandbox_to_create_sum_s": 4.230333362,
+    "create_to_launch_sum_s": 4.714286393,
+    "overlapping_neighbors": 0,
+    "drain_s": 6.626380879431963,
+    "pss_mib_per_pod": 2.470166015625,
+    "fd_delta": {
+      "server": 0,
+      "gateway": 0
+    }
+  }
+]

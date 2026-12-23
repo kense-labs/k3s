@@ -1,0 +1,170 @@
+{
+  "ca7826b71ed0a4d1bb4c1ee13c053277346588dc8ecdacaca9cbdcda75e94ae7": {
+    "server": {
+      "medians": {
+        "idle": {
+          "rss_kib": 34184,
+          "pss_kib": 31139,
+          "fds": 71,
+          "threads": 46
+        },
+        "opened": {
+          "rss_kib": 45552,
+          "pss_kib": 42455,
+          "fds": 199,
+          "threads": 46
+        },
+        "drained": {
+          "rss_kib": 42940,
+          "pss_kib": 39874,
+          "fds": 71,
+          "threads": 46
+        }
+      },
+      "fdDeltas": [
+        0,
+        0,
+        0
+      ]
+    },
+    "gateway": {
+      "medians": {
+        "idle": {
+          "rss_kib": 4004,
+          "pss_kib": 1877,
+          "fds": 21,
+          "threads": 4
+        },
+        "opened": {
+          "rss_kib": 4004,
+          "pss_kib": 1877,
+          "fds": 21,
+          "threads": 4
+        },
+        "drained": {
+          "rss_kib": 4004,
+          "pss_kib": 1877,
+          "fds": 21,
+          "threads": 4
+        }
+      },
+      "fdDeltas": [
+        0,
+        0,
+        0
+      ]
+    }
+  },
+  "981c7811babe10f7bb6c6e4294d0be5570fbbc5ccd683168a81b329a796f016f": {
+    "server": {
+      "medians": {
+        "idle": {
+          "rss_kib": 34232,
+          "pss_kib": 31173,
+          "fds": 71,
+          "threads": 46
+        },
+        "opened": {
+          "rss_kib": 45664,
+          "pss_kib": 42565,
+          "fds": 199,
+          "threads": 46
+        },
+        "drained": {
+          "rss_kib": 42992,
+          "pss_kib": 39974,
+          "fds": 71,
+          "threads": 46
+        }
+      },
+      "fdDeltas": [
+        0,
+        0,
+        0
+      ]
+    },
+    "gateway": {
+      "medians": {
+        "idle": {
+          "rss_kib": 4032,
+          "pss_kib": 1882,
+          "fds": 21,
+          "threads": 4
+        },
+        "opened": {
+          "rss_kib": 4032,
+          "pss_kib": 1882,
+          "fds": 21,
+          "threads": 4
+        },
+        "drained": {
+          "rss_kib": 4032,
+          "pss_kib": 1883,
+          "fds": 21,
+          "threads": 4
+        }
+      },
+      "fdDeltas": [
+        0,
+        0,
+        0
+      ]
+    }
+  },
+  "b80512600d70c7cd1ad515023e17a3e002a25a95a1a11d0e110b2eb64f3f56cc": {
+    "server": {
+      "medians": {
+        "idle": {
+          "rss_kib": 34184,
+          "pss_kib": 31111,
+          "fds": 71,
+          "threads": 46
+        },
+        "opened": {
+          "rss_kib": 45596,
+          "pss_kib": 42504,
+          "fds": 199,
+          "threads": 46
+        },
+        "drained": {
+          "rss_kib": 42016,
+          "pss_kib": 38937,
+          "fds": 71,
+          "threads": 46
+        }
+      },
+      "fdDeltas": [
+        0,
+        0,
+        0
+      ]
+    },
+    "gateway": {
+      "medians": {
+        "idle": {
+          "rss_kib": 3944,
+          "pss_kib": 1824,
+          "fds": 21,
+          "threads": 4
+        },
+        "opened": {
+          "rss_kib": 3944,
+          "pss_kib": 1824,
+          "fds": 21,
+          "threads": 4
+        },
+        "drained": {
+          "rss_kib": 3944,
+          "pss_kib": 1818,
+          "fds": 21,
+          "threads": 4
+        }
+      },
+      "fdDeltas": [
+        0,
+        0,
+        0
+      ]
+    }
+  }
+}
