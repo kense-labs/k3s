@@ -54,6 +54,7 @@ struct ServerCtx {
     jwt_secret: u8[..127] = "",
     storage_dir: u8[..255] = "/tmp/k3s-storage",
     tls_internal_secret: u8[..63] = "",
+    tls_ticket_key: u8[32] = [0; 32],
     raft_enabled: bool = false,
     audit_log_path: u8[..255] = "",
     cluster_cidr6: u8[..63] = "",
@@ -1103,12 +1104,12 @@ fn overlay_service_json(db: const kboot_orm::Db&, ns: const u8[:], name: const u
     out.append(work[..]);
 }
 
-fn save_cm_meta(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:], root: json::Node?, merge: bool) {
+fn save_cm_meta(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:], root: json::Node?, merge: bool) -> bool {
     let meta = json::member(root, "metadata");
-    if !meta { return; }
+    if !meta { return false; }
     let lbls = json::member(meta, "labels");
     let anns = json::member(meta, "annotations");
-    if !lbls && !anns { return; }
+    if !lbls && !anns { return false; }
     var doc: u8[>..] = [];
     doc.append("{\"metadata\":{\"name\":"); json::format_string(doc, name);
     doc.append(",\"namespace\":"); json::format_string(doc, ns);
@@ -1119,6 +1120,7 @@ fn save_cm_meta(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:], ro
     let found, _ = generic_store::qry_get(db, "_internal/cm-meta", ns, name, dummy);
     if found { let _ = generic_store::cmd_update(db, "_internal/cm-meta", "v1", "CmMeta", ns, name, doc[..], merge, dummy); }
     else { let _ = generic_store::cmd_create(db, "_internal/cm-meta", "v1", "CmMeta", ns, doc[..], dummy); }
+    return true;
 }
 
 fn overlay_cm_json(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:], base_json: const u8[:], out: u8[>..]&) {
@@ -6138,11 +6140,15 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         var cm = config_ctx::ConfigMapAggregate { .. };
         let err = apiserver_service::cmd_write_configmap(db, hub, ns, nm, data_s[..], imm, corr, cm);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
-        save_cm_meta(db, ns, nm, root, false);
+        let has_meta = save_cm_meta(db, ns, nm, root, false);
         var base_cm: u8[>..] = [];
         k8s_format::format_configmap(cm, base_cm);
         var out: u8[>..] = [];
-        overlay_cm_json(db, ns, nm, base_cm[..], out);
+        if has_meta {
+            overlay_cm_json(db, ns, nm, base_cm[..], out);
+        } else {
+            out.append(base_cm[..]);
+        }
         generic_store::record_watch_event(db, if cm.rv > 0 { cm.rv } else { schema::current_rv(db) }, "core/v1/configmaps", ns, nm, "ADDED", out[..]);
         kboot_http::resp_json(resp, 201, out[..]);
         return;
@@ -6197,7 +6203,7 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         let corr = kboot_ddd::correlation_new("user",id.subject[..],ns);
         let err = apiserver_service::cmd_write_configmap(db,hub,ns,name,data_s[..],imm,corr,cm,true);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
-        save_cm_meta(db, ns, name, root, merge);
+        let _ = save_cm_meta(db, ns, name, root, merge);
         var base_cm2: u8[>..] = [];
         k8s_format::format_configmap(cm, base_cm2);
         var out: u8[>..] = [];

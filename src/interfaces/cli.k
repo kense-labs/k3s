@@ -2875,7 +2875,7 @@ async fn handle_tls_connection(fd: i64, sctx: k8s_router::ServerCtx, db: kboot_o
     var ch = crypto_tls::Channel { .. };
     var cli_cn: u8[>..] = [];
     var cli_org: u8[>..] = [];
-    if !(await crypto_tls::tls13_server_handshake_async(fd, srv_der, srv_key, ca_der, ch, cli_cn, cli_org, 10000, extra_chain_der, prev_ca_der)) {
+    if !(await crypto_tls::tls13_server_handshake_async(fd, srv_der, srv_key, ca_der, ch, cli_cn, cli_org, 10000, extra_chain_der, prev_ca_der, sctx.tls_ticket_key[..])) {
         return;
     }
     var hub = kboot_realtime::WakeHub { .. };
@@ -3557,6 +3557,7 @@ thread_fn reconcile_bg_thread(tick_ms: i32, sctx: k8s_router::ServerCtx, db_path
             let _, _ = kboot_orm::outbox_reclaim_expired(db, now);
             let _ = kboot_orm::cache_prune_expired(db, now);
             enterprise_service::prune_old_events(db, 2000);
+            generic_store::prune_watch_events(db, 1500);
         }
     }
 }
@@ -4566,6 +4567,11 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
     var manual_passes = sync::atomic_i64_new(0);
     if manual_passes.h == 0 { write_stderr("cannot allocate watch coordinator\n"); return 1; }
     defer sync::atomic_i64_free(manual_passes);
+    var tls_ticket_key: u8[32] = [0; 32];
+    if !disable_tls && !random_bytes(tls_ticket_key[..]) {
+        write_stderr("fatal: cannot generate TLS session ticket key\n");
+        return 1;
+    }
     let sctx = k8s_router::ServerCtx {
         manual_passes: manual_passes,
         port: if http_port > 0 { http_port } else { https_port },
@@ -4576,6 +4582,7 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
         jwt_secret: kboot_ddd::clip(jwt[..], 127),
         storage_dir: kboot_ddd::clip(storage_dir[..], 255),
         tls_internal_secret: kboot_ddd::clip(tls_sec[..], 63),
+        tls_ticket_key: tls_ticket_key,
         raft_enabled: raft_cluster::is_enabled(data_dir),
         audit_log_path: kboot_ddd::clip(audit_log, 255),
         cluster_cidr6: kboot_ddd::clip(cluster_cidr6[..], 63),

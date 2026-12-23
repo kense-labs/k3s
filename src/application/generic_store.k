@@ -375,13 +375,16 @@ fn record_watch_event(db: const kboot_orm::Db&, rv: i64, gvk_key: const u8[:],
     let _ = kboot_orm::sqlite_bind_text(st, 6, obj_json);
     let _ = kboot_orm::sqlite_step(st);
     kboot_orm::sqlite_finalize(st);
-    if rv > 2000 && (rv % 64) == 0 {
-        let pst, perr = kboot_orm::db_prepare(db, "DELETE FROM k3s_watch_events WHERE rv < ?");
-        if !kboot_ddd::is_err(perr) {
-            let _ = kboot_orm::sqlite_bind_int(pst, 1, rv - 1500);
-            let _ = kboot_orm::sqlite_step(pst);
-            kboot_orm::sqlite_finalize(pst);
-        }
+}
+
+fn prune_watch_events(db: const kboot_orm::Db&, keep_window: i64) {
+    let cur = schema::current_rv(db);
+    if keep_window <= 0 || cur <= keep_window + 500 { return; }
+    let pst, perr = kboot_orm::db_prepare(db, "DELETE FROM k3s_watch_events WHERE rv < ?");
+    if !kboot_ddd::is_err(perr) {
+        let _ = kboot_orm::sqlite_bind_int(pst, 1, cur - keep_window);
+        let _ = kboot_orm::sqlite_step(pst);
+        kboot_orm::sqlite_finalize(pst);
     }
 }
 
