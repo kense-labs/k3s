@@ -4,8 +4,15 @@ import std;
 import specs.state_space;
 import specs.deployment_reconcile;
 import src.domain.workload_ctx;
+import src.domain.raft_ctx;
 
 fn check_model() {
+    assert(!raft_ctx::has_write_quorum(0, 0));
+    assert(!raft_ctx::has_write_quorum(3, 1));
+    assert(raft_ctx::has_write_quorum(3, 2));
+    assert(!raft_ctx::has_write_quorum(3, 4));
+    assert(!raft_ctx::has_write_quorum(4, 2));
+    assert(raft_ctx::has_write_quorum(9223372036854775807, 4611686018427387904));
     assert(!workload_ctx::watch_history_expired(1, 10001));
     assert(workload_ctx::watch_history_expired(1, 10002));
     assert(!workload_ctx::watch_history_expired(9223372036854775807, 9223372036854775807));

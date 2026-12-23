@@ -7,6 +7,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SCOPES = {
+    "raft_ctx::has_write_quorum": ("raft_quorum", ("majority",)),
     "workload_ctx::deployment_reconcile_delta": ("workload", ("delta", "bounded_cleanup")),
     "state_space::bucket": ("state_space", ("in_range",)),
     "workload_ctx::watch_history_expired": ("watch_history", ("expired",)),

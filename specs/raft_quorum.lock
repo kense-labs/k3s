@@ -1,0 +1,3 @@
+K_VERIFY_LOCK_V1
+FN	raft_ctx::has_write_quorum	none	4ec440a707852ffa86f5f7b9783fed9e97d1b74e941c58503819dffb066f72b8	flags=none|ens:majority=(raft_ctx::result == ((((raft_ctx::voters > 0) && (raft_ctx::acks > 0)) && (raft_ctx::acks <= raft_ctx::voters)) && (raft_ctx::acks > (raft_ctx::voters - raft_ctx::acks))))
+BUNDLE_SHA256	f1a6de6b9617bfbc51ec0fe774c22bbee5523f6766f585a434ae6290f38556f9

@@ -518,7 +518,23 @@ def raft_quorum_safety():
     raft = (ROOT.parent/"infrastructure/raft_cluster.k").read_text()
     require(raft, "if n_voters <= 1 { return 1; }")
     require(raft, "return (n_voters / 2) + 1;")
-    require(raft, "return acks >= needed;")
+    require(raft, "return raft_ctx::has_write_quorum(peers.len, acks) &&")
+    domain = (ROOT.parent/"domain/raft_ctx.k").read_text()
+    require(domain, "if voters <= 0 || acks <= 0 || acks > voters { return false; }"
+                    "return voters - acks < acks;")
+    # The overflow-safe production predicate must coincide with the original
+    # quorum threshold for every legal vote count and reject malformed counts.
+    equivalence = """
+(set-logic QF_LIA)
+(declare-const n Int)
+(declare-const a Int)
+(define-fun actual () Bool (and (> n 0) (> a 0) (<= a n) (< (- n a) a)))
+(define-fun expected () Bool (and (> n 0) (<= a n) (>= a (+ (div n 2) 1))))
+(assert (distinct actual expected))
+"""
+    check(equivalence)
+    check(equivalence.replace("(< (- n a) a)", "(<= (- n a) a)"), "sat")
+    check(equivalence.replace("(<= a n)", "true", 1), "sat")
     # For any cluster size N >= 1, any two quorums of size >= (N div 2) + 1 strictly overlap (q1 + q2 > N).
     model = """
 (set-logic QF_LIA)
@@ -681,7 +697,7 @@ def scheduler_preemption_safety():
 
 if __name__ == "__main__":
     raft_quorum_safety()
-    print("PASS Raft quorum intersection safety for all N>=1, 2 counterexamples")
+    print("PASS Raft quorum equivalence and intersection safety for all N>=1, 4 counterexamples")
     raft_page_delta_bounds()
     print("PASS Raft 4 KiB page delta bounds and exact framing, 2 counterexamples")
     cidr_except_disjointness()

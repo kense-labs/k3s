@@ -68,6 +68,7 @@ verify:
 .PHONY: verify-proofs
 verify-proofs: override NATIVE_VERIFY_FLAGS = --no-cache
 verify-proofs: verify-native
+	PATH="$(JAVA_BIN):$$PATH" python3 -B tests/verify_raft_admission.py
 	python3 -B tests/verify_poly1305.py
 	python3 -B tests/verify_api.py
 	python3 -B tests/verify_darwin_elf.py

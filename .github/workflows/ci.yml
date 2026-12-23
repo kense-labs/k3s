@@ -70,6 +70,9 @@ jobs:
       - name: Verify runtime, storage and identity models with mutation tests
         working-directory: k3s
         run: TLA2TOOLS_JAR=.tools/tla2tools.jar bash tests/verify_cri.sh
+      - name: Check Raft admission, response safety and mutations
+        working-directory: k3s
+        run: TLA2TOOLS_JAR=.tools/tla2tools.jar python3 -B tests/verify_raft_admission.py
       - name: Verify all ten K3s TLA+ models with TLC
         working-directory: k3s
         run: |

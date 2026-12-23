@@ -3057,8 +3057,23 @@ async fn handle_tls_connection(fd: i64, sctx: k8s_router::ServerCtx, db: kboot_o
             }
         }
         if fwd_state == 0 {
-            let rv_before = if sctx.data_dir.len > 0 && req.method[..] != "GET" && req.method[..] != "HEAD" { schema::current_rv(db) } else { 0 };
-            var waiting = k8s_router::dispatch(sctx, db, hub, metrics, req, resp, true, watch);
+            let raft_write = sctx.raft_enabled && req.method[..] != "GET" &&
+                req.method[..] != "HEAD" && req.method[..] != "OPTIONS" &&
+                !starts_with(req.path[..], "/_k3s/raft/");
+            let rv_before = if raft_write { schema::current_rv(db) } else { 0 };
+            var waiting = false;
+            // Do not dispatch a mutation to SQLite when the leader has already
+            // lost its majority. Replication RPCs must never recurse here.
+            var allowed = true;
+            if raft_write {
+                let path = str(sctx.data_dir[..], "/state.db");
+                allowed = await raft_cluster::replicate_async(path[..], sctx.data_dir[..], sctx.ca_cert_path[..], false);
+            }
+            if allowed {
+                waiting = k8s_router::dispatch(sctx, db, hub, metrics, req, resp, true, watch);
+            } else {
+                raft_unavailable(resp);
+            }
             if waiting && watch.streaming {
                 let hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
                 if await send_tls_chunked(fd, ch, hdr) {
@@ -3097,11 +3112,11 @@ async fn handle_tls_connection(fd: i64, sctx: k8s_router::ServerCtx, db: kboot_o
                 let _ = await delay_ms(50);
                 waiting = k8s_router::poll_watch(sctx, db, hub, metrics, req, resp, true, watch);
             }
-            if sctx.data_dir.len > 0 && req.method[..] != "GET" && req.method[..] != "HEAD" &&
-               resp.status >= 200 && resp.status < 300 && schema::current_rv(db) != rv_before &&
-               raft_cluster::is_enabled(sctx.data_dir[..]) {
+            if raft_write && resp.status >= 200 && resp.status < 300 && schema::current_rv(db) != rv_before {
                 let rdbp = str(sctx.data_dir[..], "/state.db");
-                let _ = await raft_cluster::replicate_async(rdbp[..], sctx.data_dir[..], sctx.ca_cert_path[..]);
+                if !(await raft_cluster::replicate_async(rdbp[..], sctx.data_dir[..], sctx.ca_cert_path[..], true)) {
+                    raft_unavailable(resp);
+                }
             }
         }
         let ka = !want_close && !is_cancelled();
@@ -3110,6 +3125,11 @@ async fn handle_tls_connection(fd: i64, sctx: k8s_router::ServerCtx, db: kboot_o
         if !ka { break; }
     }
     await crypto_tls::shutdown_async(fd, ch, 2000);
+}
+
+fn raft_unavailable(resp: kboot_http::ResponseSync&) {
+    resp.headers.clear();
+    kboot_http::resp_json(resp, 503, "{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"status\":\"Failure\",\"reason\":\"ServiceUnavailable\",\"message\":\"Raft write quorum unavailable\",\"code\":503}");
 }
 
 async fn handle_plain_http_connection(fd: i64, sctx: k8s_router::ServerCtx, db: kboot_orm::Db) {
@@ -3169,7 +3189,12 @@ async fn handle_plain_http_connection(fd: i64, sctx: k8s_router::ServerCtx, db: 
             break;
         }
         var watch = k8s_router::WatchFrame { .. };
-        var waiting = k8s_router::dispatch(sctx, db, hub, metrics, req, resp, false, watch);
+        var waiting = false;
+        if sctx.raft_enabled && req.method[..] != "GET" && req.method[..] != "HEAD" && req.method[..] != "OPTIONS" {
+            raft_unavailable(resp);
+        } else {
+            waiting = k8s_router::dispatch(sctx, db, hub, metrics, req, resp, false, watch);
+        }
         while waiting && !is_cancelled() {
             let _ = await delay_ms(50);
             waiting = k8s_router::poll_watch(sctx, db, hub, metrics, req, resp, false, watch);
@@ -4411,6 +4436,7 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
         jwt_secret: kboot_ddd::clip(jwt[..], 127),
         storage_dir: kboot_ddd::clip(storage_dir[..], 255),
         tls_internal_secret: kboot_ddd::clip(tls_sec[..], 63),
+        raft_enabled: raft_cluster::is_enabled(data_dir),
         audit_log_path: kboot_ddd::clip(audit_log, 255),
         cluster_cidr6: kboot_ddd::clip(cluster_cidr6[..], 63),
         service_cidr6: kboot_ddd::clip(service_cidr6[..], 63),

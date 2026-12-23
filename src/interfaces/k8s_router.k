@@ -50,6 +50,7 @@ struct ServerCtx {
     jwt_secret: u8[..127] = "",
     storage_dir: u8[..255] = "/tmp/k3s-storage",
     tls_internal_secret: u8[..63] = "",
+    raft_enabled: bool = false,
     audit_log_path: u8[..255] = "",
     cluster_cidr6: u8[..63] = "",
     service_cidr6: u8[..63] = "",
