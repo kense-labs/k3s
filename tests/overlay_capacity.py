@@ -2,16 +2,19 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from http.client import HTTPResponse
+import hashlib
+import json
 import os
 from pathlib import Path
 import socket
 import subprocess
 import tempfile
 import threading
+import time
 
-from bench_pod_burst import group_path, members
+from bench_pod_burst import group_path, members, sample
 from cluster_soak import NS, PODS
-from managed_runtime import Api, ENV, RUN, command, count, free_port, prepare_image, process, serving, until
+from managed_runtime import Api, BIN, ENV, RUN, command, count, free_port, prepare_image, process, serving, until
 
 
 def route(path, vip):
@@ -27,6 +30,19 @@ def exercise(root, tag, child, port):
     group = group_path()
     baseline = members(group)
     assert len(baseline) == 3 and {child.pid, os.getpid()} <= baseline
+    gateway, = baseline - {child.pid, os.getpid()}
+
+    def snapshot(stage):
+        data = sample(group, child.pid, gateway)
+        for label, pid in (("server", child.pid), ("gateway", gateway)):
+            fields = Path(f"/proc/{pid}/smaps_rollup").read_text().splitlines()
+            data[label]["rss_kib"] = int(next(line for line in fields if line.startswith("Rss:")).split()[1])
+        print(json.dumps(dict(stage=stage, sha256=hashlib.sha256(BIN.read_bytes()).hexdigest(),
+                              **data)), flush=True)
+        return data
+
+    time.sleep(2)
+    initial = snapshot("idle")
     api = Api(port, root / "tls")
     services = NS + "services"
     routes = root / "krun/overlay-routes.txt"
@@ -74,6 +90,10 @@ def exercise(root, tag, child, port):
         until(lambda: not api.call(PODS)["items"] and not count(str(root/"krun/cri.sock")),
               "empty CRI", child)
         until(lambda: members(group) == baseline, "guest processes drained", child)
+    time.sleep(2)
+    drained = snapshot("drained")
+    for label in ("server", "gateway"):
+        assert drained[label]["fds"] <= initial[label]["fds"], (label, initial, drained)
 
 
 def main():
