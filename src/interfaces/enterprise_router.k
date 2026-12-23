@@ -675,14 +675,22 @@ fn webhook_match_conditions_ok(w: json::Node?, ob_root: json::Node?, ns: const u
     return true;
 }
 
+fn admission_read_error() -> kboot_ddd::DomainError {
+    return kboot_ddd::err_infra("admission_read","cannot load admission configuration");
+}
+
 fn collect_webhook_targets(db: const kboot_orm::Db&, resource: const u8[:], ns: const u8[:],
                            raw_body: const u8[:], operation: const u8[:],
                            targets: WebhookTarget[>..]&) -> kboot_ddd::DomainError {
     targets.clear();
     var ns_doc: u8[>..] = [];
-    if ns.len > 0 { let _, _ = generic_store::qry_get(db, "core/v1/namespaces_ov", "", ns, ns_doc); }
+    if ns.len > 0 {
+        let found, nerr = generic_store::qry_get(db,"core/v1/namespaces_ov","",ns,ns_doc);
+        if kboot_ddd::is_err(nerr) || (found && ns_doc.len < 2) { return admission_read_error(); }
+    }
     var ns_n: json::Node[>..] = []; var ns_b: u8[>..] = [];
     let ns_root, ns_pe = json::parse(if ns_doc.len > 2 { ns_doc[..] } else { "{}" }, ns_n, ns_b);
+    if ns_pe.len != 0 || !ns_root { return admission_read_error(); }
     let ns_labels = if ns_pe.len == 0 && ns_root { json::member(json::member(ns_root, "metadata"), "labels") } else { null };
     var ob_n: json::Node[>..] = []; var ob_b: u8[>..] = [];
     let ob_root, ob_pe = json::parse(if raw_body.len > 2 { raw_body } else { "{}" }, ob_n, ob_b);
@@ -693,25 +701,16 @@ fn collect_webhook_targets(db: const kboot_orm::Db&, resource: const u8[:], ns: 
     ];
     for gi in 2 {
         let is_mut = gi == 0;
-        let st, serr = kboot_orm::db_prepare(db, "SELECT body_json FROM k3s_generic_docs WHERE gvk_key=? ORDER BY name ASC");
-        if kboot_ddd::is_err(serr) { continue; }
-        let _ = kboot_orm::sqlite_bind_text(st, 1, gvks[gi]);
         var docs: u8[>..] = [];
         var doc_starts: i64[>..] = [];
         var doc_ends: i64[>..] = [];
-        var rdoc: u8[>..] = [];
-        while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
-            rdoc.clear();
-            let _ = kboot_orm::sqlite_col_text(st, 0, rdoc);
-            doc_starts.push(docs.len);
-            docs.append(rdoc[..]);
-            doc_ends.push(docs.len);
+        if !generic_store::admission_documents(db,gvks[gi],false,docs,doc_starts,doc_ends) {
+            return admission_read_error();
         }
-        kboot_orm::sqlite_finalize(st);
         for di in doc_starts.len {
             var dn: json::Node[>..] = []; var dbuf: u8[>..] = [];
             let droot, dpe = json::parse(docs[doc_starts[di]..doc_ends[di]], dn, dbuf);
-            if dpe.len > 0 || !droot { continue; }
+            if dpe.len > 0 || !droot { return admission_read_error(); }
             let whs = json::member(droot, "webhooks");
             if !whs { continue; }
             var w .= whs.first;
@@ -848,28 +847,27 @@ fn apply_json_merge_patch(cur_doc: u8[>..]&, patch_json: const u8[:]) {
 
 fn evaluate_mutating_admission_policies(db: const kboot_orm::Db&, resource: const u8[:], ns: const u8[:],
                                         operation: const u8[:], out_body: u8[>..]&) -> kboot_ddd::DomainError {
-    let bst, berr = kboot_orm::db_prepare(db, "SELECT body_json FROM k3s_generic_docs WHERE gvk_key LIKE 'admissionregistration.k8s.io/%/mutatingadmissionpolicybindings' ORDER BY name ASC");
-    if kboot_ddd::is_err(berr) { return kboot_ddd::ok_err(); }
     var bdocs: u8[>..] = []; var bs: i64[>..] = []; var be: i64[>..] = [];
-    var tmp: u8[>..] = [];
-    while kboot_orm::sqlite_step(bst) == kboot_orm::SQLITE_ROW {
-        tmp.clear(); let _ = kboot_orm::sqlite_col_text(bst, 0, tmp);
-        bs.push(bdocs.len); bdocs.append(tmp[..]); be.push(bdocs.len);
+    if !generic_store::admission_documents(db,"admissionregistration.k8s.io/%/mutatingadmissionpolicybindings",true,bdocs,bs,be) {
+        return admission_read_error();
     }
-    kboot_orm::sqlite_finalize(bst);
     if bs.len == 0 { return kboot_ddd::ok_err(); }
     var ns_doc: u8[>..] = [];
-    if ns.len > 0 { let _, _ = generic_store::qry_get(db, "core/v1/namespaces_ov", "", ns, ns_doc); }
+    if ns.len > 0 {
+        let found, nerr = generic_store::qry_get(db,"core/v1/namespaces_ov","",ns,ns_doc);
+        if kboot_ddd::is_err(nerr) || (found && ns_doc.len < 2) { return admission_read_error(); }
+    }
     var ns_n: json::Node[>..] = []; var ns_b: u8[>..] = [];
     let ns_root, ns_pe = json::parse(if ns_doc.len > 2 { ns_doc[..] } else { "{}" }, ns_n, ns_b);
+    if ns_pe.len != 0 || !ns_root { return admission_read_error(); }
     let ns_labels = if ns_pe.len == 0 && ns_root { json::member(json::member(ns_root, "metadata"), "labels") } else { null };
     for bi in bs.len {
         var bn: json::Node[>..] = []; var bb: u8[>..] = [];
         let br, bpe = json::parse(bdocs[bs[bi]..be[bi]], bn, bb);
-        if bpe.len > 0 || !br { continue; }
+        if bpe.len > 0 || !br { return admission_read_error(); }
         let bspec = json::member(br, "spec");
         let pname = jstr(bspec, "policyName");
-        if pname.len == 0 { continue; }
+        if !cluster_ctx::valid_policy_reference(pname.len) { return admission_read_error(); }
         let pname_buf: u8[..253] = kboot_ddd::clip(pname, 253);
         let bmr = json::member(bspec, "matchResources");
         if bmr && ns.len > 0 && !label_selector_node_matches(json::member(bmr, "namespaceSelector"), ns_labels, ns) { continue; }
@@ -881,14 +879,16 @@ fn evaluate_mutating_admission_policies(db: const kboot_orm::Db&, resource: cons
             "admissionregistration.k8s.io/v1alpha1/mutatingadmissionpolicies",
         ];
         for pk in 3 {
-            let pf, _ = generic_store::qry_get(db, pkeys[pk], "", pname_buf[..], pdoc);
+            let pf, perr = generic_store::qry_get(db, pkeys[pk], "", pname_buf[..], pdoc);
+            if kboot_ddd::is_err(perr) || (pf && pdoc.len <= 2) { return admission_read_error(); }
             if pf && pdoc.len > 2 { pfound = true; break; }
         }
         if !pfound { continue; }
         var pn: json::Node[>..] = []; var pb: u8[>..] = [];
         let pr, ppe = json::parse(pdoc[..], pn, pb);
-        if ppe.len > 0 || !pr { continue; }
+        if ppe.len > 0 || !pr { return admission_read_error(); }
         let pspec = json::member(pr, "spec");
+        if !pspec { return admission_read_error(); }
         let mc = json::member(pspec, "matchConstraints");
         if mc {
             if ns.len > 0 && !label_selector_node_matches(json::member(mc, "namespaceSelector"), ns_labels, ns) { continue; }
@@ -929,7 +929,7 @@ fn evaluate_mutating_admission_policies(db: const kboot_orm::Db&, resource: cons
         }
         if !ob_ok { continue; }
         let muts = json::member(pspec, "mutations");
-        if !muts { continue; }
+        if !muts || !muts.first { return admission_read_error(); }
         var patch_kinds: i32[>..] = [];
         var patch_buf: u8[>..] = [];
         var patch_s: i64[>..] = [];
@@ -1358,20 +1358,19 @@ recursive fn vap_eval_bool(expr_in: const u8[:], ob_root: json::Node?, ns_root: 
 
 fn evaluate_validating_admission_policies(db: const kboot_orm::Db&, resource: const u8[:], ns: const u8[:],
                                           operation: const u8[:], raw_body: const u8[:]) -> kboot_ddd::DomainError {
-    let bst, berr = kboot_orm::db_prepare(db, "SELECT body_json FROM k3s_generic_docs WHERE gvk_key LIKE 'admissionregistration.k8s.io/%/validatingadmissionpolicybindings' ORDER BY name ASC");
-    if kboot_ddd::is_err(berr) { return kboot_ddd::ok_err(); }
     var bdocs: u8[>..] = []; var bs: i64[>..] = []; var be: i64[>..] = [];
-    var tmp: u8[>..] = [];
-    while kboot_orm::sqlite_step(bst) == kboot_orm::SQLITE_ROW {
-        tmp.clear(); let _ = kboot_orm::sqlite_col_text(bst, 0, tmp);
-        bs.push(bdocs.len); bdocs.append(tmp[..]); be.push(bdocs.len);
+    if !generic_store::admission_documents(db,"admissionregistration.k8s.io/%/validatingadmissionpolicybindings",true,bdocs,bs,be) {
+        return admission_read_error();
     }
-    kboot_orm::sqlite_finalize(bst);
     if bs.len == 0 { return kboot_ddd::ok_err(); }
     var ns_doc: u8[>..] = [];
-    if ns.len > 0 { let _, _ = generic_store::qry_get(db, "core/v1/namespaces_ov", "", ns, ns_doc); }
+    if ns.len > 0 {
+        let found, nerr = generic_store::qry_get(db,"core/v1/namespaces_ov","",ns,ns_doc);
+        if kboot_ddd::is_err(nerr) || (found && ns_doc.len < 2) { return admission_read_error(); }
+    }
     var ns_n: json::Node[>..] = []; var ns_b: u8[>..] = [];
     let ns_root, ns_pe = json::parse(if ns_doc.len > 2 { ns_doc[..] } else { "{}" }, ns_n, ns_b);
+    if ns_pe.len != 0 || !ns_root { return admission_read_error(); }
     let ns_labels = if ns_pe.len == 0 && ns_root { json::member(json::member(ns_root, "metadata"), "labels") } else { null };
     var ob_n: json::Node[>..] = []; var ob_b: u8[>..] = [];
     let ob_root, ob_pe = json::parse(raw_body, ob_n, ob_b);
@@ -1380,17 +1379,20 @@ fn evaluate_validating_admission_policies(db: const kboot_orm::Db&, resource: co
     for bi in bs.len {
         var bn: json::Node[>..] = []; var bb: u8[>..] = [];
         let br, bpe = json::parse(bdocs[bs[bi]..be[bi]], bn, bb);
-        if bpe.len > 0 || !br { continue; }
+        if bpe.len > 0 || !br { return admission_read_error(); }
         let bspec = json::member(br, "spec");
         let pname = jstr(bspec, "policyName");
-        if pname.len == 0 { continue; }
+        if !cluster_ctx::valid_policy_reference(pname.len) { return admission_read_error(); }
         let vacts = json::member(bspec, "validationActions");
+        if !vacts || !vacts.first { return admission_read_error(); }
+        match vacts.val { Arr => {}, _ => { return admission_read_error(); }, }
         var has_deny = false;
         if vacts && vacts.first {
             var va .= vacts.first;
             while va {
                 let vs, vok = json::as_string(va);
-                if vok && vs == "Deny" { has_deny = true; break; }
+                if !vok || (vs != "Deny" && vs != "Warn" && vs != "Audit") { return admission_read_error(); }
+                if vs == "Deny" { has_deny = true; }
                 va .= va.next;
             }
         }
@@ -1407,14 +1409,16 @@ fn evaluate_validating_admission_policies(db: const kboot_orm::Db&, resource: co
             "admissionregistration.k8s.io/v1alpha1/validatingadmissionpolicies",
         ];
         for pk in 3 {
-            let pf, _ = generic_store::qry_get(db, pkeys[pk], "", pname_buf[..], pdoc);
+            let pf, perr = generic_store::qry_get(db, pkeys[pk], "", pname_buf[..], pdoc);
+            if kboot_ddd::is_err(perr) || (pf && pdoc.len <= 2) { return admission_read_error(); }
             if pf && pdoc.len > 2 { pfound = true; break; }
         }
         if !pfound { continue; }
         var pn: json::Node[>..] = []; var pb: u8[>..] = [];
         let pr, ppe = json::parse(pdoc[..], pn, pb);
-        if ppe.len > 0 || !pr { continue; }
+        if ppe.len > 0 || !pr { return admission_read_error(); }
         let pspec = json::member(pr, "spec");
+        if !pspec { return admission_read_error(); }
         let mc = json::member(pspec, "matchConstraints");
         if mc {
             if ns.len > 0 && !label_selector_node_matches(json::member(mc, "namespaceSelector"), ns_labels, ns) { continue; }
@@ -1453,7 +1457,8 @@ fn evaluate_validating_admission_policies(db: const kboot_orm::Db&, resource: co
             let pr_ns: const u8[:] = if pr_ns_raw.len > 0 { pr_ns_raw } else { ns };
             if pk_kind == "ConfigMap" && pr_nm.len > 0 {
                 var pcm = config_ctx::ConfigMapAggregate { .. };
-                let pcf, _ = apiserver_service::qry_get_configmap(db, pr_ns, pr_nm, pcm);
+                let pcf, pcerr = apiserver_service::qry_get_configmap(db, pr_ns, pr_nm, pcm);
+                if kboot_ddd::is_err(pcerr) { return admission_read_error(); }
                 if pcf { k8s_format::format_configmap(pcm, param_doc); }
             }
         }
@@ -1499,11 +1504,13 @@ fn evaluate_validating_admission_policies(db: const kboot_orm::Db&, resource: co
             }
         }
         let vals = json::member(pspec, "validations");
+        if (!vals || !vals.first) && !json::member(pspec,"auditAnnotations") { return admission_read_error(); }
         if vals && vals.first {
             var vi .= vals.first;
             while vi {
                 let expr = jstr(vi, "expression");
-                if expr.len > 0 && !vap_eval_bool(expr, ob_root, ns_root, ns, operation, params_root, vars[..]) {
+                if trim(expr).len == 0 { return admission_read_error(); }
+                if !vap_eval_bool(expr, ob_root, ns_root, ns, operation, params_root, vars[..]) {
                     let msg_expr = jstr(vi, "messageExpression");
                     var msg_out: u8[>..] = [];
                     if msg_expr.len > 0 {

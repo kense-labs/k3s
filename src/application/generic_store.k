@@ -569,13 +569,15 @@ fn qry_get(db: const kboot_orm::Db&, gvk_key: const u8[:], ns: const u8[:], name
     let stmt, err = kboot_orm::db_prepare(db, "SELECT body_json FROM k3s_generic_docs WHERE gvk_key=? AND namespace=? AND name=?");
     if kboot_ddd::is_err(err) { return false, err; }
     defer kboot_orm::sqlite_finalize(stmt);
-    let _ = kboot_orm::sqlite_bind_text(stmt, 1, gvk_key);
-    let _ = kboot_orm::sqlite_bind_text(stmt, 2, ns);
-    let _ = kboot_orm::sqlite_bind_text(stmt, 3, name);
-    if kboot_orm::sqlite_step(stmt) != kboot_orm::SQLITE_ROW {
-        return false, kboot_ddd::ok_err();
+    if kboot_orm::sqlite_bind_text(stmt,1,gvk_key) != 0 ||
+       kboot_orm::sqlite_bind_text(stmt,2,ns) != 0 || kboot_orm::sqlite_bind_text(stmt,3,name) != 0 {
+        return false,kboot_ddd::err_infra("document_bind","cannot bind document identity");
     }
-    col_s(stmt, 0, out_doc);
+    let rc = kboot_orm::sqlite_step(stmt);
+    if rc == kboot_orm::SQLITE_DONE { return false,kboot_ddd::ok_err(); }
+    if rc != kboot_orm::SQLITE_ROW || kboot_orm::sqlite_col_text(stmt,0,out_doc) != 1 {
+        return false,kboot_ddd::err_infra("document_read","cannot read document");
+    }
     return true, kboot_ddd::ok_err();
 }
 
@@ -747,4 +749,27 @@ fn cmd_delete_collection(db: const kboot_orm::Db&, gvk_key: const u8[:], ns: con
         let _ = cmd_delete(db, gvk_key, "Resource", ns, names[i][..], dummy);
     }
     return kboot_ddd::ok_err();
+}
+
+// A partial scan must never authorize a request. Only publish rows on DONE.
+fn admission_documents(db: const kboot_orm::Db&, kind: const u8[:], pattern: bool,
+                       docs: u8[>..]&, starts: i64[>..]&, ends: i64[>..]&) -> bool {
+    let sql = if pattern { "SELECT body_json FROM k3s_generic_docs WHERE gvk_key LIKE ? ORDER BY name ASC" }
+              else { "SELECT body_json FROM k3s_generic_docs WHERE gvk_key=? ORDER BY name ASC" };
+    let stmt, err = kboot_orm::db_prepare(db,sql);
+    if kboot_ddd::is_err(err) { return false; }
+    defer kboot_orm::sqlite_finalize(stmt);
+    if kboot_orm::sqlite_bind_text(stmt,1,kind) != 0 { return false; }
+    var row: u8[>..] = [];
+    while true {
+        let rc = kboot_orm::sqlite_step(stmt);
+        if rc == kboot_orm::SQLITE_DONE { return true; }
+        row.clear();
+        if rc != kboot_orm::SQLITE_ROW || kboot_orm::sqlite_col_text(stmt,0,row) != 1 ||
+           row.len == 0 { return false; }
+        starts.push(docs.len);
+        docs.append(row[..]);
+        ends.push(docs.len);
+    }
+    return false;
 }

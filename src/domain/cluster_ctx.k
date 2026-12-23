@@ -321,3 +321,11 @@ fn may_read_pod_source(registered: bool, same_uid: bool, ready: bool, expires_ms
     if !registered || !same_uid || !ready || now_ms <= 0 { return false; }
     return expires_ms > now_ms;
 }
+
+// Both policy binding kinds reference a named policy. A truncated identity
+// could cause the request to be evaluated against a different policy.
+fn valid_policy_reference(length: i64) -> bool
+    ensures bounded: result == (length >= 1 && length <= 253)
+{
+    return length > 0 && length <= 253;
+}

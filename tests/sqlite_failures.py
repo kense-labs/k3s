@@ -108,6 +108,23 @@ def check(root):
             api.create(ns+"secrets","private",stringData={"key":"value"})
             deps = "/apis/apps/v1/namespaces/default/deployments"
             template = {"spec":{"containers":[{"name":"main","image":tag,"command":["/bin/hello"]}]}}
+            # No partial binding or webhook scan may authorize a Pod.
+            for suffix in ("LIKE ? ORDER BY name ASC","=? ORDER BY name ASC"):
+                sql = "SELECT body_json FROM k3s_generic_docs WHERE gvk_key"+(" " if suffix.startswith("LIKE") else "")+suffix
+                for op in ("text","step"):
+                    for second in (False,True):
+                        with fault(op+"|"+sql,second=second):
+                            api.call(ns+"pods","POST",dict(template,metadata={"name":"admission-fault"}),(500,))
+                        api.call(ns+"pods/admission-fault",status=(404,))
+            # Return a real row, then fail the cursor instead of returning DONE.
+            webhooks = "/apis/admissionregistration.k8s.io/v1/mutatingwebhookconfigurations"
+            api.call(webhooks,"POST",dict(apiVersion="admissionregistration.k8s.io/v1",
+                     kind="MutatingWebhookConfiguration",metadata={"name":"scan-first"},webhooks=[]),(201,))
+            with fault("step|SELECT body_json FROM k3s_generic_docs WHERE gvk_key=? ORDER BY name ASC",second=True):
+                api.call(ns+"pods","POST",dict(template,metadata={"name":"incomplete-scan"}),(500,))
+            api.call(ns+"pods/incomplete-scan",status=(404,))
+            api.call(webhooks+"/scan-first","DELETE")
+            print("  [OK] incomplete policy and webhook scans reject writes without side effects")
             jobs = "/apis/batch/v1/namespaces/default/jobs"
             daemonsets = "/apis/apps/v1/namespaces/default/daemonsets"
             cm = ns+"configmaps"

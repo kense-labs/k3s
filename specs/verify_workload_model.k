@@ -9,6 +9,10 @@ import src.domain.raft_ctx;
 import src.domain.cluster_ctx;
 
 fn check_model() {
+    assert(!cluster_ctx::valid_policy_reference(0));
+    assert(cluster_ctx::valid_policy_reference(1));
+    assert(cluster_ctx::valid_policy_reference(253));
+    assert(!cluster_ctx::valid_policy_reference(254));
     assert(cluster_ctx::may_read_pod_source(true,true,true,11,10));
     assert(!cluster_ctx::may_read_pod_source(true,true,true,10,10));
     assert(!cluster_ctx::may_read_pod_source(true,true,true,11,0));
