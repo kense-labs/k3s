@@ -62,6 +62,17 @@ class BurstReportTest(unittest.TestCase):
         self.assertEqual(second["fd_delta"],dict(server=0,gateway=0))
         self.assertEqual(first["overlapping_neighbors"],0)
 
+    def test_early_http_margin_and_drift(self):
+        for row in self.raw[1]["samples"]:
+            row.update(sandbox_ns=1, create_ns=2, launch_ns=round(row["reply_s"]*1e9)+3_000_000)
+        self.assertEqual(self.replay()[0]["reply_before_audit_over_3ms"], 0)
+        self.raw[1]["samples"][0]["launch_ns"] += 1
+        first = self.replay()[0]
+        self.assertEqual(first["reply_before_audit_over_3ms"], 1)
+        self.assertEqual(first["max_reply_lead_ns"], 3_000_001)
+        self.raw[1]["clock_drift_ns"] = -2_000_001
+        self.assertRaisesRegex(ValueError, "clock", self.replay)
+
     def test_invalid_evidence(self):
         for key, value in [("sha256","0"*64),("ready_s",0),("pss_mib_per_pod",0)]:
             with self.subTest(key=key):

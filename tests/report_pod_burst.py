@@ -52,7 +52,13 @@ def summarize(lines, count, rounds, digest):
                         and record["fds"] == sum(record["fd_types"].values()), "inconsistent FD count")
             growth[who] = run["after"][who]["fds"] - run["before"][who]["fds"]
         gaps = [b["sandbox_ns"]-a["launch_ns"] for a,b in zip(rows,rows[1:])]
-        yield dict(round=i+1, accepted_s=accepted, ready_s=ready,
+        # The audit event follows persistence, not process creation. Compare
+        # only observed timestamps. The 3 ms margin covers the clock sampling
+        # and drift tolerances, but cannot rule out transient wall clock steps.
+        leads = [r["launch_ns"] - round(r["reply_s"]*1e9) for r in rows]
+        yield dict(reply_before_audit_over_3ms=sum(v > 3_000_000 for v in leads),
+                   max_reply_lead_ns=max(0, max(leads)),
+                   round=i+1, accepted_s=accepted, ready_s=ready,
                    sandbox_to_create_sum_s=sum(r["create_ns"]-r["sandbox_ns"] for r in rows)/1e9,
                    create_to_launch_sum_s=sum(r["launch_ns"]-r["create_ns"] for r in rows)/1e9,
                    overlapping_neighbors=sum(g < 0 for g in gaps), drain_s=run["drain_s"],

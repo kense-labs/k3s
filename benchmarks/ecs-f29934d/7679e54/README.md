@@ -13,3 +13,5 @@ The following are server median RSS in KiB from tests/bench_managed_idle.py. Thr
 The median idle saving vs 94c56df is 636 KiB. The managed server is still over 15 MiB. A separate single idle smaps sample per binary in the same order found no anonymous huge pages and identical RSS of 5,872 KiB in anonymous 8 MiB mappings for both 94c56df and 7679e54. Mapping size is not proof of stack ownership. On 7679e54 the Linux worker function prologue probes 0x4a000 bytes before opening SQLite.
 
 Two sequential 100-Pod rounds passed the immediate Running and cleanup checks with zero FD delta. HTTP readiness took 12.132 and 13.688 seconds. Server PSS after deletion reached 107,693 and 125,669 KiB. Neither full memory recovery nor elimination of the previously observed publication race is established. These measurements do not validate the separate agent-sandbox target.
+
+In 19 and 27 cases out of 100, the first guest response preceded the StartContainer audit timestamp by more than 3 ms. The audit event is written after the runtime state is saved. Timing this gap does not establish the API phase of each Pod at its first reply. The existing immediate LIST remains mandatory.

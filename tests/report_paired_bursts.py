@@ -32,7 +32,9 @@ def campaign(folder, builds):
         require(re.fullmatch(r"loaded sha256:[a-f0-9]{64} \(\d+ bytes\)", raw[0]), "image identity missing")
         rows = list(summarize(raw[1:], 100, 2, builds[rev]))
         actual.extend(json.loads(line) for line in raw[1::2])
-        for row, encoded in zip(rows, raw[2::2], strict=True):
+        encoded_rows = raw[2::2]
+        require(len(rows) == len(encoded_rows) == 2, "mismatched round count")
+        for row, encoded in zip(rows, encoded_rows):
             run = json.loads(encoded)
             for pod in run["samples"]:
                 require(pod["uid"] not in owners, "duplicate Pod across trials")

@@ -1,5 +1,7 @@
 [
   {
+    "reply_before_audit_over_3ms": 19,
+    "max_reply_lead_ns": 15202373,
     "round": 1,
     "accepted_s": 0.251428734511137,
     "ready_s": 12.132406931370497,
@@ -14,6 +16,8 @@
     }
   },
   {
+    "reply_before_audit_over_3ms": 27,
+    "max_reply_lead_ns": 18884503,
     "round": 2,
     "accepted_s": 0.2596374489367008,
     "ready_s": 13.688226692378521,
