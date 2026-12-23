@@ -1,0 +1,94 @@
+"""Decompose ConfigMap create latency in an isolated diagnostic run."""
+import argparse
+import json
+import math
+from pathlib import Path
+from types import SimpleNamespace
+
+from bench_efficiency import bench, measure
+
+PARAMS = dict(rate=250, clients=8, seconds=60, warmup=30, write_every=10, trace_latency=True)
+PHASES = ("begin", "revision", "publish", "commit", "command")
+
+
+def summarize(row, events, params=PARAMS):
+    points = row["dispatch_and_total_ms"]
+    rate, every = params["rate"], params["write_every"]
+    start = row["sample_start_mono_ns"]
+    if type(start) is not int or start<=0 or len(points) != rate * params["seconds"] or len(points) != row["n"]:
+        raise ValueError("incomplete client sample")
+    requests = []
+    for i, (lag, total) in enumerate(points):
+        if not (0 <= lag <= total < math.inf):
+            raise ValueError("invalid latency")
+        if (i+1) % every == 0:
+            due = start + round(i * 1e9 / rate)
+            requests.append((due+round(lag*1e6),due+round(total*1e6),lag,total))
+    if not requests or len(requests) != row["writes"] or bench.pct([x[3] for x in requests],99) != row["write_p99_ms"]:
+        raise ValueError("write accounting")
+    # Output order across CPUs is not chronological. Match by TID and containment.
+    by_tid = {}
+    for line in events:
+        if not line.strip():
+            continue
+        tid, kind, left, right = line.split()
+        a,b = int(left),int(right)
+        if kind not in PHASES or not 0 < a < b or int(tid)<=0:
+            raise ValueError("invalid probe span")
+        if b >= start:
+            by_tid.setdefault(int(tid),[]).append((a,b,kind))
+    samples = []
+    used = set()
+    for spans in by_tid.values():
+        nested = {}
+        for a,b,kind in sorted(spans,key=lambda x:x[1]):
+            if kind in nested:
+                raise ValueError("duplicate phase")
+            nested[kind] = a,b
+            if kind != "command":
+                continue
+            if set(nested) != set(PHASES):
+                raise ValueError("missing phase")
+            begin,rev,publish,commit = [nested[k] for k in PHASES[:4]]
+            times = [a,*begin,*rev,publish[0],*commit,publish[1],b]
+            if sorted(times) != times:
+                raise ValueError("invalid phase order")
+            matches = [i for i,(left,right,_,_) in enumerate(requests) if left <= a and b <= right]
+            if len(matches)!=1 or matches[0] in used:
+                raise ValueError("ambiguous or repeated write")
+            idx, = matches
+            used.add(idx)
+            left,right,lag,total = requests[idx]
+            samples.append(dict(dispatch=lag, before=(a-left)/1e6,
+                lookup=(begin[0]-a)/1e6, begin=(begin[1]-begin[0])/1e6,
+                beforeRevision=(rev[0]-begin[1])/1e6, revision=(rev[1]-rev[0])/1e6,
+                update=(publish[0]-rev[1])/1e6,
+                outbox=(commit[0]-publish[0])/1e6, commit=(commit[1]-commit[0])/1e6,
+                notify=(publish[1]-commit[1])/1e6, finish=(b-publish[1])/1e6,
+                after=(right-b)/1e6,
+                command=(b-a)/1e6,total=total))
+            nested = {}
+        if nested:
+            raise ValueError("orphan phases")
+    if len(samples)!=len(requests):
+        raise ValueError("missing write")
+    slow = [s for s in samples if s["total"] > 3.5]
+    return dict(sha256=row["sha256"],writes=len(samples),slow=len(slow),
+                p99Ms={k:bench.pct([s[k] for s in samples],99) for k in samples[0]},
+                slowMajority={k:sum(2*s[k]>s["total"] for s in slow) for k in samples[0]})
+
+
+if __name__=="__main__":
+    parser=argparse.ArgumentParser()
+    parser.add_argument("action",choices=["measure","report"])
+    parser.add_argument("path",type=Path)
+    args=parser.parse_args()
+    if args.action=="measure":
+        data=measure("k",str(args.path),SimpleNamespace(**PARAMS))
+    else:
+        row=json.loads((args.path/"trace.json").read_text())
+        lines=(args.path/"events").read_text().splitlines()
+        if lines[0]!="ready" or (args.path/"probe.log").stat().st_size:
+            raise ValueError("probe setup or loss")
+        data=summarize(row,lines[1:])
+    print(json.dumps(data,indent=2))

@@ -1,0 +1,39 @@
+import unittest
+from write_phases import summarize
+
+
+class PhaseTest(unittest.TestCase):
+    def setUp(self):
+        self.params = dict(rate=2, seconds=1, write_every=2)
+        self.row = dict(n=2,writes=1,sample_start_mono_ns=1000000000,
+                        dispatch_and_total_ms=[[0,1],[.1,5]],sha256="a"*64,write_p99_ms=5)
+        self.spans = ["4 command 1500200000 1504800000",
+                      "4 begin 1500300000 1503200000",
+                      "4 revision 1503300000 1503400000",
+                      "4 publish 1503500000 1504700000",
+                      "4 commit 1503600000 1504600000"]
+
+    def test_unordered(self):
+        report = summarize(self.row,self.spans[::-1],self.params)
+        self.assertEqual(report["slowMajority"]["begin"],1)
+        self.assertEqual(report["p99Ms"]["commit"],1)
+        self.assertEqual(report["slowMajority"]["commit"],0)
+        parts = report["p99Ms"]
+        self.assertAlmostEqual(sum(x for k,x in parts.items() if k not in ("command","total")),5)
+
+    def test_rejects_bad_spans(self):
+        for spans in [[],self.spans[1:],self.spans[:-1],self.spans*2,
+                      self.spans+["garbage"],self.spans[:-1]+["4 commit 1503400000 1503800000"],
+                      self.spans[:-1]+["5 commit 1503600000 1504600000"],
+                      ["4 command 1500000000 1504800000"]+self.spans[1:]]:
+            with self.subTest(spans=spans),self.assertRaises(ValueError):
+                summarize(self.row,spans,self.params)
+
+    def test_rejects_wrong_latency(self):
+        self.row["write_p99_ms"]=4
+        with self.assertRaises(ValueError):
+            summarize(self.row,self.spans,self.params)
+
+
+if __name__=="__main__":
+    unittest.main()

@@ -25,6 +25,7 @@ test: build
 	"$(K)" run verify_proto_table.k >build/verified-proto.txt
 	"$(TLS_PYTHON)" -B tests/check_proto_table.py <build/verified-proto.txt
 	"$(TLS_PYTHON)" -B tests/test_bench_efficiency.py
+	"$(TLS_PYTHON)" -B tests/test_write_phases.py
 	"$(TLS_PYTHON)" -B tests/test_burst_audit.py
 	"$(TLS_PYTHON)" -B tests/test_report_tls_pairs.py
 	"$(TLS_PYTHON)" -B tests/test_configmap_stages.py
