@@ -1,0 +1,61 @@
+{
+  "run": "ga92-5f8b89556d",
+  "binary": "aa2e15cc90a30dffad6801aa753c565620cab9a72c629a0ddd2bd3887f23e3cd",
+  "test": "Guestbook application",
+  "nodes": [
+    "node1",
+    "node2"
+  ],
+  "attempts": [
+    {
+      "attempt": 1,
+      "durationNs": 5756568521,
+      "state": "passed",
+      "sha256": {
+        "ginkgo.json": "ad1695789e61be9759beed66c598c08ae7013f90e34d376ccfbc2ba4fc5909ef",
+        "junit.xml": "0b6abf798c46936708281cd488cb50952fb59c1a36e8136c788b5c27a9264d2f",
+        "e2e.log": "95d66c13b2388e9588b3a49eedff14d9fe42e2aa3b68e54b56d65c96e0427f64"
+      }
+    },
+    {
+      "attempt": 2,
+      "durationNs": 5778753514,
+      "state": "passed",
+      "sha256": {
+        "ginkgo.json": "3c98938c6256e6f9a0c25b4634bc171290b8869b337444031983ed1dd7012195",
+        "junit.xml": "e1635b3c838398ae8922c8740aa82fa85ab6b20d36cb9c6e990490ef4966ae6e",
+        "e2e.log": "b4ea195611068f0719595fbd9bf44f07674dc5219f0c1613c3433e3cac633017"
+      }
+    },
+    {
+      "attempt": 3,
+      "durationNs": 15755849861,
+      "state": "passed",
+      "sha256": {
+        "ginkgo.json": "ebbe990068dbddb8b8124c8e491f7fabc87315eda1732dafc25ead8099c87e35",
+        "junit.xml": "7a5e1cf26fb56cb9d78e7dfd0fbc1f4363a7f019fbc6346ab0a28eea602f2454",
+        "e2e.log": "93e3b72c367d5eb97c2e2a7116f9e5b9141a8fd2c7f623f7246588e14c6197b9"
+      }
+    },
+    {
+      "attempt": 4,
+      "durationNs": 15751122074,
+      "state": "passed",
+      "sha256": {
+        "ginkgo.json": "d6f553b3dc2a7ff715ff11c36fae091b40055b8598f616fb67a898b5084d320d",
+        "junit.xml": "97d2c41ce65331c97c1fa727d4f575d69ec9a83c4ff17998db78c2ccbd6db37c",
+        "e2e.log": "cd9428675d68b7de7a34e66719d066aee2132de29d938f2eaec23a58a1304124"
+      }
+    },
+    {
+      "attempt": 5,
+      "durationNs": 5778411646,
+      "state": "passed",
+      "sha256": {
+        "ginkgo.json": "b561bc7aa4c291be7b33e231a6067f36d67f75953531d03ee0c031d7c73c7780",
+        "junit.xml": "7af76e567fe99e5048646e3deb8d423b753366ac2cb06639c0fa6e0c5a9df1d8",
+        "e2e.log": "619ecb9ea0b860596f3b956d2dd5322d34b386c38c4f6317c3875baaa44d7794"
+      }
+    }
+  ]
+}
