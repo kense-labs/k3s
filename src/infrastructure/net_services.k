@@ -2485,10 +2485,14 @@ thread_fn overlay_worker_thread(ch: channel::Channel<OverlayProxyConn>, db_path:
     var wdb, oerr = kboot_orm::db_open_sqlite(db_path[..]);
     if kboot_ddd::is_err(oerr) { return; }
     defer kboot_orm::db_close(wdb);
+    task_scope(overlay_receive(ch,wdb,rt,local_node[..],relay_secret[..])) { sc => sc.join(); }
+}
+
+async fn overlay_receive(ch: channel::Channel<OverlayProxyConn>, wdb: kboot_orm::Db,
+                         rt: cri_runtime::RuntimeClient, local_node: const u8[:], relay_secret: const u8[:]) {
     loop {
-        let job, r = channel::try_recv<OverlayProxyConn>(ch);
-        if r < 0 { return; }
-        if r == 0 { sleep_ms(2); continue; }
+        let job, received = await channel::recv_async<OverlayProxyConn>(ch);
+        if !received { return; }
         let fd = job.client_fd;
         if fd <= 0 { continue; }
         var ufd: i64 = -1;

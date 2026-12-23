@@ -300,14 +300,15 @@ struct RelayPool {
 }
 
 thread_fn relay_worker_thread(ch: channel::Channel<i64>, rt: cri_runtime::RuntimeClient, secret: u8[]) {
+    task_scope(relay_receive(ch,rt,secret[..])) { sc => sc.join(); }
+}
+
+// A closed channel drains queued descriptors before the worker exits.
+async fn relay_receive(ch: channel::Channel<i64>, rt: cri_runtime::RuntimeClient, secret: const u8[:]) {
     loop {
-        let cfd, r = channel::try_recv<i64>(ch);
-        if r < 0 { return; }
-        if r > 0 {
-            if cfd > 0 { handle_relay_conn(cfd, rt, secret[..]); }
-        } else {
-            sleep_ms(2);
-        }
+        let cfd, received = await channel::recv_async<i64>(ch);
+        if !received { return; }
+        if cfd > 0 { handle_relay_conn(cfd,rt,secret); }
     }
 }
 
