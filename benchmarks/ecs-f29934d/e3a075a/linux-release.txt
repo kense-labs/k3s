@@ -1,0 +1,11 @@
+8cd402307114da470938b0cad2b4eaa623aac884a5e94a505c70dbcd418fba25  release54/k3s/build/k3s
+4a634ded1d12940391ffab7cf1213149bf1062a00e6ba3e4a1c0708654d6888f  coverage-0271a27/suite54.log
+PASS LimitRange defaults, explicit bounds, corrupt storage and recovery
+PASS image validation, JSON patch, corrupt admission records, restore and unbind
+PASS external KEK, isolated DB and snapshot, wrong key, online rotation and restore
+PASS CRD discovery, v2 JSON and protobuf, v3 group paths, served versions and deletion
+PASS assigned identity, denied substitution, token revocation and credential cleanup
+PASS automatic token renewal and explicit mount opt-out
+PASS managed server, independent agent gateway, node UID binding, replacement and revocation, cordon, local and worker envFrom, lost and truncated start receipts, exclusive ownership, external endpoint and crash recovery
+PASS enterprise + multi-node Raft HA + cross-node relay + S3/gzip + YAML auto-deploy + M20-M25 contracts
+PASS both TLS listeners after idle and 128 concurrent mTLS requests in two bursts
