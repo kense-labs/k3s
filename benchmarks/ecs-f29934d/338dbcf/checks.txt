@@ -1,0 +1,31 @@
+AssertionError: ('prevote', ('leader', 2, 'local', True))
+AssertionError: ('vote', ('leader', 2, 'local', True))
+AssertionError: ('prevote', ('leader', 2, 'local', True))
+PASS heartbeat supersedes delayed prevote
+PASS heartbeat supersedes delayed vote
+PASS heartbeat supersedes delayed prevote
+PASS heartbeat supersedes delayed vote
+PASS heartbeat supersedes delayed prevote
+PASS heartbeat supersedes delayed vote
+PASS rollback on missing revision and 12 watchers converged in 0.055s
+PASS delayed heartbeat after Deployment 11, collection 14
+PASS rollback on missing revision and 12 watchers converged in 0.307s
+  [OK] Block 3: 3-Server Raft HA, Follower forwarding, Dual-Stack Agent, Cross-Node Relay/Overlay, Live Leader Failover + Catch-Up
+PASS assigned worker projected keys, refresh, wrong node/UID/version/source, deletion and CRI drain
+CAUGHT RaftCampaign prevote
+CAUGHT RaftCampaign vote
+CAUGHT RaftCampaign unlocked
+CAUGHT RaftCampaign lost_write
+fn raft_ctx::campaign_current (src/domain/raft_ctx.k:21)
+  [SMT-Verified (builtin)] ensures current: (raft_ctx::result == (((((raft_ctx::unchanged && (raft_ctx::term > 0)) && (raft_ctx::term == raft_ctx::current_term)) && (raft_ctx::heartbeat >= 0)) && (raft_ctx::heartbeat == raft_ctx::current_heartbeat)) && (!raft_ctx::pre_vote || (raft_ctx::term < 9223372036854775807)))) (line 23) -> proved overflow-free and postcondition valid, witness sat, mutant caught
+freeze: wrote specs/campaign.lock
+stats: functions=1 obligations=1 solver=builtin
+summary: compiler_proved=0 smt_verified=1 cached=0 counterexamples=0 vacuous=0 weak_spec=0 unknown=0 failed=0 assumed_ffi=0
+c5cc816469652638af53c8c58694d41c0d98609f512e4e01289354ac08cbfb53  race12.log
+521ce906f0cacc450f6ea8e35526b1ab812849fe2b176f81cace3c9a419e8218  vote12.log
+66c87f3a5ae911b4b6ff0cf54c98c9cc4b382d65074cee59938a967f2b869e8b  linuxrace12.log
+924be1f5ca27f510e4e7f6a38b510d950b9771f36ddf544e16383adb6dd338ad  ha13.log
+d09d5cf9cd3020bdc5c85db760dc0f62272588fc1327d810a14c32e441a373f1  campaign13.log
+0c96e1044314dfc0532f88338849a7da060da29bd5e60f92e926db7d88f281f3  native13.log
+22b4ec23fc61b5fec7690b8c418e3a17dbdf386d982639d14ae547773fc75994  gates13.log
+59ac5a7c5d1f65a044f7f255d2825cbb62490b5eea5d6ab90c2b9553e617530d  owner13.log
