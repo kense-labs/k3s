@@ -1,0 +1,82 @@
+{
+  "registry.k8s.io/e2e-test-images/agnhost:2.55": {
+    "file": "agnhost2.55.tar",
+    "archive_sha256": "d9a61a336f9942b40078c99ae572553a36f9f4b1b70e4dca1cd4adbeef95a960",
+    "krun_id": "138fcf35d0b658c59516c661d6ac054e388247fcebcf70b07532f3b09ff9bab0"
+  },
+  "registry.k8s.io/e2e-test-images/agnhost:2.66.1": {
+    "file": "agnhost2.66.1.tar",
+    "archive_sha256": "2b0fee524594493852120633926e4735ba414728c70be4fa941c9e8358565647",
+    "krun_id": "2f0df2a116185c62076f0ecf923662cb00ac107da66d057c8d514313dc8f38d5"
+  },
+  "registry.k8s.io/e2e-test-images/busybox:1.36.1-1": {
+    "file": "busybox1.36.1-1.tar",
+    "archive_sha256": "3c374fcccc0f4008f7626b10d4d9bdad258e1a687e1a6d2f54a23a53b64af4ac",
+    "krun_id": "3e0d9138669908f438c06993e9a6815bbd8c05411b8e9acfc297b3c8b017c28c"
+  },
+  "registry.k8s.io/e2e-test-images/busybox:1.37.0-2": {
+    "file": "busybox1.37.0-2.tar",
+    "archive_sha256": "08932fc04eb86e73d8cd148cbdc5deeecac05e0c4c28766618bd012b1b7bc232",
+    "krun_id": "a011be613b3edc2a6864b3d54acc0e4073fd9709183a0ff87c471cdfb81e93c1"
+  },
+  "registry.k8s.io/e2e-test-images/glibc-dns-testing:2.1.1": {
+    "file": "glibc-dns-testing2.1.1.tar",
+    "archive_sha256": "9e986c94b6cd0d1285233ef52b15745f40ce7989434706578ee64b988e7181e5",
+    "krun_id": "631bbf84c43732978042581549e76ba0f733a9c153812008eb00c9573452ebde"
+  },
+  "registry.k8s.io/e2e-test-images/ipc-utils:1.4": {
+    "file": "ipc-utils1.4.tar",
+    "archive_sha256": "94f5c5046cc264c59f19497ae248afd2087002215f7481e79c0ed73ddbab1024",
+    "krun_id": "6b61bc121d5b95af16866283b6f5fe0a5f240b1395f15235cfd978260a1c4cba"
+  },
+  "registry.k8s.io/e2e-test-images/kitten:1.8": {
+    "file": "kitten1.8.tar",
+    "archive_sha256": "a2ff302d213e8f8a5fcdf0ca15f06ece68eb38ecd65f8b7f136e662ada307110",
+    "krun_id": "fe1146c3afeda282bce46eadb2d9d98969f5901cde89fbd7f7e71cdbac2a842f"
+  },
+  "registry.k8s.io/e2e-test-images/nautilus:1.8": {
+    "file": "nautilus1.8.tar",
+    "archive_sha256": "54f24bf1ed6167da6b707a623e3a7cad9d09579ae6884dc8f729c55a749d6380",
+    "krun_id": "e346fc2c1cc1b29b0ef49732f600a0c60e897efbc3802d0f16e2127702892a24"
+  },
+  "registry.k8s.io/e2e-test-images/nginx:1.27.0-2": {
+    "file": "nginx1.27.0-2.tar",
+    "archive_sha256": "857eeaeec305ceb0ddd45d257db43e1d4d1ba00cd1d711147bc23c305d620ec4",
+    "krun_id": "c440300b46e406c453c59d1e92c64dc14e453b28f0a1355651c8a1e99e2a667a"
+  },
+  "registry.k8s.io/e2e-test-images/nginx:1.28.0-2": {
+    "file": "nginx1.28.0-2.tar",
+    "archive_sha256": "5d2631e6560fdfc3fd7fcf3b603b0c670c0a9085dbc4b85f9c5fc99bb22041a3",
+    "krun_id": "ece3382a36871a76ec46dcbf622bfb0d3ecd7b7be06db5abce91abac1f36ef0b"
+  },
+  "registry.k8s.io/e2e-test-images/nonewprivs:1.4": {
+    "file": "nonewprivs1.4.tar",
+    "archive_sha256": "c32919b073dd982eae2baf5b1737d6e8c2bd98bd7bb6c1c9be67a1ad9994347f",
+    "krun_id": "0e5567caa8b68599ffc971c3d3da1fb89782c433071f6f8c074e005fa0e0c6c4"
+  },
+  "registry.k8s.io/e2e-test-images/nonroot:1.5": {
+    "file": "nonroot1.5.tar",
+    "archive_sha256": "ab7ae905116d0fca9ca3348ffba6fd92236bc97e3cc704ee70ca332ddfb6ece6",
+    "krun_id": "1f6d65074ac79cea8808798c76f09a326643823aa190d983d5badc4d645ec26c"
+  },
+  "registry.k8s.io/e2e-test-images/regression-issue-74839:1.5": {
+    "file": "regression-issue-748391.5.tar",
+    "archive_sha256": "fdfdfcab52d0f793a5db3c94e37acaf05fc87d97cf4db47f3f931e9cbf57faf5",
+    "krun_id": "3878281a5f768aa3ea03cb78c3d1e422f232fa25562f52c6a59577fd1ec635c6"
+  },
+  "registry.k8s.io/e2e-test-images/sample-apiserver:1.29.2": {
+    "file": "sample-apiserver1.29.2.tar",
+    "archive_sha256": "131347a4611bac226f3f87756a80ecd7c87d818b2d5bc6f67c645f1b5451c286",
+    "krun_id": "334e882d47d16efda1f3a3ca404c8c707939b128b1584d1f9e51227e48a33509"
+  },
+  "registry.k8s.io/etcd:3.7.0-0": {
+    "file": "etcd3.7.0-0.tar",
+    "archive_sha256": "10249578e56284237bb3092481b5346259af2d417011a41f0195dc60746737dd",
+    "krun_id": "270fbeb69717150d82de2f31e6d6a93a6a60f8843d63df68cebe33c4b59c5f78"
+  },
+  "registry.k8s.io/pause:3.10.2": {
+    "file": "pause3.10.2.tar",
+    "archive_sha256": "c34d4209275345ee65ddad75cc0ce95bb658cc49377817224f575e2e51dc7d16",
+    "krun_id": "4a83b15d3ecfe0d916b2d0a7991bc2854a629b8097017c2ee1ff65b30ae4c07c"
+  }
+}
