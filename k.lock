@@ -1,6 +1,7 @@
 KLOCK	1
-project	k3s	.	1.37.10	32b6722f2bee8703881bfdaebed993a8a10f687d63cd1727e28b4a17548a18df
-git	krun_client	https://github.com/kense-labs/krun	2.2.0	06cee15f6fc797f11fc2784aef84ee355fcef717	41d3c3041d2e96566d6f23f9293eb11e8c5f56cf4555805d58f0b450d75fe0aa	06cee15f6fc797f11fc2784aef84ee355fcef717
+project	k3s	.	1.37.10	9567e8e57032d2663f857c5201ba034238e0eaa02cceefb60d2a7dd49f904fc2
+git	knix_core	https://github.com/kense-labs/knix	0.1.0	29319fcb701f1b5284b2c62aa6b0b0b3739fa0da	23e253c7a6601dc9e55ebc6764906616709d3d6bc92e5afdea88638469162fce	29319fcb701f1b5284b2c62aa6b0b0b3739fa0da
+git	krun_client	https://github.com/kense-labs/krun	2.2.0	fd44045e76e58eabcbf943767b8cdac206782d0c	88c816771c7c70a795fcb80f2ed9d4443251e3ac316d5cba0762ff8df9a42b4c	fd44045e76e58eabcbf943767b8cdac206782d0c
 git	kboot_ddd	https://github.com/kense-labs/kboot-ddd	0.5.0	002573435e9016687f04bf25c868a04f494f7605	8f74273d9db86148d5b320bbd16589bf5ecef761835a2b22abfe578a3613befc	main
 git	kboot_config	https://github.com/kense-labs/kboot-config	0.5.0	747d096357b10c71f9c95208d3f875aade875368	1f59bde2e9017aa6e8f80b281ceed26376c491ae957155fd060769240354abd6	main
 git	kboot_validation	https://github.com/kense-labs/kboot-validation	0.5.0	a6a42c893d3f9c7d524f9f8953b21c50573d2488	353f21b1899e5cbf98d6a48d6fad29ce5592bb2fceaa76641a9197abf21a5192	main
@@ -9,23 +10,25 @@ git	kboot_http	https://github.com/kense-labs/kboot-http	0.5.0	46444ad11f44e1859d
 git	kboot_orm	https://github.com/kense-labs/kboot-orm	0.5.0	0a89651d7fbe4420ff9de115487438a620261c06	450c68204da882f2bc703855e0cfadbcac4f1a6da90d4dd89ea7391810f5cb90	0a89651d7fbe4420ff9de115487438a620261c06
 git	kboot_realtime	https://github.com/kense-labs/kboot-realtime	0.5.0	8e953c010bcc0a80fbc0f556617fa502ea90be0d	25bea4e44e050e1df910fe90a035c187c172b45916df813d7c1894b0073ec1e7	main
 git	kcli	https://github.com/kense-labs/kcli	1.0.0	f7355ccf3bf32b8cc5c7d9aeb06212e4e58de4fe	00f2331b65ebcc6d4ed2144deca8f9deb8753b79e008d8ef83995415b2aacabb	main
-git	crypto_tls	https://github.com/kense-labs/k-crypto-tls	0.3.0	bf13eac23329338dd82829433a6b27b2464daeb4	65d9ad390d102a6dd3016201ddf1d3ef0bcffd0cbf97de738c8881dda6adfc7b	bf13eac23329338dd82829433a6b27b2464daeb4
-edge	0	1	run	06cee15f6fc797f11fc2784aef84ee355fcef717
-edge	0	2	run	main
+git	crypto_tls	https://github.com/kense-labs/k-crypto-tls	0.3.0	d68f35e29fcee0232d19b2f8fde0f04f1845bff5	41fbc42b4f0de53edeeb3062fced915b0c405d6837c8029c2910e5890a21c3a1	d68f35e29fcee0232d19b2f8fde0f04f1845bff5
+edge	0	1	run	29319fcb701f1b5284b2c62aa6b0b0b3739fa0da
+edge	0	2	run	fd44045e76e58eabcbf943767b8cdac206782d0c
 edge	0	3	run	main
 edge	0	4	run	main
 edge	0	5	run	main
 edge	0	6	run	main
-edge	0	7	run	0a89651d7fbe4420ff9de115487438a620261c06
-edge	0	8	run	main
+edge	0	7	run	main
+edge	0	8	run	0a89651d7fbe4420ff9de115487438a620261c06
 edge	0	9	run	main
-edge	0	10	run	bf13eac23329338dd82829433a6b27b2464daeb4
-edge	4	2	run	main
-edge	5	2	run	main
-edge	6	2	run	main
+edge	0	10	run	main
+edge	0	11	run	d68f35e29fcee0232d19b2f8fde0f04f1845bff5
+edge	1	10	run	main
+edge	5	3	run	main
 edge	6	3	run	main
-edge	6	4	run	main
-edge	7	2	run	main
-edge	8	2	run	main
-edge	8	6	run	main
-checksum	c21c058edd21475fd6963bfb002d3ef10b18a092f19b277e24e4aed8ab84a8d1
+edge	7	3	run	main
+edge	7	4	run	main
+edge	7	5	run	main
+edge	8	3	run	main
+edge	9	3	run	main
+edge	9	7	run	main
+checksum	9170b2f358e352d742ed57a8021916291c156f479403ed32f727e0eea95a85ba

@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: kense-labs/k-crypto-tls
-          ref: 29f2e0da2bf881c4fae6deb760835d9bec8971a6
+          ref: d68f35e29fcee0232d19b2f8fde0f04f1845bff5
           path: k-crypto-tls
           persist-credentials: false
       - uses: actions/checkout@v4
@@ -32,13 +32,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: kense-labs/krun
-          ref: db608c4cf7e80debae2085c36b28771ced145590
+          ref: fd44045e76e58eabcbf943767b8cdac206782d0c
           path: krun
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: kense-labs/knix
-          ref: 9029f92e8aa3e342d1523e9458fe4c8b6541a3f2
+          ref: 138f787d0ab156cb5bc6bb8795d84c812c15b0d4
           path: knix
           persist-credentials: false
       - uses: actions/setup-java@v4
@@ -93,13 +93,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: kense-labs/krun
-          ref: db608c4cf7e80debae2085c36b28771ced145590
+          ref: fd44045e76e58eabcbf943767b8cdac206782d0c
           path: krun
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: kense-labs/knix
-          ref: 9029f92e8aa3e342d1523e9458fe4c8b6541a3f2
+          ref: 138f787d0ab156cb5bc6bb8795d84c812c15b0d4
           path: knix
           persist-credentials: false
       - uses: actions/checkout@v4
@@ -117,7 +117,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: kense-labs/k-crypto-tls
-          ref: 29f2e0da2bf881c4fae6deb760835d9bec8971a6
+          ref: d68f35e29fcee0232d19b2f8fde0f04f1845bff5
           path: k-crypto-tls
           persist-credentials: false
       - uses: actions/checkout@v4
@@ -125,6 +125,12 @@ jobs:
           repository: kense-labs/klang
           ref: d756cff4658cd3e067ac7abaa71cdc8fdda1de74
           path: klang
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: kense-labs/knix
+          ref: 29319fcb701f1b5284b2c62aa6b0b0b3739fa0da
+          path: knix_core
           persist-credentials: false
       - name: Prepare pinned krun sources
         run: bash k3s/scripts/prepare_runtime_sources.sh
