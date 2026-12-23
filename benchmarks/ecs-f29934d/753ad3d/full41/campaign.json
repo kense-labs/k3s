@@ -1,0 +1,9 @@
+{
+  "commit": "753ad3d1bf13337b9b9c04c313aecd7a6fbc0214",
+  "arch": "x86_64",
+  "run": "full41-a3cf86c468",
+  "image": "sha256:538e0c8a9a07739b9f5de902c512f7cc49d6bda94c7dd2f3ce72179cdd170a8f",
+  "sha256": "e44fe7fb331c7b2aeda8f99ff8f04ca6e4af3a85aa2eac8522cff121b0b5bdc4",
+  "junit_sha256": "96dfb39e2709a425302dd7e55fd15931da5840f8373c1af5b238461b2ea85937",
+  "log_sha256": "aae0df9a672f6261a3eddf4d9d31580d132c900d21c83413d334b689e128eb2e"
+}
