@@ -17,6 +17,7 @@ import tempfile
 import threading
 import time
 
+from burst_audit import clock_pair, correlate
 from cluster_soak import PODS
 from managed_runtime import Api, BIN, ENV, RUN, command, count, free_port, prepare_image, process, serving, until
 
@@ -86,7 +87,11 @@ def exercise(root,n,group,server,port,sock,tag):
     baseline = members(group)-{os.getpid(),server}
     gateway, = baseline
     start = [None]
-    sync = threading.Barrier(n,action=lambda: start.__setitem__(0,time.monotonic()))
+    clocks = []
+    def release():
+        clocks.append(clock_pair())
+        start[0] = clocks[0][0] / 1e9
+    sync = threading.Barrier(n,action=release)
     def submit(i):
         name = f"guest-{i}"
         client = Api(port,root/"tls")
@@ -118,6 +123,8 @@ def exercise(root,n,group,server,port,sock,tag):
         assert sorted(inventory["ListPodSandboxOwners"])==sorted(inventory["ListContainersOwners"])
         assert sorted(inventory["runtimeIds"])==sorted((p["metadata"]["uid"],p["status"]["containerStatuses"][0]["containerID"]) for p in records)
         peak = sample(group,server,gateway)
+        with (root/"krun/audit.jsonl").open() as audit:
+            drift = correlate(audit,inventory,results,clocks[0],clock_pair())
         workload = sum(row["pss_kib"] for k,row in peak.items() if k not in ("server","gateway"))
         assert workload>0
         cleanup = time.monotonic()
@@ -129,7 +136,7 @@ def exercise(root,n,group,server,port,sock,tag):
                 raise RuntimeError("incomplete drain")
             time.sleep(.2)
         after = sample(group,server,gateway)
-        return dict(scope="parallel Pod POST to unique HTTP reply", n=n,ready_s=ready,
+        return dict(scope="parallel Pod POST to unique HTTP reply", n=n,ready_s=ready,clock_drift_ns=drift,
                     sha256=hashlib.sha256(BIN.read_bytes()).hexdigest(),pss_mib_per_pod=workload/1024/n,
                     drain_s=time.monotonic()-cleanup, before=before, populated=peak, after=after,
                     samples=sorted(results,key=lambda x:x["reply_s"]))
