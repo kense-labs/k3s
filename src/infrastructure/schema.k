@@ -5,6 +5,7 @@ namespace schema;
 import std;
 import kboot_ddd;
 import kboot_orm;
+import src.domain.cluster_ctx;
 import src.domain.workload_ctx;
 
 fn bind_security(stmt: u64, col: i32, sc: const workload_ctx::PodSecurityPosture&) {
@@ -937,6 +938,24 @@ fn current_rv(db: const kboot_orm::Db&) -> i64 {
     }
     kboot_orm::sqlite_finalize(stmt);
     return rv;
+}
+
+fn secure_secret_rewrite(db: const kboot_orm::Db&) -> bool {
+    let stmt, err = kboot_orm::db_prepare(db,"PRAGMA secure_delete=ON");
+    if kboot_ddd::is_err(err) { return false; }
+    defer kboot_orm::sqlite_finalize(stmt);
+    return kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_ROW &&
+        kboot_orm::sqlite_col_int(stmt,0) == 1 && kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_DONE;
+}
+
+fn truncate_secret_wal(db: const kboot_orm::Db&) -> bool {
+    let stmt, err = kboot_orm::db_prepare(db,"PRAGMA wal_checkpoint(TRUNCATE)");
+    if kboot_ddd::is_err(err) { return false; }
+    defer kboot_orm::sqlite_finalize(stmt);
+    if kboot_orm::sqlite_step(stmt) != kboot_orm::SQLITE_ROW { return false; }
+    return cluster_ctx::secret_wal_cleared(kboot_orm::sqlite_col_int(stmt,0),
+        kboot_orm::sqlite_col_int(stmt,1),kboot_orm::sqlite_col_int(stmt,2)) &&
+        kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_DONE;
 }
 
 // Opportunistically move WAL sync work off API writers. PASSIVE never

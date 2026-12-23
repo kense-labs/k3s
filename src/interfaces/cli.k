@@ -1325,6 +1325,9 @@ fn cmd_secrets_encrypt(app: kcli::AppSpec&, inv: kcli::Invocation&, mode: i32) -
     }
 
     if mode == 1 {
+        if !schema::secure_secret_rewrite(db) {
+            write_stderr("fatal: secure Secret rewrite unavailable\n"); return 1;
+        }
         // `enable`
         if st.primary_key_id.len == 0 { st.primary_key_id = "k1"; }
         let ca_p = str(data_dir[..], "/tls/server-ca.crt");
@@ -1361,6 +1364,12 @@ fn cmd_secrets_encrypt(app: kcli::AppSpec&, inv: kcli::Invocation&, mode: i32) -
         } else {
             let err = enterprise_service::cmd_apply_enc_state(db, st, cnt);
             if kboot_ddd::is_err(err) { write_stderr(str("fatal: ", err.message[..], "\n")); return 1; }
+        }
+        // The rewrite has committed. A pinned reader can still prevent the
+        // checkpoint. Never acknowledge cleanup until a retry succeeds.
+        if !schema::truncate_secret_wal(db) {
+            write_stderr("fatal: Secret rewrite committed, plaintext cleanup incomplete. Release readers and retry enable\n");
+            return 1;
         }
         print("secrets-encryption enabled (re-encrypted ", cnt, " secret(s))");
         return 0;

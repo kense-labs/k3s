@@ -280,6 +280,15 @@ fn policy_can_access(role: const u8[:], method: const u8[:], resource: const u8[
     return false;
 }
 
+// A completed SQLite TRUNCATE returns three zeros. Busy and non-WAL
+// databases cannot establish that the old plaintext frames are gone.
+fn secret_wal_cleared(busy: i64, frames: i64, copied: i64) -> bool
+    ensures truncated: result == (busy == 0 && frames == 0 && copied == 0)
+{
+    if busy != 0 || frames != 0 { return false; }
+    return copied == 0;
+}
+
 // Maintenance must not run early, including after an invalid clock sample.
 fn checkpoint_due(previous_ms: i64, now_ms: i64) -> bool
     ensures elapsed: result == (previous_ms >= 0 && now_ms >= previous_ms && now_ms - previous_ms >= 1000)

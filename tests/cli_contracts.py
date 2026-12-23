@@ -59,6 +59,38 @@ def large_rotation(root, conn, path, headers):
             assert row[:-1] == initial[:-1], action
             assert row[-1] != initial[-1], action
             assert row[-1].startswith("k3s:plain:v1:" if action == "disable" else "k3s:enc:v1:")
+            marker = base64.b64decode(payload)[:64]
+            if action == "disable":
+                # Force the old page into the main file while the server is live.
+                assert db.execute("PRAGMA wal_checkpoint(FULL)").fetchone()[0] == 0
+                assert marker in (root/"state.db").read_bytes()
+            if action == "enable":
+                for name in ("state.db","state.db-wal"):
+                    file = root/name
+                    if file.exists():
+                        assert marker not in file.read_bytes(), name
+        run(root,"secrets-encrypt","disable","--data-dir",root)
+        db.execute("BEGIN")
+        assert marker in db.execute(query).fetchone()[-1].encode()
+        try:
+            # An active reader pins the plaintext snapshot across the commit.
+            result = subprocess.run([BIN,"secrets-encrypt","enable","--data-dir",root],
+                                    cwd=root,capture_output=True,timeout=30)
+            assert result.returncode != 0 and b"plaintext cleanup incomplete" in result.stderr
+            assert b"secrets-encryption enabled" not in result.stdout
+        finally:
+            db.rollback()
+        assert db.execute(query).fetchone()[-1].startswith("k3s:enc:v1:")
+        run(root,"secrets-encrypt","enable","--data-dir",root)
+        for name in ("state.db","state.db-wal"):
+            file = root/name
+            if file.exists():
+                assert marker not in file.read_bytes(), name
+    # The pinned-reader timeout exceeds HTTP idle keepalive.
+    conn.close()
+    conn.request("GET",uri,headers=headers)
+    response = conn.getresponse()
+    assert response.status == 200 and json.loads(response.read())["data"] == body["data"]
     conn.request("DELETE",uri,headers=headers)
     response = conn.getresponse()
     response.read()

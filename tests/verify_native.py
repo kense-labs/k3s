@@ -21,6 +21,7 @@ SCOPES = {
     "cluster_ctx::defer_snapshot": ("snapshot_barrier", ("bounded",)),
     "workload_ctx::may_project_volume": ("volume_assignment", ("authorized",)),
     "raft_ctx::can_publish_join": ("join", ("stable",)),
+    "cluster_ctx::secret_wal_cleared": ("secret_wal", ("truncated",)),
     "cluster_ctx::checkpoint_due": ("checkpoint", ("elapsed",)),
     "workload_ctx::compensate_start": ("start_rollback", ("authorized",)),
     "raft_ctx::has_write_quorum": ("raft_quorum", ("majority",)),

@@ -59,6 +59,10 @@ fn check_model() {
     assert(!raft_ctx::can_publish_join(true,1,0,2,0));
     assert(!raft_ctx::can_publish_join(true,1,0,1,1));
     assert(!raft_ctx::can_publish_join(false,1,0,1,0));
+    assert(cluster_ctx::secret_wal_cleared(0,0,0));
+    assert(!cluster_ctx::secret_wal_cleared(1,0,0));
+    assert(!cluster_ctx::secret_wal_cleared(0,-1,-1));
+    assert(!cluster_ctx::secret_wal_cleared(0,2,2));
     assert(!cluster_ctx::checkpoint_due(3,2));
     assert(!cluster_ctx::checkpoint_due(1,1000));
     assert(cluster_ctx::checkpoint_due(1,1001));
