@@ -12,6 +12,7 @@ import http.client
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -83,6 +84,30 @@ def probe(i, name, deadline):
     raise TimeoutError(name)
 
 
+def phase_evidence(root, sock, records, results, start, observed):
+    """Observe the failed snapshot without retrying the assertion or changing its result."""
+    affected = {p["metadata"]["uid"]: p for p in records if p["status"]["phase"] != "Running"}
+    if not affected:
+        return
+    evidence = {}
+    with closing(sqlite3.connect((root / "state.db").as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+        for uid, pod in affected.items():
+            row = db.execute("SELECT phase,rv,runtime_container_id,updated_at_ms FROM k3s_pods WHERE id=?",
+                             (uid,)).fetchone()
+            evidence[uid] = dict(api_rv=pod["metadata"]["resourceVersion"], api_phase=pod["status"]["phase"],
+                                 db_row=row, sampled_ns=time.monotonic_ns()-start[0])
+    inventory = {}
+    total = count(sock, details=inventory)
+    with (root/"krun/audit.jsonl").open() as audit:
+        drift = correlate(audit, inventory, results, start, clock_pair())
+    for item in results:
+        uid = item["uid"]
+        if uid in affected:
+            evidence[uid].update(item, cri_ids=[cid for owner, cid in inventory["runtimeIds"] if owner == uid])
+    print(json.dumps(dict(observed_ns=observed-start[0], wall_start_ns=start[1], clock_drift_ns=drift,
+                          inventory_count=total, affected=evidence)), flush=True)
+
+
 def exercise(root,n,group,server,port,sock,tag):
     baseline = members(group)-{os.getpid(),server}
     gateway, = baseline
@@ -115,6 +140,7 @@ def exercise(root,n,group,server,port,sock,tag):
         ready = max(x["reply_s"] for x in results)
         print(json.dumps(dict(ready_s=ready,accepted_s=max(x["accepted_s"] for x in results))),flush=True)
         records = api.call(PODS)["items"]
+        observed = time.monotonic_ns()
         if len(records) != n or any(p["status"]["phase"] != "Running" for p in records):
             print(json.dumps(dict(failed="immediate Running", sha256=hashlib.sha256(BIN.read_bytes()).hexdigest(),
                     observed=len(records), expected=n, before=before,
@@ -122,6 +148,7 @@ def exercise(root,n,group,server,port,sock,tag):
                     pending=[dict(name=p["metadata"]["name"], phase=p["status"]["phase"],
                                   reason=p["status"].get("reason")) for p in records
                              if p["status"]["phase"] != "Running"])), flush=True)
+            phase_evidence(root, sock, records, results, clocks[0], observed)
         assert len(records)==n and all(p["status"]["phase"]=="Running" for p in records)
         assert {(r["uid"],r["name"]) for r in results}=={(p["metadata"]["uid"],p["metadata"]["name"]) for p in records}
         inventory = {}
