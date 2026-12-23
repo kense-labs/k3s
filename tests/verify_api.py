@@ -91,6 +91,40 @@ def tls_growth():
     require(source, """var target = cluster_ctx::initial_tls_workers(managed);
         let accept_tid = thread_spawn(accept_https_thread, https_fd, sup_fd, ch, grow, done, target);""")
     domain = (ROOT.parent / "domain/cluster_ctx.k").read_text()
+    # The builtin proof covers the selector. Bind it to every coroutine
+    # and check unique delivery for any two distinct worker indices.
+    worker = source.split("thread_fn tls_os_worker_thread(", 1)[1].split("\n}", 1)[0]
+    require(worker, """let first, received = channel::recv_async<i64>(ch).join();
+        if !received { return; }
+        task_scope(""")
+    lanes = re.findall(r"tls_worker_task_mt\([^()]*cluster_ctx::tls_activation_fd\(first, (\d+)\)\)", worker)
+    if lanes != list("01234567") or worker.count("tls_worker_task_mt(") != 8:
+        raise ValueError("review TLS activation fanout")
+    dispatch = source.split("async fn tls_worker_task_mt(", 1)[1].split("\n}", 1)[0]
+    require(dispatch, """var fd = initial_fd;
+        loop {
+            if fd <= 0 {
+                if is_cancelled() { break; }
+                let next, ok = await channel::recv_async<i64>(ch);
+                if !ok { break; }
+                fd = next;
+            }
+            await handle_tls_connection(fd, sctx, db, srv_der, srv_key, ca_der, extra_chain_der, prev_ca_der);
+            fd = -1;
+            let _ = channel::try_send<i64>(done, 1);
+        }""")
+    activation = """
+(set-logic QF_LIA)
+(declare-const first Int)
+(declare-const a Int)
+(declare-const b Int)
+(assert (and (> first 0) (<= 0 a) (< a 8) (<= 0 b) (< b 8) (distinct a b)))
+(define-fun chosen ((i Int)) Int (ite (= i 0) first (- 1)))
+(assert (or (not (= (chosen 0) first)) (and (> (chosen a) 0) (> (chosen b) 0))))
+"""
+    check(activation)
+    check(activation.replace("(= i 0)", "(<= i 1)"), "sat")
+    check(activation.replace("(= i 0)", "(= i 1)"), "sat")
     initial = domain.split("fn initial_tls_workers(managed: bool)", 1)[1].split("{", 1)[1].split("\n}", 1)[0]
     if "".join(initial.split()) != "ifmanaged{return16;}return2;":
         raise ValueError("review TLS initial worker selection")
@@ -801,6 +835,7 @@ if __name__ == "__main__":
     filter_step()
     print("PASS PVC quantity bounds and MiB rounding for 9 scales, stable Pod compaction step, 4 counterexamples")
     tls_growth()
+    print("PASS unique TLS activation across eight lanes, 2 counterexamples")
     print("PASS managed and standalone TLS initial capacity, 2 counterexamples")
     print("PASS TLS growth request capacity and monotonic worker targets, 3 counterexamples")
     node_capacity()
