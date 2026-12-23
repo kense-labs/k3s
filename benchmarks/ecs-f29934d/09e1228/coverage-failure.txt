@@ -1,0 +1,8 @@
+09e12286c7829df47dce8d8fcf7a64a0eb2f756f
+Result=exit-code
+ExecMainStatus=1
+  File "/work/k3s-ga-f29934d/coverage-09e1228/k3s/tests/cli_contracts.py", line 212, in start
+  File "/work/k3s-ga-f29934d/coverage-09e1228/k3s/tests/cli_contracts.py", line 84, in large_rotation
+    run(root,"secrets-encrypt","enable","--data-dir",root)
+  File "/work/k3s-ga-f29934d/coverage-09e1228/k3s/tests/cli_contracts.py", line 24, in run
+AssertionError: secrets-encrypt
