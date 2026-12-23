@@ -123,6 +123,10 @@ fn check_model() {
     assert(cluster_ctx::audited_access_code(404,false)==503);
     assert(cluster_ctx::audited_access_code(401,false)==401);
     assert(cluster_ctx::audited_access_code(403,false)==403);
+    assert(!enterprise_ctx::policy_flow_allowed(false,true,true));
+    assert(!enterprise_ctx::policy_flow_allowed(true,true,false));
+    assert(enterprise_ctx::policy_flow_allowed(true,false,false));
+    assert(enterprise_ctx::policy_flow_allowed(true,true,true));
     assert(enterprise_ctx::policy_port_protocol(false,false,false,false));
     assert(!enterprise_ctx::policy_port_protocol(true,false,false,false));
     assert(!enterprise_ctx::policy_port_protocol(false,true,false,true));

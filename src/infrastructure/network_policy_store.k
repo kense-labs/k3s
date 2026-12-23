@@ -48,6 +48,15 @@ fn flow_allowed(db: const kboot_orm::Db&, uid: const u8[:], port: i32,
        kboot_orm::sqlite_col_text(dst,0,ns) != 1 || ns.len == 0 ||
        kboot_orm::sqlite_col_text(dst,1,labels) != 1 || labels.len == 0 ||
        kboot_orm::sqlite_col_text(dst,2,ip) != 1 || ip.len == 0 { return false; }
+    return destination_allowed(db,ns[..],labels[..],ip[..],port,src_ip,udp) &&
+        kboot_orm::sqlite_step(dst) == kboot_orm::SQLITE_DONE;
+}
+
+// Call while the destination cursor is positioned on the live Pod. Never
+// borrow the labels of an unrelated Pod on the same node or in the same namespace.
+fn destination_allowed(db: const kboot_orm::Db&, ns: const u8[:], labels: const u8[:],
+                       ip: const u8[:], port: i32, src_ip: const u8[:], udp: bool) -> bool {
+    if port <= 0 || port > 65535 || ns.len == 0 || labels.len == 0 || ip.len == 0 { return false; }
     var src_ns: u8[>..] = []; var src_labels: u8[>..] = [];
     if src_ip.len > 0 {
         let src, se = kboot_orm::db_prepare(db,"SELECT namespace,labels_json FROM k3s_pods WHERE pod_ip=? AND phase='Running' AND deletion_timestamp_ms=0");
@@ -62,7 +71,8 @@ fn flow_allowed(db: const kboot_orm::Db&, uid: const u8[:], port: i32,
         } else if rc != kboot_orm::SQLITE_DONE { return false; }
     }
     let from_ns: const u8[:] = if src_ns.len > 0 { src_ns[..] } else { "kube-system" };
-    if !allows(db,ns[..],labels[..],port,from_ns,false,src_ip,src_labels[..],udp) { return false; }
-    if src_ns.len > 0 && !allows(db,src_ns[..],src_labels[..],port,ns[..],true,ip[..],labels[..],udp) { return false; }
-    return kboot_orm::sqlite_step(dst) == kboot_orm::SQLITE_DONE;
+    let ingress = allows(db,ns,labels,port,from_ns,false,src_ip,src_labels[..],udp);
+    let pod_source = src_ns.len > 0;
+    let egress = ingress && pod_source && allows(db,src_ns[..],src_labels[..],port,ns,true,ip,labels,udp);
+    return enterprise_ctx::policy_flow_allowed(ingress,pod_source,egress);
 }

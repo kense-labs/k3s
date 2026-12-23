@@ -1,0 +1,3 @@
+K_VERIFY_LOCK_V1
+FN	enterprise_ctx::policy_flow_allowed	none	b806d6f5e238fa751fb7158a0e8785387fbe21290b406e6e3b1bc39bd54d5569	flags=none|ens:destination=(!enterprise_ctx::result || enterprise_ctx::ingress)|ens:source=((!enterprise_ctx::result || !enterprise_ctx::pod_source) || enterprise_ctx::egress)|ens:permitted=((enterprise_ctx::result || !enterprise_ctx::ingress) || (enterprise_ctx::pod_source && !enterprise_ctx::egress))
+BUNDLE_SHA256	6fdd9d8a60ea24d2f6bc90daa2b976295de192141a232454397efad641e1e0af

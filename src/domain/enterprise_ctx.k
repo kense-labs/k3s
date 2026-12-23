@@ -671,6 +671,14 @@ fn netpol_peer_allows(peer: json::Node?, peer_ns: const u8[:], peer_ip: const u8
     return true;
 }
 
+fn policy_flow_allowed(ingress: bool, pod_source: bool, egress: bool) -> bool
+    ensures destination: !result || ingress
+    ensures source: !result || !pod_source || egress
+    ensures permitted: result || !ingress || (pod_source && !egress)
+{
+    return ingress && (!pod_source || egress);
+}
+
 fn policy_port_protocol(udp: bool, specified: bool, tcp_rule: bool, udp_rule: bool) -> bool
     ensures default_tcp: specified || result == !udp
     ensures match_transport: !specified || result == ((udp && udp_rule) || (!udp && tcp_rule))

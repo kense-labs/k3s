@@ -123,6 +123,8 @@ CREATE INDEX IF NOT EXISTS idx_k3s_pods_ns ON k3s_pods(namespace);
 CREATE INDEX IF NOT EXISTS idx_k3s_pods_owner ON k3s_pods(owner_uid);
 CREATE INDEX IF NOT EXISTS idx_k3s_pods_phase ON k3s_pods(phase);
 CREATE INDEX IF NOT EXISTS idx_k3s_pods_node_uid ON k3s_pods(node_uid) WHERE node_uid != '';
+CREATE INDEX IF NOT EXISTS idx_k3s_pods_running_ip ON k3s_pods(pod_ip)
+    WHERE deletion_timestamp_ms = 0 AND phase = 'Running';
 CREATE INDEX IF NOT EXISTS idx_k3s_pods_active_node ON k3s_pods(node_name)
     WHERE deletion_timestamp_ms = 0 AND phase != 'Succeeded' AND phase != 'Failed';
 

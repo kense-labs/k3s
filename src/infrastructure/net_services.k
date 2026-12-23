@@ -1225,64 +1225,38 @@ fn connect_ingress(rt: const cri_runtime::RuntimeClient&, db: const kboot_orm::D
     return connect_service(rt,db,matched_ns[..],matched_svc[..],kboot_ddd::now_ms(),ip_out,port_out,"",str(matched_port),local_node,relay_secret);
 }
 
+// Finish the identity and both policy checks in one SQLite snapshot.
+// Release it before any local CRI or remote relay I/O.
+fn authorized_backend(db: const kboot_orm::Db&, uid: const u8[:], ip: const u8[:], port: i32,
+                      src_ip: const u8[:], udp: bool, cid: u8[>..]&, node: u8[>..]&,
+                      node_uid: u8[>..]&, node_ip: u8[>..]&, kport: i64&) -> bool {
+    if uid.len == 0 || ip.len == 0 || port <= 0 || port > 65535 { return false; }
+    let stmt,err = kboot_orm::db_prepare(db,"SELECT p.runtime_container_id,p.node_name,p.node_uid,p.namespace,p.labels_json,n.internal_ip,n.kubelet_port FROM k3s_pods p JOIN k3s_nodes n ON n.id=p.node_uid AND n.name=p.node_name WHERE p.id=? AND p.pod_ip=? AND p.phase='Running' AND p.deletion_timestamp_ms=0 AND n.ready=1 AND n.lease_expires_at_ms>=?");
+    if kboot_ddd::is_err(err) { return false; }
+    defer kboot_orm::sqlite_finalize(stmt);
+    var pod_ns: u8[>..] = []; var pod_labels: u8[>..] = [];
+    if kboot_orm::sqlite_bind_text(stmt,1,uid) != 0 ||
+       kboot_orm::sqlite_bind_text(stmt,2,ip) != 0 ||
+       kboot_orm::sqlite_bind_int(stmt,3,kboot_ddd::now_ms()) != 0 ||
+       kboot_orm::sqlite_step(stmt) != kboot_orm::SQLITE_ROW ||
+       kboot_orm::sqlite_col_text(stmt,0,cid) != 1 || cid.len == 0 ||
+       kboot_orm::sqlite_col_text(stmt,1,node) != 1 || node.len == 0 ||
+       kboot_orm::sqlite_col_text(stmt,2,node_uid) != 1 || node_uid.len == 0 ||
+       kboot_orm::sqlite_col_text(stmt,3,pod_ns) != 1 ||
+       kboot_orm::sqlite_col_text(stmt,4,pod_labels) != 1 ||
+       kboot_orm::sqlite_col_text(stmt,5,node_ip) != 1 { return false; }
+    kport = kboot_orm::sqlite_col_int(stmt,6);
+    return network_policy_store::destination_allowed(db,pod_ns[..],pod_labels[..],ip,port,src_ip,udp) &&
+        kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_DONE;
+}
+
 fn dial_backend(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClient&,
                 ip: const u8[:], uid: const u8[:], port: i32,
                 local_node: const u8[:] = "", relay_secret: const u8[:] = "",
-                src_ip: const u8[:] = "127.0.0.1", src_ns: const u8[:] = "kube-system",
-                src_labels: const u8[:] = "{}") -> i64 {
-    if uid.len == 0 || ip.len == 0 { return -1; }
-    let stmt,err = kboot_orm::db_prepare(db,"SELECT p.runtime_container_id,p.node_name,p.node_uid,p.namespace,p.labels_json,n.internal_ip,n.kubelet_port FROM k3s_pods p JOIN k3s_nodes n ON n.id=p.node_uid AND n.name=p.node_name WHERE p.id=? AND p.pod_ip=? AND p.phase='Running' AND p.deletion_timestamp_ms=0 AND n.ready=1 AND n.lease_expires_at_ms>=?");
-    if kboot_ddd::is_err(err) { return -1; }
-    let _ = kboot_orm::sqlite_bind_text(stmt,1,uid);
-    let _ = kboot_orm::sqlite_bind_text(stmt,2,ip);
-    let _ = kboot_orm::sqlite_bind_int(stmt,3,kboot_ddd::now_ms());
+                src_ip: const u8[:] = "127.0.0.1") -> i64 {
     var cid: u8[>..] = []; var node: u8[>..] = []; var node_uid: u8[>..] = [];
-    var pod_ns: u8[>..] = []; var pod_labels: u8[>..] = [];
     var node_ip: u8[>..] = []; var kport: i64 = 0;
-    if kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_ROW {
-        let _ = kboot_orm::sqlite_col_text(stmt,0,cid);
-        let _ = kboot_orm::sqlite_col_text(stmt,1,node);
-        let _ = kboot_orm::sqlite_col_text(stmt,2,node_uid);
-        let _ = kboot_orm::sqlite_col_text(stmt,3,pod_ns);
-        let _ = kboot_orm::sqlite_col_text(stmt,4,pod_labels);
-        let _ = kboot_orm::sqlite_col_text(stmt,5,node_ip);
-        kport = kboot_orm::sqlite_col_int(stmt,6);
-    }
-    kboot_orm::sqlite_finalize(stmt);
-    if cid.len == 0 || node_uid.len == 0 { return -1; }
-    var r_src_ns: u8[>..] = []; var r_src_lbl: u8[>..] = [];
-    var has_cross_src = false;
-    var has_pod_src = false;
-    if src_ip.len > 0 && src_ip != "127.0.0.1" {
-        let sst, serr = kboot_orm::db_prepare(db, "SELECT namespace,labels_json FROM k3s_pods WHERE pod_ip=? AND phase='Running' AND deletion_timestamp_ms=0 LIMIT 1");
-        if !kboot_ddd::is_err(serr) {
-            let _ = kboot_orm::sqlite_bind_text(sst, 1, src_ip);
-            has_pod_src = kboot_orm::sqlite_step(sst) == kboot_orm::SQLITE_ROW;
-            if has_pod_src {
-                let _ = kboot_orm::sqlite_col_text(sst, 0, r_src_ns);
-                let _ = kboot_orm::sqlite_col_text(sst, 1, r_src_lbl);
-            }
-            kboot_orm::sqlite_finalize(sst);
-        }
-    }
-    if !has_pod_src && local_node.len > 0 && node[..] != local_node {
-        let est, eerr = kboot_orm::db_prepare(db, "SELECT namespace,labels_json FROM k3s_pods WHERE node_name=? AND namespace=? AND phase='Running' AND deletion_timestamp_ms=0 LIMIT 1");
-        if !kboot_ddd::is_err(eerr) {
-            let _ = kboot_orm::sqlite_bind_text(est, 1, local_node);
-            let _ = kboot_orm::sqlite_bind_text(est, 2, pod_ns[..]);
-            has_cross_src = kboot_orm::sqlite_step(est) == kboot_orm::SQLITE_ROW;
-            if has_cross_src {
-                let _ = kboot_orm::sqlite_col_text(est, 0, r_src_ns);
-                let _ = kboot_orm::sqlite_col_text(est, 1, r_src_lbl);
-            }
-            kboot_orm::sqlite_finalize(est);
-        }
-    }
-    let has_eff_src = has_pod_src || has_cross_src;
-    let eff_src_ns: const u8[:] = if has_eff_src && r_src_ns.len > 0 { r_src_ns[..] } else { src_ns };
-    let eff_src_lbl: const u8[:] = if has_eff_src && r_src_lbl.len > 0 { r_src_lbl[..] } else { src_labels };
-    if !network_policy_store::allows(db,pod_ns[..],pod_labels[..],port,eff_src_ns,false,src_ip,eff_src_lbl) ||
-       (has_eff_src && !network_policy_store::allows(db,eff_src_ns,r_src_lbl[..],port,pod_ns[..],true,ip,pod_labels[..])) { return -1; }
+    if !authorized_backend(db,uid,ip,port,src_ip,false,cid,node,node_uid,node_ip,kport) { return -1; }
     if local_node.len > 0 && node[..] != local_node && kport > 0 && relay_secret.len > 0 {
         return node_relay::remote_dial_pod(node_ip[..], kport as! i32, relay_secret, cid[..], uid, node[..], ip, port, node_uid[..], src_ip);
     }
@@ -2134,24 +2108,9 @@ fn dial_udp_backend(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClie
                     ip: const u8[:], uid: const u8[:], port: i32, payload: const u8[:],
                     reply_out: u8[>..]&, local_node: const u8[:] = "", relay_secret: const u8[:] = "", src_ip: const u8[:] = "") -> bool {
     reply_out.clear();
-    if uid.len == 0 || ip.len == 0 || port <= 0 || port > 65535 { return false; }
-    let stmt, err = kboot_orm::db_prepare(db, "SELECT p.runtime_container_id,p.node_name,p.node_uid,n.internal_ip,n.kubelet_port FROM k3s_pods p JOIN k3s_nodes n ON n.id=p.node_uid AND n.name=p.node_name WHERE p.id=? AND p.pod_ip=? AND p.phase='Running' AND p.deletion_timestamp_ms=0 AND n.ready=1 AND n.lease_expires_at_ms>=?");
-    if kboot_ddd::is_err(err) { return false; }
-    let _ = kboot_orm::sqlite_bind_text(stmt, 1, uid);
-    let _ = kboot_orm::sqlite_bind_text(stmt, 2, ip);
-    let _ = kboot_orm::sqlite_bind_int(stmt, 3, kboot_ddd::now_ms());
     var cid: u8[>..] = []; var node: u8[>..] = []; var node_uid: u8[>..] = [];
     var node_ip: u8[>..] = []; var kport: i64 = 0;
-    if kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_ROW {
-        let _ = kboot_orm::sqlite_col_text(stmt, 0, cid);
-        let _ = kboot_orm::sqlite_col_text(stmt, 1, node);
-        let _ = kboot_orm::sqlite_col_text(stmt, 2, node_uid);
-        let _ = kboot_orm::sqlite_col_text(stmt, 3, node_ip);
-        kport = kboot_orm::sqlite_col_int(stmt, 4);
-    }
-    kboot_orm::sqlite_finalize(stmt);
-    if cid.len == 0 || node_uid.len == 0 { return false; }
-    if !network_policy_store::flow_allowed(db,uid,port,src_ip,true) { return false; }
+    if !authorized_backend(db,uid,ip,port,src_ip,true,cid,node,node_uid,node_ip,kport) { return false; }
     if local_node.len > 0 && node[..] != local_node && kport > 0 && relay_secret.len > 0 {
         return node_relay::remote_udp_pod_roundtrip(node_ip[..], kport as! i32, relay_secret, cid[..], uid, node[..], ip, port, node_uid[..], payload, reply_out);
     }

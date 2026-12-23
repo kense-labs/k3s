@@ -89,6 +89,17 @@ def exercise(root):
             api.call(BASE+"/z-deny","DELETE")
             overlay(api,False,protocol="TCP")
             overlay(api,True,protocol="UDP")
+            plan = db.execute("EXPLAIN QUERY PLAN SELECT namespace,labels_json FROM k3s_pods "
+                              "WHERE pod_ip=? AND phase='Running' AND deletion_timestamp_ms=0",
+                              ("192.0.2.2",)).fetchall()
+            assert any("idx_k3s_pods_running_ip" in row[-1] for row in plan), plan
+            db.execute("INSERT INTO k3s_pods(id,namespace,name,image,run_uid,run_gid,non_root,deny_escalation,"
+                       "read_only_root,created_at_ms,updated_at_ms,phase,pod_ip) VALUES "
+                       "('duplicate','default','duplicate','test',1,1,1,1,1,1,1,'Running','192.0.2.2')")
+            overlay(api,False,protocol="UDP")
+            db.execute("UPDATE k3s_pods SET phase='Failed' WHERE id='duplicate'")
+            overlay(api,True,protocol="UDP")
+            print("PASS indexed source lookup denies ambiguous Pod IP and recovers after termination")
             db.execute("UPDATE k3s_pods SET phase='Failed' WHERE id='policy-destination'")
             overlay(api,False,protocol="UDP")
     print("PASS overlay TCP and UDP isolation, default protocol, egress, invalid port and stale Pod")
