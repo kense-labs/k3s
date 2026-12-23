@@ -1831,7 +1831,7 @@ def run_block3_raft_ha_and_crossnode_relay(tmp: Path, demo_tar: Path, tag: str):
 
         # Schedule Pod on raft-n2 and Pod on raft-agt, test cross-node logs + exec + port-forward + overlay topology
         api_json(p1, "POST", "/api/v1/namespaces/default/pods", tok, {
-            "metadata": {"name": "pod-r2", "labels": {"mesh": "yes"}},
+            "metadata": {"name": "pod-r2", "labels": {"mesh": "yes", "only-r2": "yes"}},
             "spec": {
                 "nodeName": "raft-n2",
                 "containers": [{"name": "c", "image": tag, "command": ["/bin/hello", "web", "hello-r2"], "ports": [{"containerPort": 8080}]}],
@@ -1914,6 +1914,33 @@ def run_block3_raft_ha_and_crossnode_relay(tmp: Path, demo_tar: Path, tag: str):
                         api_req(int(parts[3]), "GET", "/", None, tls=False)
                     except OSError:
                         pass
+
+        # Service listeners have a fifth "src" column. The agent pod in
+        # r-mesh-svc serves a different port, so use a dedicated selector to
+        # require an exact response from the remote web container.
+        _, web_svc = api_json(p1, "POST", "/api/v1/namespaces/default/services", tok, {
+            "metadata": {"name": "remote-web"},
+            "spec": {"selector": {"only-r2": "yes"},
+                     "ports": [{"name": "http", "port": 80, "targetPort": 8080}]},
+        }, ca_path=ca1)
+        web_ip = web_svc["spec"]["clusterIP"]
+
+        def source_listener(path):
+            for line in path.read_text().splitlines():
+                fields = line.split()
+                if fields[:3] == [web_ip, "80", "127.0.0.1"] and fields[4:] == ["src"]:
+                    return int(fields[3])
+            return None
+
+        for path in (d1 / "krun/overlay-routes.txt", da / "krun/overlay-routes.txt"):
+            wait_until(lambda: source_listener(path), "remote-web Service src route on "+str(path))
+            with socket.create_connection(("127.0.0.1", source_listener(path)), timeout=10) as conn:
+                conn.sendall(b"SRC 10.42.0.11\nGET / HTTP/1.1\r\nHost: remote-web\r\nConnection: close\r\n\r\n")
+                with http.client.HTTPResponse(conn) as reply:
+                    reply.begin()
+                    body = reply.read()
+                    assert reply.status == 200 and body.strip() == b"hello-r2", (path, reply.status, body)
+        print("  [OK] server and agent Service src routes reach the remote Pod")
 
         # Exercise mTLS client-cert forwarding + node_relay errors BEFORE disrupting Raft terms!
         st_roles = {pp: api_json(pp, "GET", "/_k3s/raft/status", tok, ca_path=ca1)[1].get("role") for pp in (p1, p2, p3)}
