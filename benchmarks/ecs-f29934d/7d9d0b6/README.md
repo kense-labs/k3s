@@ -36,3 +36,5 @@
 ```sh
 python3 -B tests/report_paired_bursts.py benchmarks/ecs-f29934d/7d9d0b6/paired 68=3d79488b2428ea2bf7cb42431bef736b6b56c817a33b57736d3761eb0eb716c5 72=d2c613cf6d77808ad97b3f8b835fda8968bae4dd2885a9430d006515de4a3110
 ```
+
+Linux x86_64 coverage at ae76f2a (same production source) passed the three E2E runs and all eight parity suites in three runs, then exited 1 at the required zero-miss check. GCC recorded 30,734 of 40,145 mapped lines (76.56%), leaving 9,411 uncovered. See coverage.txt for the uncompressed SHA-256 and live-coverage.json.gz for per-line evidence.
