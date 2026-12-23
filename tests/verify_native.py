@@ -7,6 +7,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SCOPES = {
+    "cluster_ctx::checkpoint_due": ("checkpoint", ("elapsed",)),
     "workload_ctx::compensate_start": ("start_rollback", ("authorized",)),
     "raft_ctx::has_write_quorum": ("raft_quorum", ("majority",)),
     "workload_ctx::deployment_reconcile_delta": ("workload", ("delta", "bounded_cleanup")),

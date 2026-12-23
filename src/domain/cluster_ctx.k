@@ -279,3 +279,11 @@ fn policy_can_access(role: const u8[:], method: const u8[:], resource: const u8[
     }
     return false;
 }
+
+// Maintenance must not run early, including after an invalid clock sample.
+fn checkpoint_due(previous_ms: i64, now_ms: i64) -> bool
+    ensures elapsed: result == (previous_ms >= 0 && now_ms >= previous_ms && now_ms - previous_ms >= 1000)
+{
+    if previous_ms < 0 || now_ms < previous_ms { return false; }
+    return now_ms - previous_ms >= 1000;
+}

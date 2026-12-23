@@ -1,0 +1,3 @@
+K_VERIFY_LOCK_V1
+FN	cluster_ctx::checkpoint_due	none	bb30f749d5a04bde5a636276b1ef3a030c36218d6144aeb5c84baa2ec240b1b3	flags=none|ens:elapsed=(cluster_ctx::result == (((cluster_ctx::previous_ms >= 0) && (cluster_ctx::now_ms >= cluster_ctx::previous_ms)) && ((cluster_ctx::now_ms - cluster_ctx::previous_ms) >= 1000)))
+BUNDLE_SHA256	66215718e8b3ef6005cd7a72a794a8e5d73edf604256f026b809aba92daddb36

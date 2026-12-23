@@ -3414,6 +3414,7 @@ thread_fn reconcile_bg_thread(tick_ms: i32, sctx: k8s_router::ServerCtx, db_path
     var hub = kboot_realtime::WakeHub { .. };
     var stats: u8[>..] = [];
     k8s_router::sync_server_manifests(data_dir[..], sctx, db, hub, applied_manifests);
+    var last_checkpoint = clock_ns() / 1000000;
     while true {
         let _, stop = qpoll<ReconcileStop>();
         if stop { break; }
@@ -3426,6 +3427,13 @@ thread_fn reconcile_bg_thread(tick_ms: i32, sctx: k8s_router::ServerCtx, db_path
             waited += step;
             let _, stp = qpoll<ReconcileStop>();
             if stp { stop2 = true; break; }
+            let sample = clock_ns() / 1000000;
+            if cluster_ctx::checkpoint_due(last_checkpoint,sample) {
+                schema::checkpoint_idle(db);
+                let finished = clock_ns() / 1000000;
+                if finished >= sample { waited += finished - sample; }
+                last_checkpoint = finished;
+            }
         }
         if stop2 { break; }
         let now = kboot_ddd::now_ms();

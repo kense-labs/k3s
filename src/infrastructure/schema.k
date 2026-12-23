@@ -938,3 +938,11 @@ fn current_rv(db: const kboot_orm::Db&) -> i64 {
     kboot_orm::sqlite_finalize(stmt);
     return rv;
 }
+
+// Opportunistically move WAL sync work off API writers. PASSIVE never
+// waits for readers. SQLite's normal auto-checkpoint remains the fallback.
+fn checkpoint_idle(db: const kboot_orm::Db&) {
+    if db.driver[..] != "postgres" && kboot_orm::orm_in_autocommit(db.handle) {
+        let _ = kboot_orm::db_exec(db,"PRAGMA wal_checkpoint(PASSIVE)");
+    }
+}

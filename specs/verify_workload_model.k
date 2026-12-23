@@ -5,8 +5,13 @@ import specs.state_space;
 import specs.deployment_reconcile;
 import src.domain.workload_ctx;
 import src.domain.raft_ctx;
+import src.domain.cluster_ctx;
 
 fn check_model() {
+    assert(!cluster_ctx::checkpoint_due(3,2));
+    assert(!cluster_ctx::checkpoint_due(1,1000));
+    assert(cluster_ctx::checkpoint_due(1,1001));
+    assert(cluster_ctx::checkpoint_due(9223372036854774807,9223372036854775807));
     assert(workload_ctx::compensate_start(true,false,true,true,true));
     assert(!workload_ctx::compensate_start(true,true,true,true,true));
     assert(!workload_ctx::compensate_start(false,false,true,true,true));
