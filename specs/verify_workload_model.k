@@ -8,6 +8,11 @@ import src.domain.raft_ctx;
 import src.domain.cluster_ctx;
 
 fn check_model() {
+    assert(raft_ctx::campaign_current(1,1,0,0,true,true));
+    assert(!raft_ctx::campaign_current(1,2,0,0,true,false));
+    assert(!raft_ctx::campaign_current(1,1,0,1,true,true));
+    assert(!raft_ctx::campaign_current(1,1,1,1,false,false));
+    assert(!raft_ctx::campaign_current(9223372036854775807,9223372036854775807,1,1,true,true));
     assert(cluster_ctx::defer_snapshot(2,1,2));
     assert(!cluster_ctx::defer_snapshot(0,1,2));
     assert(!cluster_ctx::defer_snapshot(1,2,2));

@@ -16,3 +16,13 @@ fn can_publish_join(leader: bool, term: i64, index: i64, current_term: i64, curr
     if !leader || term <= 0 || index < 0 || index == 9223372036854775807 { return false; }
     return current_term == term && current_index == index;
 }
+
+// A delayed majority is evidence only for the campaign that requested it.
+fn campaign_current(term: i64, current_term: i64, heartbeat: i64, current_heartbeat: i64,
+                    unchanged: bool, pre_vote: bool) -> bool
+    ensures current: result == (unchanged && term > 0 && term == current_term && heartbeat >= 0 && heartbeat == current_heartbeat && (!pre_vote || term < 9223372036854775807))
+{
+    if !unchanged || term <= 0 || heartbeat < 0 { return false; }
+    if pre_vote && term == 9223372036854775807 { return false; }
+    return term == current_term && heartbeat == current_heartbeat;
+}

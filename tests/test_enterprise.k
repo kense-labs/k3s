@@ -603,6 +603,8 @@ fn main() {
     assert(rpeers.len == 3);
 
     // Raft RPC unit verification (vote grant + higher-term step-down + stale-term rejection)
+    assert(raft_cluster::init_meta_mutex());
+    defer raft_cluster::release_meta_mutex();
     let rdir = "/tmp/k3s-unit-raft-test";
     let _ = make_dir_all(rdir);
     let init_rm = raft_cluster::RaftMeta {

@@ -3635,6 +3635,8 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
     // allocating configuration and PKI buffers in this case.
     let runtime_sock = cli_get(app, inv, F_RUNTIME_ENDPOINT);
     if runtime_sock.len > 0 { runtime_host::configure_worker_memory(); }
+    if !raft_cluster::init_meta_mutex() { write_stderr("cannot initialize Raft metadata lock\n"); return 1; }
+    defer raft_cluster::release_meta_mutex();
     tls_pki::install_signals();
     var cfg = kboot_config::Config { .. };
     let _ = kboot_config::config_load_dotenv_file(cfg, ".env", false);

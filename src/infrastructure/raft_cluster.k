@@ -1,6 +1,7 @@
 namespace raft_cluster;
 
 import std;
+import sync;
 import src.domain.raft_ctx;
 import src.infrastructure.secret_cipher;
 import os;
@@ -73,7 +74,45 @@ fn meta_path(data_dir: const u8[:], out: u8[>..]&) {
     format(out, data_dir, "/raft-meta.json");
 }
 
+// Initialize before spawning any server threads. The copied handle denotes
+// one process-local lock. Never hold it across an election network round.
+var g_meta_mutex = sync::Mutex { .. };
+
+fn init_meta_mutex() -> bool {
+    if g_meta_mutex.h != 0 { return false; }
+    g_meta_mutex = sync::mutex_new();
+    return g_meta_mutex.h != 0;
+}
+
+fn release_meta_mutex() {
+    sync::mutex_free(g_meta_mutex);
+}
+
 fn save_meta(data_dir: const u8[:], m: const RaftMeta&) -> bool {
+    if g_meta_mutex.h == 0 { return false; }
+    sync::mutex_lock(g_meta_mutex);
+    defer sync::mutex_unlock(g_meta_mutex);
+    return persist_meta(data_dir,m);
+}
+
+fn publish_campaign(data_dir: const u8[:], before: const RaftMeta&, proposed: const RaftMeta&, pre_vote: bool) -> bool {
+    if g_meta_mutex.h == 0 { return false; }
+    sync::mutex_lock(g_meta_mutex);
+    defer sync::mutex_unlock(g_meta_mutex);
+    var current = RaftMeta { .. };
+    if !load_meta(data_dir,current) || !current.enabled { return false; }
+    let unchanged = current.role[..] == before.role[..] && current.voted_for[..] == before.voted_for[..] &&
+        current.leader_name[..] == before.leader_name[..] && current.leader_url[..] == before.leader_url[..] &&
+        current.commit_index == before.commit_index && current.last_applied == before.last_applied &&
+        current.last_rv == before.last_rv && current.peers_csv[..] == before.peers_csv[..] &&
+        current.self_name[..] == before.self_name[..] && current.self_url[..] == before.self_url[..];
+    if !raft_ctx::campaign_current(before.term,current.term,before.last_hb_ms,current.last_hb_ms,unchanged,pre_vote) {
+        return false;
+    }
+    return persist_meta(data_dir,proposed);
+}
+
+fn persist_meta(data_dir: const u8[:], m: const RaftMeta&) -> bool {
     if data_dir.len == 0 { return false; }
     var path: u8[>..] = [];
     meta_path(data_dir, path);
@@ -781,6 +820,18 @@ fn handle_raft_rpc(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path
         kboot_http::resp_json(resp, 200, out[..]);
         return true;
     }
+    // Refresh the local ballot after taking the same lock used by campaign
+    // publication. Neither AppendEntries nor RequestVote calls another peer.
+    let ballot = req.path[..] == "/_k3s/raft/append" || req.path[..] == "/_k3s/raft/vote";
+    if ballot {
+        if g_meta_mutex.h == 0 { kboot_http::resp_json(resp,503,"{}"); return true; }
+        sync::mutex_lock(g_meta_mutex);
+        if !load_meta(data_dir,m) || !m.enabled || !verify_raft_bearer(req,m.cluster_secret[..]) {
+            sync::mutex_unlock(g_meta_mutex);
+            kboot_http::resp_json(resp,503,"{}"); return true;
+        }
+    }
+    defer { if ballot { sync::mutex_unlock(g_meta_mutex); } }
     if req.path[..] == "/_k3s/raft/append" {
         let rterm = ji64(root, "term", 0);
         if rterm < m.term {
@@ -822,7 +873,7 @@ fn handle_raft_rpc(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path
                 m.snap_applied += 1;
             }
         }
-        if !save_meta(data_dir, m) { ok = false; }
+        if !persist_meta(data_dir, m) { ok = false; }
         var out: u8[>..] = [];
         format(out, "{\"ok\":", if ok { "true" } else { "false" }, ",\"term\":", m.term, ",\"applied\":", m.last_applied, "}");
         kboot_http::resp_json(resp, 200, out[..]);
@@ -978,7 +1029,7 @@ fn handle_raft_rpc(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path
                 m.last_hb_ms = kboot_ddd::now_ms();
                 granted = true;
             }
-            let _ = save_meta(data_dir, m);
+            if !persist_meta(data_dir,m) { granted = false; }
         }
         var out: u8[>..] = [];
         format(out, "{\"voteGranted\":", if granted { "true" } else { "false" }, ",\"term\":", m.term, "}");
@@ -1002,7 +1053,8 @@ fn tick(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path: const u8[
         return;
     }
     let timeout = election_timeout_for(m.self_name[..]);
-    if now_ms - m.last_hb_ms < timeout { return; }
+    if m.term <= 0 || m.term == 9223372036854775807 || m.last_hb_ms < 0 { return; }
+    if now_ms < m.last_hb_ms || now_ms - m.last_hb_ms < timeout { return; }
 
     var peers: RaftPeer[>..] = [];
     parse_peers(m.peers_csv[..], peers);
@@ -1043,11 +1095,12 @@ fn tick(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path: const u8[
     }
 
     // Phase 2: PreVote quorum succeeded -> increment term and run real RequestVote!
+    let campaign = m;
     m.term += 1;
     m.role = "candidate";
     m.voted_for = m.self_name;
     m.last_hb_ms = now_ms;
-    let _ = save_meta(data_dir, m);
+    if !publish_campaign(data_dir,campaign,m,true) { return; }
 
     var vbody: u8[>..] = [];
     format(vbody, "{\"term\":", m.term, ",\"candidateName\":");
@@ -1081,11 +1134,12 @@ fn tick(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path: const u8[
         }
     }
     if votes >= needed {
+        let candidate = m;
         m.role = "leader";
         m.leader_name = m.self_name;
         m.leader_url = m.self_url;
         m.last_hb_ms = kboot_ddd::now_ms();
-        let _ = save_meta(data_dir, m);
+        if !publish_campaign(data_dir,candidate,m,false) { return; }
         write_stderr(str("k3s raft: node ", m.self_name[..], " elected LEADER for term ", m.term, " (votes=", votes, "/", peers.len, ")\n"));
         let _ = replicate_to_quorum(db, data_dir, ca_cert_path, true);
     }

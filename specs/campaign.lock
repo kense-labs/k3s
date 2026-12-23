@@ -1,0 +1,3 @@
+K_VERIFY_LOCK_V1
+FN	raft_ctx::campaign_current	none	f4e7ddb97364b370845958d5fb4d5ba39e8eda80b05983c7aaa946a62d19efd8	flags=none|ens:current=(raft_ctx::result == (((((raft_ctx::unchanged && (raft_ctx::term > 0)) && (raft_ctx::term == raft_ctx::current_term)) && (raft_ctx::heartbeat >= 0)) && (raft_ctx::heartbeat == raft_ctx::current_heartbeat)) && (!raft_ctx::pre_vote || (raft_ctx::term < 9223372036854775807))))
+BUNDLE_SHA256	f0aa84f6c750e951aa10a7f62666b1549fadb7a6a9c47a0277a2c994f867f0c0
