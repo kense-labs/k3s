@@ -94,6 +94,7 @@ verify-proofs: verify-native
 	PATH="$(JAVA_BIN):$$PATH" bash tests/verify_raft_turn.sh
 	PATH="$(JAVA_BIN):$$PATH" bash tests/verify_pod_identity.sh
 	PATH="$(JAVA_BIN):$$PATH" bash tests/verify_projection_scope.sh
+	PATH="$(JAVA_BIN):$$PATH" bash tests/verify_service_udp.sh
 	PATH="$(JAVA_BIN):$$PATH" bash tests/verify_pod_certificate.sh
 	PATH="$(JAVA_BIN):$$PATH" bash tests/verify_daemon_placement.sh
 	PATH="$(JAVA_BIN):$$PATH" bash tests/verify_secret_wal.sh
