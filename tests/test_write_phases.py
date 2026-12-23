@@ -1,5 +1,5 @@
 import unittest
-from write_phases import summarize
+from write_phases import summarize, unique_assignment
 
 
 class PhaseTest(unittest.TestCase):
@@ -12,6 +12,12 @@ class PhaseTest(unittest.TestCase):
                       "4 revision 1503300000 1503400000",
                       "4 publish 1503500000 1504700000",
                       "4 commit 1503600000 1504600000"]
+
+    def test_only_forced_bijections(self):
+        self.assertEqual(unique_assignment([[1,2],[0,1],[0]],3),{0:2,1:1,2:0})
+        for choices in ([[0,1],[1,0]], [[0],[0]], [[0],[]], [[0],[2]], [[0]]):
+            with self.assertRaises(ValueError):
+                unique_assignment(choices,2)
 
     def test_unordered(self):
         report = summarize(self.row,self.spans[::-1],self.params)

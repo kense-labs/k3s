@@ -11,6 +11,24 @@ PARAMS = dict(rate=250, clients=8, seconds=60, warmup=30, write_every=10, trace_
 PHASES = ("begin", "revision", "publish", "commit", "command")
 
 
+def unique_assignment(options, count):
+    """Accept only a forced bijection. Never break ties by arrival order."""
+    if len(options) != count:
+        raise ValueError("missing write")
+    remaining = {i:set(choices) for i,choices in enumerate(options)}
+    assigned = {}
+    while remaining:
+        forced = {i:next(iter(c)) for i,c in remaining.items() if len(c)==1}
+        used = set(forced.values())
+        if not forced or len(used)!=len(forced) or any(not c for c in remaining.values()):
+            raise ValueError("ambiguous or repeated write")
+        assigned.update(forced)
+        remaining = {i:c-used for i,c in remaining.items() if i not in forced}
+    if set(assigned.values()) != set(range(count)):
+        raise ValueError("incomplete assignment")
+    return assigned
+
+
 def summarize(row, events, params=PARAMS):
     points = row["dispatch_and_total_ms"]
     rate, every = params["rate"], params["write_every"]
@@ -38,7 +56,7 @@ def summarize(row, events, params=PARAMS):
         if b >= start:
             by_tid.setdefault(int(tid),[]).append((a,b,kind))
     samples = []
-    used = set()
+    commands = []
     for spans in by_tid.values():
         nested = {}
         for a,b,kind in sorted(spans,key=lambda x:x[1]):
@@ -54,24 +72,22 @@ def summarize(row, events, params=PARAMS):
             if sorted(times) != times:
                 raise ValueError("invalid phase order")
             matches = [i for i,(left,right,_,_) in enumerate(requests) if left <= a and b <= right]
-            if len(matches)!=1 or matches[0] in used:
-                raise ValueError("ambiguous or repeated write")
-            idx, = matches
-            used.add(idx)
-            left,right,lag,total = requests[idx]
-            samples.append(dict(dispatch=lag, before=(a-left)/1e6,
-                lookup=(begin[0]-a)/1e6, begin=(begin[1]-begin[0])/1e6,
-                beforeRevision=(rev[0]-begin[1])/1e6, revision=(rev[1]-rev[0])/1e6,
-                update=(publish[0]-rev[1])/1e6,
-                outbox=(commit[0]-publish[0])/1e6, commit=(commit[1]-commit[0])/1e6,
-                notify=(publish[1]-commit[1])/1e6, finish=(b-publish[1])/1e6,
-                after=(right-b)/1e6,
-                command=(b-a)/1e6,total=total))
+            commands.append((matches,a,b,begin,rev,publish,commit))
             nested = {}
         if nested:
             raise ValueError("orphan phases")
-    if len(samples)!=len(requests):
-        raise ValueError("missing write")
+    assignment = unique_assignment([c[0] for c in commands],len(requests))
+    for j,(_,a,b,begin,rev,publish,commit) in enumerate(commands):
+        idx = assignment[j]
+        left,right,lag,total = requests[idx]
+        samples.append(dict(dispatch=lag, before=(a-left)/1e6,
+            lookup=(begin[0]-a)/1e6, begin=(begin[1]-begin[0])/1e6,
+            beforeRevision=(rev[0]-begin[1])/1e6, revision=(rev[1]-rev[0])/1e6,
+            update=(publish[0]-rev[1])/1e6,
+            outbox=(commit[0]-publish[0])/1e6, commit=(commit[1]-commit[0])/1e6,
+            notify=(publish[1]-commit[1])/1e6, finish=(b-publish[1])/1e6,
+            after=(right-b)/1e6,
+            command=(b-a)/1e6,total=total))
     slow = [s for s in samples if s["total"] > 3.5]
     return dict(sha256=row["sha256"],writes=len(samples),slow=len(slow),
                 p99Ms={k:bench.pct([s[k] for s in samples],99) for k in samples[0]},
