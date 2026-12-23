@@ -37,6 +37,9 @@ class RuntimePairs(unittest.TestCase):
         p.write_text(p.read_text().replace("78-2", "76-2"))
         self.assertRaisesRegex(ValueError, "order", self.replay)
 
+    def test_wrong_experiment(self):
+        self.assertRaisesRegex(ValueError,"runtime comparison",compare,self.root,self.builds,fixed_runtime=True)
+
     def test_wrong_binary(self):
         self.builds["78"][1] = "0"*64
         self.assertRaisesRegex(ValueError, "binary", self.replay)
@@ -50,6 +53,39 @@ class RuntimePairs(unittest.TestCase):
         p = self.root/"status78-1"
         p.write_text(p.read_text().replace("ExecMainStatus=", "invalid="))
         self.assertRaisesRegex(ValueError, "exit", self.replay)
+
+
+class FixedRuntimeTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        src = Path(__file__).resolve().parents[1]/"benchmarks/ecs-f29934d/b616237/paired"
+        self.root = shutil.copytree(src, Path(tmp.name)/"paired")
+        self.builds = json.loads((self.root/"builds.json").read_text())
+
+    def replay(self):
+        return compare(self.root, self.builds, fixed_runtime=True)
+
+    def test_incomplete_pairs_never_certify(self):
+        result = self.replay()
+        self.assertFalse(result["passed"])
+        self.assertNotIn("medianAfterDeltaKiB", result)
+        self.assertNotIn("medianPairedDeltaSeconds", result)
+        self.assertEqual({k for k,v in result["runs"].items() if not v["passed"]},
+                         {"79-1","79-3","78-4"})
+
+    def test_invalid_pss(self):
+        path = self.root/"out78-1"
+        rows = path.read_text().splitlines()
+        sample = json.loads(rows[2])
+        sample["after"]["server"]["pss_kib"] = -1
+        rows[2] = json.dumps(sample)
+        path.write_text("\n".join(rows))
+        self.assertRaisesRegex(ValueError,"PSS",self.replay)
+
+    def test_mismatched_gateway(self):
+        self.builds["79"][1] = "0"*64
+        self.assertRaisesRegex(ValueError,"runtime comparison",self.replay)
 
 
 if __name__ == "__main__":

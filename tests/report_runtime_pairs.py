@@ -8,15 +8,16 @@ from statistics import median
 from report_pod_burst import duration, require, summarize
 
 
-def compare(folder, builds):
+def compare(folder, builds, *, fixed_runtime=False):
     require(len(builds) == 2 and all(re.fullmatch("[0-9]+", label) for label in builds),
             "need two runtime labels")
     base, candidate = builds
     for label, triplet in builds.items():
         require(len(triplet) == 3 and all(re.fullmatch("[0-9a-f]{64}", x) for x in triplet),
                 "expected server, gateway and knix digests")
-    require(all(builds[base][i] != builds[candidate][i] for i in (0, 1))
-            and builds[base][2] == builds[candidate][2], "wrong runtime comparison")
+    require(builds[base][0] != builds[candidate][0] and
+            (builds[base][1] == builds[candidate][1]) == fixed_runtime and
+            builds[base][2] == builds[candidate][2], "wrong runtime comparison")
     order = [f"{rev}-{i}" for i in range(1, 6)
              for rev in (list(builds) if i % 2 else reversed(builds))]
     timeline = (folder/"timeline").read_text().splitlines()
@@ -61,6 +62,11 @@ def compare(folder, builds):
             for sample in raw["samples"]:
                 require(sample["uid"] not in seen, "replayed Pod UID")
                 seen.add(sample["uid"])
+            if fixed_runtime:
+                for stage in ("before", "populated", "after"):
+                    value = raw[stage]["server"]["pss_kib"]
+                    require(type(value) is int and value > 0, "invalid server PSS")
+                    row[stage+"ServerPssKiB"] = value
             passed = all(v <= 0 for v in row["fd_delta"].values())
             runs[key] = dict(passed=passed, lastReplySeconds=row["ready_s"], **row)
         if runs[key]["passed"]:
@@ -75,6 +81,12 @@ def compare(folder, builds):
     require(len(images) == 1, "guest image changed")
     passed = all(row["passed"] for row in runs.values())
     result = dict(builds=builds, runs=runs, passed=passed)
+    if fixed_runtime:
+        result["fixedRuntime"] = True
+        if passed:
+            result["medianAfterDeltaKiB"] = median(
+                runs[f"{candidate}-{i}"]["afterServerPssKiB"]-runs[f"{base}-{i}"]["afterServerPssKiB"]
+                for i in range(1,6))
     if passed:
         result["medianPairedDeltaSeconds"] = median(
             runs[f"{candidate}-{i}"]["ready_s"]-runs[f"{base}-{i}"]["ready_s"] for i in range(1,6))
@@ -84,8 +96,10 @@ def compare(folder, builds):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder",type=Path)
+    parser.add_argument("--fixed-runtime", action="store_true",
+                        help="require identical krun and knix, compare server PSS")
     args = parser.parse_args()
-    result = compare(args.folder,json.loads((args.folder/"builds.json").read_text()))
+    result = compare(args.folder,json.loads((args.folder/"builds.json").read_text()), fixed_runtime=args.fixed_runtime)
     print(json.dumps(result,indent=2))
     if not result["passed"]:
         raise SystemExit("failed runtime pair, no speedup claim")

@@ -24,3 +24,9 @@ All three builds used the same external krun and knix shown in runtime.sha256, i
 | b616237 | 34184 | 45596 | 42016 |
 
 Recompute managed-summary.json using tests/report_managed_idle.py with managed.jsonl and the three SHA-256 keys in the order shown in the JSON summary. The idle measurement includes the managed runtime configuration and is over 15 MiB.
+
+## Five fixed-runtime pairs failed the immediate Running gate
+
+Five alternating fresh-server pairs used the same krun and knix digests. Control 70345cf passed 4/5. Candidate b616237 passed 3/5. Trials 79-1, 79-3 and 78-4 failed the immediate Running assertion. They have no valid after-deletion PSS. All seven completed trials returned both FD counts to baseline. The observed after-deletion PSS ranges were 108,055–108,178 KiB for the four completed controls and 68,186–69,742 KiB for the three completed candidates. This is incomplete evidence. No paired performance verdict is valid.
+
+Run `python3 -B tests/report_runtime_pairs.py --fixed-runtime benchmarks/ecs-f29934d/b616237/paired` from the repository root. It emits pairs.json and exits 1 because of the failed trials. The original two-build comparison continues to require different krun digests.

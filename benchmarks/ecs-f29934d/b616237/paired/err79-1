@@ -1,0 +1,12 @@
+krun cri serve listening on cri=/tmp/burst-5ot57tky/krun/cri.sock stream=http://127.0.0.1:33685 cidr=10.88.0.0/16 state=/tmp/burst-5ot57tky/krun
+k3s server (100% pure-K TLS 1.3+mTLS) listening on https://127.0.0.1:40683 node=k3s-node-1 krun=/tmp/burst-5ot57tky/krun/cri.sock
+Traceback (most recent call last):
+  File "/work/k3s-ga-f29934d/paired79/tests/bench_pod_burst.py", line 219, in <module>
+    main(args.count,args.rounds)
+  File "/work/k3s-ga-f29934d/paired79/tests/bench_pod_burst.py", line 199, in main
+    result = exercise(root,n,group,child.pid,port,str(state/"cri.sock"),tag)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/work/k3s-ga-f29934d/paired79/tests/bench_pod_burst.py", line 152, in exercise
+    assert len(records)==n and all(p["status"]["phase"]=="Running" for p in records)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError
