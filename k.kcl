@@ -6,7 +6,7 @@ package {
 
 dependencies {
     knix_core = { git = "kense-labs/knix" ref = "29319fcb701f1b5284b2c62aa6b0b0b3739fa0da" }
-    krun_client = { git = "kense-labs/krun" ref = "223a5a8e9907e9ecb7bfb69e73bb7f05786cdf73" }
+    krun_client = { git = "kense-labs/krun" ref = "712755ebc240c36b1bc2cc5dbbe9d98b5c1769d5" }
     kboot_ddd = { git = "kense-labs/kboot-ddd" ref = "main" }
     kboot_config = { git = "kense-labs/kboot-config" ref = "main" }
     kboot_validation = { git = "kense-labs/kboot-validation" ref = "main" }
