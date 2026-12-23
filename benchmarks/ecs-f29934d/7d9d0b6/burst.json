@@ -1,0 +1,30 @@
+[
+  {
+    "round": 1,
+    "accepted_s": 0.34492242336273193,
+    "ready_s": 13.548670664429665,
+    "sandbox_to_create_sum_s": 5.306134775,
+    "create_to_launch_sum_s": 4.568395284,
+    "overlapping_neighbors": 0,
+    "drain_s": 6.3700925298035145,
+    "pss_mib_per_pod": 2.45958984375,
+    "fd_delta": {
+      "server": 0,
+      "gateway": 0
+    }
+  },
+  {
+    "round": 2,
+    "accepted_s": 0.2589397467672825,
+    "ready_s": 13.471516285091639,
+    "sandbox_to_create_sum_s": 5.089727125,
+    "create_to_launch_sum_s": 4.590344762,
+    "overlapping_neighbors": 0,
+    "drain_s": 6.366487339138985,
+    "pss_mib_per_pod": 2.469833984375,
+    "fd_delta": {
+      "server": 0,
+      "gateway": 0
+    }
+  }
+]

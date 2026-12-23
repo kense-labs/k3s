@@ -1,0 +1,6 @@
+loaded sha256:b0a5a985c706cf35f6320838dc662c513a857876a213603dd79cbc6342f78130 (1433866 bytes)
+{"stage": "idle", "sha256": "9c84727a08919c6fef795c2b20349bca56a966fc0691c5a09bb8e56b69759146", "server": {"pss_kib": 35454, "fds": 71, "processes": 1, "fd_types": {"other": 3, "pipe": 3, "state.db": 29, "state.db-wal": 29, "state.db-shm": 1, "socket": 4, "anon_inode:[eventpoll]": 1, "anon_inode:[eventfd]": 1}, "threads": 76, "rss_kib": 38524}, "gateway": {"pss_kib": 1835, "fds": 21, "processes": 1, "fd_types": {"other": 6, "pipe": 9, "socket": 6}, "threads": 4, "rss_kib": 3968}}
+PASS client 32 before releasing 31 slow headers, seconds 0.10536552220582962
+PASS 64 Service replies across 2 backends, 32 clients, server FDs 74 74
+{"stage": "drained", "sha256": "9c84727a08919c6fef795c2b20349bca56a966fc0691c5a09bb8e56b69759146", "server": {"pss_kib": 44126, "fds": 71, "processes": 1, "fd_types": {"other": 3, "pipe": 3, "state.db": 29, "state.db-wal": 29, "state.db-shm": 1, "socket": 4, "anon_inode:[eventpoll]": 1, "anon_inode:[eventfd]": 1}, "threads": 76, "rss_kib": 47196}, "gateway": {"pss_kib": 2578, "fds": 21, "processes": 1, "fd_types": {"other": 6, "pipe": 9, "socket": 6}, "threads": 4, "rss_kib": 4944}}
+PASS CRI empty and no surviving process
