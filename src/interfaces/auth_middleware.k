@@ -4,6 +4,7 @@
 namespace auth_middleware;
 
 import std;
+import src.application.pod_identity;
 import json;
 import kboot_ddd;
 import kboot_auth;
@@ -125,6 +126,9 @@ fn authenticate_full(db: const kboot_orm::Db&, req: const kboot_http::RequestSyn
             if err.len == 0 {
                 let sub, _ = json::as_string(json::member(root, "sub"));
                 let role, _ = json::as_string(json::member(root, "role"));
+                if pod_identity::field(root,"iss") == "k3s/pod" && !pod_identity::valid_token(db,root) {
+                    return AuthIdentity { .. };
+                }
                 var jid = AuthIdentity {
                     authenticated: true,
                     subject: kboot_ddd::clip(if sub.len > 0 { sub } else { "jwt-user" }, 127),
@@ -165,10 +169,13 @@ fn authorize_full(db: const kboot_orm::Db&, id: const AuthIdentity&,
         if resource == "pods" && method == "GET" { return true; }
         if resource == "pods" && method == "POST" && (req_path == "/internal/agent/http-hook" || req_path == "/_k3s/overlay/allow") { return true; }
         if resource == "pods/status" && method == "PUT" { return true; }
-        if (resource == "pods/finalize" || resource == "pods/environment" || resource == "pods/volume-source") && method == "POST" { return true; }
+        if (resource == "pods/finalize" || resource == "pods/environment" || resource == "pods/volume-source" || resource == "pods/identity") && method == "POST" { return true; }
         return false;
     }
     if resource == "pods/volume-source" { return false; }
+    if resource == "pods/identity" {
+        return id.method[..] == "token" && id.role[..] == "system:masters" && method == "POST";
+    }
     if resource == "pods/environment" {
         return id.role[..] == "system:masters" || id.role[..] == "admin";
     }

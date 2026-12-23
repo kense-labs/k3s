@@ -7,6 +7,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SCOPES = {
+    "workload_ctx::allow_pod_identity": ("pod_identity", ("bound",)),
     "raft_ctx::expire_turn": ("expire_turn", ("held","advanced","ordered")),
     "raft_ctx::covered_by_round": ("raft_round", ("covered",)),
     "raft_ctx::can_capture_catchup": ("catchup", ("unbound",)),

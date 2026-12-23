@@ -3,6 +3,7 @@
 namespace k8s_router;
 
 import std;
+import src.application.pod_identity;
 import sync;
 import src.application.endpoint_view;
 import net;
@@ -7137,6 +7138,30 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     }
 
     // 10. Enterprise routes (DaemonSet, Job, CronJob, PVC, Ingress, SA/TokenRequest, RBAC, Quota, Events, CRDs, Agent Status)
+    if kboot_http::match_route("POST","/api/v1/namespaces/{ns}/pods/{name}/identity",req) {
+        var id = auth_middleware::AuthIdentity { .. };
+        if !require_access(ctx,db,req,resp,"pods/identity",id) { return; }
+        var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
+        let root, err = json::parse(req.body[..],nodes,buf);
+        let node = jstr(root,"nodeName");
+        let node_uid = jstr(root,"nodeUID");
+        let bound = id.role[..] == "system:nodes" && id.worker_grant.len > 0 &&
+            id.node_name[..] == node && id.node_uid[..] == node_uid;
+        let admin = id.method[..] == "token" && id.role[..] == "system:masters";
+        var out: u8[>..] = [];
+        let allowed = tls && err.len == 0 && root && (bound || admin) &&
+            !json::member(root,"serviceAccountName") && !json::member(root,"audiences") &&
+            !json::member(root,"expirationSeconds") &&
+            pod_identity::issue(db,ctx.jwt_secret[..],kboot_http::req_param(req,"ns"),
+                kboot_http::req_param(req,"name"),jstr(root,"uid"),node,node_uid,
+                jint(root,"expectedVersion",0),out);
+        auth_middleware::write_audit_event(ctx.audit_log_path[..],id,req.method[..],req.path[..],
+            "pods/identity",if allowed { 200 } else { 403 });
+        if !allowed { reply_auth_err(resp,403,"pod identity unavailable"); return; }
+        kboot_http::resp_json(resp,200,out[..]);
+        kboot_http::resp_set_header(resp,"Cache-Control","no-store");
+        return;
+    }
     if kboot_http::match_route("POST","/api/v1/namespaces/{ns}/pods/{name}/volume-source",req) {
         var id = auth_middleware::AuthIdentity { .. };
         if !require_access(ctx,db,req,resp,"pods/volume-source",id) { return; }

@@ -64,6 +64,31 @@ def exercise(api, root, port):
             binding = dict(nodeName="managed-worker",nodeUID=node_uid,uid=uid,
                            expectedVersion=int(pod["metadata"]["resourceVersion"]),
                            volume="settings",sourceKind="configMap",sourceName="setting")
+            identity = path + "/identity"
+            request = {key: binding[key] for key in ("nodeName","nodeUID","uid","expectedVersion")}
+            sa_dir, = worker.rglob(".k3s-agent-sa-"+uid)
+            assert sa_dir.parent.name == ".k3s-identities"
+            assert sa_dir.parent.stat().st_mode & 0o777 == 0o700
+            assert (sa_dir/"token").stat().st_mode & 0o777 == 0o644
+            projected = (sa_dir/"token").read_text()
+            assert projected and (sa_dir/"namespace").read_text() == "default"
+            assert (sa_dir/"ca.crt").read_bytes() == (root/"tls/server-ca.crt").read_bytes()
+            review = "/apis/authentication.k8s.io/v1/tokenreviews"
+            def authenticate(value):
+                return api.call(review,"POST",{"spec":{"token":value}},status=(201,))["status"]
+            status = authenticate(projected)
+            assert status["authenticated"] and status["user"]["username"] == "system:serviceaccount:default:default"
+            assert status["user"]["extra"]["authentication.kubernetes.io/pod-uid"] == [uid]
+            for change in (dict(nodeName="other-worker"),dict(nodeUID="wrong"),dict(uid="wrong"),
+                           dict(expectedVersion=0),dict(serviceAccountName="default"),dict(audiences=["other"]),
+                           dict(expirationSeconds=999999)):
+                worker_call(root,port,token,identity,"POST",dict(request,**change),403)
+            worker_call(root,port,other,identity,"POST",request,403)
+            worker_call(root,port,token,base+"serviceaccounts/default/token","POST",{},403)
+            assert worker_call(root,port,token,identity,"POST",request)["mounted"]
+            os.utime(sa_dir/"token",(1,1))
+            until(lambda: (sa_dir/"token").stat().st_mtime>1,"credential refresh",node)
+            assert authenticate((sa_dir/"token").read_text())["authenticated"]
             endpoint = path+"/volume-source"
             later = dict(binding,volume="later",sourceName="later")
             assert worker_call(root,port,token,endpoint,"POST",later,404)["reason"]=="NotFound"
@@ -91,7 +116,55 @@ def exercise(api, root, port):
         finally:
             api.call(path,"DELETE")
             wait_for(api,path,None)
+        assert not authenticate(projected)["authenticated"]
+        assert not sa_dir.exists()
+        worker_call(root,port,token,identity,"POST",request,403)
+        print("PASS assigned identity, denied substitution, token revocation and credential cleanup")
         worker_call(root,port,token,endpoint,"POST",binding,403)
+        off_path = pods + "/disabled"
+        api.create(pods,"disabled",spec={"nodeName":"managed-worker","automountServiceAccountToken":False,
+            "containers":[{"name":"guest","image":tag,"command":["/bin/hello","web","disabled"]}]})
+        try:
+            off = wait_for(api,off_path,"Running")
+            off_uid = off["metadata"]["uid"]
+            denied = dict(request,uid=off_uid,expectedVersion=int(off["metadata"]["resourceVersion"]))
+            assert worker_call(root,port,token,off_path+"/identity","POST",denied)=={"mounted":False}
+            assert not list(worker.rglob(".k3s-agent-sa-"+off_uid))
+        finally:
+            api.call(off_path,"DELETE")
+            wait_for(api,off_path,None)
+        print("PASS automatic token renewal and explicit mount opt-out")
+        # No user-defined volumes. Exercise renewal even with a long DNS label
+        # and a non-default service account that is replaced under the same name.
+        account = "reader"
+        accounts = base+"serviceaccounts"
+        api.create(accounts,account)
+        long_name = "remote-"+"a"*56
+        plain = pods+"/"+long_name
+        api.create(pods,long_name,spec={"nodeName":"managed-worker","serviceAccountName":account,
+            "containers":[{"name":"guest","image":tag,"command":["/bin/hello","web","plain"]}]})
+        try:
+            current = wait_for(api,plain,"Running")
+            current_uid = current["metadata"]["uid"]
+            leaf, = worker.rglob(".k3s-agent-sa-"+current_uid)
+            credential = leaf/"token"
+            assert len("Bearer "+credential.read_text()) <= 511
+            os.utime(credential,(1,1))
+            until(lambda: credential.stat().st_mtime>1,"renewal without user volumes",node)
+            prior = credential.read_text()
+            check = authenticate(prior)
+            assert check["authenticated"] and check["user"]["username"] == "system:serviceaccount:default:reader"
+            assert check["user"]["extra"]["authentication.kubernetes.io/pod-name"] == [long_name]
+            api.call(accounts+"/"+account,"DELETE")
+            assert not authenticate(prior)["authenticated"]
+            api.create(accounts,account)
+            assert not authenticate(prior)["authenticated"]
+        finally:
+            api.call(plain,"DELETE")
+            wait_for(api,plain,None)
+            api.call(accounts+"/"+account,"DELETE")
+        assert not leaf.exists()
+        print("PASS renewal without user volumes and account replacement revocation")
         assert count(str(worker/"krun/cri.sock"))==0
     if Path("/proc/self/exe").exists():
         until(lambda: runtime_drained(worker/"krun"),"private runtime descendants")

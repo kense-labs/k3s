@@ -2,5 +2,5 @@
   "src/application/kubelet_service.k": "b5dccfff1591fe741589fda973a7df47f5d23cfc1bb81088c2a8c040800c4de1",
   "src/application/apiserver_service.k": "b796433bbbdf81364629ded572ad6bde09d71f67e17aa5456482cc8100b49fa1",
   "src/infrastructure/cri_runtime.k": "d4619535688159a25d54aa5c968f806ad9a35e16783e89b256ab45717e2a00ea",
-  "src/domain/workload_ctx.k": "3531a4f0df97796d9d8ec34cd943f511ca58e52a953dddb07dfc4f83aceab237"
+  "src/domain/workload_ctx.k": "1d313d755f27168e1823b3d996627731dd2d67df2c18156e7218b87f133e523c"
 }
