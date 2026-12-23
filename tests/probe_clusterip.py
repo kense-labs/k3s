@@ -1,6 +1,7 @@
 """Exercise real Service traffic independently of the CoreDNS executable."""
 from contextlib import closing
 from pathlib import Path
+import socket
 import subprocess
 import tempfile
 
@@ -12,7 +13,32 @@ PORTS = [('udp', 'UDP', 53, 1053, 'A'), ('tcp', 'TCP', 53, 2053, 'B'),
          ('metrics', 'TCP', 9153, 9153, 'C')]
 
 
-def check(api, tag, server):
+def check_udp_route(root, server):
+    # A local guest can take a shortcut. Exercise the published UDP relay
+    # separately while the live backend still owns the verified Endpoint.
+    routes = root/'krun/overlay-routes.txt'
+
+    def destination():
+        if not routes.exists():
+            return None
+        matches = [r for r in map(str.split, routes.read_text().splitlines())
+                   if r[:2] == ['10.43.0.10', '53'] and r[-1] == 'udp']
+        if not matches:
+            return None
+        entry, = matches
+        assert len(entry) == 5 and entry[2] == '127.0.0.1' and 0 < int(entry[3]) < 65536
+        return entry[2], int(entry[3])
+
+    until(destination, 'published ClusterIP UDP route', server)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+        client.settimeout(3)
+        client.connect(destination())
+        assert client.send(b'?') == 1
+        assert client.recv(4096) == b'A'
+    print('PASS published UDP route to mixed guest on port 1053', flush=True)
+
+
+def check(api, tag, server, root):
     def pod(name, args):
         return api.call(BASE+'pods', 'POST', {
             'metadata': {'name': name, 'labels': {'app': name}},
@@ -57,6 +83,7 @@ def check(api, tag, server):
         return len(results) == len(PORTS)
     until(finished, 'mixed client completion', server)
     assert all(result == ('Succeeded', 0) for result in results.values()), results
+    check_udp_route(root, server)
 
 
 if __name__ == '__main__':
@@ -71,7 +98,7 @@ if __name__ == '__main__':
             until(lambda: (root/'kubeconfig.yaml').exists() and serving(root, port), 'TLS API', server)
             api = Api(port, root/'tls')
             with closing(api.conn):
-                check(api, tag, server)
+                check(api, tag, server, root)
                 for name in ['backend'] + ['client-'+port[0] for port in PORTS]:
                     api.call(BASE+'pods/'+name, 'DELETE', status=(200, 202, 204))
                 until(lambda: count(str(root/'krun/cri.sock')) == 0, 'mixed Pod cleanup', server)
