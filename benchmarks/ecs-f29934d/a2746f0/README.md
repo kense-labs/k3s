@@ -26,3 +26,17 @@ python3 -B tests/report_pod_burst.py benchmarks/ecs-f29934d/a2746f0/pods-100.jso
 [krun 对照与失败记录](https://github.com/kense-labs/krun/tree/fd44045e76e58eabcbf943767b8cdac206782d0c/benchmarks/cgroup-projection)包括双平台测试、故障注入和持久化写入的证明边界。原 Linux knix 在两版 krun 上均出现只读路径检查退出 95，修复设备路径后 UDP 私有回环测试退出 20。修复两处后，Linux krun make test 通过，旧版 krun 也通过[跨 Pod 复验](krun65/podnetwork67.log)。
 
 knix 的 K 客体测试确认设备目录拒绝新文件，预建终止日志仍可写，共享内存显式挂载仍可创建文件。[设备路径](native67.log)和 [UDP 连接结果](native67-net.log)分别验证 1 和 3 项生产契约，并通过[领域及 ELF 合约](contracts67.log)。这些契约不证明完整文件系统隔离或整个网络栈正确。knix_core 29319fc 与 knix 138f787 的 src 目录使用同一 Git 树。构建前的脚本拒绝了错误锁定版本和错误源码树两个负例。
+
+## 官方两项失败的独立复验
+
+2026-12-23，ga68-ac1221f47d，node1 Server、node2 Agent。新建数据目录，双端预载并核对全部 16 个镜像归档及运行时标签，两个节点均 Ready。使用 Kubernetes v1.37.3 e2e.test，SHA-256 为 8cc673218a2768e651d477de460ecb10cf3eed5ac645d64de610f47076075671。
+
+| [旧全量记录](../753ad3d/full-intervention.md) | a2746f0 专项结果 | 次数 |
+|---|---:|---:|
+| poststart HTTP hook 超时 | 通过 8.034 s | 1 |
+| activeDeadlineSeconds 更新超时 | 通过 6.523 s | 1 |
+
+共 14.630 秒，2 项通过，0 失败，跳过 3,204 项。版本和镜像准备均有变化，无法单独确定旧版失败原因。该结果不替代全量测试，也不能覆盖原始失败。原始报告无损压缩，解压后的散列与 node1 一致。
+
+- [Ginkgo](ginkgo.json.gz) 35e560fe0da4b394078b17748cf9c6c9d91595954f2864377f7e4bb4bd8c16b1
+- [JUnit](junit.xml.gz) 0a4e47ec8b94521f5dcc287311c0f1bd9483e3bd0776126e1c09855cc6299423
