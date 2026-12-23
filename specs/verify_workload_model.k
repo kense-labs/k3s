@@ -7,9 +7,15 @@ import specs.deployment_reconcile;
 import src.domain.workload_ctx;
 import src.domain.raft_ctx;
 import src.domain.cluster_ctx;
+import src.domain.enterprise_ctx;
 import src.domain.config_ctx;
 
 fn check_model() {
+    assert(!enterprise_ctx::quota_fits(-1, 0, 0));
+    assert(!enterprise_ctx::quota_fits(0, -1, 1));
+    assert(!enterprise_ctx::quota_fits(0, 0, -1));
+    assert(enterprise_ctx::quota_fits(1, 1, 2));
+    assert(!enterprise_ctx::quota_fits(9223372036854775807, 1, 9223372036854775807));
     assert(!cluster_ctx::proxy_thread_started(-1));
     assert(cluster_ctx::proxy_thread_started(0));
     assert(cluster_ctx::proxy_thread_started(1));
