@@ -2100,7 +2100,15 @@ def run_block3_raft_ha_and_crossnode_relay(tmp: Path, demo_tar: Path, tag: str):
 
         # Follower with empty leaderUrl -> 503 (raft_cluster:790-791!), then runs election against term-1005 peer f2 and steps down (hits raft_cluster:660-665!)
         dd_nolead = tmp / "r_nolead"
-        shutil.copytree(d3, dd_nolead, ignore=shutil.ignore_patterns("krun", "*-wal", "*-shm"))
+        # Build the isolated follower from a committed SQLite snapshot.
+        # The running node may retire its transport staging files at any time.
+        dd_nolead.mkdir(mode=0o700)
+        shutil.copytree(d3/"tls", dd_nolead/"tls")
+        shutil.copyfile(d3/"raft-meta.json", dd_nolead/"raft-meta.json")
+        with closing(sqlite3.connect(f"file:{d3}/state.db?mode=ro", uri=True)) as source, \
+             closing(sqlite3.connect(dd_nolead/"state.db")) as replica:
+            source.backup(replica)
+            assert replica.execute("PRAGMA integrity_check").fetchall()==[("ok",)]
         p_nl = free_port()
         rm = json.loads((dd_nolead / "raft-meta.json").read_text())
         rm["selfName"] = "raft-nl"
