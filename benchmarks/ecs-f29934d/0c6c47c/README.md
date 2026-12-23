@@ -32,3 +32,10 @@ node1，独立 systemd cgroup，PrivateNetwork 和 PrivateTmp，CPUQuota 400%，
 | 2 | 0.295 | 18.169 | 2.465 | 6.644 | 120 → 120 |
 
 两轮均核对 Running、UID/CID、CRI 沙箱归属、删除后 CRI 和客体进程归零，网关 FD 保持 21。首轮控制面增加 14 个线程，以及 state.db 和 WAL 各 14 个 FD，与 TLS 池从 2 增至 16 个线程一致。第二轮未继续增加 FD，但控制面回收后 PSS 从 120006 KiB 增至 138198 KiB。进程停止后无残留，运行期间 FD 未恢复冷启动水平，脚本退出 1。两轮无法排除长时泄漏。
+
+## 第二组回归 · ga9-becb320135
+
+在 node2 Server 与 node1 Agent 新建的独立集群上，官方 v1.37.3 用例选中 2 项，通过 1 项，失败 1 项，跳过 3204 项。[Ginkgo JSON](conversion-ginkgo.json.gz) 和 [JUnit XML](conversion-junit.xml.gz) 的原始摘要已核对。
+
+* Secrets 映射及条目权限通过，耗时 4.032 秒。
+* CustomResourceConversionWebhook 非同构列表转换在准备阶段超时 300.290 秒。远端 agnhost 的 config.go:31 报告无法读取 /var/run/secrets/kubernetes.io/serviceaccount/token，Agent 投影目录为空。节点授权规则拒绝普通 serviceaccounts/token 请求，project_remote_sa 收到拒绝后允许无令牌启动。需要独立验证绑定 Pod 的最小授权、禁用自动挂载、令牌失效和文件回收。保留节点通用签发禁令。
