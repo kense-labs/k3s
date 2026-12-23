@@ -1,0 +1,12 @@
+=== ALL 3 ENTERPRISE GA K3S + KRUN + KUBECTL E2E RUNS PASSED ===
+  [PASS] Suite 8 (startup & 12-pod scale + 0 leaks)
+  [PASS] Suite 8 (startup & 12-pod scale + 0 leaks)
+  [PASS] Suite 8 (startup & 12-pod scale + 0 leaks)
+ALL 8 k3s-go ENTERPRISE GA E2E PARITY SUITES PASSED (3/3 RUNS)!
+negative gcov counter src/application/agent_service.k:1886 (-3), counted as missed
+negative gcov counter src/application/agent_service.k:1886 (-3), counted as missed
+negative gcov counter src/application/agent_service.k:1886 (-3), counted as missed
+negative gcov counter src/application/agent_service.k:1886 (-3), counted as missed
+Full E2E coverage unmet. 10197 of 39939 mapped lines missed
+012a2ad054d6e949b4db931dbf4a604217b67579
+4cdf5282b16690b005d58e7b4ecf1fca909acfba44bb516bcbb4206a47af8e47  build/live-coverage.json
