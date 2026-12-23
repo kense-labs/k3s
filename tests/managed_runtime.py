@@ -383,6 +383,7 @@ def worker_boundary(root, port, pod, path):
     assignment = {"nodeName":local,"uid":pod["metadata"]["uid"],
                   "expectedVersion":int(pod["metadata"]["resourceVersion"]),"phase":"Failed"}
     call(path+"/status","PUT",assignment,403)
+    call(path+"/status","PUT",{"status":{"phase":"Failed"}},403)
     call(path+"/finalize","POST",assignment,403)
     assignment["nodeName"]="managed-worker"
     call(path+"/status","PUT",assignment,409)
