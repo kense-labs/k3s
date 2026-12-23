@@ -1,6 +1,6 @@
 """Live Linux overlay regression. Use a dedicated PrivateNetwork systemd unit."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, ExitStack
 from http.client import HTTPResponse
 import hashlib
 import json
@@ -68,17 +68,42 @@ def exercise(root, tag, child, port):
         before = fd_count()
         barrier = threading.Barrier(32, timeout=15)
 
+        def finish(client, index):
+            name, _ = destinations[index % 2]
+            client.sendall((f"10.42.0.{index+1}\nGET / HTTP/1.1\r\n"
+                            "Host: test\r\nConnection: close\r\n\r\n").encode())
+            with HTTPResponse(client) as response:
+                response.begin()
+                body = response.read()
+                assert response.status == 200 and body == (name+"\n").encode(), (index, body)
+
         def request(index):
-            name, listener = destinations[index % 2]
+            _, listener = destinations[index % 2]
             with socket.create_connection(("127.0.0.1", listener), timeout=15) as client:
                 barrier.wait()
-                client.sendall((f"SRC 10.42.0.{index+1}\nGET / HTTP/1.1\r\n"
-                                "Host: test\r\nConnection: close\r\n\r\n").encode())
-                with HTTPResponse(client) as response:
-                    response.begin()
-                    body = response.read()
-                    assert response.status == 200 and body == (name+"\n").encode(), (index, body)
+                client.sendall(b"SRC ")
+                finish(client, index)
 
+        # Hold 31 incomplete source headers. Client 32 must complete before
+        # the 5 s source timeout and all held sockets must still work.
+        with ExitStack() as stack:
+            held = []
+            start = time.monotonic()
+            for i in range(31):
+                client = stack.enter_context(socket.create_connection(
+                    ("127.0.0.1", destinations[i % 2][1]), timeout=15))
+                client.sendall(b"SRC ")
+                held.append(client)
+            until(lambda: fd_count() >= before + len(held), "31 accepted streams", child)
+            with socket.create_connection(("127.0.0.1", destinations[1][1]), timeout=3) as last:
+                last.sendall(b"SRC ")
+                finish(last, 31)
+            elapsed = time.monotonic() - start
+            assert elapsed < 5, elapsed
+            with ThreadPoolExecutor(31) as workers:
+                list(workers.map(finish, held, range(31)))
+        until(lambda: fd_count() <= before, "held streams drained", child)
+        print("PASS client 32 before releasing 31 slow headers, seconds", elapsed)
         with ThreadPoolExecutor(32) as workers:
             for _ in range(2):
                 list(workers.map(request, range(32)))
