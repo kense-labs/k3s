@@ -1,0 +1,19 @@
+Result=success
+ExecMainStatus=0
+ActiveState=inactive
+Result=success
+ExecMainStatus=0
+ActiveState=inactive
+Result=success
+ExecMainStatus=0
+ActiveState=inactive
+Result=success
+ExecMainStatus=0
+ActiveState=inactive
+Result=exit-code
+ExecMainStatus=1
+ActiveState=deactivating
+loaded sha256:b0a5a985c706cf35f6320838dc662c513a857876a213603dd79cbc6342f78130 (1433866 bytes)
+{"ready_s": 13.362646453082561, "accepted_s": 0.43836838006973267}
+{"failed": "immediate Running", "sha256": "1b01e138bcb2d4137d427c3c6a43717932efed2e42d762aa261657bc3b18d3c2", "observed": 100, "expected": 100, "before": {"server": {"pss_kib": 35089, "fds": 72, "processes": 1, "fd_types": {"other": 3, "pipe": 3, "state.db": 29, "state.db-wal": 29, "state.db-shm": 1, "socket": 5, "anon_inode:[eventpoll]": 1, "anon_inode:[eventfd]": 1}, "threads": 46}, "gateway": {"pss_kib": 1995, "fds": 21, "processes": 1, "fd_types": {"other": 6, "pipe": 9, "socket": 6}, "threads": 4}}, "phases": {"Running": 99, "Pending": 1}, "pending": [{"name": "guest-89", "phase": "Pending", "reason": null}]}
+{"observed_ns": 13381976353, "wall_start_ns": 1798026246587615968, "clock_drift_ns": -100, "inventory_count": 200, "affected": {"96b77da3-c743-45c0-a346-c31df489befb": {"api_rv": "2", "api_phase": "Pending", "db_row": ["Running", 410, "a6295fcea5e56697fc62fa2b15d982e4", 1798026259964], "sampled_ns": 13400612180, "name": "guest-89", "uid": "96b77da3-c743-45c0-a346-c31df489befb", "accepted_s": 0.43836838006973267, "reply_s": 13.362646453082561, "sandbox_ns": 13284364882, "create_ns": 13337404911, "launch_ns": 13374743493, "cri_ids": ["krun://a6295fcea5e56697fc62fa2b15d982e4"]}}}
