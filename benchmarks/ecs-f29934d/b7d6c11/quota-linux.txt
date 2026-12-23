@@ -1,0 +1,7 @@
+b7d6c118a2e6bcd5302d8c9054e8d832dd05517d
+c52fff6777f67900d27d037e8c5162da735a9ba257555cf21530bb8d3d4083e1  k3s/build/quota/db-fault
+f696fd3cc3721fa9d7fe2cf7332ee40f115a4c77bea35814c12695a91532ba4d  quota.log
+PASS ResourceQuota malformed POST/PATCH/PUT preserve state and numeric zero denies creation
+PASS ResourceQuota exact capacity, independent resource overflows and unchanged usage
+  [OK] quota scan and usage errors fail closed and permit retry
+  [OK] SQLite open, bind and cursor failures preserve cluster state and allow retry

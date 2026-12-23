@@ -3,6 +3,7 @@ from contextlib import closing
 from pathlib import Path
 import tempfile
 
+from admission_storage import corrupt
 from managed_runtime import Api, command, process, serving, until
 
 BASE = "/api/v1/namespaces/default/"
@@ -12,7 +13,7 @@ DEVICE = "example.org/device"
 MIB = 1024 * 1024
 
 
-def exercise(api):
+def exercise(api, root):
     hard = {"pods": "4", "requests.cpu": "1", "limits.cpu": "2",
             "requests.memory": "64Mi", "limits.memory": "128Mi",
             "requests.ephemeral-storage": "16Mi", "limits.ephemeral-storage": "32Mi",
@@ -40,9 +41,24 @@ def exercise(api):
         response = api.call(PODS, "POST", obj, (status,))
         if status == 403:
             assert "quota" in response["message"].lower(), response
+        if status >= 400:
             api.call(PODS + "/" + name, status=(404,))
 
     check(0)
+    initial = api.call(QUOTAS + "/compute")
+    for invalid in ([], True, {"pods": []}, {"pods": -1}, {"pods": ""}):
+        body = dict(apiVersion="v1", kind="ResourceQuota", metadata=dict(name="malformed"),
+                    spec=dict(hard=invalid))
+        api.call(QUOTAS, "POST", body, (422,))
+        api.call(QUOTAS + "/malformed", status=(404,))
+        body["metadata"] = initial["metadata"]
+        for method in ("PATCH", "PUT"):
+            api.call(QUOTAS + "/compute", method, body, (422,))
+            assert api.call(QUOTAS + "/compute") == initial
+    for invalid in ("{", "{}", '{"spec":{"hard":[]}}'):
+        with corrupt(root, "resourcequotas", invalid, "v1"):
+            pod("corrupt", 500)
+        check(0)
     pod("first", 201)
     check(1)
     for index, extra in enumerate(({"cpu": "501m"}, {"memory": "33Mi"},
@@ -53,6 +69,13 @@ def exercise(api):
     check(2)
     pod("third", 403)
     check(2)
+    api.create(QUOTAS, "numeric", apiVersion="v1", kind="ResourceQuota",
+               spec={"hard": {"configmaps": 0}})
+    api.call(BASE + "configmaps", "POST", dict(metadata=dict(name="over-zero")), (403,))
+    api.call(BASE + "configmaps/over-zero", status=(404,))
+    api.call(QUOTAS + "/numeric", "DELETE")
+    api.create(BASE + "configmaps", "allowed", data={"a": "b"})
+    print("PASS ResourceQuota malformed POST/PATCH/PUT preserve state and numeric zero denies creation")
     print("PASS ResourceQuota exact capacity, independent resource overflows and unchanged usage")
 
 
@@ -65,4 +88,4 @@ if __name__ == "__main__":
             until(lambda: (root/"kubeconfig.yaml").exists() and serving(root, port), "API", server)
             api = Api(port, root/"tls")
             with closing(api.conn):
-                exercise(api)
+                exercise(api, root)

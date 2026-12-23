@@ -1,0 +1,6 @@
+b1a6f7c8facc7738e0540391c7ce84c886463830
+791bc06fb941c701187ec7e28344766920de2a78e63a1e8f63667896cd8055ae  k3s/build/quota/db-fault
+a5074c88cb13772be6760a6728642cab28d8b65bb8948a715e6cf673dfc4113a  quota.log
+PASS ResourceQuota exact capacity, independent resource overflows and unchanged usage
+  [OK] quota scan and usage errors fail closed and permit retry
+  [OK] SQLite open, bind and cursor failures preserve cluster state and allow retry

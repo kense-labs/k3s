@@ -1,0 +1,8 @@
+k v0.9.3-3-g3b7fb1f-dirty (runtime 2cc3ef25422c)
+parsed ok: 1288 top-level declarations, 26 file(s)
+typechecked ok: 1340 specialization(s), 131 struct/5 enum instance(s); optimized -O0: 0 inlined, 0 base case(s), 120 folded, 72 propagated, 0 tail loop(s), 0 reassociated
+bce: elided 12/18 index and 0/0 slice checks
+fn enterprise_ctx::quota_fits (src/domain/enterprise_ctx.k:216)
+  [SMT-Verified (builtin)] ensures bounded: (enterprise_ctx::result == ((((enterprise_ctx::used >= 0) && (enterprise_ctx::requested >= 0)) && (enterprise_ctx::limit >= enterprise_ctx::used)) && (enterprise_ctx::requested <= (enterprise_ctx::limit - enterprise_ctx::used)))) (line 217) -> proved overflow-free and postcondition valid, witness sat, mutant caught
+stats: functions=1 obligations=1 solver=builtin
+summary: compiler_proved=0 smt_verified=1 cached=0 counterexamples=0 vacuous=0 weak_spec=0 unknown=0 failed=0 assumed_ffi=0

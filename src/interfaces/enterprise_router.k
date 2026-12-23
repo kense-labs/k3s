@@ -2668,6 +2668,10 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         let _ = generic_store::resolve_name(json::member(root, "metadata"), nm_buf);
         let nm = nm_buf[..];
         let hard = json::member(json::member(root, "spec"), "hard");
+        if !enterprise_ctx::valid_quota_hard(hard) {
+            reply_err(resp, kboot_ddd::err_validation("spec.hard", "invalid ResourceQuota hard limits"));
+            return true;
+        }
         let hp_s = jstr(hard, "pods"); let hp, _ = parse_int(hp_s);
         let hs_s = jstr(hard, "secrets"); let hs, _ = parse_int(hs_s);
         let hc_s = jstr(hard, "configmaps"); let hc, _ = parse_int(hc_s);
