@@ -1,0 +1,8 @@
+build/k3s: OK
+k.lock: OK
+build/k3s: OK
+k.lock: OK
+930488afcbf77b8ca9ea99bfb67af3432588b8f5cf4816d5fb2fe1108b5003ba  /work/k3s-ga-f29934d/release53/k3s/build/k3s
+8cd402307114da470938b0cad2b4eaa623aac884a5e94a505c70dbcd418fba25  /work/k3s-ga-f29934d/release54/k3s/build/k3s
+8cd402307114da470938b0cad2b4eaa623aac884a5e94a505c70dbcd418fba25  /work/k3s-ga-f29934d/release54/k3s/build/k3s
+930488afcbf77b8ca9ea99bfb67af3432588b8f5cf4816d5fb2fe1108b5003ba  /work/k3s-ga-f29934d/release53/k3s/build/k3s
