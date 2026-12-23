@@ -1,0 +1,26 @@
+223a5a8e9907e9ecb7bfb69e73bb7f05786cdf73
+28e6c6c58e10aae4c7e99a1b3d0e15c85163dfc106e1f37ab6910143a9501c7c  runtime/knix
+c08b25601462f326c56f543dde15e23ba2d895e459466cbea3739657feb53f5b  runtime/knix-bootstrap
+3f6dc5f9db4791c9f6f3cb5d8ca5760c2efd698f8f28476a642ed8e274fd88e3  runtime/krun
+3f6dc5f9db4791c9f6f3cb5d8ca5760c2efd698f8f28476a642ed8e274fd88e3  krun/build/krun
+33ffd5da2946c84cdc2004d1ada974727f7626ffd182e6e56113289f97c0be90  krun/tests/service_source_peer.py
+source-test-1.log:PASS TCP-only Service source selection, denied sends, live UDP replacement and removal
+source-test-2.log:PASS TCP-only Service source selection, denied sends, live UDP replacement and removal
+source-test-3.log:PASS TCP-only Service source selection, denied sends, live UDP replacement and removal
+krun architecture contracts passed
+PASS managed CRI socket bytes 106 ready and cleanup
+PASS managed CRI socket bytes 107 ready and cleanup
+PASS managed CRI socket bytes 108 refused and cleanup
+PASS TCP-only Service source selection, denied sends, live UDP replacement and removal
+PASS HTTP SIGTERM during PullImage 270.8 ms
+PASS HTTP SIGKILL during PullImage 269.4 ms
+PASS HTTPS SIGTERM during PullImage 177.0 ms
+PASS HTTPS SIGKILL during PullImage 182.4 ms
+ALL_DDD_DOMAIN_CONTRACTS_PASSED
+PASS real knix CLI, machine exec, broker, session, service and no host fallback
+PASS CRI 32 interleaved streams, fragmented headers and DATA, reset, slot reuse, HPACK dyn table and 256 KiB limit
+PASS CRI v1 sandbox hostname, private root, readonly grants, logs, exec, exit and removal
+PASS eight CRI starts, one admission, one guest execution, clean teardown
+PASS deferred TCP/UDP hostPort, stale UID refusal, idempotent publish and retirement
+PASS cross-Pod IP TCP/UDP, generation reuse, private loopback, same-port isolation, host denial, TCP/UDP hostPort and PortForward
+OCI_E2E_SUMMARY:{"platform": "local", "passed": 6, "total": 6}

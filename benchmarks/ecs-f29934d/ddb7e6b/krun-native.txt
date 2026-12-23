@@ -1,0 +1,14 @@
+223a5a8e9907e9ecb7bfb69e73bb7f05786cdf73
+k v0.9.3-3-g3b7fb1f-dirty (runtime 2cc3ef25422c)
+krun architecture contracts passed
+PASS krun_cri::cgroup_weight bounded minimum maximum
+PASS krun_cri::host_ports_publishable authorized
+PASS krun_cri::projection_complete complete
+PASS krun_cri::sandbox_files_ready complete
+PASS krun_cri::needs_source_peer scoped exclusive available
+PASS projection join, acknowledgement, cleanup and publication order
+  [SMT-Verified (builtin)] ensures available: (((krun_cri::result || (krun_cri::flags != 1)) || !krun_cri::live) || krun_cri::has_udp) (line 16) -> proved overflow-free and postcondition valid, witness sat, mutant caught
+freeze: wrote specs/source_peer.lock
+stats: functions=1 obligations=3 solver=builtin
+summary: compiler_proved=0 smt_verified=3 cached=0 counterexamples=0 vacuous=0 weak_spec=0 unknown=0 failed=0 assumed_ffi=0
+ALL_DDD_DOMAIN_CONTRACTS_PASSED
