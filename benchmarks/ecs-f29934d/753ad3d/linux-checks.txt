@@ -1,0 +1,10 @@
+suite41.log:PASS LimitRange defaults, explicit bounds, corrupt storage and recovery
+suite41.log:PASS image validation, JSON patch, corrupt admission records, restore and unbind
+suite41.log:PASS CRD discovery, v2 JSON and protobuf, v3 group paths, served versions and deletion
+suite41.log:PASS enterprise + multi-node Raft HA + cross-node relay + S3/gzip + YAML auto-deploy + M20-M25 contracts
+suite41.log:PASS both TLS listeners after idle and 128 concurrent mTLS requests in two bursts
+sql41.log:PASS LimitRange defaults, explicit bounds, corrupt storage and recovery
+sql41.log:PASS image validation, JSON patch, corrupt admission records, restore and unbind
+sql41.log:  [OK] incomplete LimitRange reads reject Pod creation
+sql41.log:  [OK] concurrent ConfigMap update and eleven namespace terminations win over stale writes
+sql41.log:  [OK] SQLite open, bind and cursor failures preserve cluster state and allow retry
