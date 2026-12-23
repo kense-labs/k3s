@@ -516,7 +516,7 @@ fn fail_host_port_conflict(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHu
 }
 
 fn pack_i64(buf: u8[>..]&, v: i64) {
-    let u = v as u64;
+    let u = v as! u64;
     for i in 8 { buf.push(((u >> (i * 8)) & 255) as! u8); }
 }
 
@@ -525,7 +525,7 @@ fn unpack_i64(raw: const u8[:], pos: i64&, out: i64&) -> bool {
     var u: u64 = 0;
     for i in 8 { u |= (raw[pos + i] as u64) << (i * 8); }
     pos += 8;
-    out = u as i64;
+    out = u as! i64;
     return true;
 }
 
