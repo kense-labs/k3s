@@ -123,6 +123,7 @@ verify-start-ownership:
 	python3 -B specs/ownership/verify.py
 
 check-start-recovery: build verify-start-ownership
+	KRUN_BIN="$(CURDIR)/build/runtime/krun" KRUN_KNIX_BIN="$(CURDIR)/build/runtime/knix" K="$(K)" python3 -B tests/host_port_commit.py
 	KRUN_BIN="$(CURDIR)/build/runtime/krun" KRUN_KNIX_BIN="$(CURDIR)/build/runtime/knix" K="$(K)" python3 -B tests/start_counts.py
 	KRUN_BIN="$(CURDIR)/build/runtime/krun" KRUN_KNIX_BIN="$(CURDIR)/build/runtime/knix" K="$(K)" python3 -B tests/local_start_recovery.py
 	KRUN_BIN="$(CURDIR)/build/runtime/krun" KRUN_KNIX_BIN="$(CURDIR)/build/runtime/knix" K="$(K)" python3 -B tests/first_notfound.py
