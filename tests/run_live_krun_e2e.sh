@@ -44,6 +44,7 @@ if [[ "$(uname -s)" == Linux ]]; then
     K3S_BIN="$K3S_BIN" "$PY" -B "$ROOT/tests/agent_dns.py"
 fi
 K3S_BIN="$K3S_BIN" "$PY" -B "$ROOT/tests/managed_runtime.py"
+K3S_BIN="$K3S_BIN" "$PY" -B "$ROOT/tests/host_port_commit.py"
 K3S_BIN="$K3S_BIN" "$PY" -B "$ROOT/tests/worker_volume.py"
 K3S_BIN="$K3S_BIN" "$PY" -B "$ROOT/tests/overlap_start.py"
 K3S_BIN="$K3S_BIN" "$PY" -B "$ROOT/tests/cri_reply_loss.py"
