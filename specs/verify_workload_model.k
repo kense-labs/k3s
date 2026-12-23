@@ -9,6 +9,14 @@ import src.domain.raft_ctx;
 import src.domain.cluster_ctx;
 
 fn check_model() {
+    assert(raft_ctx::expire_turn(-3,5) == -5);
+    assert(raft_ctx::expire_turn(-5,4) == -5);
+    assert(raft_ctx::expire_turn(0,1) == 1);
+    assert(raft_ctx::expire_turn(5,4) == 5);
+    assert(raft_ctx::covered_by_round(2,2,3,3,4,4,true,true,true));
+    assert(!raft_ctx::covered_by_round(3,2,3,3,4,4,true,true,true));
+    assert(!raft_ctx::covered_by_round(1,2,3,3,4,4,true,true,false));
+    assert(!raft_ctx::covered_by_round(1,2,3,3,4,4,false,false,true));
     assert(raft_ctx::can_capture_catchup(false,0,0));
     assert(!raft_ctx::can_capture_catchup(true,0,0));
     assert(!raft_ctx::can_capture_catchup(false,1,0));

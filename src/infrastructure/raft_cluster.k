@@ -78,13 +78,43 @@ fn meta_path(data_dir: const u8[:], out: u8[>..]&) {
 // one process-local lock. Never hold it across an election network round.
 var g_meta_mutex = sync::Mutex { .. };
 
+// K copies globals when spawning threads. Copy handles, never mutable
+// counters or acknowledgements. The replication gate owns the single slot.
+struct ConfirmedRound {
+    through: i64 = 0,
+    meta: RaftMeta = RaftMeta { .. },
+    sent_image: bool = false,
+}
+var g_turn = sync::AtomicI64 { .. };
+var g_ticket = sync::AtomicI64 { .. };
+var g_round = channel::Channel<ConfirmedRound> { .. };
+
 fn init_meta_mutex() -> bool {
     if g_meta_mutex.h != 0 { return false; }
     g_meta_mutex = sync::mutex_new();
-    return g_meta_mutex.h != 0;
+    if g_meta_mutex.h == 0 { return false; }
+    g_ticket = sync::atomic_i64_new(0);
+    if g_ticket.h == 0 { sync::mutex_free(g_meta_mutex); return false; }
+    g_round = channel::open<ConfirmedRound>(1,4096);
+    if g_round.id == 0 {
+        sync::atomic_i64_free(g_ticket);
+        sync::mutex_free(g_meta_mutex);
+        return false;
+    }
+    g_turn = sync::atomic_i64_new(0);
+    if g_turn.h == 0 {
+        channel::release(g_round);
+        sync::atomic_i64_free(g_ticket);
+        sync::mutex_free(g_meta_mutex);
+        return false;
+    }
+    return true;
 }
 
 fn release_meta_mutex() {
+    sync::atomic_i64_free(g_turn);
+    channel::release(g_round);
+    sync::atomic_i64_free(g_ticket);
     sync::mutex_free(g_meta_mutex);
 }
 
@@ -530,16 +560,77 @@ fn step_down_to_term(data_dir: const u8[:], m: RaftMeta&, rterm: i64) {
     let _ = save_meta(data_dir, m);
 }
 
+// The server owns one Raft group. The metadata lock protects ticket
+// assignment. Round records are accessed only inside the replication gate.
+fn round_ticket(register: bool) -> i64 {
+    if g_meta_mutex.h == 0 { return 0; }
+    sync::mutex_lock(g_meta_mutex);
+    defer sync::mutex_unlock(g_meta_mutex);
+    let ticket = sync::atomic_i64_load(g_ticket);
+    if !register { return ticket; }
+    if ticket < 0 || ticket == 9223372036854775807 { return 0; }
+    sync::atomic_i64_store(g_ticket,ticket+1);
+    return ticket+1;
+}
+
+// Queue locally before entering SQLite's cross-process gate. New arrivals
+// cannot continually overtake a writer sleeping in SQLite busy backoff.
+fn acquire_turn(ticket: i64, started: i64) -> i64 {
+    loop {
+        sync::mutex_lock(g_meta_mutex);
+        let cursor = sync::atomic_i64_load(g_turn);
+        let now = clock_ns() / 1000000;
+        if now < started || now - started >= 5000 {
+            sync::atomic_i64_store(g_turn,raft_ctx::expire_turn(cursor,ticket));
+            sync::mutex_unlock(g_meta_mutex);
+            return 0;
+        }
+        if cursor == ticket - 1 {
+            sync::atomic_i64_store(g_turn,-ticket);
+            sync::mutex_unlock(g_meta_mutex);
+            return 5000 - (now - started);
+        }
+        sync::mutex_unlock(g_meta_mutex);
+        if cursor >= ticket || cursor <= -ticket { return 0; }
+        sleep_ms(2);
+    }
+}
+
+fn release_turn() {
+    sync::mutex_lock(g_meta_mutex);
+    let cursor = sync::atomic_i64_load(g_turn);
+    if cursor < 0 { sync::atomic_i64_store(g_turn,-cursor); }
+    sync::mutex_unlock(g_meta_mutex);
+}
+
 // Replicate current Leader DB change (4 KiB page delta, or full snapshot fallback) to quorum (`floor(N/2) + 1`).
 fn replicate_to_quorum(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path: const u8[:], send_snap: bool) -> bool {
+    let started = clock_ns() / 1000000;
+    let ticket = round_ticket(true);
+    if ticket <= 0 { return false; }
+    let remaining = acquire_turn(ticket,started);
+    if remaining <= 0 { return false; }
+    defer release_turn();
     let ldb, lerr = kboot_orm::db_open_sqlite(str(data_dir, "/.raft-repl.lock"));
     if kboot_ddd::is_err(lerr) { return false; }
     defer kboot_orm::db_close(ldb);
-    if kboot_ddd::is_err(kboot_orm::db_exec(ldb, "PRAGMA busy_timeout=5000; BEGIN IMMEDIATE")) { return false; }
+    if kboot_ddd::is_err(kboot_orm::db_exec(ldb, str("PRAGMA busy_timeout=",remaining,"; BEGIN IMMEDIATE")[..])) { return false; }
     defer { let _ = kboot_orm::db_exec(ldb, "COMMIT"); }
+    let through = round_ticket(false);
     var m = RaftMeta { .. };
     if !load_meta(data_dir, m) || !m.enabled || m.role[..] != "leader" { return false; }
     sync_peers_from_db(db, m);
+    let prior, available = channel::try_recv<ConfirmedRound>(g_round);
+    if available < 0 { return false; }
+    if available == 1 {
+        let same_group = m.self_name[..] == prior.meta.self_name[..] &&
+            m.self_url[..] == prior.meta.self_url[..] && m.peers_csv[..] == prior.meta.peers_csv[..] &&
+            m.cluster_secret[..] == prior.meta.cluster_secret[..];
+        if raft_ctx::covered_by_round(ticket,prior.through,m.term,prior.meta.term,
+             m.commit_index,prior.meta.commit_index,same_group,send_snap,prior.sent_image) {
+            return channel::try_send<ConfirmedRound>(g_round,prior) == 1;
+        }
+    }
     var peers: RaftPeer[>..] = [];
     parse_peers(m.peers_csv[..], peers);
     var delta_b64: u8[>..] = [];
@@ -653,9 +744,15 @@ fn replicate_to_quorum(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_
         }
     }
     var final_meta = RaftMeta { .. };
-    return raft_ctx::has_write_quorum(peers.len, acks) &&
+    let confirmed = raft_ctx::has_write_quorum(peers.len, acks) &&
            load_meta(data_dir, final_meta) && final_meta.enabled && final_meta.role[..] == "leader" &&
-           final_meta.term == m.term && final_meta.peers_csv[..] == m.peers_csv[..];
+           final_meta.term == m.term && final_meta.commit_index == m.commit_index &&
+           final_meta.peers_csv[..] == m.peers_csv[..];
+    if confirmed {
+        let proof = ConfirmedRound { through: through, meta: final_meta, sent_image: send_snap };
+        return channel::try_send<ConfirmedRound>(g_round,proof) == 1;
+    }
+    return confirmed;
 }
 
 // Build a join image on a private copy first. A failed backup must not

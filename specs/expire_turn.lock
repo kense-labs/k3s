@@ -1,0 +1,3 @@
+K_VERIFY_LOCK_V1
+FN	raft_ctx::expire_turn	none	3be778e716ff9799ed55537d4e541d8c6f34d2d8612ff29898e2f390f12371d3	flags=none|req:((raft_ctx::cursor > (-9223372036854775807 - 1)) && (raft_ctx::ticket > 0))|ens:held=((raft_ctx::result < 0) == (raft_ctx::cursor < 0))|ens:advanced=((raft_ctx::result >= raft_ctx::ticket) || (raft_ctx::result <= -raft_ctx::ticket))|ens:ordered=(((raft_ctx::cursor >= 0) && (raft_ctx::result >= raft_ctx::cursor)) || ((raft_ctx::cursor < 0) && (raft_ctx::result <= raft_ctx::cursor)))
+BUNDLE_SHA256	8359092eb93dcd54927c262aad98c9c6373063b45fa5605dfe73c32a982f2717

@@ -1,5 +1,7 @@
 """Force a delta rejection while the live database advances during an append."""
 import base64
+import concurrent.futures
+import time
 from contextlib import closing
 import gzip
 import http.server
@@ -26,6 +28,8 @@ def exercise(root):
     with process(args + ["--cluster-init"]):
         wait_ready(port, token, ca)
     rejected = {}
+    calls = []
+    refuse = threading.Event()
     retries = {}
     done = threading.Event()
 
@@ -39,6 +43,10 @@ def exercise(root):
                 return
             req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             index = req["commitIndex"]
+            calls.append(index)
+            if refuse.is_set():
+                self.send_error(503)
+                return
             ok = True
             if req.get("deltaGzB64") and not rejected:
                 delta = gzip.decompress(base64.b64decode(req["deltaGzB64"]))
@@ -83,6 +91,47 @@ def exercise(root):
                 assert retries == rejected, "catch-up snapshot differs from the rejected delta target"
                 with closing(sqlite3.connect(root/"state.db")) as db:
                     assert db.execute("SELECT count(*) FROM later_write").fetchone() == (0,)
+
+                base = "/api/v1/namespaces/default/configmaps"
+
+                def create(i):
+                    return api_json(port, "POST", base, token,
+                                    {"metadata": {"name": f"queued-{i}"}}, ca_path=ca)
+
+                with concurrent.futures.ThreadPoolExecutor(8) as pool:
+                    with closing(sqlite3.connect(root/".raft-repl.lock")) as gate:
+                        gate.execute("BEGIN IMMEDIATE")
+                        before = len(calls)
+                        jobs = [pool.submit(create, i) for i in range(8)]
+                        time.sleep(.5)
+                        assert not any(job.done() for job in jobs)
+                        gate.rollback()
+                    for job in jobs:
+                        job.result()
+                count = len(calls) - before
+                for i in range(8):
+                    api_json(port, "GET", f"{base}/queued-{i}", token, expected=(200,), ca_path=ca)
+                def blocked(i):
+                    return api_json(port, "POST", base, token,
+                                    {"metadata": {"name": f"expired-{i}"}}, expected=(503,), ca_path=ca)
+
+                with closing(sqlite3.connect(root/".raft-repl.lock")) as gate:
+                    gate.execute("BEGIN IMMEDIATE")
+                    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+                        jobs = [pool.submit(blocked, i) for i in range(4)]
+                        for job in jobs:
+                            job.result()
+                    gate.rollback()
+                create(8)
+                for i in range(4):
+                    api_json(port, "GET", f"{base}/expired-{i}", token, expected=(404,), ca_path=ca)
+                api_json(port, "GET", base + "/queued-8", token, expected=(200,), ca_path=ca)
+                print("PASS 4 timed out admissions left no objects, next write committed")
+                refuse.set()
+                api_json(port, "POST", base, token, {"metadata": {"name": "after-loss"}},
+                         expected=(503,), ca_path=ca)
+                api_json(port, "GET", base + "/after-loss", token, expected=(404,), ca_path=ca)
+                print("PASS 8 queued writes and fresh refusal after quorum loss, append RPCs", count)
         finally:
             peer.shutdown()
             thread.join()

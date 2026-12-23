@@ -1,0 +1,3 @@
+K_VERIFY_LOCK_V1
+FN	raft_ctx::covered_by_round	none	03cc514e8d58c6937c64a628d7cb45351eb7b8d2efc3aaac660e8bf13515bb5d	flags=none|ens:covered=(raft_ctx::result == ((((((((raft_ctx::ticket > 0) && (raft_ctx::ticket <= raft_ctx::through)) && (raft_ctx::term > 0)) && (raft_ctx::term == raft_ctx::ack_term)) && (raft_ctx::index >= 0)) && (raft_ctx::index == raft_ctx::ack_index)) && raft_ctx::same_group) && (!raft_ctx::needs_image || raft_ctx::sent_image)))
+BUNDLE_SHA256	a105e47dac7d6ab6c2499186f6023ab7aff95a1a2d46b34c6aed40bed5e110f8

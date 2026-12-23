@@ -34,3 +34,31 @@ fn can_capture_catchup(sending_image: bool, delta_bytes: i64, snapshot_bytes: i6
     if sending_image || delta_bytes != 0 { return false; }
     return snapshot_bytes == 0;
 }
+
+// Only calls already waiting at the start of an acknowledged round can
+// share its result. A heartbeat can never attest to an image write.
+fn covered_by_round(ticket: i64, through: i64, term: i64, ack_term: i64,
+                    index: i64, ack_index: i64, same_group: bool,
+                    needs_image: bool, sent_image: bool) -> bool
+    ensures covered: result == (ticket > 0 && ticket <= through && term > 0 && term == ack_term && index >= 0 && index == ack_index && same_group && (!needs_image || sent_image))
+{
+    if ticket <= 0 || ticket > through || term <= 0 || term != ack_term { return false; }
+    if index < 0 || index != ack_index || !same_group { return false; }
+    return sent_image || !needs_image;
+}
+
+// The magnitude is the last admitted or expired ticket. A negative
+// cursor retains the current owner's exclusion across waiter timeouts.
+fn expire_turn(cursor: i64, ticket: i64) -> i64
+    requires cursor > -9223372036854775807 - 1 && ticket > 0
+    ensures held: (result < 0) == (cursor < 0)
+    ensures advanced: (result >= ticket || result <= -ticket)
+    ensures ordered: (cursor >= 0 && result >= cursor) || (cursor < 0 && result <= cursor)
+{
+    if cursor < 0 {
+        if cursor <= -ticket { return cursor; }
+        return -ticket;
+    }
+    if cursor >= ticket { return cursor; }
+    return ticket;
+}

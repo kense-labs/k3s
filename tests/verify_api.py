@@ -518,7 +518,27 @@ def raft_quorum_safety():
     raft = (ROOT.parent/"infrastructure/raft_cluster.k").read_text()
     require(raft, "if n_voters <= 1 { return 1; }")
     require(raft, "return (n_voters / 2) + 1;")
-    require(raft, "return raft_ctx::has_write_quorum(peers.len, acks) &&")
+    require(raft, """
+    let confirmed = raft_ctx::has_write_quorum(peers.len, acks) &&
+           load_meta(data_dir, final_meta) && final_meta.enabled && final_meta.role[..] == "leader" &&
+           final_meta.term == m.term && final_meta.commit_index == m.commit_index &&
+           final_meta.peers_csv[..] == m.peers_csv[..];
+    if confirmed {
+        let proof = ConfirmedRound { through: through, meta: final_meta, sent_image: send_snap };
+        return channel::try_send<ConfirmedRound>(g_round,proof) == 1;
+    }
+    return confirmed;
+    """)
+    require(raft, """
+        if raft_ctx::covered_by_round(ticket,prior.through,m.term,prior.meta.term,
+             m.commit_index,prior.meta.commit_index,same_group,send_snap,prior.sent_image) {
+            return channel::try_send<ConfirmedRound>(g_round,prior) == 1;
+        }
+    """)
+    require(raft, "if !load_meta(data_dir, m) || !m.enabled || m.role[..] != " + '"leader" { return false; }')
+    require(raft, "let through = round_ticket(false);")
+    if raft.count("channel::try_send<ConfirmedRound>") != 2:
+        raise ValueError("unexpected Raft confirmation publisher")
     domain = (ROOT.parent/"domain/raft_ctx.k").read_text()
     require(domain, "if voters <= 0 || acks <= 0 || acks > voters { return false; }"
                     "return voters - acks < acks;")
@@ -549,6 +569,27 @@ def raft_quorum_safety():
     check(model)
     check(model.replace("(+ (div n 2) 1)", "(div n 2)"), "sat")
     check(model.replace("(<= n 1)", "(<= n 2)"), "sat")
+
+
+def round_coverage():
+    model = """
+(set-logic QF_LIA)
+(declare-const n Int)
+(declare-const a Int)
+(declare-const ticket Int)
+(declare-const cutoff Int)
+(declare-const stable Bool)
+(declare-const image Bool)
+(declare-const write Bool)
+(assert (and (> n 0) (>= a 0) (<= a n) (> ticket 0)))
+(define-fun publish () Bool (< (- n a) a))
+(define-fun accept () Bool (and publish stable (<= ticket cutoff) (or image (not write))))
+(assert (and accept (or (<= (* 2 a) n) (not stable) (> ticket cutoff) (and write (not image)))))
+"""
+    check(model)
+    for guard in ("(< (- n a) a)", "stable", "(<= ticket cutoff)", "(or image (not write))"):
+        check(model.replace("and publish stable", "and publish true") if guard == "stable"
+              else model.replace(guard, "true", 1), "sat")
 
 
 def pod_cidr_disjointness():
@@ -697,6 +738,8 @@ def scheduler_preemption_safety():
 
 if __name__ == "__main__":
     raft_quorum_safety()
+    round_coverage()
+    print('PASS queued majority and image coverage, 4 counterexamples')
     print("PASS Raft quorum equivalence and intersection safety for all N>=1, 4 counterexamples")
     raft_page_delta_bounds()
     print("PASS Raft 4 KiB page delta bounds and exact framing, 2 counterexamples")
