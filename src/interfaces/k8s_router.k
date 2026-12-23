@@ -4306,7 +4306,16 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                         write_stderr(str("k3s remote_logs ", pod.name[..], " on ", pod.node_name[..], " (", rnode.internal_ip[..], ":", rnode.kubelet_port, ") failed: ", lerr.message[..], "\n"));
                     }
                 } else if !kboot_ddd::is_err(nerr) && nf && (rnode.internal_ip[..] == "127.0.0.1" || rnode.internal_ip[..] == ctx.node_ip[..]) {
-                    lerr = cri_runtime::container_logs(ctx.krun, target_cid[..], pod.meta.id[..], pod.node_name[..], logs, pod.node_uid[..]);
+                    if want_cname.len > 0 {
+                        var local_cid: u8[>..] = [];
+                        if !cri_runtime::find_pod_container_id(ctx.krun, pod.meta.id[..], pod.node_name[..], pod.node_uid[..], want_cname[..], local_cid) {
+                            reply_err(resp, kboot_ddd::err_not_found("container", want_cname[..]));
+                            return;
+                        }
+                        lerr = cri_runtime::container_logs(ctx.krun, local_cid[..], pod.meta.id[..], pod.node_name[..], logs, pod.node_uid[..]);
+                    } else {
+                        lerr = cri_runtime::container_logs(ctx.krun, target_cid[..], pod.meta.id[..], pod.node_name[..], logs, pod.node_uid[..]);
+                    }
                 } else {
                     lerr = kboot_ddd::err_infra("remote_logs", "remote node relay unavailable");
                 }
