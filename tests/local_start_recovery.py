@@ -62,9 +62,8 @@ def crash_binary(work, instrument_rpc=None):
     project.mkdir()
     for name in ('main.k', 'k.kcl', 'k.lock'):
         shutil.copyfile(ROOT/name, project/name)
-    for name in ('src', 'vendor', 'build/runtime'):
+    for name in ('src', 'build/runtime'):
         shutil.copytree(ROOT/name, project/name)
-    shutil.copytree(ROOT.parent/'krun/sdks/k', work/'krun/sdks/k')
     path = project/'src/interfaces/cli.k'
     entry = 'fn main_cli(runtime: const u8[:][:]) -> i64 {'
     src = path.read_text()
@@ -72,17 +71,18 @@ def crash_binary(work, instrument_rpc=None):
     path.write_text(src.replace(entry,entry+WORKER))
     path = project/'src/application/kubelet_service.k'
     src = path.read_text()
-    anchor = '    return commit_pod_start(db,rt,hub,pod,cid[..],state,corr);'
-    assert src.count(anchor) == 2
+    anchor = '    return commit_pod_start(db,rt,hub,pod,cid[..],state,corr,false,cluster_cidr6,local_node,relay_secret);'
+    assert src.count(anchor) == 1
+    assert src.count('    return commit_pod_start(db,rt,hub,pod,cid[..],state,corr);') == 1
     src = src.replace('import std;', 'import std;\nimport os;', 1).replace(anchor, '    exit(86);', 1)
-    before = '    let phase,code,msg = runtime_ctx::observation(true,state,"",true);'
+    before = '    let phase,code,obs_msg = runtime_ctx::observation(true,state,"",true);'
     after = '    pod = saved;'
     assert src.count(before)==1 and after in src
     src = src.replace(before, '    if recovered && !cri_runtime::test_gate("bind",cid) && pod.name[..] != "committed" { exit(87); }\n'+before)
     path.write_text(src.replace(after, '    if recovered && pod.name[..] == "committed" { exit(88); }\n'+after, 1))
     path = project/'src/infrastructure/cri_runtime.k'
     src = path.read_text()
-    anchor = '    return launch_container(rt,pod,sid[..],cid[..],st,cleanup) == 0;'
+    anchor = '    if launch_container(rt,pod,sid[..],cid[..],st,cleanup) != 0 {'
     assert src.count(anchor) == 1
     created = '    if st.status[..] == "created" {'
     assert src.count(created)==1
@@ -331,7 +331,7 @@ def run(root, crash, case, exit_code=None, *, worker_count=2, runtime=ROOT/'buil
 
 
 if __name__=='__main__':
-    with tempfile.TemporaryDirectory(dir=ROOT/'build',prefix='recover-') as tmp:
+    with tempfile.TemporaryDirectory(dir='/tmp',prefix='recover-') as tmp:
         work = Path(tmp)
         crash = crash_binary(work)
         for case in ('dualburst','dualwrite','dualstart','dualbind','dualexit','dualdelete'):

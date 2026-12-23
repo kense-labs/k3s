@@ -20,9 +20,8 @@ def instrument(work):
     project.mkdir()
     for name in ('main.k', 'k.kcl', 'k.lock'):
         shutil.copyfile(ROOT/name, project/name)
-    for name in ('src', 'vendor', 'build/runtime'):
+    for name in ('src', 'build/runtime'):
         shutil.copytree(ROOT/name, project/name)
-    shutil.copytree(ROOT.parent/'krun/sdks/k', work/'krun/sdks/k')
     path = project/'src/infrastructure/cri_runtime.k'
     src = path.read_text()
     start = '    let exists, failure = inspect_container(rt,cid,pod.meta.id[..],pod.node_name[..],st,pod.node_uid[..]);'
@@ -66,7 +65,7 @@ def service(root, args, archive, tag):
 def run(root, binary):
     tag = prepare_image(root)
     archive = root/'demo.tar'
-    args = command(root, '--dns-port', str(free_port()))
+    args = command(root, '--dns-port', str(free_port()), '--ingress-port', str(free_port()))
     args[0] = binary
     port = args[args.index('--https-listen-port')+1]
     kc = root/'kubeconfig.yaml'
@@ -95,7 +94,8 @@ def run(root, binary):
         elapsed = time.monotonic()-before
         print(node, 'GET seconds', round(elapsed,3), 'removals', events('removed'), flush=True)
         assert elapsed < 4 and p['spec']['nodeName'] == node
-        assert p['status']['phase']=='Scheduled' and p['metadata']['resourceVersion']=='2'
+        assert p['status']['phase']=='Pending' and p['metadata']['resourceVersion']=='2'
+        assert [c['status'] for c in p['status']['conditions'] if c['type']=='PodScheduled']==['True']
         until(lambda: len(events('missing')) >= 2, 'retry')
         total = time.monotonic()-start
         removed = events('removed')[:2]
@@ -123,7 +123,7 @@ def run(root, binary):
 
 
 if __name__ == '__main__':
-    with tempfile.TemporaryDirectory(dir=ROOT/'build', prefix='nf-') as tmp:
+    with tempfile.TemporaryDirectory(dir='/tmp', prefix='nf-') as tmp:
         work = Path(tmp)
         binary = instrument(work)
         import managed_runtime

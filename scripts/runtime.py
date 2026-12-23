@@ -11,23 +11,14 @@ ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT/"build"
 
 
-def compile_runtime(k, work):
+def stage_sources(work, projects):
     # Keep compiler output separate from any active sibling build.
     inputs = {
-        "krun": ("Makefile","cmd","src","sdks/k"),
-        "knix": ("Makefile","knix_linux.k","knix_bootstrap.k","knix_darwin.k","src","scripts","tests/abi"),
+        "krun": ("Makefile","k.kcl","k.lock","abi_gen.k","krun.k","cmd","src","sdks/k"),
+        "knix": ("Makefile","k.kcl","k.lock","knix_linux.k","knix_bootstrap.k","knix_darwin.k","src","scripts","tests/abi"),
     }
-    # CI also builds historical runtime pins predating package manifests.
-    for project in ("krun", "knix"):
-        root = ROOT.parent / project
-        if (root / "k.kcl").exists() or (root / "k.lock").exists():
-            inputs[project] += ("k.kcl", "k.lock")
-            if project == "krun":
-                inputs[project] += ("abi_gen.k", "krun.k")
-        else:
-            inputs["kcli"] = ("kcli.k", "src")
-    for project, paths in inputs.items():
-        for name in paths:
+    for project in projects:
+        for name in inputs[project]:
             source = ROOT.parent/project/name
             dst = work/project/name
             dst.parent.mkdir(parents=True,exist_ok=True)
@@ -35,6 +26,10 @@ def compile_runtime(k, work):
                 shutil.copytree(source,dst)
             else:
                 shutil.copyfile(source,dst)
+
+
+def compile_runtime(k, work):
+    stage_sources(work, ("krun", "knix"))
     subprocess.run(["make","K="+k,"build/krun"],cwd=work/"krun",check=True)
     subprocess.run(["make","K="+k,"build"],cwd=work/"knix",check=True)
     return work/"krun/build/krun",work/"knix/build/knix"

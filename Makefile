@@ -94,3 +94,12 @@ verify-conformance:
 		python3 -B tests/check_conformance.py "$$dir" --binary "$$dir/k3s" \
 		  --commit "$$(git rev-parse HEAD)" --arch "$$arch" --run "$(RUN_ID)"; \
 	done
+
+.PHONY: verify-start-ownership check-start-recovery
+verify-start-ownership:
+	python3 -B specs/ownership/verify.py
+
+check-start-recovery: build verify-start-ownership
+	KRUN_BIN="$(CURDIR)/build/runtime/krun" KRUN_KNIX_BIN="$(CURDIR)/build/runtime/knix" K="$(K)" python3 -B tests/start_counts.py
+	KRUN_BIN="$(CURDIR)/build/runtime/krun" KRUN_KNIX_BIN="$(CURDIR)/build/runtime/knix" K="$(K)" python3 -B tests/local_start_recovery.py
+	KRUN_BIN="$(CURDIR)/build/runtime/krun" KRUN_KNIX_BIN="$(CURDIR)/build/runtime/knix" K="$(K)" python3 -B tests/first_notfound.py
