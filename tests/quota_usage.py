@@ -45,6 +45,16 @@ def exercise(api, root):
             api.call(PODS + "/" + name, status=(404,))
 
     check(0)
+    initial = api.call(QUOTAS + "/compute")
+    for invalid in ([], True, {"pods": []}, {"pods": -1}, {"pods": ""}):
+        body = dict(apiVersion="v1", kind="ResourceQuota", metadata=dict(name="malformed"),
+                    spec=dict(hard=invalid))
+        api.call(QUOTAS, "POST", body, (422,))
+        api.call(QUOTAS + "/malformed", status=(404,))
+        body["metadata"] = initial["metadata"]
+        for method in ("PATCH", "PUT"):
+            api.call(QUOTAS + "/compute", method, body, (422,))
+            assert api.call(QUOTAS + "/compute") == initial
     for invalid in ("{", "{}", '{"spec":{"hard":[]}}'):
         with corrupt(root, "resourcequotas", invalid, "v1"):
             pod("corrupt", 500)
@@ -59,6 +69,13 @@ def exercise(api, root):
     check(2)
     pod("third", 403)
     check(2)
+    api.create(QUOTAS, "numeric", apiVersion="v1", kind="ResourceQuota",
+               spec={"hard": {"configmaps": 0}})
+    api.call(BASE + "configmaps", "POST", dict(metadata=dict(name="over-zero")), (403,))
+    api.call(BASE + "configmaps/over-zero", status=(404,))
+    api.call(QUOTAS + "/numeric", "DELETE")
+    api.create(BASE + "configmaps", "allowed", data={"a": "b"})
+    print("PASS ResourceQuota malformed POST/PATCH/PUT preserve state and numeric zero denies creation")
     print("PASS ResourceQuota exact capacity, independent resource overflows and unchanged usage")
 
 

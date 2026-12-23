@@ -849,6 +849,15 @@ fn quota_pod_res_val(pex: const u8[:], section: const u8[:], key: const u8[:], i
     return if iok && iv >= 0 { iv } else { 0 };
 }
 
+// JSON integer quantities have the same admission semantics as decimal strings.
+fn quota_limit_text(node: json::Node?, digits: u8[>..]&) -> const u8[:], bool {
+    guard node else { return "", false; }
+    match node.val {
+        Int n => { digits.clear(); format(digits, n.v); return digits[..], true; },
+        _ => { return json::as_string(node); },
+    }
+}
+
 fn check_namespace_quota(db: const kboot_orm::Db&, ns: const u8[:], resource: const u8[:], pod_extra: const u8[:] = "") -> kboot_ddd::DomainError {
     // 1. Enforce generic ResourceQuota specs (`v1/resourcequotas`: pods with scopes + compute/storage/extended resources, services, replicationcontrollers)
     let gq, gqerr = kboot_orm::db_prepare(db, "SELECT body_json FROM k3s_generic_docs WHERE gvk_key='v1/resourcequotas' AND namespace=?");
@@ -868,8 +877,10 @@ fn check_namespace_quota(db: const kboot_orm::Db&, ns: const u8[:], resource: co
             if qpe.len > 0 || !qr { kboot_orm::sqlite_finalize(gq); return kboot_ddd::err_infra("quota_read_failed", "cannot read ResourceQuota state"); }
             let spec_n = json::member(qr, "spec");
             let hard = json::member(spec_n, "hard");
-            guard hard else { kboot_orm::sqlite_finalize(gq); return kboot_ddd::err_infra("quota_read_failed", "cannot read ResourceQuota state"); }
-            match hard.val { Obj => {}, _ => { kboot_orm::sqlite_finalize(gq); return kboot_ddd::err_infra("quota_read_failed", "cannot read ResourceQuota state"); }, }
+            if !hard || !enterprise_ctx::valid_quota_hard(hard) {
+                kboot_orm::sqlite_finalize(gq);
+                return kboot_ddd::err_infra("quota_read_failed", "invalid ResourceQuota hard limits");
+            }
             let scopes = json::member(spec_n, "scopes");
             if resource == "pods" && !pod_matches_quota_scopes(pod_extra, scopes) { continue; }
             if resource == "pods" {
@@ -907,11 +918,12 @@ fn check_namespace_quota(db: const kboot_orm::Db&, ns: const u8[:], resource: co
                 }
                 var hf .= hard.first;
                 while hf {
-                    let hs, hsok = json::as_string(hf);
+                    var digits: u8[>..] = [];
+                    let hs, hsok = quota_limit_text(hf, digits);
                     if hsok && hs.len > 0 {
                         if hf.key == "pods" || hf.key == "count/pods" {
                             let hlim, hok = parse_int(hs);
-                            if hok && hlim >= 0 && gcnt >= hlim { hit_limit = true; break; }
+                            if !hok || !enterprise_ctx::quota_fits(gcnt, 1, hlim) { hit_limit = true; break; }
                         } else if hf.key == "cpu" || hf.key == "requests.cpu" {
                             var has_v = false;
                             let pv = quota_pod_res_val(pod_extra, "requests", "cpu", true, false, has_v);
@@ -962,9 +974,10 @@ fn check_namespace_quota(db: const kboot_orm::Db&, ns: const u8[:], resource: co
             }
             let hv_node = json::member(hard, resource);
             if !hv_node { continue; }
-            let hs, hsok = json::as_string(hv_node);
+            var digits: u8[>..] = [];
+            let hs, hsok = quota_limit_text(hv_node, digits);
             let hlim, hok = parse_int(if hsok { hs } else { "" });
-            if !hok || hlim < 0 { continue; }
+            if !hok || hlim < 0 { hit_limit = true; break; }
             let gsql: const u8[:] = if resource == "services" { "SELECT COUNT(*) FROM k3s_services WHERE namespace=?" }
                 else if resource == "services.nodeports" { "SELECT COUNT(*) FROM k3s_services WHERE namespace=? AND (service_type='NodePort' OR service_type='LoadBalancer')" }
                 else if resource == "services.loadbalancers" { "SELECT COUNT(*) FROM k3s_services WHERE namespace=? AND service_type='LoadBalancer'" }
@@ -982,7 +995,7 @@ fn check_namespace_quota(db: const kboot_orm::Db&, ns: const u8[:], resource: co
                     let gcnt = kboot_orm::sqlite_col_int(gs, 0);
                     if gcnt < 0 || kboot_orm::sqlite_step(gs) != kboot_orm::SQLITE_DONE { kboot_orm::sqlite_finalize(gs); kboot_orm::sqlite_finalize(gq); return kboot_ddd::err_infra("quota_read_failed", "cannot read ResourceQuota state"); }
                     kboot_orm::sqlite_finalize(gs);
-                    if gcnt >= hlim { hit_limit = true; break; }
+                    if !enterprise_ctx::quota_fits(gcnt, 1, hlim) { hit_limit = true; break; }
                 }
             }
         }

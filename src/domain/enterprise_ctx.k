@@ -212,6 +212,22 @@ struct ResourceQuotaAggregate {
 }
 
 @kboot_ddd::Invariant("quota_allows")
+// Validate the same quota shape on admission and after reading persisted JSON.
+fn valid_quota_hard(hard: json::Node?) -> bool {
+    guard hard else { return false; }
+    match hard.val { Obj => {}, _ => { return false; }, }
+    var item .= hard.first;
+    while item {
+        match item.val {
+            Str s => { if s.s.len == 0 { return false; } },
+            Int n => { if n.v < 0 { return false; } },
+            _ => { return false; },
+        }
+        item .= item.next;
+    }
+    return true;
+}
+
 // Compare with remaining capacity without adding two potentially large values.
 fn quota_fits(used: i64, requested: i64, limit: i64) -> bool
     ensures bounded: result == (used >= 0 && requested >= 0 && limit >= used && requested <= limit - used)

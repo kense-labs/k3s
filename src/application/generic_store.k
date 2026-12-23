@@ -11,6 +11,7 @@ import json;
 import kboot_ddd;
 import kboot_orm;
 import src.domain.cluster_ctx;
+import src.domain.enterprise_ctx;
 import src.infrastructure.schema;
 import src.infrastructure.pod_wire;
 
@@ -541,6 +542,9 @@ fn cmd_create(db: const kboot_orm::Db&, gvk_key: const u8[:], api_ver: const u8[
     if !resolve_name(json::member(root, "metadata"), nm) || nm.len == 0 || nm.len > 253 {
         return kboot_ddd::err_validation("metadata.name", "name or generateName is required");
     }
+    if gvk_key == "v1/resourcequotas" && !enterprise_ctx::valid_quota_hard(json::member(json::member(root, "spec"), "hard")) {
+        return kboot_ddd::err_validation("spec.hard", "invalid ResourceQuota hard limits");
+    }
     if gvk_key == "v1/limitranges" && !pod_wire::valid_limit_range(root) {
         return reject_limit_range_create(db,ns,nm[..]);
     }
@@ -714,6 +718,13 @@ fn cmd_update(db: const kboot_orm::Db&, gvk_key: const u8[:], api_ver: const u8[
         merge_json_nodes(broot, proot, merged, 0);
     } else {
         merged.append(body);
+    }
+    if gvk_key == "v1/resourcequotas" {
+        var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
+        let root, perr = json::parse(merged[..], nodes, buf);
+        if perr.len > 0 || !enterprise_ctx::valid_quota_hard(json::member(json::member(root, "spec"), "hard")) {
+            return kboot_ddd::err_validation("spec.hard", "invalid ResourceQuota hard limits");
+        }
     }
     if gvk_key == "v1/limitranges" {
         var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
