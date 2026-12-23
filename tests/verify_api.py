@@ -88,8 +88,14 @@ def tls_growth():
     listener = source.split("thread_fn accept_https_thread(", 1)[1].split("\n}", 1)[0]
     require(listener, "initial: i64) { var pending: i64 = 0; var requested: i64 = initial;")
     require(source, "tls_pool_task(overlay_pool.active, https_fd, sup_fd, tls_ch, grow,")
-    require(source, """var target = cluster_ctx::initial_tls_workers(managed);
-        let accept_tid = thread_spawn(accept_https_thread, https_fd, sup_fd, ch, grow, done, target);""")
+    require(source, "var target = cluster_ctx::initial_tls_workers(managed);")
+    require(source, """if !cluster_ctx::tls_workers_ready(target, count, ready) { fail_tls_pool(); return; }
+        if !cluster_ctx::proxy_thread_started(accept_tid) {
+            accept_tid = thread_spawn(accept_https_thread, https_fd, sup_fd, ch, grow, done, target);""")
+    require(source, """if !received || !initialized { fail_tls_pool(); return; }
+        ready += 1;""")
+    if source.count("thread_spawn(accept_https_thread,") != 1:
+        raise ValueError("review TLS startup ordering")
     domain = (ROOT.parent / "domain/cluster_ctx.k").read_text()
     # The builtin proof covers the selector. Bind it to every coroutine
     # and check unique delivery for any two distinct worker indices.

@@ -13,7 +13,7 @@ def main():
     group = group_path()
     if not __debug__ or members(group) != {os.getpid()}:
         raise RuntimeError("requires assertions and a dedicated unit")
-    for limit in (28, 32):
+    for limit in (28, 32, 48, 56):
         with tempfile.TemporaryDirectory(dir="/tmp", prefix="overlay-limit-") as tmp:
             root = Path(tmp)
             args = command(root, "--node-ip", "127.0.0.1", "--dns-port", str(free_port()), "--ingress-port", "0")
@@ -25,9 +25,10 @@ def main():
                                         preexec_fn=restrict, timeout=15)
                 capture.seek(0)
                 log = capture.read()
-                assert result.returncode == 1 and b"overlay pool startup failed" in log, (limit, result.returncode, log[-350:])
+                stage = b"overlay pool" if limit <= 32 else b"TLS worker pool"
+                assert result.returncode == 1 and stage + b" startup failed" in log, (limit, result.returncode, log[-350:])
                 assert members(group) == {os.getpid()}, "survivor after partial initialization"
-                print("PASS descriptor limit", limit, "overlay startup refused and children reaped")
+                print("PASS descriptor limit", limit, stage.decode(), "startup refused and children reaped")
 
 
 if __name__ == "__main__":

@@ -3238,6 +3238,13 @@ async fn handle_plain_http_connection(fd: i64, sctx: k8s_router::ServerCtx, db: 
 }
 
 struct AcceptStop { stop: bool }
+struct TlsPoolFailure { failed: bool }
+
+fn fail_tls_pool() {
+    write_stderr("k3s: TLS worker pool startup failed\n");
+    qput(TlsPoolFailure { failed: true });
+    request_cancel();
+}
 
 thread_fn accept_https_thread(https_fd: i64, sup_fd: i64, ch: channel::Channel<i64>,
                               grow: channel::Channel<i64>, done: channel::Channel<i64>, initial: i64) {
@@ -3290,23 +3297,40 @@ async fn tls_pool_task(managed: bool, https_fd: i64, sup_fd: i64, ch: channel::C
     var workers: i64[16] = [0; 16];
     var count: i64 = 0;
     var target = cluster_ctx::initial_tls_workers(managed);
-    let accept_tid = thread_spawn(accept_https_thread, https_fd, sup_fd, ch, grow, done, target);
+    var accept_tid: i64 = -1;
+    var ready: i64 = 0;
+    let opened = channel::open<bool>(16);
     defer {
         if cluster_ctx::proxy_thread_started(accept_tid) { qput(AcceptStop { stop: true }); thread_wait(accept_tid); }
         channel::close(ch);
         for i in count { thread_wait(workers[i]); }
+        if opened.id != 0 { channel::close(opened); channel::release(opened); }
         channel::close(done);
         channel::release(done);
     };
-    while !is_cancelled() && cluster_ctx::proxy_thread_started(accept_tid) {
+    if opened.id == 0 || grow.id == 0 || ch.id == 0 || done.id == 0 { fail_tls_pool(); return; }
+    while !is_cancelled() {
         while count < target && count < 16 && !is_cancelled() {
-            let tid = thread_spawn(tls_os_worker_thread, ch, done, sctx, db_path,
+            let tid = thread_spawn(tls_os_worker_thread, ch, done, opened, sctx, db_path,
                                    srv_der, srv_key, ca_der, extra_chain_der, prev_ca_der);
-            if !cluster_ctx::proxy_thread_started(tid) { let _ = await delay_ms(100); continue; }
+            if !cluster_ctx::proxy_thread_started(tid) { fail_tls_pool(); return; }
             workers[count] = tid;
             count += 1;
         }
         if is_cancelled() { break; }
+        // One acknowledgement per worker, including a negative one on a
+        // failed open. Do not serve readiness before the entire initial batch.
+        while ready < count {
+            let initialized, received = await channel::recv_async<bool>(opened);
+            if is_cancelled() { return; }
+            if !received || !initialized { fail_tls_pool(); return; }
+            ready += 1;
+        }
+        if !cluster_ctx::tls_workers_ready(target, count, ready) { fail_tls_pool(); return; }
+        if !cluster_ctx::proxy_thread_started(accept_tid) {
+            accept_tid = thread_spawn(accept_https_thread, https_fd, sup_fd, ch, grow, done, target);
+            if !cluster_ctx::proxy_thread_started(accept_tid) { fail_tls_pool(); return; }
+        }
         let next, ok = await channel::recv_async<i64>(grow);
         if !ok { break; }
         target = next;
@@ -3367,13 +3391,30 @@ async fn tls_worker_task_mt(ch: channel::Channel<i64>, done: channel::Channel<i6
     }
 }
 
-thread_fn tls_os_worker_thread(ch: channel::Channel<i64>, done: channel::Channel<i64>, sctx: k8s_router::ServerCtx, db_path: u8[],
+// A successful sqlite3_open alone need not acquire the WAL descriptor.
+// Verify the live connection settings and force a read of the actual schema.
+fn tls_database_ready(db: const kboot_orm::Db&) -> bool {
+    if kboot_ddd::is_err(kboot_orm::db_exec(db, "PRAGMA busy_timeout=5000;")) { return false; }
+    let st, err = kboot_orm::db_prepare(db,
+        "SELECT 1 FROM sqlite_master, pragma_journal_mode, pragma_foreign_keys WHERE type='table' AND name='k3s_pods' AND journal_mode='wal' AND foreign_keys=1 LIMIT 1");
+    if kboot_ddd::is_err(err) { return false; }
+    defer kboot_orm::sqlite_finalize(st);
+    if kboot_orm::sqlite_step(st) != kboot_orm::SQLITE_ROW { return false; }
+    return kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_DONE;
+}
+
+thread_fn tls_os_worker_thread(ch: channel::Channel<i64>, done: channel::Channel<i64>, opened: channel::Channel<bool>, sctx: k8s_router::ServerCtx, db_path: u8[],
                                srv_der: u8[], srv_key: u8[], ca_der: u8[],
                                extra_chain_der: u8[], prev_ca_der: u8[]) {
     var wdb, oerr = kboot_orm::db_open_sqlite(db_path[..]);
-    if kboot_ddd::is_err(oerr) { return; }
+    if kboot_ddd::is_err(oerr) {
+        if channel::try_send<bool>(opened, false) != 1 { channel::close(opened); }
+        return;
+    }
     defer kboot_orm::db_close(wdb);
-    let _ = kboot_orm::db_exec(wdb, "PRAGMA busy_timeout=5000;");
+    let configured = tls_database_ready(wdb);
+    if channel::try_send<bool>(opened, configured) != 1 { channel::close(opened); return; }
+    if !configured { return; }
     // Wait for work before allocating the eight cooperative connection tasks.
     // A closed queue wakes every dormant thread during shutdown.
     let first, received = channel::recv_async<i64>(ch).join();
@@ -4735,7 +4776,8 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
     ) { scope =>
         scope.join();
     }
-    if runtime_host::stopped(child) { return 1; }
+    let _, pool_failed = qpoll<TlsPoolFailure>();
+    if pool_failed || runtime_host::stopped(child) { return 1; }
     return 0;
 }
 

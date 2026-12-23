@@ -380,3 +380,11 @@ fn tls_activation_fd(first: i64, lane: i64) -> i64
     if lane != 0 || first <= 0 { return -1; }
     return first;
 }
+
+// Thread creation alone does not establish database readiness.
+fn tls_workers_ready(target: i64, started: i64, ready: i64) -> bool
+    ensures complete: result == (target >= 2 && target <= 16 && started == target && ready == started)
+{
+    if target < 2 || target > 16 { return false; }
+    return started == target && ready == target;
+}

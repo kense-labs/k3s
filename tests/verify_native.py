@@ -11,6 +11,7 @@ SCOPES = {
     "cluster_ctx::proxy_thread_started": ("agent_proxy_thread", ("valid",)),
     "cluster_ctx::initial_tls_workers": ("tls_pool", ("bounded", "fixed", "idle")),
     "cluster_ctx::tls_activation_fd": ("tls_activation", ("owner", "exact")),
+    "cluster_ctx::tls_workers_ready": ("tls_ready", ("complete",)),
     "cluster_ctx::overlay_growth_slot": ("overlay_growth", ("eligible",)),
     "cluster_ctx::proxy_should_forward": ("agent_proxy", ("live",)),
     "config_ctx::configmap_value_fits": ("configmap_value", ("bounded",)),
