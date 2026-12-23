@@ -9,6 +9,9 @@ import src.domain.raft_ctx;
 import src.domain.cluster_ctx;
 
 fn check_model() {
+    assert(workload_ctx::allow_pod_identity(true,true,true,true,false,false,true));
+    assert(!workload_ctx::allow_pod_identity(true,true,true,true,false,true,true));
+    assert(!workload_ctx::allow_pod_identity(true,true,true,true,false,false,false));
     assert(raft_ctx::expire_turn(-3,5) == -5);
     assert(raft_ctx::expire_turn(-5,4) == -5);
     assert(raft_ctx::expire_turn(0,1) == 1);

@@ -525,3 +525,13 @@ fn may_project_volume(assigned: bool, active: bool, scheduled: bool, running: bo
     if !assigned || !active || deleting || !mounted { return false; }
     return scheduled || running;
 }
+
+// Project only the credential of a live assignment. The caller checks the
+// scheduled resource version at issuance, and the bound identities at use.
+fn allow_pod_identity(assigned: bool, namespace_active: bool, live_node: bool,
+                      scheduled: bool, running: bool, deleting: bool, automount: bool) -> bool
+    ensures bound: result == (assigned && namespace_active && live_node && (scheduled || running) && !deleting && automount)
+{
+    if !assigned || !namespace_active || !live_node || deleting { return false; }
+    return automount && (scheduled || running);
+}
