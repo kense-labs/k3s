@@ -1,0 +1,6 @@
+probe.bt:6:42-57: WARNING: signed operands for '%' can lead to undefined behavior (cast to unsigned to silence warning)
+ if (args->count==24 && args->pos>=32 && (args->pos-32)%4120==0) { @frame[tid]=(args->pos-32)/4120+1; @wal[tid]=args->fd+1; }
+                                         ~~~~~~~~~~~~~~~
+probe.bt:6:68-95: WARNING: signed operands for '/' can lead to undefined behavior (cast to unsigned to silence warning)
+ if (args->count==24 && args->pos>=32 && (args->pos-32)%4120==0) { @frame[tid]=(args->pos-32)/4120+1; @wal[tid]=args->fd+1; }
+                                                                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~

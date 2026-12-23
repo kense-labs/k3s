@@ -1,0 +1,157 @@
+{
+  "n": 1500,
+  "p99_ms": 6.441589444875717,
+  "above_limit": 27,
+  "largest_stage_when_slow": {
+    "dispatch_lag": 6,
+    "before_router": 4,
+    "router_before_command": 6,
+    "router_after_command": 4,
+    "commit": 5,
+    "after_router": 2
+  },
+  "stages": {
+    "dispatch_lag": {
+      "p50_ms": 0.074144,
+      "p99_ms": 1.061767,
+      "max_ms": 10.584585,
+      "above_limit": 3
+    },
+    "before_router": {
+      "p50_ms": 0.180221,
+      "p99_ms": 1.809259,
+      "max_ms": 18.746878,
+      "above_limit": 3
+    },
+    "router_before_command": {
+      "p50_ms": 0.145453,
+      "p99_ms": 1.071689,
+      "max_ms": 25.181279,
+      "above_limit": 5
+    },
+    "before_begin": {
+      "p50_ms": 0.01051,
+      "p99_ms": 0.039391,
+      "max_ms": 0.105502,
+      "above_limit": 0
+    },
+    "begin": {
+      "p50_ms": 0.00765,
+      "p99_ms": 0.03209,
+      "max_ms": 0.136952,
+      "above_limit": 0
+    },
+    "transaction": {
+      "p50_ms": 0.068601,
+      "p99_ms": 0.177603,
+      "max_ms": 1.553997,
+      "above_limit": 0
+    },
+    "commit": {
+      "p50_ms": 0.077602,
+      "p99_ms": 1.69205,
+      "max_ms": 39.920057,
+      "above_limit": 5
+    },
+    "after_commit": {
+      "p50_ms": 0.00332,
+      "p99_ms": 0.02033,
+      "max_ms": 0.589801,
+      "above_limit": 0
+    },
+    "router_after_command": {
+      "p50_ms": 0.061791,
+      "p99_ms": 0.260025,
+      "max_ms": 44.429505,
+      "above_limit": 3
+    },
+    "after_router": {
+      "p50_ms": 0.173175,
+      "p99_ms": 0.556008,
+      "max_ms": 3.121057,
+      "above_limit": 0
+    }
+  },
+  "commit_waits": {
+    "sync": {
+      "observed": 28,
+      "max_ms": 39.341117,
+      "slow_commits_with_wait": 5,
+      "slow_commits_majority": 5
+    },
+    "off_cpu": {
+      "observed": 136,
+      "max_ms": 38.423841,
+      "slow_commits_with_wait": 5,
+      "slow_commits_majority": 5
+    },
+    "header_sync": {
+      "observed": 23,
+      "max_ms": 2.349421,
+      "slow_commits_with_wait": 0,
+      "slow_commits_majority": 0
+    }
+  },
+  "slow_commit_files": [
+    [
+      [
+        1003,
+        1,
+        0
+      ],
+      [
+        1003,
+        0,
+        0
+      ]
+    ],
+    [
+      [
+        1004,
+        1,
+        0
+      ],
+      [
+        1004,
+        0,
+        0
+      ]
+    ],
+    [
+      [
+        1002,
+        1,
+        0
+      ],
+      [
+        1002,
+        0,
+        0
+      ]
+    ],
+    [
+      [
+        1000,
+        1,
+        0
+      ],
+      [
+        1000,
+        0,
+        0
+      ]
+    ],
+    [
+      [
+        1007,
+        1,
+        0
+      ],
+      [
+        1007,
+        0,
+        0
+      ]
+    ]
+  ]
+}

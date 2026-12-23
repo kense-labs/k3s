@@ -1,0 +1,16 @@
+BEGIN { printf("ready\n"); }
+uprobe:BIN:k8s_router_dispatch_* { @d[tid]=nsecs; }
+uprobe:BIN:apiserver_service_cmd_write_configmap_* /@d[tid]/ { @w[tid]=nsecs; }
+uprobe:BIN:kboot_orm_db_begin_* /@w[tid]/ { @b[tid]=nsecs; }
+uretprobe:BIN:kboot_orm_db_begin_* /@w[tid]/ { @e[tid]=nsecs; }
+uprobe:BIN:kboot_orm_db_commit_* /@w[tid]/ { @c[tid]=nsecs; }
+uretprobe:BIN:kboot_orm_db_commit_* /@w[tid]/ { @r[tid]=nsecs; }
+uretprobe:BIN:apiserver_service_cmd_write_configmap_* /@w[tid]/ { @z[tid]=nsecs; }
+uretprobe:BIN:k8s_router_dispatch_* /@d[tid]/ {
+ if (@w[tid]) {
+  printf("%d %llu %llu %llu %llu %llu %llu %llu %llu\n",tid,@d[tid],@w[tid],@b[tid],@e[tid],@c[tid],@r[tid],@z[tid],nsecs);
+  delete(@w[tid]);delete(@b[tid]);delete(@e[tid]);delete(@c[tid]);delete(@r[tid]);delete(@z[tid]);
+ }
+ delete(@d[tid]);
+}
+END {clear(@d);clear(@w);clear(@b);clear(@e);clear(@c);clear(@r);clear(@z);}

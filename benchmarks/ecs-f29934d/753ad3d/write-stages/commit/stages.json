@@ -1,0 +1,89 @@
+{
+  "n": 1500,
+  "p99_ms": 8.646201342344284,
+  "above_limit": 23,
+  "largest_stage_when_slow": {
+    "commit": 13,
+    "dispatch_lag": 3,
+    "after_router": 1,
+    "router_before_command": 2,
+    "before_router": 1,
+    "router_after_command": 3
+  },
+  "stages": {
+    "dispatch_lag": {
+      "p50_ms": 0.072695,
+      "p99_ms": 0.519574,
+      "max_ms": 11.450335,
+      "above_limit": 3
+    },
+    "before_router": {
+      "p50_ms": 0.191299,
+      "p99_ms": 0.736513,
+      "max_ms": 7.949943,
+      "above_limit": 1
+    },
+    "router_before_command": {
+      "p50_ms": 0.165703,
+      "p99_ms": 1.312162,
+      "max_ms": 3.688913,
+      "above_limit": 1
+    },
+    "before_begin": {
+      "p50_ms": 0.01235,
+      "p99_ms": 0.073851,
+      "max_ms": 0.182143,
+      "above_limit": 0
+    },
+    "begin": {
+      "p50_ms": 0.0085,
+      "p99_ms": 0.04407,
+      "max_ms": 0.307816,
+      "above_limit": 0
+    },
+    "transaction": {
+      "p50_ms": 0.089201,
+      "p99_ms": 0.254324,
+      "max_ms": 1.058198,
+      "above_limit": 0
+    },
+    "commit": {
+      "p50_ms": 0.075111,
+      "p99_ms": 1.971164,
+      "max_ms": 48.60657,
+      "above_limit": 12
+    },
+    "after_commit": {
+      "p50_ms": 0.0044,
+      "p99_ms": 0.031651,
+      "max_ms": 0.656021,
+      "above_limit": 0
+    },
+    "router_after_command": {
+      "p50_ms": 0.072881,
+      "p99_ms": 0.799473,
+      "max_ms": 31.433798,
+      "above_limit": 2
+    },
+    "after_router": {
+      "p50_ms": 0.172113,
+      "p99_ms": 0.607778,
+      "max_ms": 3.088714,
+      "above_limit": 0
+    }
+  },
+  "commit_waits": {
+    "sync": {
+      "observed": 26,
+      "max_ms": 48.079392,
+      "slow_commits_with_wait": 12,
+      "slow_commits_majority": 12
+    },
+    "off_cpu": {
+      "observed": 185,
+      "max_ms": 47.130645,
+      "slow_commits_with_wait": 12,
+      "slow_commits_majority": 12
+    }
+  }
+}
