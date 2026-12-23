@@ -1104,6 +1104,12 @@ fn overlay_service_json(db: const kboot_orm::Db&, ns: const u8[:], name: const u
     out.append(work[..]);
 }
 
+fn has_cm_meta(root: json::Node?) -> bool {
+    let meta = json::member(root, "metadata");
+    if !meta { return false; }
+    return (json::member(meta, "labels") != null) || (json::member(meta, "annotations") != null);
+}
+
 fn save_cm_meta(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:], root: json::Node?, merge: bool) -> bool {
     let meta = json::member(root, "metadata");
     if !meta { return false; }
@@ -6138,18 +6144,19 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         let imm = jbool(root,"immutable",false);
         let corr = kboot_ddd::correlation_new("user", id.subject[..], ns);
         var cm = config_ctx::ConfigMapAggregate { .. };
-        let err = apiserver_service::cmd_write_configmap(db, hub, ns, nm, data_s[..], imm, corr, cm);
+        let want_meta = has_cm_meta(root);
+        let err = apiserver_service::cmd_write_configmap(db, hub, ns, nm, data_s[..], imm, corr, cm, false, !want_meta);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
-        let has_meta = save_cm_meta(db, ns, nm, root, false);
         var base_cm: u8[>..] = [];
         k8s_format::format_configmap(cm, base_cm);
         var out: u8[>..] = [];
-        if has_meta {
+        if want_meta {
+            let _ = save_cm_meta(db, ns, nm, root, false);
             overlay_cm_json(db, ns, nm, base_cm[..], out);
+            generic_store::record_watch_event(db, if cm.rv > 0 { cm.rv } else { schema::current_rv(db) }, "core/v1/configmaps", ns, nm, "ADDED", out[..]);
         } else {
             out.append(base_cm[..]);
         }
-        generic_store::record_watch_event(db, if cm.rv > 0 { cm.rv } else { schema::current_rv(db) }, "core/v1/configmaps", ns, nm, "ADDED", out[..]);
         kboot_http::resp_json(resp, 201, out[..]);
         return;
     }

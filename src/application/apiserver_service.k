@@ -1769,7 +1769,8 @@ fn cmd_write_configmap(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                         ns_name: const u8[:], name: const u8[:],
                         data_json: const u8[:], immutable: bool,
                         corr: const kboot_ddd::CorrelationContext&,
-                        out: config_ctx::ConfigMapAggregate&, update: bool = false) -> kboot_ddd::DomainError {
+                        out: config_ctx::ConfigMapAggregate&, update: bool = false,
+                        record_watch: bool = false) -> kboot_ddd::DomainError {
     var existing = config_ctx::ConfigMapAggregate { .. };
     let found, qerr = qry_get_configmap(db, ns_name, name, existing);
     if kboot_ddd::is_err(qerr) { return qerr; }
@@ -1836,6 +1837,20 @@ fn cmd_write_configmap(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     if rc != kboot_orm::SQLITE_DONE || kboot_orm::sqlite_changes(db.handle) != 1 {
         let _ = kboot_orm::db_rollback(db);
         return kboot_ddd::err_conflict("configmap_exists", name);
+    }
+    if record_watch {
+        var ts: u8[>..] = [];
+        generic_store::format_ts(cm.meta.created_at_ms, ts);
+        var wdoc: u8[>..] = [];
+        wdoc.append("{\"apiVersion\":\"v1\",\"kind\":\"ConfigMap\",\"metadata\":{\"name\":");
+        json::format_string(wdoc, cm.name[..]);
+        wdoc.append(",\"namespace\":"); json::format_string(wdoc, cm.ns[..]);
+        wdoc.append(",\"uid\":"); json::format_string(wdoc, cm.meta.id[..]);
+        format(wdoc, ",\"resourceVersion\":\"", rv, "\",\"creationTimestamp\":\"", ts[..], "\"},\"immutable\":");
+        wdoc.append(if cm.immutable { "true" } else { "false" });
+        wdoc.append(",\"data\":"); wdoc.append(cm.data_json[..]);
+        wdoc.push('}');
+        generic_store::record_watch_event(db, rv, "core/v1/configmaps", ns_name, name, "ADDED", wdoc[..]);
     }
     let ec = commit_uow(db, events, hub, "configmaps");
     if kboot_ddd::is_err(ec) { return ec; }
