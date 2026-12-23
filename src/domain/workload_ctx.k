@@ -506,3 +506,13 @@ fn hpa_sample_target(current: i64, measured: i64, requested: i64) -> i64
     if measured < current && requested < current { return current; }
     return requested;
 }
+
+// Compensation is only for the creator holding the private kubelet permit.
+// Neither a stale CAS nor a failed recovery authorizes removing an unbound CID.
+fn compensate_start(exclusive: bool, recovered: bool, rolled_back: bool,
+                    same_assignment: bool, unbound: bool) -> bool
+    ensures authorized: result == (exclusive && !recovered && rolled_back && same_assignment && unbound)
+{
+    if recovered || !exclusive || !rolled_back { return false; }
+    return same_assignment && unbound;
+}

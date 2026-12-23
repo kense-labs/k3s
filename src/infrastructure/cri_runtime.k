@@ -13,6 +13,7 @@ import src.domain.runtime_ctx;
 import src.domain.workload_ctx;
 
 struct RuntimeClient {
+    private_kubelet: bool = false,
     receipt_dir: u8[..1023] = "",
     socket_path: u8[..255] = "",
     cluster_dns: u8[..15] = "10.43.0.10",

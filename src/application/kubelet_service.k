@@ -317,6 +317,20 @@ fn commit_pod_start(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClie
                (current.meta.id[..] != pod.meta.id[..] ||
                 (current.runtime_container_id.len > 0 && current.runtime_container_id[..] != eff_cid)) {
                 let _ = cri_runtime::remove_sandbox(rt,state.sandbox_id[..]);
+            } else {
+                // Status CAS or outbox failed before COMMIT. Require rollback completion
+                // and a fresh matching row under the private kubelet permit.
+                let same = found && !kboot_ddd::is_err(read_err) &&
+                    apiserver_service::matches_pod_assignment(current,pod.meta.id[..],pod.node_name[..],
+                                                               pod.meta.loaded_version,pod.node_uid[..]);
+                let unbound = current.phase[..] == "Scheduled" && current.deletion_timestamp_ms == 0 &&
+                    current.runtime_container_id.len == 0;
+                let aborted = (err.code[..] == "outbox_insert_failed" ||
+                               err.code[..] == "optimistic_lock_conflict") && kboot_orm::orm_in_autocommit(db.handle);
+                if workload_ctx::compensate_start(rt.private_kubelet,recovered,aborted,same,unbound) &&
+                   state.sandbox_id.len > 0 && cid.len > 0 && state.id[..] == cid {
+                    let _ = cri_runtime::remove_sandbox(rt,state.sandbox_id[..]);
+                }
             }
         }
         return false;

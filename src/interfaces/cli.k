@@ -4398,6 +4398,7 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
     defer if ing_tls_fd > 0 { net::close(ing_tls_fd); };
 
     if child > 0 {
+        rt.private_kubelet = true;
         runtime_host::reset_pinned_images(data_dir);
     }
 

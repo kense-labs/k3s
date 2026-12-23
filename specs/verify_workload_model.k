@@ -7,6 +7,9 @@ import src.domain.workload_ctx;
 import src.domain.raft_ctx;
 
 fn check_model() {
+    assert(workload_ctx::compensate_start(true,false,true,true,true));
+    assert(!workload_ctx::compensate_start(true,true,true,true,true));
+    assert(!workload_ctx::compensate_start(false,false,true,true,true));
     assert(!raft_ctx::has_write_quorum(0, 0));
     assert(!raft_ctx::has_write_quorum(3, 1));
     assert(raft_ctx::has_write_quorum(3, 2));

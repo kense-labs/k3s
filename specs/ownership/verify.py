@@ -86,4 +86,6 @@ if __name__ == "__main__":
     for state, invariant in (("adopted", "KeepAdopted"), ("none", "RequireEvidence")):
         check_tlc(state, replace(model, '{"replacement", "other"}', '{"replacement", "other", "' + state + '"}'),
                   f"Invariant {invariant} is violated.")
+    check_tlc("leak", replace(model, 'read = "privateCreator")\n           /\\ phase', 'FALSE)\n           /\\ phase'),
+              "Invariant RetireAborted is violated.")
     check_tlc("unfair", replace(model, "WF_vars(Next)", "TRUE"), "Temporal property Settles was violated.")
