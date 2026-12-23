@@ -1,0 +1,21 @@
+9af496fda6f8a0598a5d481c952139a321f91ecc14db06f8dc7f271e1b415c16  k3s/build/k3s
+68878bc97c6cce89ddf44112a99d8cd80d1043505aee05dba150a138b61ac6f4  k3s/k.lock
+28e6c6c58e10aae4c7e99a1b3d0e15c85163dfc106e1f37ab6910143a9501c7c  k3s/build/runtime/knix
+d5174e7b0af298ae33f8ad9dcbbda8293ea13b7655f5b92b30cd2571f9647fb4  k3s/build/runtime/krun
+7ce416e278fcaea55a37bc6ec1c23936c9e9072ca9306374ea73c94d0004feee  k3s/tests/network_policy_store.py
+58fed8bc98cb31cab1905a3fb795aa27f20fe6a09f38bcf19046417357295cf6  k3s/tests/enterprise_multinode_contracts.py
+policy88-1.log:PASS overlay TCP and UDP isolation, default protocol, egress, invalid port and stale Pod
+policy88-1.log:PASS policy scan denies partial reads and missing tables, restores access and enforces isolation
+policy88-2.log:PASS overlay TCP and UDP isolation, default protocol, egress, invalid port and stale Pod
+policy88-2.log:PASS policy scan denies partial reads and missing tables, restores access and enforces isolation
+policy88-3.log:PASS overlay TCP and UDP isolation, default protocol, egress, invalid port and stale Pod
+policy88-3.log:PASS policy scan denies partial reads and missing tables, restores access and enforces isolation
+  [OK] Block 1: Enterprise APIs, YAML auto-deploy, Gateway HTTPRoute, DNS, RFC 6902 Patch, Taints/Affinity, Init/Sidecar/Probes, SPDY+v4 port-forward
+  [OK] Block 2: S3 SigV4 + Pure-K RFC 1952 Gzip Snapshot save/ls/restore/prune/delete + corrupt-gzip rejection
+  [OK] Block 3: 3-Server Raft HA, Follower forwarding, Dual-Stack Agent, Cross-Node Relay/Overlay, Live Leader Failover + Catch-Up
+  [OK] Block 4: Split-role flags, CLI validations, schema migration & YAML supervisor-port
+PASS live TCP NodePort blocked by UDP-only ingress on port 8080 and restored
+  [OK] Block 5: M20-M29 full parity (Raft delta/PreVote/remove, UDP relay, NetPol, SSA, Webhooks CREATE/UPDATE/DELETE, agg ClusterRole, imagePullSecrets, datastore-endpoint, preemption, rollout undo, HPA CPU, HelmChart)
+PASS enterprise + multi-node Raft HA + cross-node relay + S3/gzip + YAML auto-deploy + M20-M25 contracts
+Finished with result: success
+Service runtime: 1min 12.326s
