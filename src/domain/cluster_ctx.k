@@ -6,7 +6,6 @@ namespace cluster_ctx;
 import std;
 import json;
 import kboot_ddd;
-import kboot_auth;
 
 @kboot_ddd::BoundedContext("cluster", "1.0")
 struct ClusterContext {}
