@@ -577,3 +577,11 @@ fn pull_volume_image(refresh: bool, always: bool, never: bool, present: bool) ->
     if refresh || never { return false; }
     return always || !present;
 }
+
+// A named projection and a signer-based projection are mutually exclusive.
+fn valid_trust_projection(named: bool, signer: bool, selector: bool) -> bool
+    ensures permitted: result == ((named && !signer && !selector) || (!named && signer))
+{
+    if named { return !signer && !selector; }
+    return signer;
+}

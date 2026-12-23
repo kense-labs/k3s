@@ -19,6 +19,7 @@ SCOPES = {
     "ieee_crc::table_index": ("crc_index", ("bounded","low")),
     "raft_ctx::campaign_current": ("campaign", ("current",)),
     "cluster_ctx::defer_snapshot": ("snapshot_barrier", ("bounded",)),
+    "workload_ctx::valid_trust_projection": ("trust_projection", ("permitted",)),
     "workload_ctx::may_project_volume": ("volume_assignment", ("authorized",)),
     "raft_ctx::can_publish_join": ("join", ("stable",)),
     "cluster_ctx::secret_wal_cleared": ("secret_wal", ("truncated",)),

@@ -1913,7 +1913,7 @@ fn group_mounts_volume(group: json::Node?, volume: const u8[:]) -> bool {
 }
 
 fn mounted_source(extra: json::Node?, volume: const u8[:], kind: const u8[:], object_name: const u8[:]) -> json::Node? {
-    if !extra || volume.len == 0 || object_name.len == 0 || (kind != "configMap" && kind != "secret") ||
+    if !extra || volume.len == 0 || object_name.len == 0 || (kind != "configMap" && kind != "secret" && kind != "clusterTrustBundle") ||
        !(mounts_volume(extra,volume) || group_mounts_volume(json::member(extra,"sidecars"),volume) ||
           group_mounts_volume(json::member(extra,"initContainers"),volume)) { return null; }
     let volumes = json::member(extra,"volumes");
@@ -1922,7 +1922,7 @@ fn mounted_source(extra: json::Node?, volume: const u8[:], kind: const u8[:], ob
     while v {
         if pod_wire::field(v,"name") == volume {
             let direct = json::member(v,kind);
-            if direct && pod_wire::field(direct,if kind == "secret" { "secretName" } else { "name" }) == object_name {
+            if kind != "clusterTrustBundle" && direct && pod_wire::field(direct,if kind == "secret" { "secretName" } else { "name" }) == object_name {
                 return direct;
             }
             let sources = json::member(json::member(v,"projected"),"sources");
@@ -1930,7 +1930,7 @@ fn mounted_source(extra: json::Node?, volume: const u8[:], kind: const u8[:], ob
             var entry .= sources.first;
             while entry {
                 let source = json::member(entry,kind);
-                if source && pod_wire::field(source,"name") == object_name { return source; }
+                if source && pod_wire::field(source,if kind == "clusterTrustBundle" { "path" } else { "name" }) == object_name { return source; }
                 entry .= entry.next;
             }
             return null;
@@ -1972,6 +1972,13 @@ fn qry_volume_source(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:
     if !workload_ctx::may_project_volume(matches_pod_assignment(pod,uid,node,version,node_uid),
         active && space.phase[..] == "Active",pod.phase[..] == "Scheduled",pod.phase[..] == "Running",
         pod.deletion_timestamp_ms != 0,source != null) { return false; }
+    if kind == "clusterTrustBundle" {
+        var pem: u8[>..] = [];
+        if !resolve_trust_bundle(db,source,pem) { return false; }
+        out.append("{\"data\":{"); json::format_string(out,object_name); out.push(':');
+        json::format_string(out,pem[..]); out.append("}}");
+        return true;
+    }
     var plain: u8[>..] = [];
     if kind == "secret" {
         var sec = config_ctx::SecretAggregate { .. };
@@ -2686,4 +2693,103 @@ fn cmd_write_metadata(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     kboot_ddd::aggregate_mark_persisted(next);
     meta = next;
     return kboot_ddd::ok_err();
+}
+
+// Select from the stored projection, never from a node-supplied selector.
+fn resolve_trust_bundle(db: const kboot_orm::Db&, pctb: json::Node?, pem_out: u8[>..]&) -> bool {
+    let cname_b = pod_wire::field(pctb, "name");
+    let csigner = pod_wire::field(pctb, "signerName");
+    let copt_v, copt_ok = json::as_bool(json::member(pctb, "optional"));
+    let copt = copt_ok && copt_v;
+    let selector = json::member(pctb,"labelSelector");
+    if !workload_ctx::valid_trust_projection(cname_b.len > 0,csigner.len > 0,selector != null) { return false; }
+    if selector {
+        match selector.val { Obj => {}, _ => { return false; }, }
+        var part .= selector.first;
+        while part {
+            if part.key == "matchLabels" {
+                match part.val { Obj => {}, _ => { return false; }, }
+            } else if part.key == "matchExpressions" {
+                match part.val { Arr => {}, _ => { return false; }, }
+            } else { return false; }
+            part .= part.next;
+        }
+    }
+    let sql: const u8[:] = if cname_b.len > 0 {
+        "SELECT body_json FROM k3s_generic_docs WHERE (gvk_key='certificates.k8s.io/v1/clustertrustbundles' OR gvk_key='certificates.k8s.io/v1beta1/clustertrustbundles') AND name=?"
+    } else {
+        "SELECT body_json FROM k3s_generic_docs WHERE (gvk_key='certificates.k8s.io/v1/clustertrustbundles' OR gvk_key='certificates.k8s.io/v1beta1/clustertrustbundles') ORDER BY name ASC"
+    };
+    let st, err = kboot_orm::db_prepare(db, sql);
+    if kboot_ddd::is_err(err) { return false; }
+    defer kboot_orm::sqlite_finalize(st);
+    if cname_b.len > 0 && kboot_orm::sqlite_bind_text(st,1,cname_b) != 0 { return false; }
+    var doc: u8[>..] = [];
+    while true {
+        let rc = kboot_orm::sqlite_step(st);
+        if rc == kboot_orm::SQLITE_DONE { break; }
+        if rc != kboot_orm::SQLITE_ROW { return false; }
+        doc.clear();
+        let _ = kboot_orm::sqlite_col_text(st, 0, doc);
+        var dn: json::Node[>..] = []; var dbuf: u8[>..] = [];
+        let dr, dpe = json::parse(doc[..], dn, dbuf);
+        if dpe.len != 0 || !dr { return false; }
+        let spc = json::member(dr, "spec");
+        var sel_ok = csigner.len == 0 || pod_wire::field(spc, "signerName") == csigner;
+        if sel_ok && cname_b.len == 0 {
+            let ctb_sel = json::member(pctb, "labelSelector");
+            if !ctb_sel {
+                sel_ok = false;
+            } else {
+                let ci_lbls = json::member(json::member(dr, "metadata"), "labels");
+                let ml = json::member(ctb_sel, "matchLabels");
+                if ml {
+                    var mf .= ml.first;
+                    while mf {
+                        let mv, mok = json::as_string(mf);
+                        if !mok || (!ci_lbls || !json::member(ci_lbls, mf.key) || pod_wire::field(ci_lbls, mf.key) != mv) { sel_ok = false; break; }
+                        mf .= mf.next;
+                    }
+                }
+                let me = json::member(ctb_sel, "matchExpressions");
+                if sel_ok && me {
+                    var ef .= me.first;
+                    while ef {
+                        let ek = pod_wire::field(ef, "key");
+                        let eop = pod_wire::field(ef, "operator");
+                        if ek.len == 0 || (eop != "In" && eop != "NotIn" && eop != "Exists" && eop != "DoesNotExist") { return false; }
+                        let has_k = ci_lbls && json::member(ci_lbls, ek);
+                        let got = if has_k { pod_wire::field(ci_lbls, ek) } else { "" };
+                        if eop == "Exists" && !has_k { sel_ok = false; break; }
+                        if eop == "DoesNotExist" && has_k { sel_ok = false; break; }
+                        if eop == "In" || eop == "NotIn" {
+                            var inv = false;
+                            let evs = json::member(ef, "values");
+                            if !evs || !evs.first { return false; }
+                            match evs.val { Arr => {}, _ => { return false; }, }
+                            if has_k {
+                                var vi .= evs.first;
+                                while vi {
+                                    let vs, vok = json::as_string(vi);
+                                    if !vok { return false; }
+                                    if vs == got { inv = true; }
+                                    vi .= vi.next;
+                                }
+                            }
+                            if (eop == "In" && !inv) || (eop == "NotIn" && inv) { sel_ok = false; break; }
+                        }
+                        ef .= ef.next;
+                    }
+                }
+            }
+        }
+        if sel_ok {
+            let tb = pod_wire::field(spc, "trustBundle");
+            if tb.len > 0 {
+                if pem_out.len > 0 && pem_out[pem_out.len - 1] != '\n' { pem_out.push('\n'); }
+                pem_out.append(tb);
+            }
+        }
+    }
+    return pem_out.len > 0 || copt;
 }

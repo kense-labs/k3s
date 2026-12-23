@@ -45,6 +45,51 @@ def exercise(api, root, port):
                           any(c["type"]=="Ready" and c["status"]=="True"
                               for c in n["status"]["conditions"])
                           for n in api.call("/api/v1/nodes")["items"]),"worker Ready",node)
+        bundles = "/apis/certificates.k8s.io/v1/clustertrustbundles"
+        signer = "tests.example.org/worker"
+        ca = (root/"tls/server-ca.crt").read_text()
+        for suffix, state in (("one","live"),("two","old")):
+            api.call(bundles,"POST",dict(apiVersion="certificates.k8s.io/v1",kind="ClusterTrustBundle",
+                metadata=dict(name="tests.example.org:worker:"+suffix,labels=dict(state=state)),
+                spec=dict(signerName=signer,trustBundle=ca)),status=(201,))
+        worker_call(root,port,token,bundles,status=403)
+        projection = dict(path="trust.crt",signerName=signer,labelSelector=dict(matchLabels=dict(state="live")))
+        volume = dict(name="trust",projected=dict(sources=[dict(clusterTrustBundle=projection)]))
+        guest = dict(name="main",image=tag,command=["/bin/hello"],
+                     volumeMounts=[dict(name="trust",mountPath="/trust",readOnly=True)])
+        api.create(pods,"trusted",spec=dict(nodeName="managed-worker",volumes=[volume],containers=[guest]))
+        trust_path = pods+"/trusted"
+        live = wait_for(api,trust_path,"Running")
+        uid = live["metadata"]["uid"]
+        directory, = worker.rglob(".k3s-agent-vol-"+uid)
+        assert (directory/"m_0/trust.crt").read_text()==ca
+        req = dict(nodeName="managed-worker",nodeUID=api.call("/api/v1/nodes/managed-worker")["metadata"]["uid"],
+                   uid=uid,expectedVersion=int(live["metadata"]["resourceVersion"]),volume="trust",
+                   sourceKind="clusterTrustBundle",sourceName="trust.crt")
+        url = trust_path+"/volume-source"
+        assert worker_call(root,port,token,url,"POST",req)=={"data":{"trust.crt":ca}}
+        for change in (dict(sourceName="other.crt"),dict(uid="stale"),dict(volume="other")):
+            worker_call(root,port,token,url,"POST",dict(req,**change),403)
+        worker_call(root,port,other,url,"POST",req,403)
+        # Change the set of matching objects without changing the Pod spec.
+        second = subprocess.run(["openssl","req","-x509","-newkey","ec","-pkeyopt",
+            "ec_paramgen_curve:prime256v1","-nodes","-subj","/CN=projected-second",
+            "-days","1","-keyout",root/"second.key"],check=True,capture_output=True,
+            text=True,timeout=10).stdout
+        selected_name = "tests.example.org:worker:three"
+        api.call(bundles,"POST",dict(apiVersion="certificates.k8s.io/v1",kind="ClusterTrustBundle",
+            metadata=dict(name=selected_name,labels=dict(state="live")),
+            spec=dict(signerName=signer,trustBundle=second)),status=(201,))
+        bundle_file = directory/"m_0/trust.crt"
+        until(lambda: bundle_file.read_text()==ca.rstrip()+"\n"+second,"trust bundle addition",node)
+        api.call(bundles+"/"+selected_name,"DELETE")
+        until(lambda: bundle_file.read_text()==ca,"trust bundle removal",node)
+        api.call(trust_path,"DELETE")
+        wait_for(api,trust_path,None)
+        worker_call(root,port,token,url,"POST",req,403)
+        for suffix in ("one","two"):
+            api.call(bundles+"/tests.example.org:worker:"+suffix,"DELETE")
+        print("PASS assigned trust bundle selection, denied listing and revoked projection")
         items = [{"key":"value","path":"path/to/value"}]
         config_items = items + [{"key":"core","path":"Corefile"},{"key":"host","path":"NodeHosts"}]
         volumes = [{"name":"settings","configMap":{"name":"setting","items":config_items}},

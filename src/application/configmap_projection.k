@@ -308,86 +308,10 @@ fn materialize_ctb(db: const kboot_orm::Db&, pctb: json::Node?, dir: const u8[:]
     let cpath = pod_wire::field(pctb, "path");
     if cpath.len == 0 { return false; }
     if sub_path.len > 0 && cpath != sub_path { return true; }
-    let cname_b = pod_wire::field(pctb, "name");
-    let csigner = pod_wire::field(pctb, "signerName");
-    let copt_v, copt_ok = json::as_bool(json::member(pctb, "optional"));
-    let copt = copt_ok && copt_v;
     var pem_out: u8[>..] = [];
-    let sql: const u8[:] = if cname_b.len > 0 {
-        "SELECT body_json FROM k3s_generic_docs WHERE (gvk_key='certificates.k8s.io/v1/clustertrustbundles' OR gvk_key='certificates.k8s.io/v1beta1/clustertrustbundles') AND name=?"
-    } else {
-        "SELECT body_json FROM k3s_generic_docs WHERE (gvk_key='certificates.k8s.io/v1/clustertrustbundles' OR gvk_key='certificates.k8s.io/v1beta1/clustertrustbundles') ORDER BY name ASC"
-    };
-    let st, err = kboot_orm::db_prepare(db, sql);
-    if !kboot_ddd::is_err(err) {
-        if cname_b.len > 0 { let _ = kboot_orm::sqlite_bind_text(st, 1, cname_b); }
-        var doc: u8[>..] = [];
-        while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
-            doc.clear();
-            let _ = kboot_orm::sqlite_col_text(st, 0, doc);
-            var dn: json::Node[>..] = []; var dbuf: u8[>..] = [];
-            let dr, dpe = json::parse(doc[..], dn, dbuf);
-            if dpe.len != 0 || !dr { continue; }
-            let spc = json::member(dr, "spec");
-            var sel_ok = csigner.len == 0 || pod_wire::field(spc, "signerName") == csigner;
-            if sel_ok && cname_b.len == 0 {
-                let ctb_sel = json::member(pctb, "labelSelector");
-                if !ctb_sel {
-                    sel_ok = false;
-                } else {
-                    let ci_lbls = json::member(json::member(dr, "metadata"), "labels");
-                    let ml = json::member(ctb_sel, "matchLabels");
-                    if ml {
-                        var mf .= ml.first;
-                        while mf {
-                            let mv, mok = json::as_string(mf);
-                            if mok && (!ci_lbls || !json::member(ci_lbls, mf.key) || pod_wire::field(ci_lbls, mf.key) != mv) { sel_ok = false; break; }
-                            mf .= mf.next;
-                        }
-                    }
-                    let me = json::member(ctb_sel, "matchExpressions");
-                    if sel_ok && me {
-                        var ef .= me.first;
-                        while ef {
-                            let ek = pod_wire::field(ef, "key");
-                            let eop = pod_wire::field(ef, "operator");
-                            let has_k = ci_lbls && json::member(ci_lbls, ek);
-                            let got = if has_k { pod_wire::field(ci_lbls, ek) } else { "" };
-                            if eop == "Exists" && !has_k { sel_ok = false; break; }
-                            if eop == "DoesNotExist" && has_k { sel_ok = false; break; }
-                            if eop == "In" || eop == "NotIn" {
-                                var inv = false;
-                                let evs = json::member(ef, "values");
-                                if evs && has_k {
-                                    var vi .= evs.first;
-                                    while vi {
-                                        let vs, vok = json::as_string(vi);
-                                        if vok && vs == got { inv = true; break; }
-                                        vi .= vi.next;
-                                    }
-                                }
-                                if (eop == "In" && !inv) || (eop == "NotIn" && inv) { sel_ok = false; break; }
-                            }
-                            ef .= ef.next;
-                        }
-                    }
-                }
-            }
-            if sel_ok {
-                let tb = pod_wire::field(spc, "trustBundle");
-                if tb.len > 0 {
-                    if pem_out.len > 0 && pem_out[pem_out.len - 1] != '\n' { pem_out.push('\n'); }
-                    pem_out.append(tb);
-                }
-            }
-        }
-        kboot_orm::sqlite_finalize(st);
-    }
-    if pem_out.len > 0 || copt {
-        let out_name: const u8[:] = if sub_path.len > 0 && sub_target_name.len > 0 { sub_target_name } else { cpath };
-        return put(dir, out_name, pem_out[..], overwrite, fmode);
-    }
-    return false;
+    if !apiserver_service::resolve_trust_bundle(db,pctb,pem_out) { return false; }
+    let out_name: const u8[:] = if sub_path.len > 0 && sub_target_name.len > 0 { sub_target_name } else { cpath };
+    return put(dir, out_name, pem_out[..], overwrite, fmode);
 }
 
 fn materialize_pod_cert(db: const kboot_orm::Db&, pod: const workload_ctx::PodAggregate&, pcert: json::Node?,

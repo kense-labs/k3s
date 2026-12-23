@@ -230,7 +230,7 @@ fn materialize_remote_kv_source(cfg: const AgentConfig&, pod: const workload_ctx
     format(body,",\"expectedVersion\":",pod.meta.loaded_version,",\"volume\":");
     json::format_string(body,volume);
     body.append(",\"sourceName\":"); json::format_string(body,obj_name);
-    body.append(",\"sourceKind\":"); json::format_string(body,if is_secret { "secret" } else { "configMap" });
+    body.append(",\"sourceKind\":"); json::format_string(body,if is_secret { "secret" } else if name_key == "path" { "clusterTrustBundle" } else { "configMap" });
     body.push('}');
     let err = tls_pki::https_request(cfg.server_host[..], cfg.server_port, cfg.ca_cert_path[..],
         "POST", path[..], cfg.token[..], body[..], st, resp, "X-Agent-Relay: 1\r\n");
@@ -594,94 +594,7 @@ fn project_remote_mount_list(cfg: const AgentConfig&, rt: const cri_runtime::Run
                         } else if pdapi {
                             materialize_remote_dapi(pod, pdapi, target[..], pmode, sp, "");
                         } else if pctb {
-                            let cpath = jstr(pctb, "path");
-                            let cname_b = jstr(pctb, "name");
-                            let csigner = jstr(pctb, "signerName");
-                            let copt_v, copt_ok = json::as_bool(json::member(pctb, "optional"));
-                            let copt = copt_ok && copt_v;
-                            if cpath.len > 0 {
-                                var cst: i32 = 0; var cresp: u8[>..] = [];
-                                var cendpoint: u8[>..] = [];
-                                cendpoint.append("/apis/certificates.k8s.io/v1/clustertrustbundles");
-                                if cname_b.len > 0 { cendpoint.push('/'); cendpoint.append(cname_b); }
-                                let cerr = tls_pki::https_request(cfg.server_host[..], cfg.server_port, cfg.ca_cert_path[..],
-                                    "GET", cendpoint[..], cfg.token[..], "", cst, cresp, "X-Agent-Relay: 1\r\n");
-                                var pem_out: u8[>..] = [];
-                                if !kboot_ddd::is_err(cerr) && cst == 200 {
-                                    var cn: json::Node[>..] = []; var cb: u8[>..] = [];
-                                    let cr, cpe = json::parse(cresp[..], cn, cb);
-                                    if cpe.len == 0 && cr {
-                                        if cname_b.len > 0 {
-                                            pem_out.append(jstr(json::member(cr, "spec"), "trustBundle"));
-                                        } else {
-                                            let cits = json::member(cr, "items");
-                                            if cits {
-                                                var ci .= cits.first;
-                                                while ci {
-                                                    let spc = json::member(ci, "spec");
-                                                    var sel_ok = csigner.len == 0 || jstr(spc, "signerName") == csigner;
-                                                    if sel_ok {
-                                                        let ctb_sel = json::member(pctb, "labelSelector");
-                                                        if !ctb_sel {
-                                                            sel_ok = false;
-                                                        } else {
-                                                            let ci_lbls = json::member(json::member(ci, "metadata"), "labels");
-                                                            let ml = json::member(ctb_sel, "matchLabels");
-                                                            if ml {
-                                                                var mf .= ml.first;
-                                                                while mf {
-                                                                    let mv, mok = json::as_string(mf);
-                                                                    if mok && (!ci_lbls || !json::member(ci_lbls, mf.key) || jstr(ci_lbls, mf.key) != mv) { sel_ok = false; break; }
-                                                                    mf .= mf.next;
-                                                                }
-                                                            }
-                                                            let me = json::member(ctb_sel, "matchExpressions");
-                                                            if sel_ok && me {
-                                                                var ef .= me.first;
-                                                                while ef {
-                                                                    let ek = jstr(ef, "key");
-                                                                    let eop = jstr(ef, "operator");
-                                                                    let has_k = ci_lbls && json::member(ci_lbls, ek);
-                                                                    let got = if has_k { jstr(ci_lbls, ek) } else { "" };
-                                                                    if eop == "Exists" && !has_k { sel_ok = false; break; }
-                                                                    if eop == "DoesNotExist" && has_k { sel_ok = false; break; }
-                                                                    if eop == "In" || eop == "NotIn" {
-                                                                        var inv = false;
-                                                                        let evs = json::member(ef, "values");
-                                                                        if evs && has_k {
-                                                                            var vi .= evs.first;
-                                                                            while vi {
-                                                                                let vs, vok = json::as_string(vi);
-                                                                                if vok && vs == got { inv = true; break; }
-                                                                                vi .= vi.next;
-                                                                            }
-                                                                        }
-                                                                        if (eop == "In" && !inv) || (eop == "NotIn" && inv) { sel_ok = false; break; }
-                                                                    }
-                                                                    ef .= ef.next;
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                    if sel_ok {
-                                                        let tb = jstr(spc, "trustBundle");
-                                                        if tb.len > 0 {
-                                                            if pem_out.len > 0 && pem_out[pem_out.len - 1] != '\n' { pem_out.push('\n'); }
-                                                            pem_out.append(tb);
-                                                        }
-                                                    }
-                                                    ci .= ci.next;
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                if pem_out.len > 0 || copt {
-                                    let _ = write_rel_file(target[..], cpath, pem_out[..], pmode);
-                                } else {
-                                    return false;
-                                }
-                            }
+                            if !materialize_remote_kv_source(cfg,pod,mname,pctb,target[..],sp,false,"path",pmode,"",proj_prune) { return false; }
                         } else if psat {
                             let spath = jstr(psat, "path");
                             if spath.len == 0 || spath[0] == '/' || find(spath,"..") >= 0 { return false; }

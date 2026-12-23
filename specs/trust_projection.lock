@@ -1,0 +1,3 @@
+K_VERIFY_LOCK_V1
+FN	workload_ctx::valid_trust_projection	none	8addb9edd0ae8363b33178765275890bd5d891f0e1e816e91b5ee7db54a8aeeb	flags=none|ens:permitted=(workload_ctx::result == (((workload_ctx::named && !workload_ctx::signer) && !workload_ctx::selector) || (!workload_ctx::named && workload_ctx::signer)))
+BUNDLE_SHA256	d5427d1b2a9962b6c1860b994f3a246fc45df8894998d9bf5ff87b5b6969def4

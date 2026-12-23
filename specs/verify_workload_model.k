@@ -9,6 +9,11 @@ import src.domain.raft_ctx;
 import src.domain.cluster_ctx;
 
 fn check_model() {
+    assert(workload_ctx::valid_trust_projection(true,false,false));
+    assert(workload_ctx::valid_trust_projection(false,true,true));
+    assert(!workload_ctx::valid_trust_projection(true,false,true));
+    assert(!workload_ctx::valid_trust_projection(true,true,false));
+    assert(!workload_ctx::valid_trust_projection(false,false,true));
     assert(!workload_ctx::pull_volume_image(true,true,false,true));
     assert(!workload_ctx::pull_volume_image(false,false,true,false));
     assert(workload_ctx::pull_volume_image(false,true,false,true));
