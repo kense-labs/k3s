@@ -197,13 +197,19 @@ def child_of(parent):
 def stale_worker(root, uid, column):
     assert column in ("ready","lease_expires_at_ms")
     with closing(sqlite3.connect(root/"state.db",isolation_level=None)) as db:
-        previous, = db.execute(f"SELECT {column} FROM k3s_nodes WHERE id=?",(uid,)).fetchone()
-        assert previous > 0
+        ready, expires = db.execute(
+            "SELECT ready,lease_expires_at_ms FROM k3s_nodes WHERE id=?", (uid,)).fetchone()
+        assert ready == 1 and expires > time.time_ns() // 1_000_000, (column, ready, expires)
         try:
             assert db.execute(f"UPDATE k3s_nodes SET {column}=0 WHERE id=?",(uid,)).rowcount==1
             yield
         finally:
-            db.execute(f"UPDATE k3s_nodes SET {column}=? WHERE id=?",(previous,uid))
+            # The controller can clear Ready while the injected lease is expired.
+            # Restore both fields together without extending the paused agent's lease.
+            restored = db.execute(
+                "UPDATE k3s_nodes SET ready=?,lease_expires_at_ms=? WHERE id=?",
+                (ready, expires, uid))
+            assert restored.rowcount == 1
 
 
 def worker_call(root, port, token, path, method="GET", body=None, status=200):
