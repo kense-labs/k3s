@@ -72,6 +72,29 @@ def exercise(root):
             tick()
             assert alias.is_symlink() and events()==[(3,)]
             reply()
+            # An explicit assignment exercises the kubelet guard even when
+            # the normal scheduler would reject the conflicting binding.
+            node = api.call(path)["spec"]["nodeName"]
+            other = pods+"/collision"
+            api.create(pods,"collision",spec={"restartPolicy":"Never","nodeName":node,"containers":[
+                {"name":"other","image":tag,"command":["/bin/hello","web","collision"],
+                 "ports":[{"containerPort":8080,"hostPort":hp}]}]})
+            db.execute("CREATE TRIGGER reject_conflict BEFORE UPDATE OF phase ON k3s_pods "
+                       "WHEN NEW.name='collision' AND NEW.phase='Failed' BEGIN SELECT RAISE(IGNORE); END")
+            try:
+                tick()
+                assert api.call(other)["status"]["phase"]=="Pending"
+                reply()
+            finally:
+                db.execute("DROP TRIGGER reject_conflict")
+            tick()
+            assert api.call(other)["status"]["phase"]=="Failed"
+            assert api.call(path)["status"]["phase"]=="Running" and events()==[(3,)]
+            reply()
+            api.call(other,"DELETE")
+            tick()
+            reply()
+            print("PASS explicit node hostPort conflict rollback and incumbent service continuity")
             api.call(path,"DELETE")
             tick()
             assert not alias.is_symlink() and count(str(state/"cri.sock"))==0
