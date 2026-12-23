@@ -27,6 +27,10 @@ def report(folder):
              '8 客户端，预热 30 秒，250 QPS 采样 60 秒，混合负载每 10 次请求创建一个 ConfigMap。'
              '奇数轮 Go 先运行，偶数轮 K 先运行。双方吞吐均需至少 247.5 QPS，总体和写入 P99 均须不超过 3.5 ms。'
              '仅在双方达标时列出每 CPU 秒、每 MiB 进程树 PSS 对应吞吐的 K/Go 倍率。延迟单位为 ms。','']
+    if first.get("audit_both"):
+        lines.extend(["效率轮双方均核对 ConfigMap 审计计数。Go 为默认命名空间管理员读写启用阻塞式元数据审计，K 按现有访问检查写入。二者记录阶段不同。独立短测与持续连接诊断保留原有配置。",""])
+    else:
+        lines.extend(["效率轮 K 显式启用审计日志，Go 使用默认配置。",""])
     for key in ("k","go"):
         digest = first["rows"][key]["sha256"]
         if short["k3s_"+key]["sha256"]!=digest or tail[key]["sha256"]!=digest:
