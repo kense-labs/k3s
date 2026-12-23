@@ -14,6 +14,7 @@ import src.infrastructure.pod_wire;
 import kboot_ddd;
 import src.domain.workload_ctx;
 import src.domain.runtime_ctx;
+import src.domain.cluster_ctx;
 import src.infrastructure.cri_runtime;
 import src.infrastructure.runtime_host;
 import src.infrastructure.tls_pki;
@@ -1877,15 +1878,24 @@ thread_fn agent_tcp_fwd_thread(cfd: i64, dst_host: u8[], dst_port: i32) {
     node_relay::pump_pair(cfd, ufd);
 }
 
+struct AgentProxyStop { stop: bool = true, }
+
 // Dedicated OS thread accepting 10.43.0.1:443 API connections so blocking sync_agent_once
 // (image pulls / init containers) never stalls TLS handshakes from Pods running on agent nodes.
 thread_fn agent_api_proxy_thread(api_fd: i64, dst_host: u8[], dst_port: i32) {
-    while !tls_pki::shutdown_requested() {
+    loop {
         let capi = net::accept(api_fd, 50);
-        if capi > 0 {
+        let _, stopped = qpoll<AgentProxyStop>();
+        let shutdown = tls_pki::shutdown_requested();
+        if cluster_ctx::proxy_should_forward(capi,stopped,shutdown) {
             var dh: u8[>..] = []; dh.append(dst_host[..]);
-            let _ = thread_spawn(agent_tcp_fwd_thread, capi, dh[..], dst_port);
-        }
+            let worker = thread_spawn(agent_tcp_fwd_thread, capi, dh[..], dst_port);
+            if worker <= 0 { net::close(capi); }
+        } else if capi > 0 { net::close(capi); }
+        if stopped { break; }
+        // Stop accepting immediately on a signal. The owner sends exactly one
+        // message on every return path, including credential and CRI failures.
+        if shutdown { let _ = qget<AgentProxyStop>(); break; }
     }
 }
 
@@ -1933,9 +1943,17 @@ fn run_agent_forever(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClie
         if ing443_fd6 > 0 { net::close(ing443_fd6); }
     }
     let interval = if cfg.tick_ms >= 100 { cfg.tick_ms } else { 500 };
+    var proxy_tid: i64 = 0;
     if cfg.api_proxy_fd > 0 {
         var api_dh: u8[>..] = []; api_dh.append(cfg.server_host[..]);
-        let _ = thread_spawn(agent_api_proxy_thread, cfg.api_proxy_fd, api_dh[..], cfg.server_port);
+        proxy_tid = thread_spawn(agent_api_proxy_thread, cfg.api_proxy_fd, api_dh[..], cfg.server_port);
+        if proxy_tid <= 0 { write_stderr("k3s agent: cannot start API proxy\n"); return 1; }
+    }
+    defer {
+        if proxy_tid > 0 {
+            qput(AgentProxyStop { .. });
+            thread_wait(proxy_tid);
+        }
     }
     var next_hb: i64 = 0;
     while !tls_pki::shutdown_requested() {

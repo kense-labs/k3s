@@ -10,6 +10,11 @@ import src.domain.cluster_ctx;
 import src.domain.config_ctx;
 
 fn check_model() {
+    assert(cluster_ctx::proxy_should_forward(1,false,false));
+    assert(!cluster_ctx::proxy_should_forward(0,false,false));
+    assert(!cluster_ctx::proxy_should_forward(-1,false,false));
+    assert(!cluster_ctx::proxy_should_forward(1,true,false));
+    assert(!cluster_ctx::proxy_should_forward(1,false,true));
     assert(config_ctx::configmap_value_fits(0,1048576));
     assert(config_ctx::configmap_value_fits(1048576,0));
     assert(!config_ctx::configmap_value_fits(1048576,1));

@@ -1,0 +1,3 @@
+K_VERIFY_LOCK_V1
+FN	cluster_ctx::proxy_should_forward	none	ff8fc07e46286458103f3e9a2908910435189d3d49c8dc1e75c0276d5daa73cc	flags=none|ens:live=(cluster_ctx::result == (((cluster_ctx::fd > 0) && !cluster_ctx::stopped) && !cluster_ctx::shutdown))
+BUNDLE_SHA256	3d718c56e2b504bec994ae822c923853f2d84b19eea4a4a2da34e43941ec53d6

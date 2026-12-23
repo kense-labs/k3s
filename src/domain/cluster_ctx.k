@@ -289,6 +289,13 @@ fn secret_wal_cleared(busy: i64, frames: i64, copied: i64) -> bool
     return copied == 0;
 }
 
+fn proxy_should_forward(fd: i64, stopped: bool, shutdown: bool) -> bool
+    ensures live: result == (fd > 0 && !stopped && !shutdown)
+{
+    if stopped || shutdown { return false; }
+    return fd > 0;
+}
+
 // Maintenance must not run early, including after an invalid clock sample.
 fn checkpoint_due(previous_ms: i64, now_ms: i64) -> bool
     ensures elapsed: result == (previous_ms >= 0 && now_ms >= previous_ms && now_ms - previous_ms >= 1000)
