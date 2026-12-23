@@ -451,16 +451,66 @@ fn hostport_entries_conflict(ex_a: const u8[:], hp_a: i64, ex_b: const u8[:], hp
                 let hip_b: const u8[:] = if ib { pod_wire::field(ib, "hostIP") } else { "" };
                 let pr_b_raw: const u8[:] = if ib { pod_wire::field(ib, "protocol") } else { "" };
                 let proto_b: const u8[:] = if pr_b_raw.len > 0 { pr_b_raw } else { "TCP" };
-                if port_b == port_a && proto_a == proto_b {
-                    let ip_ov = hip_a.len == 0 || hip_a == "0.0.0.0" || hip_b.len == 0 || hip_b == "0.0.0.0" || hip_a == hip_b;
-                    if ip_ov { return true; }
-                }
+                if workload_ctx::host_port_conflict(port_a,port_b,proto_a == proto_b,
+                    hip_a.len == 0 || hip_a == "0.0.0.0",hip_b.len == 0 || hip_b == "0.0.0.0",
+                    hip_a == hip_b) { return true; }
                 if ib { ib .= ib.next; if !ib { done_b = true; } } else { done_b = true; }
             }
         }
         if ia { ia .= ia.next; if !ia { done_a = true; } } else { done_a = true; }
     }
     return false;
+}
+
+// A fresh query is needed after each launch. Read only the two fields used
+// by the overlap predicate. A secondary hostPort can differ from host_port.
+fn running_host_port_conflict(db: const kboot_orm::Db&, pod: const workload_ctx::PodAggregate&) -> bool, bool {
+    let stmt, err = kboot_orm::db_prepare(db,
+        "SELECT host_port,template_extra FROM k3s_pods WHERE node_name=? AND id<>? AND phase='Running' AND deletion_timestamp_ms=0 AND host_port>0");
+    if kboot_ddd::is_err(err) { return false,false; }
+    defer kboot_orm::sqlite_finalize(stmt);
+    if kboot_orm::sqlite_bind_text(stmt,1,pod.node_name[..]) != 0 ||
+       kboot_orm::sqlite_bind_text(stmt,2,pod.meta.id[..]) != 0 { return false,false; }
+    var extra: u8[>..] = [];
+    var rc = kboot_orm::sqlite_step(stmt);
+    while rc == kboot_orm::SQLITE_ROW {
+        extra.clear();
+        let port = kboot_orm::sqlite_col_int(stmt,0);
+        if port <= 0 || port > 65535 || kboot_orm::sqlite_col_text(stmt,1,extra) != 1 ||
+           extra.len > 65535 { return false,false; }
+        if hostport_entries_conflict(pod.extra[..],pod.host_port,extra[..],port) { return true,true; }
+        rc = kboot_orm::sqlite_step(stmt);
+    }
+    return false,rc == kboot_orm::SQLITE_DONE;
+}
+
+// A stale scheduling snapshot may not fail a replacement or an adopted Pod.
+// Recheck under the writer lock only when a conflict was observed.
+fn fail_host_port_conflict(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
+                           pod: const workload_ctx::PodAggregate&, now_ms: i64) -> bool {
+    if kboot_ddd::is_err(kboot_orm::db_begin(db)) { return false; }
+    var committed = false;
+    defer { if !committed { let _ = kboot_orm::db_rollback(db); } }
+    let conflict, ok = running_host_port_conflict(db,pod);
+    if !ok || !conflict { return false; }
+    let rv, failure = schema::next_rv(db);
+    if kboot_ddd::is_err(failure) { return false; }
+    let stmt, err = kboot_orm::db_prepare(db,
+        "UPDATE k3s_pods SET phase='Failed', ready=0, message='Pod failed due to conflicting hostPort', rv=?, version=version+1, updated_at_ms=? WHERE id=? AND version=? AND node_name=? AND node_uid=? AND phase='Scheduled' AND deletion_timestamp_ms=0");
+    if kboot_ddd::is_err(err) { return false; }
+    defer kboot_orm::sqlite_finalize(stmt);
+    if kboot_orm::sqlite_bind_int(stmt,1,rv) != 0 ||
+       kboot_orm::sqlite_bind_int(stmt,2,now_ms) != 0 ||
+       kboot_orm::sqlite_bind_text(stmt,3,pod.meta.id[..]) != 0 ||
+       kboot_orm::sqlite_bind_int(stmt,4,pod.meta.loaded_version) != 0 ||
+       kboot_orm::sqlite_bind_text(stmt,5,pod.node_name[..]) != 0 ||
+       kboot_orm::sqlite_bind_text(stmt,6,pod.node_uid[..]) != 0 ||
+       kboot_orm::sqlite_step(stmt) != kboot_orm::SQLITE_DONE ||
+       kboot_orm::sqlite_changes(db.handle) != 1 { return false; }
+    if kboot_ddd::is_err(kboot_orm::db_commit(db)) { return false; }
+    committed = true;
+    let _ = kboot_realtime::hub_publish(hub,"pods","MODIFIED","{}");
+    return true;
 }
 
 fn start_scheduled_pod(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClient&,
@@ -474,31 +524,9 @@ fn start_scheduled_pod(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeC
     var node = cluster_ctx::NodeAggregate { .. };
     if !prepare_pod_start(db,rt,pod,cm_env,sec_env,bind_host_path,node) { return false; }
     if pod.host_port > 0 {
-        var npods: workload_ctx::PodAggregate[>..] = [];
-        if !kboot_ddd::is_err(apiserver_service::qry_list_pods(db, "", npods)) {
-            var hp_conflict = false;
-            for oi in npods.len {
-                let op = npods[oi];
-                if op.meta.id[..] == pod.meta.id[..] || op.deletion_timestamp_ms > 0 { continue; }
-                if op.node_name[..] == pod.node_name[..] && op.phase[..] == "Running" &&
-                   hostport_entries_conflict(pod.extra[..], pod.host_port, op.extra[..], op.host_port) {
-                    hp_conflict = true; break;
-                }
-            }
-            if hp_conflict {
-                let rv_hp, _ = schema::next_rv(db);
-                let st_hp, err_hp = kboot_orm::db_prepare(db, "UPDATE k3s_pods SET phase='Failed', ready=0, message='Pod failed due to conflicting hostPort', rv=?, version=version+1, updated_at_ms=? WHERE id=? AND deletion_timestamp_ms=0");
-                if !kboot_ddd::is_err(err_hp) {
-                    let _ = kboot_orm::sqlite_bind_int(st_hp, 1, rv_hp);
-                    let _ = kboot_orm::sqlite_bind_int(st_hp, 2, kboot_ddd::now_ms());
-                    let _ = kboot_orm::sqlite_bind_text(st_hp, 3, pod.meta.id[..]);
-                    let _ = kboot_orm::sqlite_step(st_hp);
-                    kboot_orm::sqlite_finalize(st_hp);
-                    let _ = kboot_realtime::hub_publish(hub, "pods", "MODIFIED", "{}");
-                }
-                return true;
-            }
-        }
+        let conflict, ok = running_host_port_conflict(db,pod);
+        if !ok { return false; }
+        if conflict { return fail_host_port_conflict(db,hub,pod,kboot_ddd::now_ms()); }
     }
     append_svc_env_entries(db, pod.ns[..], cm_env);
     var sa_dir: u8[>..] = [];
@@ -1034,17 +1062,7 @@ fn sync_observed(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClient&
                     }
                 }
                 if hp_conflict {
-                    let rv_hp, _ = schema::next_rv(db);
-                    let st_hp, err_hp = kboot_orm::db_prepare(db, "UPDATE k3s_pods SET phase='Failed', ready=0, message='Pod failed due to conflicting hostPort', rv=?, version=version+1, updated_at_ms=? WHERE id=? AND deletion_timestamp_ms=0");
-                    if !kboot_ddd::is_err(err_hp) {
-                        let _ = kboot_orm::sqlite_bind_int(st_hp, 1, rv_hp);
-                        let _ = kboot_orm::sqlite_bind_int(st_hp, 2, now_ms);
-                        let _ = kboot_orm::sqlite_bind_text(st_hp, 3, pod.meta.id[..]);
-                        let _ = kboot_orm::sqlite_step(st_hp);
-                        kboot_orm::sqlite_finalize(st_hp);
-                        let _ = kboot_realtime::hub_publish(hub, "pods", "MODIFIED", "{}");
-                    }
-                    ops += 1;
+                    if fail_host_port_conflict(db,hub,pod,now_ms) { ops += 1; }
                     continue;
                 }
             }

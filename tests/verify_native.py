@@ -7,6 +7,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SCOPES = {
+    "workload_ctx::host_port_conflict": ("host_port_conflict", ("overlaps",)),
     "workload_ctx::deletion_generation": ("deletion_generation", ("rejected","successor")),
     "workload_ctx::allow_host_ports": ("host_ports", ("authorized",)),
     "cluster_ctx::worker_trim_due": ("worker_trim", ("eligible",)),

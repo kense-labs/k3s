@@ -12,6 +12,12 @@ import src.domain.enterprise_ctx;
 import src.domain.config_ctx;
 
 fn check_model() {
+    assert(workload_ctx::host_port_conflict(1,1,true,true,false,false));
+    assert(workload_ctx::host_port_conflict(65535,65535,true,false,false,true));
+    assert(!workload_ctx::host_port_conflict(0,0,true,true,true,true));
+    assert(!workload_ctx::host_port_conflict(80,80,false,true,true,true));
+    assert(!workload_ctx::host_port_conflict(80,80,true,false,false,false));
+    assert(!workload_ctx::host_port_conflict(80,81,true,true,true,true));
     assert(workload_ctx::deletion_generation(0)==0);
     assert(workload_ctx::deletion_generation(1)==2);
     assert(workload_ctx::deletion_generation(9223372036854775806)==9223372036854775807);

@@ -603,3 +603,12 @@ fn deletion_generation(current: i64) -> i64
     if current < 1 || current == 9223372036854775807 { return 0; }
     return current + 1;
 }
+
+// Bind conflicts require the same transport and a shared address. Empty
+// hostIP and the IPv4 wildcard are represented by the wildcard inputs.
+fn host_port_conflict(a: i64, b: i64, same_protocol: bool, any_a: bool, any_b: bool, same_ip: bool) -> bool
+    ensures overlaps: result == (a > 0 && b == a && same_protocol && (any_a || any_b || same_ip))
+{
+    if a <= 0 || b != a || !same_protocol { return false; }
+    return same_ip || any_a || any_b;
+}

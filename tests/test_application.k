@@ -14,7 +14,55 @@ import k3s.src.application.enterprise_service;
 import k3s.src.application.scheduler_service;
 import k3s.src.application.controller_service;
 
+import k3s.src.application.kubelet_service;
+
+fn check_host_port_conflicts() {
+    var db, open_err = kboot_orm::db_open_sqlite(":memory:");
+    assert(!kboot_ddd::is_err(open_err));
+    defer kboot_orm::db_close(db);
+    assert(!kboot_ddd::is_err(schema::migrate_all(db)));
+    var hub = kboot_realtime::WakeHub { .. };
+    assert(!kboot_ddd::is_err(kboot_orm::db_exec(db,"""
+        INSERT INTO k3s_pods(id,namespace,name,image,run_uid,run_gid,non_root,deny_escalation,read_only_root,
+            created_at_ms,updated_at_ms,node_name,node_uid,host_port,phase,template_extra)
+        VALUES ('a','default','candidate','img',405,405,1,1,1,1,1,'node','n',4000,'Scheduled',''),
+               ('b','other','holder','img',405,405,1,1,1,1,1,'node','n',5000,'Running',
+                '{"ports":[{"hostPort":5000},{"hostIP":"127.0.0.1","hostPort":4000}]}'),
+               ('c','other','remote','img',405,405,1,1,1,1,1,'remote','r',4000,'Running','');
+    """)));
+    var pod = workload_ctx::PodAggregate { .. };
+    let found, err = apiserver_service::qry_get_pod(db,"default","candidate",pod);
+    assert(found && !kboot_ddd::is_err(err));
+    let conflict, ok = kubelet_service::running_host_port_conflict(db,pod);
+    assert(ok && conflict);
+    let udp = "{\"ports\":[{\"hostPort\":4000,\"protocol\":\"UDP\"}]}";
+    let tcp = "{\"ports\":[{\"hostPort\":4000,\"hostIP\":\"127.0.0.1\"}]}";
+    let other = "{\"ports\":[{\"hostPort\":4000,\"hostIP\":\"127.0.0.2\"}]}";
+    assert(!kubelet_service::hostport_entries_conflict(udp,4000,tcp,4000));
+    assert(!kubelet_service::hostport_entries_conflict(other,4000,tcp,4000));
+    assert(kubelet_service::hostport_entries_conflict(tcp,4000,"",4000));
+    let before = schema::current_rv(db);
+    assert(!kboot_ddd::is_err(kboot_orm::db_exec(db,"UPDATE k3s_pods SET deletion_timestamp_ms=7 WHERE id='b'")));
+    let released, read_ok = kubelet_service::running_host_port_conflict(db,pod);
+    assert(read_ok && !released);
+    assert(!kubelet_service::fail_host_port_conflict(db,hub,pod,8));
+    assert(!kboot_ddd::is_err(kboot_orm::db_exec(db,"UPDATE k3s_pods SET deletion_timestamp_ms=0,version=version+1")));
+    assert(!kubelet_service::fail_host_port_conflict(db,hub,pod,9));
+    assert(schema::current_rv(db)==before);
+    let fresh, reread = apiserver_service::qry_get_pod(db,"default","candidate",pod);
+    assert(fresh && !kboot_ddd::is_err(reread) && pod.phase[..]=="Scheduled");
+    assert(kubelet_service::fail_host_port_conflict(db,hub,pod,10));
+    assert(!kubelet_service::fail_host_port_conflict(db,hub,pod,11));
+    assert(schema::current_rv(db)==before+1);
+    let failed, final_err = apiserver_service::qry_get_pod(db,"default","candidate",pod);
+    assert(failed && !kboot_ddd::is_err(final_err) && pod.phase[..]=="Failed");
+    assert(!kboot_ddd::is_err(kboot_orm::db_exec(db,"DROP TABLE k3s_pods")));
+    let missing, available = kubelet_service::running_host_port_conflict(db,pod);
+    assert(!missing && !available);
+}
+
 fn main() {
+    check_host_port_conflicts();
     var db, eopen = kboot_orm::db_open_sqlite(":memory:");
     assert(!kboot_ddd::is_err(eopen));
     defer kboot_orm::db_close(db);
