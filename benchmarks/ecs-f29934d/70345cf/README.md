@@ -27,3 +27,7 @@ Candidate minus control wall time in milliseconds was +17.43, −376.71, −162.
 Recompute with `python3 -B tests/report_runtime_pairs.py benchmarks/ecs-f29934d/70345cf/paired`. It checks trial order, digests, guest identities, exit statuses and resource data. A failed trial makes the comparison fail and suppresses the paired timing statistic.
 
 A separate instrumented run following the ten trials failed its immediate Running assertion after 11.615 s. See memory-failure.txt. The observer ran before the burst. No post-deletion snapshot exists for this failed run. This failure prevents promotion.
+
+The next two memory runs also failed. guest-56 replied before its StartContainer audit event and guest-74 did so in round 2 of the third run. The immediate API phase was Pending in all three failed samples. A subsequent SQLite read found Running. Only the third run reached a complete first drain. Its server RSS grew from 32,828 to 110,844 KiB. Anonymous mappings of size 2,095,104 KiB accounted for 37,992 resident KiB after drain, and the 2,048 KiB mapping group grew from 3,884 to 32,500 KiB. Both samples showed zero anonymous huge pages and 71 server FDs. There is no ten-second quiescent sample from these failures.
+
+On macOS K v0.9.3-3-g3b7fb1f-dirty, make audit test build verify check-start-recovery passed. The uncached native gate covered 35 functions and 51 named clauses. The ten unified models matched native and TLC state counts. Linux node2 passed the release suite. These gates do not certify the failed concurrent publication boundary.
