@@ -14,7 +14,7 @@ dependencies {
     kboot_orm = { git = "kense-labs/kboot-orm" ref = "0a89651d7fbe4420ff9de115487438a620261c06" }
     kboot_realtime = { git = "kense-labs/kboot-realtime" ref = "main" }
     kcli = { git = "kense-labs/kcli" ref = "main" }
-    crypto_tls = { git = "kense-labs/k-crypto-tls" ref = "8b8f1efa5713942dbd0a3d541f4d348e6ec1ad58" }
+    crypto_tls = { git = "kense-labs/k-crypto-tls" ref = "bf13eac23329338dd82829433a6b27b2464daeb4" }
 }
 
 test {
