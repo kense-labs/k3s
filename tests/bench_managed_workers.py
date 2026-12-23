@@ -43,6 +43,42 @@ def run(binary):
                 raise RuntimeError("missing managed CRI")
             for pid in pids:
                 (group/"cgroup.procs").write_text(str(pid))
+            churn = []
+
+            def members():
+                return set(map(int, (group/"cgroup.procs").read_text().split()))
+
+            def sample_pss():
+                # A helper can exit between reading cgroup.procs and scanning /proc.
+                # Never accept partial PSS or lose a long-lived process.
+                for _ in range(4):
+                    before = members()
+                    if not pids <= before:
+                        raise RuntimeError("managed process disappeared")
+                    value = None
+                    if before == bench.proc_tree_pids(proc.pid):
+                        try:
+                            total = 0
+                            for pid in before:
+                                data = Path(f"/proc/{pid}/smaps_rollup").read_text()
+                                total += int(next(line.split()[1] for line in data.splitlines()
+                                                  if line.startswith("Pss:")))
+                            if total <= 0:
+                                raise RuntimeError("empty PSS measurement")
+                            value = total / 1024
+                        except (FileNotFoundError, ProcessLookupError):
+                            pass
+                    after = members()
+                    tree = bench.proc_tree_pids(proc.pid)
+                    if not pids <= after or not pids <= tree:
+                        raise RuntimeError("managed tree changed")
+                    if value is not None and before == after == tree:
+                        return value
+                    churn.append(dict(before=sorted(before), after=sorted(after),
+                                      tree=sorted(tree), complete=value is not None))
+                    time.sleep(.005)
+                raise RuntimeError(f"unstable process accounting {churn[-4:]}")
+
             body = dict(apiVersion="v1",kind="ConfigMap",metadata=dict(name=load.NAME,namespace="default"),data=load.DATA)
             if bench.https_one(port,ctx,"POST",load.BASE,json.dumps(body).encode())[0]!=201:
                 raise RuntimeError("cannot create fixture")
@@ -53,7 +89,7 @@ def run(binary):
             idle = []
             for _ in range(15):
                 time.sleep(1)
-                idle.append(load.pss(group,proc.pid))
+                idle.append(sample_pss())
             seconds = time.monotonic()-t0
             idle_cpu = load.counters(group)-cpu0
             after = switches(proc.pid)
@@ -69,7 +105,7 @@ def run(binary):
                     cpu = load.counters(group)
                     samples = []
                     while not all(j.done() for j in jobs):
-                        samples.append(load.pss(group,proc.pid))
+                        samples.append(sample_pss())
                         concurrent.futures.wait(jobs,timeout=.5)
                     elapsed = time.monotonic()-start
                     used = load.counters(group)-cpu
@@ -85,7 +121,7 @@ def run(binary):
                 raise RuntimeError("invalid managed sample")
             row = dict(sha256=hashlib.sha256(Path(binary).read_bytes()).hexdigest(),
                        idle_s=seconds,idle_cpu_us=idle_cpu,idle_pss_mib=idle,voluntary_switches=changes,
-                       stable_threads=len(common),processes=len(pids),mixed=mixed)
+                       stable_threads=len(common),processes=len(pids),churn=churn,mixed=mixed)
         finally:
             bench.stop_proc(proc)
             log.close()
