@@ -1227,7 +1227,7 @@ fn cmd_delete_pod(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                   ns: const u8[:], name: const u8[:], now_ms: i64,
                   corr: const kboot_ddd::CorrelationContext&,
                   out: workload_ctx::PodAggregate&,
-                  uid: const u8[:], version: const u8[:]) -> kboot_ddd::DomainError {
+                  uid: const u8[:], version: const u8[:], bump_generation: bool = false) -> kboot_ddd::DomainError {
     // Acquire the SQLite writer before reading the CAS version. A status
     // commit that wins the writer lock must be visible to this deletion.
     let eb = kboot_orm::db_begin(db);
@@ -1252,7 +1252,7 @@ fn cmd_delete_pod(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     let rv, rerr = schema::next_rv(db);
     if kboot_ddd::is_err(rerr) { return rerr; }
 
-    let err = mark_pod_terminating(db,pod,now_ms,rv,events,corr);
+    let err = mark_pod_terminating(db,pod,now_ms,rv,events,corr,bump_generation);
     if kboot_ddd::is_err(err) { return err; }
     committing = true;
     let ec = commit_uow(db, events, hub, "pods");
@@ -1301,9 +1301,9 @@ fn advance_deletion_generation(pod: workload_ctx::PodAggregate&) -> bool {
 // The caller owns the write transaction and publishes events only after commit.
 fn mark_pod_terminating(db: const kboot_orm::Db&, pod: workload_ctx::PodAggregate&,
                         now_ms: i64, rv: i64, events: kboot_ddd::EventCollector&,
-                        corr: const kboot_ddd::CorrelationContext&) -> kboot_ddd::DomainError {
+                        corr: const kboot_ddd::CorrelationContext&, bump_generation: bool = false) -> kboot_ddd::DomainError {
     if pod.deletion_timestamp_ms > 0 { return kboot_ddd::ok_err(); }
-    if !advance_deletion_generation(pod) {
+    if bump_generation && !advance_deletion_generation(pod) {
         return kboot_ddd::err_infra("pod_generation","cannot persist deletion generation");
     }
     let err = workload_ctx::pod_request_delete(pod,now_ms,events,corr);

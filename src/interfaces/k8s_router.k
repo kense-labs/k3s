@@ -5110,7 +5110,9 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         var adm_del: u8[>..] = [];
         let aderr = enterprise_router::evaluate_admission_webhooks(db, ctx.krun, ctx.node_name[..], ctx.relay_secret[..], "pods", ns, str("{\"metadata\":{\"name\":\"", name, "\"}}")[..], adm_del, "DELETE");
         if kboot_ddd::is_err(aderr) { reply_err(resp, aderr); return; }
-        let err = apiserver_service::cmd_delete_pod(db, hub, ns, name, kboot_ddd::now_ms(), corr, pod, uid[..], version[..]);
+        // Only direct Pod DELETE advances metadata.generation. Internal cleanup
+        // must preserve the absence of a projection descriptor.
+        let err = apiserver_service::cmd_delete_pod(db, hub, ns, name, kboot_ddd::now_ms(), corr, pod, uid[..], version[..], true);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
         // Cycle-safe GC cascade for Pod->Pod ownerReferences (unless propagationPolicy=Orphan)
         if find(req.body[..], "\"Orphan\"") < 0 && find(req.query[..], "Orphan") < 0 && pod.meta.id.len > 0 {
