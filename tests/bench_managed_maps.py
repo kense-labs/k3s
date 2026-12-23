@@ -16,6 +16,7 @@ from bench_pod_burst import group_path, members
 def summarize(lines):
     groups = Counter()
     counts = Counter()
+    anonymous = Counter()
     huge = 0
     current = None
     for line in lines:
@@ -36,14 +37,18 @@ def summarize(lines):
         elif line.startswith("Rss:"):
             if current is None or line.split()[2] != "kB":
                 raise ValueError("invalid smaps RSS")
-            groups[current] += int(line.split()[1])
+            resident = int(line.split()[1])
+            groups[current] += resident
+            if current == "anonymousOther" and resident:
+                anonymous[size] += resident
             counts[current] += 1
             current = None
         elif line.startswith("AnonHugePages:"):
             huge += int(line.split()[1])
     if current is not None or sum(groups.values()) <= 0:
         raise ValueError("incomplete smaps")
-    return dict(rssKiB=sum(groups.values()), residentKiB=groups, mappings=counts, anonHugeKiB=huge)
+    return dict(rssKiB=sum(groups.values()), residentKiB=groups, mappings=counts, anonHugeKiB=huge,
+                largestAnonymousGroupsKiB=anonymous.most_common(12))
 
 
 def measure(binary, group):

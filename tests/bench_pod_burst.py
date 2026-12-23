@@ -177,7 +177,7 @@ def exercise(root,n,group,server,port,sock,tag):
                     samples=sorted(results,key=lambda x:x["reply_s"]))
 
 
-def main(n, rounds):
+def main(n, rounds, observer=None):
     if not __debug__:
         raise RuntimeError("enable assertions for the CRI and Running checks")
     group = group_path()
@@ -192,12 +192,19 @@ def main(n, rounds):
         port = int(args[args.index("--https-listen-port")+1])
         with process(args) as child:
             until(lambda: (root/"kubeconfig.yaml").exists() and serving(root,port),"startup",child)
+            if observer:
+                observer(child.pid, "idle")
             results = []
             for i in range(rounds):
                 result = exercise(root,n,group,child.pid,port,str(state/"cri.sock"),tag)
                 result["round"] = i + 1
                 results.append(result)
                 print(json.dumps(result),flush=True)
+                if observer:
+                    observer(child.pid, f"drained-{i+1}")
+            if observer:
+                time.sleep(10)
+                observer(child.pid, "quiescent")
         if members(group)!={os.getpid()}:
             raise RuntimeError("surviving processes after stop")
         if any(r["after"][k]["fds"]>r["before"][k]["fds"] for r in results for k in ("server","gateway")):
