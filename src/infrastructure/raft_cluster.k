@@ -502,7 +502,10 @@ fn replicate_to_quorum(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_
         m.commit_index += 1;
         m.last_applied = m.commit_index;
         m.last_rv = schema::current_rv(db);
-        if !encode_db_delta_or_snap(db, data_dir, "snap", delta_b64, snap_b64) {
+        // A blocked delta staging path may still allow a full snapshot.
+        // Never acknowledge the change without actual peer confirmation.
+        if !encode_db_delta_or_snap(db, data_dir, "snap", delta_b64, snap_b64) &&
+           !encode_db_snapshot_gz_b64(db, data_dir, "full", snap_b64) {
             return false;
         }
     }

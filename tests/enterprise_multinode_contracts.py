@@ -2044,12 +2044,17 @@ def run_block3_raft_ha_and_crossnode_relay(tmp: Path, demo_tar: Path, tag: str):
         l2_dir = directories[l2]
         # Replicate snapshot backup fail (raft_cluster:349!)
         block_rep_dir = l2_dir / ".raft-snap.db"
-        block_rep_dir.mkdir(exist_ok=True)
+        def block_delta_path():
+            block_rep_dir.mkdir()
+            return True
+        wait_until(block_delta_path, "acquire idle snapshot staging path")
         try:
             api_json(l2, "POST", "/api/v1/namespaces/default/configmaps", tok,
                      {"metadata": {"name": "cm-rep-fail"}, "data": {"k": "v"}}, expected=(200, 201), ca_path=ca1)
         finally:
             block_rep_dir.rmdir()
+        wait_until(lambda: api_req(f2, "GET", "/api/v1/namespaces/default/configmaps/cm-rep-fail",
+                                   tok, ca_path=ca1)[0] == 200, "fallback snapshot on follower")
         # bootstrap_join CA write fail (raft_cluster:306)
         dd_jfail = tmp / "r_jfail"
         (dd_jfail / "tls/server-ca.crt").mkdir(parents=True)
@@ -2130,6 +2135,16 @@ def run_block4_split_roles(tmp: Path, demo_tar: Path, tag: str):
     dd.mkdir()
     p = free_port()
     tok = "split-role-tok"
+    invalid = tmp / "damaged-raft"
+    invalid.mkdir()
+    for raw in (b"", b"{", b"{}", b'{"enabled":false}', b'{"enabled":true}'):
+        meta = invalid / "raft-meta.json"
+        meta.write_bytes(raw)
+        failed = subprocess.run([K3S, "server", "--disable-agent", "--data-dir", str(invalid),
+                                 "--https-listen-port", str(free_port()), "--token", tok],
+                                capture_output=True, timeout=10)
+        assert failed.returncode == 1 and b"invalid Raft metadata" in failed.stderr, failed.stderr
+        assert meta.read_bytes() == raw and not (invalid / "state.db").exists()
     # CLI validation error paths (cli.k:2004,2081,2106,2168,2172,2176) + supervisor port bind failure (cli.k:2386-2388)
     for bad_args in [
         ["server", "--data-dir", str(tmp / "badcli"), "--supervisor-port", "99999"],
@@ -2289,7 +2304,7 @@ def run_block4_split_roles(tmp: Path, demo_tar: Path, tag: str):
         srv_ns.terminate()
         srv_ns.wait(timeout=12)
 
-    # Deterministic 2-server --disable-agent Raft heartbeat catch-up (zero background agent writes -> guaranteed hits raft_cluster:400-412!)
+    # Keep a voting majority online throughout the heartbeat catch-up write.
     dd_ca, dd_cb = tmp / "hb_a", tmp / "hb_b"
     dd_ca.mkdir(); dd_cb.mkdir()
     pa, pb = free_port(), free_port()
@@ -2300,6 +2315,7 @@ def run_block4_split_roles(tmp: Path, demo_tar: Path, tag: str):
     ], stdout=open(tmp / "hba.log", "w"), stderr=subprocess.STDOUT)
     sb = None
     sb2 = None
+    sc = None
     try:
         ca_hb = dd_ca / "tls/server-ca.crt"
         wait_ready(pa, tok, ca_hb)
@@ -2309,12 +2325,21 @@ def run_block4_split_roles(tmp: Path, demo_tar: Path, tag: str):
             "--https-listen-port", str(pb), "--token", tok, "--ca-cert", str(ca_hb), "--tick-ms", "150",
         ], stdout=open(tmp / "hbb.log", "w"), stderr=subprocess.STDOUT)
         wait_ready(pb, tok, ca_hb)
+        pc = free_port()
+        sc = subprocess.Popen([
+            K3S, "server", "--server", f"https://127.0.0.1:{pa}", "--disable-agent",
+            "--data-dir", str(tmp/"hb_c"), "--node", "hb-c", "--node-ip", "127.0.0.1",
+            "--https-listen-port", str(pc), "--token", tok, "--ca-cert", str(ca_hb), "--tick-ms", "150",
+        ], stdout=open(tmp / "hbc.log", "w"), stderr=subprocess.STDOUT)
+        wait_ready(pc, tok, ca_hb)
         # Stop follower hb-b, write cm-hb-catchup on leader hb-a, restart hb-b -> leader heartbeat sees applied < commitIndex and sends catch-up snapshot!
         sb.terminate()
         sb.wait(timeout=12)
         sb = None
         api_json(pa, "POST", "/api/v1/namespaces/default/configmaps", tok,
                  {"metadata": {"name": "cm-hb-catchup"}, "data": {"ok": "1"}}, ca_path=ca_hb)
+        assert api_req(pc, "GET", "/api/v1/namespaces/default/configmaps/cm-hb-catchup",
+                       tok, ca_path=ca_hb)[0] == 200
         sb2 = subprocess.Popen([
             K3S, "server", "--disable-agent",
             "--data-dir", str(dd_cb), "--node", "hb-b", "--node-ip", "127.0.0.1",
@@ -2323,6 +2348,9 @@ def run_block4_split_roles(tmp: Path, demo_tar: Path, tag: str):
         wait_ready(pb, tok, ca_hb)
         wait_until(lambda: api_req(pb, "GET", "/api/v1/namespaces/default/configmaps/cm-hb-catchup", tok, ca_path=ca_hb)[0] == 200,
                    "hb-b caught up cm-hb-catchup via heartbeat", timeout=15.0)
+        sc.terminate()
+        sc.wait(timeout=12)
+        sc = None
         # Stop leader hb-a while follower hb-b stays up: forwarding a write to dead hb-a deterministically hits raft_cluster:765 (503)!
         sa.terminate()
         sa.wait(timeout=12)
@@ -2330,10 +2358,10 @@ def run_block4_split_roles(tmp: Path, demo_tar: Path, tag: str):
         api_json(pb, "POST", "/api/v1/namespaces/default/configmaps", tok,
                  {"metadata": {"name": "cm-dead-leader"}}, expected=(503,), ca_path=ca_hb)
     finally:
-        for pr in (sb2, sb, sa):
+        for pr in (sc, sb2, sb, sa):
             if pr is not None and pr.poll() is None:
                 pr.terminate()
-        for pr in (sb2, sb, sa):
+        for pr in (sc, sb2, sb, sa):
             if pr is not None and pr.poll() is None:
                 pr.wait(timeout=12)
 

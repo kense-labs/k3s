@@ -3044,7 +3044,7 @@ async fn handle_tls_connection(fd: i64, sctx: k8s_router::ServerCtx, db: kboot_o
         }
         var watch = k8s_router::WatchFrame { .. };
         var fwd_state: i32 = 0;
-        if sctx.data_dir.len > 0 && req.method[..] != "GET" && req.method[..] != "HEAD" && req.method[..] != "OPTIONS" {
+        if sctx.raft_enabled && req.method[..] != "GET" && req.method[..] != "HEAD" && req.method[..] != "OPTIONS" {
             let fch = channel::open_bytes(2, 4194304);
             defer channel::release(fch);
             var ftid: i64 = 0;
@@ -3938,6 +3938,15 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
 
     let raft_meta_file = str(data_dir, "/raft-meta.json");
     let etcd_marker = str(data_dir, "/server/db/etcd/member");
+    if stat_kind(raft_meta_file[..],false) != 0 {
+        var persisted = raft_cluster::RaftMeta { .. };
+        if stat_kind(raft_meta_file[..],false) != 1 || !raft_cluster::load_meta(data_dir,persisted) ||
+           !persisted.enabled || persisted.self_name.len == 0 || persisted.cluster_secret.len == 0 ||
+           persisted.term <= 0 || persisted.peers_csv.len == 0 {
+            write_stderr("fatal: invalid Raft metadata; refusing standalone fallback\n");
+            return 1;
+        }
+    }
     if sys_node_mode && join_srv_buf.len > 0 && file_exists(raft_meta_file[..]) && !file_exists(etcd_marker[..]) {
         // Go K3s rejoin contract: `rm -rf /var/lib/rancher/k3s/server/db/etcd` forces fresh cluster rejoin
         let _ = delete_file(db_path[..]);
@@ -3992,7 +4001,9 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
             if find(existing_m.peers_csv[..], ",") >= 0 {
                 existing_m.role = "follower";
             }
-            let _ = raft_cluster::save_meta(data_dir, existing_m);
+            if !raft_cluster::save_meta(data_dir, existing_m) {
+                write_stderr("fatal: cannot update Raft metadata\n"); return 1;
+            }
         }
     }
 
@@ -4063,7 +4074,9 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
             cluster_secret: kboot_ddd::clip(tok_buf[..], 127),
             peers_csv: kboot_ddd::clip(str(node_name, "=", self_raft_url[..])[..], 1023),
         };
-        let _ = raft_cluster::save_meta(data_dir, init_m);
+        if !raft_cluster::save_meta(data_dir, init_m) {
+            write_stderr("fatal: cannot initialize Raft metadata\n"); return 1;
+        }
     }
     let enc_in = cli_get(app, inv, F_ENC_KEY);
     let enc_kid = cli_get(app, inv, F_ENC_KEY_ID);
