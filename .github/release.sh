@@ -48,6 +48,7 @@ export KRUN_BIN="$PWD/build/runtime/krun" KRUN_KNIX_BIN="$PWD/build/runtime/knix
 "$python" -B tests/network_policy_store.py
 if [[ "$PLATFORM" == linux-* ]]; then
   "$python" -B ../krun/tests/service_source_peer.py "$KRUN_BIN"
+  "$python" -B tests/probe_clusterip.py
 fi
 if [[ "$PLATFORM" == macos-arm64 ]]; then
   zig cc -target aarch64-linux-musl -static -fPIE -pie -O2 tests/volume_guest.c -o "$work/volume.elf"

@@ -2,6 +2,8 @@
 from contextlib import closing
 from pathlib import Path
 import socket
+import sys
+import time
 import subprocess
 import tempfile
 
@@ -36,6 +38,49 @@ def check_udp_route(root, server):
         assert client.send(b'?') == 1
         assert client.recv(4096) == b'A'
     print('PASS published UDP route to mixed guest on port 1053', flush=True)
+
+
+def withdraw_busy_udp(api, root, server):
+    # Local ClusterIPs can be direct Pod symlinks. A NodePort on the
+    # node address exercises the live relay without altering that fast path.
+    api.create(BASE+'services', 'relay', spec={'type': 'NodePort',
+               'selector': {'app': 'backend'}, 'ports': [
+                   dict(name='udp', protocol='UDP', port=5353, targetPort=1053, nodePort=30531)]})
+    api.call('/k3s/reconcile', 'POST')
+    def relay_ip():
+        rows = (root/'krun/overlay-routes.txt').read_text().splitlines()
+        return next((r[0] for r in map(str.split, rows)
+                     if len(r) == 5 and r[1] == '30531' and r[4] == 'udp'), None)
+    until(relay_ip, 'published UDP NodePort', server)
+    network = (root/'krun/network_id').read_text().strip()
+    assert len(network) == 24 and all(c in '0123456789abcdef' for c in network)
+    vip = Path('/tmp/knix-pod-' + network) / socket.inet_aton(relay_ip()).hex()
+    peer = vip / 'u30531'
+    until(peer.is_socket, 'UDP VIP relay', server)
+    assert not peer.is_symlink()
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as guest:
+        guest.settimeout(3)
+        guest.bind(str(root/'udp-client'))
+        guest.connect(str(peer))
+        assert guest.send(b'?') == 1
+        assert guest.recv(4096) == b'A'
+        # The mixed guest intentionally does not answer these requests.
+        for _ in range(8):
+            assert guest.send(b'!') == 1
+        started = time.monotonic()
+        api.call(BASE+'services/relay', 'DELETE', status=(200, 202, 204))
+        api.call('/k3s/reconcile', 'POST')
+        until(lambda: not peer.exists(), 'busy UDP VIP removal', server)
+        elapsed = time.monotonic() - started
+        assert elapsed < 1.5, elapsed
+        try:
+            guest.send(b'?')
+        except (BrokenPipeError, ConnectionRefusedError, ConnectionResetError):
+            pass
+        else:
+            raise AssertionError('removed VIP still accepts guest datagrams')
+    assert api.call(BASE+'pods/backend')['status']['phase'] == 'Running'
+    print('PASS busy UDP VIP removal with backend running, seconds', elapsed, flush=True)
 
 
 def check(api, tag, server, root):
@@ -84,6 +129,8 @@ def check(api, tag, server, root):
     until(finished, 'mixed client completion', server)
     assert all(result == ('Succeeded', 0) for result in results.values()), results
     check_udp_route(root, server)
+    if sys.platform == "linux":
+        withdraw_busy_udp(api, root, server)
 
 
 if __name__ == '__main__':
