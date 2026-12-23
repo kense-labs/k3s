@@ -1,0 +1,10 @@
+PASS ResourceQuota exact capacity, independent resource overflows and unchanged usage
+=== ALL 3 ENTERPRISE GA K3S + KRUN + KUBECTL E2E RUNS PASSED ===
+  [PASS] Suite 8 (startup & 12-pod scale + 0 leaks)
+  [PASS] Suite 8 (startup & 12-pod scale + 0 leaks)
+  [PASS] Suite 8 (startup & 12-pod scale + 0 leaks)
+ALL 8 k3s-go ENTERPRISE GA E2E PARITY SUITES PASSED (3/3 RUNS)!
+  [OK] quota scan and usage errors fail closed and permit retry
+Full E2E coverage unmet. 9540 of 40051 mapped lines missed
+b1a6f7c8facc7738e0540391c7ce84c886463830
+d27d5364a32750294d734870ca8f1b16b9afa1ff0c4b67ac4afdc850cfa177cd  build/live-coverage.json
