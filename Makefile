@@ -11,6 +11,7 @@ lock:
 audit:
 	"$(K)" audit --locked
 	python3 -B tests/architecture.py
+	python3 -B tests/runtime_pins.py
 
 # Set RUNTIME_PREBUILT to a directory containing krun, knix and (Linux only)
 # knix-bootstrap. Never fall back to compiling when a supplied input is invalid.
