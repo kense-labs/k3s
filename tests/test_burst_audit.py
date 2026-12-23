@@ -1,6 +1,9 @@
 """Negative controls for the Pod burst diagnostic."""
 import json
 import unittest
+import tempfile
+import shutil
+from report_paired_bursts import campaign
 from pathlib import Path
 from report_pod_burst import summarize
 from burst_audit import correlate, timestamp_ns
@@ -76,6 +79,43 @@ class BurstReportTest(unittest.TestCase):
     def test_missing_drain(self):
         self.raw.pop()
         self.assertRaisesRegex(ValueError,"incomplete",self.replay)
+
+
+class PairedReportTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        src = Path(__file__).resolve().parents[1]/"benchmarks/ecs-f29934d/7d9d0b6/paired"
+        self.folder = shutil.copytree(src, Path(tmp.name)/"paired")
+        self.builds = {
+            "68": "3d79488b2428ea2bf7cb42431bef736b6b56c817a33b57736d3761eb0eb716c5",
+            "72": "d2c613cf6d77808ad97b3f8b835fda8968bae4dd2885a9430d006515de4a3110",
+        }
+
+    def replay(self):
+        return campaign(self.folder, self.builds)
+
+    def test_alternating(self):
+        result = self.replay()
+        self.assertEqual(len(result["paired_mean_delta_s"]), 5)
+        self.assertEqual(len(result["runs"]), 10)
+
+    def test_order(self):
+        timeline = self.folder/"timeline"
+        timeline.write_text(timeline.read_text().replace("72-2", "68-2"))
+        self.assertRaisesRegex(ValueError, "reordered pair", self.replay)
+
+    def test_ignored_failure(self):
+        shutil.copyfile(self.folder/"status-72-1", self.folder/"status-68-1")
+        self.assertRaisesRegex(ValueError, "unexplained failure", self.replay)
+
+    def test_swapped_binary(self):
+        self.builds["68"] = "0" * 64
+        self.assertRaisesRegex(ValueError, "wrong build", self.replay)
+
+    def test_replayed_pair(self):
+        shutil.copyfile(self.folder/"out-72-1", self.folder/"out-72-2")
+        self.assertRaisesRegex(ValueError, "duplicate Pod", self.replay)
 
 
 if __name__ == "__main__":

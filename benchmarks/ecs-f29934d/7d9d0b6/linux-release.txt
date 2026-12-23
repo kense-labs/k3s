@@ -1,0 +1,38 @@
+d2c613cf6d77808ad97b3f8b835fda8968bae4dd2885a9430d006515de4a3110  build/k3s
+fe8edd05d5b3268e5c9d17ca8001376217398a66fcc9e2e111cd2540b09dfa9e  k.lock
+PASS independent agent API proxies, mTLS requests and listener shutdown
+PASS two independent agents resolve the API Service over UDP and TCP
+PASS ResourceQuota malformed POST/PATCH/PUT preserve state and numeric zero denies creation
+PASS ResourceQuota exact capacity, independent resource overflows and unchanged usage
+PASS static IP and mixed TCP/UDP Service, Endpoints and restart persistence
+PASS StorageClass projection failure rolls back document, event and revision before retry
+PASS atomic revision, outbox, rollout, scale, cascade, finalizers and UID reuse
+PASS pinned reader, WAL bytes 6756832 SIGKILL, 128 ConfigMaps, revisions and post-restart write
+PASS large ConfigMap name, values, PATCH, filtered and paginated list
+PASS exactly 1 MiB, excessive CREATE and merged PATCH rejected atomically
+PASS blocked partial CA publication, retry and new namespace
+PASS restart and corrupt rows fail closed on GET and LIST
+PASS LimitRange defaults, explicit bounds, corrupt storage and recovery
+PASS image validation, JSON patch, corrupt admission records, restore and unbind
+PASS offline legacy rebuild, original preserved and old data key absent
+PASS external KEK, isolated DB and snapshot, wrong key, online rotation and restore
+PASS CRD discovery, v2 JSON and protobuf, v3 group paths, served versions and deletion
+PASS client validity on API and supervisor
+PASS disconnected Always and absent Never image volumes
+PASS live ConfigMap refresh beside immutable image without another pull
+PASS assigned trust bundle selection, denied listing and revoked projection
+PASS node denied direct certificate creation and listing
+PASS stale worker denied Secret and ConfigMap until recovery
+PASS large ConfigMap refresh on assigned worker
+PASS assigned identity, denied substitution, token revocation and credential cleanup
+PASS automatic token renewal and explicit mount opt-out
+PASS renewal without user volumes and account replacement revocation
+PASS explicit API and OIDC projections, audience isolation, renewal and revocation
+PASS worker certificate request, matching key, scoped retrieval and deletion
+PASS assigned worker projected keys, refresh, wrong node/UID/version/source, deletion and CRI drain
+PASS first managed join with explicit CA and missing data directory
+PASS managed server, independent agent gateway, node UID binding, replacement and revocation, cordon, local and worker envFrom, lost and truncated start receipts, exclusive ownership, external endpoint and crash recovery
+PASS enterprise + multi-node Raft HA + cross-node relay + S3/gzip + YAML auto-deploy + M20-M25 contracts
+PASS both TLS listeners after idle and 128 concurrent mTLS requests in two bursts
+  [OK] server and agent Service src routes reach the remote Pod
+PASS enterprise + multi-node Raft HA + cross-node relay + S3/gzip + YAML auto-deploy + M20-M25 contracts
