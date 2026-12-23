@@ -1,0 +1,26 @@
+tracepoint:sched:sched_switch /@c[args->prev_pid] && !@r[args->prev_pid]/ { @out[args->prev_pid]=nsecs; }
+tracepoint:sched:sched_switch /@out[args->next_pid]/ { $t=args->next_pid; @off[$t]=@off[$t]+(nsecs-@out[$t]);delete(@out[$t]);}
+tracepoint:syscalls:sys_enter_fsync,tracepoint:syscalls:sys_enter_fdatasync /@c[tid] && !@r[tid]/ { printf("file %d %llu %llu %d %d\n",tid,@d[tid],@frame[tid],args->fd+1==@wal[tid],@header[tid]==args->fd+1); if (@header[tid]==args->fd+1) { @hs[tid]=1; } delete(@header[tid]); @io[tid]=nsecs; }
+tracepoint:syscalls:sys_exit_fsync,tracepoint:syscalls:sys_exit_fdatasync /@io[tid]/ { if (@hs[tid]) { @dur[tid]=@dur[tid]+(nsecs-@io[tid]);delete(@hs[tid]); } @sync[tid]=@sync[tid]+(nsecs-@io[tid]);delete(@io[tid]); }
+tracepoint:syscalls:sys_enter_pwrite64 /@c[tid] && !@r[tid]/ {
+ if (args->count==24 && args->pos>=32 && ((uint64)args->pos-32)%4120==0) { @frame[tid]=((uint64)args->pos-32)/4120+1; @wal[tid]=args->fd+1; }
+ if (args->pos==0 && args->count==32) { @header[tid]=args->fd+1; } else { delete(@header[tid]); }
+}
+BEGIN { printf("ready\n"); }
+uprobe:BIN:k8s_router_dispatch_* { @d[tid]=nsecs; }
+uprobe:BIN:apiserver_service_cmd_write_configmap_* /@d[tid]/ { @w[tid]=nsecs; }
+uprobe:BIN:kboot_orm_db_begin_* /@w[tid]/ { @b[tid]=nsecs; }
+uretprobe:BIN:kboot_orm_db_begin_* /@w[tid]/ { @e[tid]=nsecs; }
+uprobe:BIN:kboot_orm_db_commit_* /@w[tid]/ { @c[tid]=nsecs; }
+uretprobe:BIN:kboot_orm_db_commit_* /@w[tid]/ { @r[tid]=nsecs; }
+uretprobe:BIN:apiserver_service_cmd_write_configmap_* /@w[tid]/ { @z[tid]=nsecs; }
+uretprobe:BIN:k8s_router_dispatch_* /@d[tid]/ {
+ if (@w[tid]) {
+  printf("%d %llu %llu %llu %llu %llu %llu %llu %llu\n",tid,@d[tid],@w[tid],@b[tid],@e[tid],@c[tid],@r[tid],@z[tid],nsecs);
+  printf("aux %d %llu %llu %llu %llu\n",tid,@d[tid],@sync[tid],@off[tid],@dur[tid]);
+  delete(@frame[tid]);delete(@wal[tid]);delete(@dur[tid]);delete(@header[tid]);delete(@off[tid]);delete(@sync[tid]);
+  delete(@w[tid]);delete(@b[tid]);delete(@e[tid]);delete(@c[tid]);delete(@r[tid]);delete(@z[tid]);
+ }
+ delete(@d[tid]);
+}
+END {clear(@frame);clear(@wal);clear(@header);clear(@dur);clear(@hs);clear(@off);clear(@out);clear(@sync);clear(@io);clear(@d);clear(@w);clear(@b);clear(@e);clear(@c);clear(@r);clear(@z);}
