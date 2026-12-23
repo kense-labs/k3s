@@ -1,6 +1,7 @@
 namespace node_relay;
 
 import std;
+import src.domain.cluster_ctx;
 import os;
 import net;
 import base64;
@@ -293,20 +294,21 @@ struct RelayStop { stop: bool }
 
 struct RelayPool {
     ch: channel::Channel<i64> = channel::Channel<i64> { .. },
-    accept_tid: i64 = 0,
+    accept_tid: i64 = -1,
     workers: i64[8] = [0; 8],
     active: bool = false,
 }
 
 thread_fn relay_worker_thread(ch: channel::Channel<i64>, rt: cri_runtime::RuntimeClient, secret: u8[]) {
+    task_scope(relay_receive(ch,rt,secret[..])) { sc => sc.join(); }
+}
+
+// A closed channel drains queued descriptors before the worker exits.
+async fn relay_receive(ch: channel::Channel<i64>, rt: cri_runtime::RuntimeClient, secret: const u8[:]) {
     loop {
-        let cfd, r = channel::try_recv<i64>(ch);
-        if r < 0 { return; }
-        if r > 0 {
-            if cfd > 0 { handle_relay_conn(cfd, rt, secret[..]); }
-        } else {
-            sleep_ms(2);
-        }
+        let cfd, received = await channel::recv_async<i64>(ch);
+        if !received { return; }
+        if cfd > 0 { handle_relay_conn(cfd,rt,secret); }
     }
 }
 
@@ -338,10 +340,10 @@ fn start_relay_pool(lfd: i64, rt: const cri_runtime::RuntimeClient&, secret: con
 fn stop_relay_pool(pool: RelayPool&) {
     if !pool.active { return; }
     qput(RelayStop { stop: true });
-    if pool.accept_tid > 0 { thread_wait(pool.accept_tid); }
+    if cluster_ctx::proxy_thread_started(pool.accept_tid) { thread_wait(pool.accept_tid); }
     channel::close(pool.ch);
     for i in 8 {
-        if pool.workers[i] > 0 { thread_wait(pool.workers[i]); }
+        if cluster_ctx::proxy_thread_started(pool.workers[i]) { thread_wait(pool.workers[i]); }
     }
     channel::release(pool.ch);
     pool.active = false;

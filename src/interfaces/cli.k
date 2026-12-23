@@ -2969,7 +2969,7 @@ async fn handle_tls_connection(fd: i64, sctx: k8s_router::ServerCtx, db: kboot_o
                     let etid = thread_spawn(ws_exec_worker_thread, ech, sctx.krun, plan);
                     var ws_frames: u8[>..] = [];
                     let _ = await channel::recv_async(ech, ws_frames);
-                    if etid > 0 { thread_wait(etid); }
+                    if cluster_ctx::proxy_thread_started(etid) { thread_wait(etid); }
                     let _ = await send_tls_chunked(fd, ch, ws_frames[..]);
                     // Wait for client's WebSocket Close handshake / EOF so Linux never emits a TCP RST before client drains ws_frames.
                     for _ in 25 {
@@ -3078,12 +3078,12 @@ async fn handle_tls_connection(fd: i64, sctx: k8s_router::ServerCtx, db: kboot_o
         if sctx.raft_enabled && req.method[..] != "GET" && req.method[..] != "HEAD" && req.method[..] != "OPTIONS" {
             let fch = channel::open_bytes(2, 4194304);
             defer channel::release(fch);
-            var ftid: i64 = 0;
+            var ftid: i64 = -1;
             fwd_state = raft_cluster::start_forward_mutation(sctx.data_dir[..], sctx.ca_cert_path[..], sctx.tls_internal_secret[..], req, resp, fch, ftid);
             if fwd_state == 2 {
                 var packed: u8[>..] = [];
                 let fgot = await channel::recv_async(fch, packed);
-                if ftid > 0 { thread_wait(ftid); }
+                if cluster_ctx::proxy_thread_started(ftid) { thread_wait(ftid); }
                 raft_cluster::finish_forward_mutation(fgot, packed[..], resp);
             }
         }
@@ -3191,7 +3191,7 @@ async fn handle_plain_http_connection(fd: i64, sctx: k8s_router::ServerCtx, db: 
                 let etid = thread_spawn(ws_exec_worker_thread, ech, sctx.krun, plan);
                 var ws_frames: u8[>..] = [];
                 let _ = await channel::recv_async(ech, ws_frames);
-                if etid > 0 { thread_wait(etid); }
+                if cluster_ctx::proxy_thread_started(etid) { thread_wait(etid); }
                 if await net::write_async(fd,ws_hdr[..],10000) == ws_hdr.len {
                     let _ = await net::write_async(fd,ws_frames[..],10000);
                 }
@@ -3292,17 +3292,17 @@ async fn tls_pool_task(https_fd: i64, sup_fd: i64, ch: channel::Channel<i64>, gr
     var target: i64 = 2;
     let accept_tid = thread_spawn(accept_https_thread, https_fd, sup_fd, ch, grow, done);
     defer {
-        if accept_tid > 0 { qput(AcceptStop { stop: true }); thread_wait(accept_tid); }
+        if cluster_ctx::proxy_thread_started(accept_tid) { qput(AcceptStop { stop: true }); thread_wait(accept_tid); }
         channel::close(ch);
         for i in count { thread_wait(workers[i]); }
         channel::close(done);
         channel::release(done);
     };
-    while !is_cancelled() && accept_tid > 0 {
+    while !is_cancelled() && cluster_ctx::proxy_thread_started(accept_tid) {
         while count < target && count < 16 && !is_cancelled() {
             let tid = thread_spawn(tls_os_worker_thread, ch, done, sctx, db_path,
                                    srv_der, srv_key, ca_der, extra_chain_der, prev_ca_der);
-            if tid <= 0 { let _ = await delay_ms(100); continue; }
+            if !cluster_ctx::proxy_thread_started(tid) { let _ = await delay_ms(100); continue; }
             workers[count] = tid;
             count += 1;
         }
@@ -4651,7 +4651,7 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
         qput(net_services::DnsTcpStop { stop: true });
         thread_wait(dns_tcp_thread);
     };
-    var raft_bg_thread: i64 = 0;
+    var raft_bg_thread: i64 = -1;
     if raft_cluster::is_enabled(data_dir) {
         let _ = tls_pki::mkdir_p(str(data_dir, "/server/db/etcd")[..]);
         let _ = tls_pki::write_file_text(str(data_dir, "/server/db/etcd/member")[..], "active\n");
@@ -4664,7 +4664,7 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
         let drive_cp = disable_etcd && !disable_apisrv && !disable_cm && !disable_sched;
         raft_bg_thread = thread_spawn(raft_cluster::raft_bg_loop, r_dbp[..], r_ddp[..], r_cap[..], r_nn[..], r_ni[..], r_ni6[..], local_kport, disable_agent, rt, drive_cp, disable_etcd);
     }
-    defer if raft_bg_thread > 0 {
+    defer if cluster_ctx::proxy_thread_started(raft_bg_thread) {
         qput(raft_cluster::RaftBgStop { stop: true });
         thread_wait(raft_bg_thread);
     };

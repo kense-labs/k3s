@@ -6,6 +6,7 @@
 namespace net_services;
 
 import std;
+import src.domain.cluster_ctx;
 import os;
 import net;
 import json;
@@ -2474,7 +2475,7 @@ struct OverlayStop { stop: bool }
 
 struct OverlayPool {
     ch: channel::Channel<OverlayProxyConn> = channel::Channel<OverlayProxyConn> { .. },
-    sync_tid: i64 = 0,
+    sync_tid: i64 = -1,
     workers: i64[32] = [0; 32],
     active: bool = false,
 }
@@ -2484,10 +2485,14 @@ thread_fn overlay_worker_thread(ch: channel::Channel<OverlayProxyConn>, db_path:
     var wdb, oerr = kboot_orm::db_open_sqlite(db_path[..]);
     if kboot_ddd::is_err(oerr) { return; }
     defer kboot_orm::db_close(wdb);
+    task_scope(overlay_receive(ch,wdb,rt,local_node[..],relay_secret[..])) { sc => sc.join(); }
+}
+
+async fn overlay_receive(ch: channel::Channel<OverlayProxyConn>, wdb: kboot_orm::Db,
+                         rt: cri_runtime::RuntimeClient, local_node: const u8[:], relay_secret: const u8[:]) {
     loop {
-        let job, r = channel::try_recv<OverlayProxyConn>(ch);
-        if r < 0 { return; }
-        if r == 0 { sleep_ms(2); continue; }
+        let job, received = await channel::recv_async<OverlayProxyConn>(ch);
+        if !received { return; }
         let fd = job.client_fd;
         if fd <= 0 { continue; }
         var ufd: i64 = -1;
@@ -2595,10 +2600,10 @@ fn start_overlay_pool(db_path: const u8[:], rt: const cri_runtime::RuntimeClient
 fn stop_overlay_pool(pool: OverlayPool&) {
     if !pool.active { return; }
     qput(OverlayStop { stop: true });
-    if pool.sync_tid > 0 { thread_wait(pool.sync_tid); }
+    if cluster_ctx::proxy_thread_started(pool.sync_tid) { thread_wait(pool.sync_tid); }
     channel::close(pool.ch);
     for i in 32 {
-        if pool.workers[i] > 0 { thread_wait(pool.workers[i]); }
+        if cluster_ctx::proxy_thread_started(pool.workers[i]) { thread_wait(pool.workers[i]); }
     }
     channel::release(pool.ch);
     pool.active = false;
