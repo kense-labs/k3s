@@ -1,0 +1,6 @@
+BEGIN { printf("ready\n"); }
+tracepoint:syscalls:sys_enter_fsync,tracepoint:syscalls:sys_enter_fdatasync /cgroup == $1/ { @t[tid] = nsecs; }
+tracepoint:syscalls:sys_exit_fsync,tracepoint:syscalls:sys_exit_fdatasync /cgroup == $1 && @t[tid]/ {
+ printf("%llu %s %s %lld %lld\n", nsecs,comm,probe,nsecs-@t[tid],args->ret);
+ delete(@t[tid]);
+}

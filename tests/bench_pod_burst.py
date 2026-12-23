@@ -171,6 +171,7 @@ def exercise(root,n,group,server,port,sock,tag):
             time.sleep(.2)
         after = sample(group,server,gateway)
         return dict(scope="parallel Pod POST to unique HTTP reply", n=n,ready_s=ready,clock_drift_ns=drift,
+                    start_monotonic_ns=clocks[0][0], list_monotonic_ns=observed,
                     sha256=hashlib.sha256(BIN.read_bytes()).hexdigest(),pss_mib_per_pod=workload/1024/n,
                     drain_s=time.monotonic()-cleanup, before=before, populated=peak, after=after,
                     samples=sorted(results,key=lambda x:x["reply_s"]))

@@ -1,0 +1,23 @@
+{
+  "sha256": "98e5b9efe8e9df8b9557e2566f36f4677892a77ead38a8d96f8b3690908e2af7",
+  "pods": 16,
+  "durationNs": 2150028292,
+  "syncUnionNs": 1873004039,
+  "processes": {
+    "k3s": {
+      "calls": 52,
+      "unionNs": 192520903,
+      "sumNs": 192520903
+    },
+    "krun": {
+      "calls": 577,
+      "unionNs": 1399589027,
+      "sumNs": 2628764250
+    },
+    "krun-sup": {
+      "calls": 96,
+      "unionNs": 402799813,
+      "sumNs": 402799813
+    }
+  }
+}

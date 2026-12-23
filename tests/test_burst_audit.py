@@ -6,6 +6,7 @@ import shutil
 from report_paired_bursts import campaign
 from pathlib import Path
 from report_pod_burst import summarize
+from report_pod_sync import covered, report
 from burst_audit import correlate, timestamp_ns
 
 
@@ -90,6 +91,33 @@ class BurstReportTest(unittest.TestCase):
     def test_missing_drain(self):
         self.raw.pop()
         self.assertRaisesRegex(ValueError,"incomplete",self.replay)
+
+
+class SyncTraceTest(unittest.TestCase):
+    def setUp(self):
+        path = Path(__file__).resolve().parents[1]/"benchmarks/ecs-f29934d/7679e54/sync"
+        self.out = (path/"profilee.out").read_text().splitlines()
+        self.trace = (path/"profilee.trace").read_text().splitlines()
+        self.expected = json.loads((path/"summary.json").read_text())
+
+    def replay(self):
+        return report(self.out, self.trace, 16, self.expected["sha256"])
+
+    def test_overlap_and_replay(self):
+        self.assertEqual(covered([(5,9), (1,7), (2,3), (10,12)]), 10)
+        self.assertEqual(self.replay(), self.expected)
+
+    def test_missing_start(self):
+        self.trace.pop(0)
+        self.assertRaisesRegex(ValueError, "trace start", self.replay)
+
+    def test_failed_sync(self):
+        self.trace[1] = self.trace[1].rsplit(" ", 1)[0]+" -5"
+        self.assertRaisesRegex(ValueError, "sync event", self.replay)
+
+    def test_partial_window(self):
+        self.trace = self.trace[:3]
+        self.assertRaisesRegex(ValueError, "incomplete", self.replay)
 
 
 class PairedReportTest(unittest.TestCase):
