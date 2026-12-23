@@ -118,6 +118,11 @@ fn check_model() {
     assert(!raft_ctx::can_publish_join(true,1,0,2,0));
     assert(!raft_ctx::can_publish_join(true,1,0,1,1));
     assert(!raft_ctx::can_publish_join(false,1,0,1,0));
+    assert(cluster_ctx::checkpoint_retry_window(3,252));
+    assert(!cluster_ctx::checkpoint_retry_window(3,253));
+    assert(!cluster_ctx::checkpoint_retry_window(3,2));
+    assert(!cluster_ctx::checkpoint_retry_window(-1,2));
+    assert(cluster_ctx::checkpoint_retry_window(9223372036854775806,9223372036854775807));
     assert(cluster_ctx::retry_secret_checkpoint(1,-1,-1,0));
     assert(cluster_ctx::retry_secret_checkpoint(1,-1,-1,19));
     assert(!cluster_ctx::retry_secret_checkpoint(1,-1,-1,20));

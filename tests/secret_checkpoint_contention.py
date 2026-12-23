@@ -1,5 +1,5 @@
 """Exercise real WAL checkpoint contention in an isolated SQLite database."""
-from contextlib import closing
+from contextlib import closing, contextmanager
 import sys
 from pathlib import Path
 import sqlite3
@@ -19,6 +19,18 @@ with open("state.db-shm", "r+b") as shm:
 """
 
 
+@contextmanager
+def enable(cmd, root):
+    with subprocess.Popen(cmd, cwd=root, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE) as proc:
+        try:
+            yield proc
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate(timeout=5)
+
+
 def exercise(root):
     start(root)
     cmd = [BIN, "secrets-encrypt", "enable", "--data-dir", root]
@@ -34,8 +46,7 @@ def exercise(root):
             with subprocess.Popen([sys.executable, "-c", HOLDER], cwd=root,
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE) as holder:
                 assert holder.stdout.readline() == b"locked\n"
-                with subprocess.Popen(cmd, cwd=root, stdout=subprocess.PIPE,
-                                      stderr=subprocess.PIPE) as proc:
+                with enable(cmd, root) as proc:
                     deadline = time.monotonic() + 5
                     while time.monotonic() < deadline:
                         current = db.execute(query).fetchall()
@@ -48,7 +59,7 @@ def exercise(root):
                         time.sleep(.025)
                         holder.stdin.close()
                         assert holder.wait(timeout=2) == 0
-                    out, err = proc.communicate(timeout=5)
+                    out, err = proc.communicate(timeout=25 if sys.platform == "darwin" else 5)
                     if transient:
                         assert proc.returncode == 0 and b"secrets-encryption enabled" in out, (
                             proc.returncode, b"plaintext cleanup incomplete" in err)

@@ -963,12 +963,14 @@ fn secret_checkpoint_attempt(db: const kboot_orm::Db&, retries: i64, retry_busy:
 }
 
 fn truncate_secret_wal(db: const kboot_orm::Db&) -> bool {
+    let started = clock_ns() / 1000000;
     var retries: i64 = 0;
     loop {
         var retry_busy = false;
         if secret_checkpoint_attempt(db,retries,retry_busy) { return true; }
-        if !retry_busy { return false; }
+        if !retry_busy || !cluster_ctx::checkpoint_retry_window(started,clock_ns() / 1000000) { return false; }
         sleep_ms(10);
+        if !cluster_ctx::checkpoint_retry_window(started,clock_ns() / 1000000) { return false; }
         retries += 1;
     }
 }

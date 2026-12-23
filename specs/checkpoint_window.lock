@@ -1,0 +1,3 @@
+K_VERIFY_LOCK_V1
+FN	cluster_ctx::checkpoint_retry_window	none	44d013815fd1de3478d682da0109128d77a465afb5220d67a0f0a1113ccee75b	flags=none|ens:bounded=(cluster_ctx::result == (((cluster_ctx::start_ms >= 0) && (cluster_ctx::now_ms >= cluster_ctx::start_ms)) && ((cluster_ctx::now_ms - cluster_ctx::start_ms) < 250)))
+BUNDLE_SHA256	2af9d7720a7cb32f0b9185aaac4a5912950e45917e3730abbf226ae4a2f5806a

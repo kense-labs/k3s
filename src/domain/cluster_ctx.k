@@ -280,6 +280,15 @@ fn policy_can_access(role: const u8[:], method: const u8[:], resource: const u8[
     return false;
 }
 
+// Some SQLite builds wait for a blocking file lock inside sqlite_step.
+// Never repeat that wait after the short contention window has expired.
+fn checkpoint_retry_window(start_ms: i64, now_ms: i64) -> bool
+    ensures bounded: result == (start_ms >= 0 && now_ms >= start_ms && now_ms - start_ms < 250)
+{
+    if start_ms < 0 || now_ms < start_ms { return false; }
+    return now_ms - start_ms < 250;
+}
+
 // Another checkpoint owns the WAL checkpoint lock. A pinned reader with
 // reported frame counts has already had its SQLite busy timeout.
 fn retry_secret_checkpoint(busy: i64, frames: i64, copied: i64, retries: i64) -> bool
