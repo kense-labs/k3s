@@ -370,3 +370,13 @@ fn overlay_growth_slot(extra: i64, pending: i64) -> bool
     if pending <= 0 || extra < 0 { return false; }
     return extra < 30;
 }
+
+// A listener accepts only positive descriptors. Exactly lane zero owns the
+// queued descriptor that woke the thread. Other lanes must receive their own.
+fn tls_activation_fd(first: i64, lane: i64) -> i64
+    ensures owner: (result > 0) == (first > 0 && lane == 0)
+    ensures exact: result == -1 || result == first
+{
+    if lane != 0 || first <= 0 { return -1; }
+    return first;
+}

@@ -3351,11 +3351,18 @@ var g_tls_certs = TlsCertBundle { .. };
 
 async fn tls_worker_task_mt(ch: channel::Channel<i64>, done: channel::Channel<i64>, sctx: k8s_router::ServerCtx, db: kboot_orm::Db,
                             srv_der: const u8[:], srv_key: const u8[:], ca_der: const u8[:],
-                            extra_chain_der: const u8[:], prev_ca_der: const u8[:]) {
-    while !is_cancelled() {
-        let fd, ok = await channel::recv_async<i64>(ch);
-        if !ok { break; }
+                            extra_chain_der: const u8[:], prev_ca_der: const u8[:], initial_fd: i64) {
+    // Consume the activation descriptor once, then join the shared queue.
+    var fd = initial_fd;
+    loop {
+        if fd <= 0 {
+            if is_cancelled() { break; }
+            let next, ok = await channel::recv_async<i64>(ch);
+            if !ok { break; }
+            fd = next;
+        }
         await handle_tls_connection(fd, sctx, db, srv_der, srv_key, ca_der, extra_chain_der, prev_ca_der);
+        fd = -1;
         let _ = channel::try_send<i64>(done, 1);
     }
 }
@@ -3367,15 +3374,19 @@ thread_fn tls_os_worker_thread(ch: channel::Channel<i64>, done: channel::Channel
     if kboot_ddd::is_err(oerr) { return; }
     defer kboot_orm::db_close(wdb);
     let _ = kboot_orm::db_exec(wdb, "PRAGMA busy_timeout=5000;");
+    // Wait for work before allocating the eight cooperative connection tasks.
+    // A closed queue wakes every dormant thread during shutdown.
+    let first, received = channel::recv_async<i64>(ch).join();
+    if !received { return; }
     task_scope(
-        tls_worker_task_mt(ch, done, sctx, wdb, srv_der[..], srv_key[..], ca_der[..], extra_chain_der[..], prev_ca_der[..]),
-        tls_worker_task_mt(ch, done, sctx, wdb, srv_der[..], srv_key[..], ca_der[..], extra_chain_der[..], prev_ca_der[..]),
-        tls_worker_task_mt(ch, done, sctx, wdb, srv_der[..], srv_key[..], ca_der[..], extra_chain_der[..], prev_ca_der[..]),
-        tls_worker_task_mt(ch, done, sctx, wdb, srv_der[..], srv_key[..], ca_der[..], extra_chain_der[..], prev_ca_der[..]),
-        tls_worker_task_mt(ch, done, sctx, wdb, srv_der[..], srv_key[..], ca_der[..], extra_chain_der[..], prev_ca_der[..]),
-        tls_worker_task_mt(ch, done, sctx, wdb, srv_der[..], srv_key[..], ca_der[..], extra_chain_der[..], prev_ca_der[..]),
-        tls_worker_task_mt(ch, done, sctx, wdb, srv_der[..], srv_key[..], ca_der[..], extra_chain_der[..], prev_ca_der[..]),
-        tls_worker_task_mt(ch, done, sctx, wdb, srv_der[..], srv_key[..], ca_der[..], extra_chain_der[..], prev_ca_der[..]),
+        tls_worker_task_mt(ch, done, sctx, wdb, srv_der[..], srv_key[..], ca_der[..], extra_chain_der[..], prev_ca_der[..], cluster_ctx::tls_activation_fd(first, 0)),
+        tls_worker_task_mt(ch, done, sctx, wdb, srv_der[..], srv_key[..], ca_der[..], extra_chain_der[..], prev_ca_der[..], cluster_ctx::tls_activation_fd(first, 1)),
+        tls_worker_task_mt(ch, done, sctx, wdb, srv_der[..], srv_key[..], ca_der[..], extra_chain_der[..], prev_ca_der[..], cluster_ctx::tls_activation_fd(first, 2)),
+        tls_worker_task_mt(ch, done, sctx, wdb, srv_der[..], srv_key[..], ca_der[..], extra_chain_der[..], prev_ca_der[..], cluster_ctx::tls_activation_fd(first, 3)),
+        tls_worker_task_mt(ch, done, sctx, wdb, srv_der[..], srv_key[..], ca_der[..], extra_chain_der[..], prev_ca_der[..], cluster_ctx::tls_activation_fd(first, 4)),
+        tls_worker_task_mt(ch, done, sctx, wdb, srv_der[..], srv_key[..], ca_der[..], extra_chain_der[..], prev_ca_der[..], cluster_ctx::tls_activation_fd(first, 5)),
+        tls_worker_task_mt(ch, done, sctx, wdb, srv_der[..], srv_key[..], ca_der[..], extra_chain_der[..], prev_ca_der[..], cluster_ctx::tls_activation_fd(first, 6)),
+        tls_worker_task_mt(ch, done, sctx, wdb, srv_der[..], srv_key[..], ca_der[..], extra_chain_der[..], prev_ca_der[..], cluster_ctx::tls_activation_fd(first, 7)),
     ) { sc =>
         sc.join();
     }
