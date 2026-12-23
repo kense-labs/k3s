@@ -11,29 +11,32 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 
 
-def check_tlc(name, text, violation=""):
+def check_tlc(name, text, violation="", module="PodStartOwnership"):
     jar = Path(os.environ.get("TLA2TOOLS_JAR", "~/.cache/model-check-design/tla2tools-1.8.0.jar")).expanduser().resolve()
     with tempfile.TemporaryDirectory() as temp:
         work = Path(temp)
-        (work / "PodStartOwnership.tla").write_text(text)
-        (work / "PodStartOwnership.cfg").write_bytes((HERE / "PodStartOwnership.cfg").read_bytes())
+        (work / (module+".tla")).write_text(text)
+        (work / (module+".cfg")).write_bytes((HERE / (module+".cfg")).read_bytes())
         cmd = ["java", "-cp", str(jar), "tlc2.TLC", "-workers", "1"]
         if violation:
             cmd.append("-continue")
-        result = subprocess.run(cmd + ["PodStartOwnership"], cwd=work, stdout=subprocess.PIPE,
+        result = subprocess.run(cmd + [module], cwd=work, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True, timeout=120)
     log = result.stdout
     totals = re.findall(r"^(\d+) states generated, (\d+) distinct states found, 0 states left on queue\.$", log, re.M)
-    temporal = violation.startswith("Temporal")
+    temporal = "Temporal property" in violation
     errors = set(re.findall(r"^Error: (.*)$", log, re.M))
     if violation:
         trace = "The following behavior constitutes a counter-example:" if temporal else "The behavior up to this point is:"
-        valid = errors == {trace, violation} and "State 1:" in log and "State 2:" in log
+        expected = {trace, *violation.splitlines()}
+        if "Invariant " in violation:
+            expected.add("The behavior up to this point is:")
+        valid = errors == expected and "State 1:" in log and "State 2:" in log
     else:
         valid = not errors and "No error has been found." in log and "Finished checking temporal properties" in log
     if not valid or result.returncode != (13 if temporal else 0) or len(totals) != 1 or int(totals[0][1]) == 0:
         raise RuntimeError(log)
-    print("TLC PodStartOwnership", name, *totals[0], "0 states left on queue", violation or "PASS")
+    print("TLC", module, name, *totals[0], "0 states left on queue", violation or "PASS")
 
 
 def replace(source, before, after):
@@ -89,3 +92,26 @@ if __name__ == "__main__":
     check_tlc("leak", replace(model, 'read = "privateCreator")\n           /\\ phase', 'FALSE)\n           /\\ phase'),
               "Invariant RetireAborted is violated.")
     check_tlc("unfair", replace(model, "WF_vars(Next)", "TRUE"), "Temporal property Settles was violated.")
+
+    # Bind the abstract send to both the successful commit and replay paths.
+    source = (ROOT / "src/application/kubelet_service.k").read_text()
+    commit = source.split("fn commit_pod_start(",1)[1].split("\n}",1)[0]
+    steps = ["let err = apiserver_service::cmd_update_pod_status(", "if kboot_ddd::is_err(err) {",
+             "return false;\n    }\n    pod = saved;", "cri_runtime::publish_host_ports(rt,pod,state)"]
+    positions = [commit.index(x) for x in steps]
+    if positions != sorted(positions) or source.count("cri_runtime::publish_host_ports(") != 2:
+        raise ValueError("Review status commit and publication order")
+    replay = source.split("fn inspect_running_pod(",1)[1].split("\n}",1)[0]
+    if replay.index("runtime_ctx::live_identity(") >= replay.index("cri_runtime::publish_host_ports(rt,pod,st)"):
+        raise ValueError("Review replay ownership")
+    module = "HostPortPublication"
+    spec = (HERE / (module+".tla")).read_text()
+    check_tlc("base",spec,module=module)
+    check_tlc("early",replace(spec,'Send == /\\ phase = "Running"','Send == /\\ TRUE'),
+              "Invariant Committed is violated.",module)
+    check_tlc("stale",replace(spec,'/\\ g = generation','/\\ phase = "Running"'),
+              "Invariant Current is violated.\nTemporal property Recovers was violated.",module)
+    check_tlc("retained",replace(spec,"route' = 0","route' = route"),
+              "Invariant Committed is violated.\nInvariant Current is violated.",module)
+    check_tlc("unfair",replace(spec,"WF_vars(Forward)","TRUE"),
+              "Temporal property Recovers was violated.",module)
