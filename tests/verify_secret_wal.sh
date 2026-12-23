@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+root=$PWD
 jar="$(realpath "${TLA2TOOLS_JAR:-../kact/build/tla2tools.jar}")"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -36,4 +37,26 @@ for fault in early pinned stale untruncated uncommitted stalled; do
         grep -q "$expected is violated" log || { cat log; exit 1; }
     fi
     echo "CAUGHT SecretWalCleanup $fault"
+done
+
+cp "$root"/specs/tla/SecretCheckpointRetry.{tla,cfg} .
+cp SecretCheckpointRetry.tla retry_original
+for fault in base overrun premature dirty stalled; do
+    case "$fault" in
+        base) rule='' ;;
+        overrun) rule='/^Retry/s/retries < Limit/retries <= Limit/'; expected='Invariant Bounded is violated' ;;
+        premature) rule='/^Reject/s/retries = Limit/TRUE/'; expected='Invariant Exhausted is violated' ;;
+        dirty) rule='/^Flush/s/~held/TRUE/'; expected='Invariant Clean is violated' ;;
+        stalled) rule='s/retries + 1/retries/'; expected='Temporal (property Terminates was|properties were) violated' ;;
+    esac
+    sed "$rule" retry_original >SecretCheckpointRetry.tla
+    if java "-Djava.io.tmpdir=$PWD/modules" -cp "$jar" tlc2.TLC -workers 1 -cleanup SecretCheckpointRetry.tla >log 2>&1; then
+        test "$fault" = base || { echo "uncaught mutation $fault"; exit 1; }
+        echo "SecretCheckpointRetry limit=20"
+        grep 'No error has been found' log
+        grep 'distinct states found' log
+    else
+        test "$fault" != base && grep -Eq "$expected" log || { cat log; exit 1; }
+        echo "CAUGHT SecretCheckpointRetry $fault"
+    fi
 done
