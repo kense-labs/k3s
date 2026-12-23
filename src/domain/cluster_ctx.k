@@ -295,3 +295,11 @@ fn defer_snapshot(in_flight: i64, now_ns: i64, deadline_ns: i64) -> bool
     if now_ns >= deadline_ns { return false; }
     return in_flight > 0;
 }
+
+// A usable DNS endpoint must own the same local port for both transports.
+fn dns_proxy_ready(tcp_port: i64, udp_port: i64) -> bool
+    ensures paired: result == (tcp_port > 0 && tcp_port <= 65535 && udp_port == tcp_port)
+{
+    if tcp_port < 1 || tcp_port > 65535 { return false; }
+    return udp_port == tcp_port;
+}

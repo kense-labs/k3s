@@ -1884,13 +1884,27 @@ fn cmd_agent(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocation
     var agent_dns_tcp: i64 = 0;
     var agent_dns_p: i64 = 0;
     if host[..] != "127.0.0.1" && host[..] != "localhost" {
-        agent_dns_udp = net::bind_udp("127.0.0.1", 10053);
-        agent_dns_tcp = net::listen_tcp("127.0.0.1", 10053);
-        if agent_dns_udp > 0 && agent_dns_tcp > 0 {
-            agent_dns_p = 10053;
-        } else {
-            if agent_dns_udp > 0 { net::close(agent_dns_udp); agent_dns_udp = 0; }
-            if agent_dns_tcp > 0 { net::close(agent_dns_tcp); agent_dns_tcp = 0; }
+        // Reserve TCP first. Keep it open while claiming the matching UDP
+        // port, so concurrent agents cannot share a proxy by accident.
+        for attempt in 8 {
+            agent_dns_tcp = net::listen_tcp("127.0.0.1",0);
+            if agent_dns_tcp <= 0 { continue; }
+            let port_tcp = net::local_port(agent_dns_tcp);
+            if port_tcp > 0 && port_tcp <= 65535 {
+                agent_dns_udp = net::bind_udp("127.0.0.1",port_tcp as! i32);
+                if agent_dns_udp > 0 {
+                    if cluster_ctx::dns_proxy_ready(port_tcp,net::local_port(agent_dns_udp)) {
+                        agent_dns_p = port_tcp;
+                        break;
+                    }
+                    net::close(agent_dns_udp); agent_dns_udp = 0;
+                }
+            }
+            net::close(agent_dns_tcp); agent_dns_tcp = 0;
+        }
+        if agent_dns_p == 0 {
+            write_stderr("k3s agent: unable to bind DNS proxy for both TCP and UDP\n");
+            return 1;
         }
     }
     defer if agent_dns_udp > 0 { net::close(agent_dns_udp); };
