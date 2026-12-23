@@ -102,25 +102,50 @@ fn qry_get_namespace(db: const kboot_orm::Db&, name: const u8[:],
 
 @kboot_ddd::QueryHandlerSync("ListNamespaces")
 fn qry_list_namespaces(db: const kboot_orm::Db&, out: cluster_ctx::NamespaceAggregate[>..]&) -> kboot_ddd::DomainError {
-    let stmt, err = kboot_orm::db_prepare(db, "SELECT id, name, phase, psa_enforce, version, created_at_ms, updated_at_ms FROM k3s_namespaces ORDER BY name ASC");
-    if kboot_ddd::is_err(err) { return err; }
-    while kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_ROW {
-        var id: u8[>..] = []; col_str(stmt, 0, id);
-        var nm: u8[>..] = []; col_str(stmt, 1, nm);
-        var ph: u8[>..] = []; col_str(stmt, 2, ph);
-        var psa: u8[>..] = []; col_str(stmt, 3, psa);
-        let ver = kboot_orm::sqlite_col_int(stmt, 4);
-        let c_at = kboot_orm::sqlite_col_int(stmt, 5);
-        let u_at = kboot_orm::sqlite_col_int(stmt, 6);
+    let _, err = qry_namespace_snapshot(db,out);
+    return err;
+}
+
+// One statement pins the revision and all rows to the same read snapshot.
+// The sequence row is still present when the namespace table is empty.
+fn qry_namespace_snapshot(db: const kboot_orm::Db&, out: cluster_ctx::NamespaceAggregate[>..]&) -> i64, kboot_ddd::DomainError {
+    let stmt, err = kboot_orm::db_prepare(db, """
+        SELECT n.id,n.name,n.phase,n.psa_enforce,n.version,n.created_at_ms,n.updated_at_ms,
+               s.rv,CASE WHEN n.name IS NULL THEN 1 ELSE 0 END
+        FROM k3s_seq s LEFT JOIN k3s_namespaces n ON 1=1 WHERE s.id=1 ORDER BY n.name ASC
+    """);
+    if kboot_ddd::is_err(err) { return 0,err; }
+    defer kboot_orm::sqlite_finalize(stmt);
+    var rv: i64 = 0;
+    var id: u8[>..] = []; var nm: u8[>..] = [];
+    var ph: u8[>..] = []; var psa: u8[>..] = [];
+    loop {
+        let rc = kboot_orm::sqlite_step(stmt);
+        if rc == kboot_orm::SQLITE_DONE && rv > 0 { return rv,kboot_ddd::ok_err(); }
+        if rc != kboot_orm::SQLITE_ROW {
+            return 0,kboot_ddd::err_infra("namespace_scan","cannot complete namespace list");
+        }
+        let current = kboot_orm::sqlite_col_int(stmt,7);
+        if !cluster_ctx::namespace_snapshot_valid(rv,current) {
+            return 0,kboot_ddd::err_infra("namespace_revision","invalid namespace list revision");
+        }
+        rv = current;
+        if kboot_orm::sqlite_col_int(stmt,8) == 1 { continue; }
+        id.clear(); nm.clear(); ph.clear(); psa.clear();
+        if kboot_orm::sqlite_col_text(stmt,0,id) != 1 || id.len == 0 || id.len > 63 ||
+           kboot_orm::sqlite_col_text(stmt,1,nm) != 1 || nm.len == 0 || nm.len > 63 ||
+           kboot_orm::sqlite_col_text(stmt,2,ph) != 1 || (ph[..] != "Active" && ph[..] != "Terminating") ||
+           kboot_orm::sqlite_col_text(stmt,3,psa) != 1 || !cluster_ctx::psa_level_valid(psa[..]) {
+            return 0,kboot_ddd::err_infra("namespace_row","invalid stored namespace");
+        }
         out.push(cluster_ctx::NamespaceAggregate {
-            meta: kboot_ddd::aggregate_reconstitute(id[..], ver, c_at, u_at, 0),
-            name: kboot_ddd::clip(nm[..], 63),
-            phase: kboot_ddd::clip(ph[..], 15),
-            psa_enforce: kboot_ddd::clip(psa[..], 15),
+            meta: kboot_ddd::aggregate_reconstitute(id[..],kboot_orm::sqlite_col_int(stmt,4),
+                  kboot_orm::sqlite_col_int(stmt,5),kboot_orm::sqlite_col_int(stmt,6),0),
+            name: kboot_ddd::clip(nm[..],63),
+            phase: kboot_ddd::clip(ph[..],15),
+            psa_enforce: kboot_ddd::clip(psa[..],15),
         });
     }
-    kboot_orm::sqlite_finalize(stmt);
-    return kboot_ddd::ok_err();
 }
 
 @kboot_ddd::CommandHandlerSync("CreateNamespace")

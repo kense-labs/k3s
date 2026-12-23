@@ -105,6 +105,35 @@ def check(root):
             with fault("step|UPDATE k3s_seq SET rv=rv+1",second=True):
                 api.call("/api/v1/namespaces","POST",{"metadata":{"name":"retry"}},(500,))
             api.create("/api/v1/namespaces","retry")
+            listing = "/api/v1/namespaces"
+            scan = "FROM k3s_seq s LEFT JOIN k3s_namespaces n"
+            baseline = api.call(listing)
+            for second in (False,True):
+                with fault("step|"+scan,second=second):
+                    api.call(listing,status=(500,))
+                assert api.call(listing) == baseline
+            # Hold the actual SQLite statement after the first row. Another
+            # WAL writer advances both the collection and a namespace together.
+            with closing(sqlite3.connect(root/"state.db",timeout=2)) as writer, ThreadPoolExecutor(1) as pool:
+                gate.touch()
+                try:
+                    with inject("hold|"+scan):
+                        pending = pool.submit(api.call,listing)
+                        until(lambda: not plan.exists() or pending.done(),"namespace reader")
+                        assert not pending.done()
+                        with writer:
+                            assert writer.execute("UPDATE k3s_seq SET rv=rv+1 WHERE id=1").rowcount == 1
+                            assert writer.execute("UPDATE k3s_namespaces SET version=version+1,"
+                                                  "rv=(SELECT rv FROM k3s_seq WHERE id=1),"
+                                                  "psa_enforce='restricted' WHERE name='retry'").rowcount == 1
+                finally:
+                    gate.unlink()
+                assert pending.result(timeout=8) == baseline
+            after = api.call(listing)
+            assert int(after["metadata"]["resourceVersion"]) == int(baseline["metadata"]["resourceVersion"]) + 1
+            changed = next(n for n in after["items"] if n["metadata"]["name"]=="retry")
+            assert changed["metadata"]["labels"]["pod-security.kubernetes.io/enforce"] == "restricted"
+            print("  [OK] NamespaceList refuses partial scans and pins rows and revision across a WAL commit")
             api.create(ns+"secrets","private",stringData={"key":"value"})
             deps = "/apis/apps/v1/namespaces/default/deployments"
             template = {"spec":{"containers":[{"name":"main","image":tag,"command":["/bin/hello"]}]}}

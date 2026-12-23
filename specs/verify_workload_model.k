@@ -118,6 +118,11 @@ fn check_model() {
     assert(!raft_ctx::can_publish_join(true,1,0,2,0));
     assert(!raft_ctx::can_publish_join(true,1,0,1,1));
     assert(!raft_ctx::can_publish_join(false,1,0,1,0));
+    assert(cluster_ctx::namespace_snapshot_valid(0,1));
+    assert(cluster_ctx::namespace_snapshot_valid(8,8));
+    assert(!cluster_ctx::namespace_snapshot_valid(0,0));
+    assert(!cluster_ctx::namespace_snapshot_valid(2,3));
+    assert(!cluster_ctx::namespace_snapshot_valid(0,-1));
     assert(cluster_ctx::audited_access_code(200,true)==200);
     assert(cluster_ctx::audited_access_code(200,false)==503);
     assert(cluster_ctx::audited_access_code(404,false)==503);

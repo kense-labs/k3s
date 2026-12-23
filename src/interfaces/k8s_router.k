@@ -2696,7 +2696,7 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         var lsel: u8[>..] = [];
         let _ = query_param(req.query[..], "labelSelector", lsel);
         var items: cluster_ctx::NamespaceAggregate[>..] = [];
-        let err = apiserver_service::qry_list_namespaces(db, items);
+        let list_rv, err = apiserver_service::qry_namespace_snapshot(db, items);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
         var kept: i64 = items.len;
         if lsel.len > 0 {
@@ -2714,9 +2714,8 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                 }
             }
         }
-        var out: u8[>..] = [];
-        k8s_format::format_namespace_list(items[..kept], schema::current_rv(db), out);
-        kboot_http::resp_json(resp, 200, out[..]);
+        kboot_http::resp_json(resp, 200, "");
+        k8s_format::format_namespace_list(items[..kept], list_rv, resp.body);
         return;
     }
     if kboot_http::match_route("POST", "/api/v1/namespaces", req) {

@@ -1,0 +1,3 @@
+K_VERIFY_LOCK_V1
+FN	cluster_ctx::namespace_snapshot_valid	none	ee9c3447fa571bf55cfcfbc6a766cbfa9469f20dd924a30193109853ae506e3f	flags=none|ens:positive=(!cluster_ctx::result || (cluster_ctx::current > 0))|ens:consistent=((!cluster_ctx::result || (cluster_ctx::first == 0)) || (cluster_ctx::first == cluster_ctx::current))|ens:accepted=((cluster_ctx::result || (cluster_ctx::current <= 0)) || ((cluster_ctx::first != 0) && (cluster_ctx::first != cluster_ctx::current)))
+BUNDLE_SHA256	2aec68a38859d2aa7e00da50e72dc62e61b45a869a905bb8813842636aa4292a

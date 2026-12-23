@@ -7,6 +7,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SCOPES = {
+    "cluster_ctx::namespace_snapshot_valid": ("namespace_snapshot", ("positive","consistent","accepted")),
     "enterprise_ctx::policy_flow_allowed": ("policy_flow", ("destination","source","permitted")),
     "enterprise_ctx::policy_port_protocol": ("policy_transport", ("default_tcp","match_transport")),
     "enterprise_ctx::policy_scan_allows": ("policy_scan", ("decision",)),

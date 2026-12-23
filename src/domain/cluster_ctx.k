@@ -108,6 +108,14 @@ struct NamespaceAggregate {
     psa_enforce: u8[..15] = "baseline",
 }
 
+fn namespace_snapshot_valid(first: i64, current: i64) -> bool
+    ensures positive: !result || current > 0
+    ensures consistent: !result || first == 0 || first == current
+    ensures accepted: result || current <= 0 || (first != 0 && first != current)
+{
+    return current > 0 && (first == 0 || first == current);
+}
+
 fn is_protected_namespace(name: const u8[:]) -> bool {
     return name == "default" || name == "kube-system" || name == "kube-public" || name == "kube-node-lease";
 }
