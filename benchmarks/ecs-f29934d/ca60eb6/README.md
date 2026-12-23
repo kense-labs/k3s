@@ -17,3 +17,5 @@
 Linux 路径使用系统 libc.so.6 的数据报接口和 POLLRDHUP。未在 musl、Windows 或 ARM64 上实测本次修改。原有其他平台转发路径保留。本组结果不覆盖跨机积压、大量路由同时退出及整体资源效率。
 
 另在三个独立命名空间中复跑，增加 /proc/<pid>/exe 身份检查。digest-1 至 3 确认受管网关来自当轮数据目录，进程映像 SHA-256 与加载测试镜像的 krun 一致。删除 Service 到旧路径消失分别耗时 254、508、556 ms。该检查依赖 Linux procfs。
+
+K3s 生产契约另见 k3s-native.txt。node2 K 0.9.2 和 macOS K 0.9.3-3-g3b7fb1f-dirty 使用内置证明器禁用缓存，48 个函数的 71 项义务名称和结果逐行相同。
