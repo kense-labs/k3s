@@ -307,7 +307,7 @@ fn encode_db_snapshot_gz_b64(db: const kboot_orm::Db&, data_dir: const u8[:], ta
 // Compute a 4 KiB SQLite page-level binary delta against `<data_dir>/.raft-base.db`.
 // Falls back cleanly to a full gzip snapshot if no prior base exists or delta is not smaller.
 fn encode_db_delta_or_snap(db: const kboot_orm::Db&, data_dir: const u8[:], tag: const u8[:],
-                           delta_b64_out: u8[>..]&, snap_b64_out: u8[>..]&) -> bool {
+                           raw: u8[>..]&, delta_b64_out: u8[>..]&, snap_b64_out: u8[>..]&) -> bool {
     delta_b64_out.clear();
     snap_b64_out.clear();
     let tmp = str(data_dir, "/.raft-", tag, ".db");
@@ -317,7 +317,7 @@ fn encode_db_delta_or_snap(db: const kboot_orm::Db&, data_dir: const u8[:], tag:
         let _ = delete_file(tmp[..]);
         return false;
     }
-    var raw: u8[>..] = [];
+    raw.clear();
     let rok = read_file(tmp[..], raw);
     let _ = delete_file(tmp[..]);
     if !rok || raw.len == 0 { return false; }
@@ -544,6 +544,7 @@ fn replicate_to_quorum(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_
     parse_peers(m.peers_csv[..], peers);
     var delta_b64: u8[>..] = [];
     var snap_b64: u8[>..] = [];
+    var image: u8[>..] = [];
     let prev_index = m.commit_index;
     if send_snap {
         m.commit_index += 1;
@@ -551,7 +552,7 @@ fn replicate_to_quorum(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_
         m.last_rv = schema::current_rv(db);
         // A blocked delta staging path may still allow a full snapshot.
         // Never acknowledge the change without actual peer confirmation.
-        if !encode_db_delta_or_snap(db, data_dir, "snap", delta_b64, snap_b64) &&
+        if !encode_db_delta_or_snap(db, data_dir, "snap", image, delta_b64, snap_b64) &&
            !encode_db_snapshot_gz_b64(db, data_dir, "full", snap_b64) {
             return false;
         }
@@ -605,8 +606,18 @@ fn replicate_to_quorum(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_
                 let need_catchup = (!ok_v && delta_b64.len > 0) || (ok_v && applied >= 0 && applied < m.commit_index);
                 if accepted { acks += 1; }
                 if need_catchup {
-                    var catch_b64: u8[>..] = [];
-                    if encode_db_snapshot_gz_b64(db, data_dir, "catchup", catch_b64) {
+                    // A rejected delta must fall back to its own target image.
+                    // A second live backup could capture a later transaction at
+                    // the same index and change the base for every other peer.
+                    if raft_ctx::can_capture_catchup(send_snap,delta_b64.len,snap_b64.len) {
+                        let _ = encode_db_snapshot_gz_b64(db,data_dir,"catchup",snap_b64);
+                    } else if snap_b64.len == 0 {
+                        if image.len == 0 { return false; }
+                        var gz: u8[>..] = [];
+                        snapshot_io::gzip_compress(image[..],gz);
+                        base64::encode(snap_b64,gz[..]);
+                    }
+                    if snap_b64.len > 0 {
                         var cbody: u8[>..] = [];
                         format(cbody, "{\"term\":", m.term, ",\"leaderName\":");
                         json::format_string(cbody, m.self_name[..]);
@@ -615,7 +626,7 @@ fn replicate_to_quorum(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_
                         format(cbody, ",\"commitIndex\":", m.commit_index, ",\"peersCsv\":");
                         json::format_string(cbody, m.peers_csv[..]);
                         cbody.append(",\"snapGzB64\":");
-                        json::format_string(cbody, catch_b64[..]);
+                        json::format_string(cbody, snap_b64[..]);
                         cbody.push('}');
                         var cst: i32 = 0; var cresp: u8[>..] = [];
                         let cerr = tls_pki::https_request(phost[..], pport, ca_cert_path, "POST", "/_k3s/raft/append", m.cluster_secret[..], cbody[..], cst, cresp, "", 2500);

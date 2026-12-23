@@ -7,6 +7,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SCOPES = {
+    "raft_ctx::can_capture_catchup": ("catchup", ("unbound",)),
     "ieee_crc::table_index": ("crc_index", ("bounded","low")),
     "raft_ctx::campaign_current": ("campaign", ("current",)),
     "cluster_ctx::defer_snapshot": ("snapshot_barrier", ("bounded",)),

@@ -26,3 +26,11 @@ fn campaign_current(term: i64, current_term: i64, heartbeat: i64, current_heartb
     if pre_vote && term == 9223372036854775807 { return false; }
     return term == current_term && heartbeat == current_heartbeat;
 }
+
+// A live backup is only eligible for a heartbeat with no staged payload.
+fn can_capture_catchup(sending_image: bool, delta_bytes: i64, snapshot_bytes: i64) -> bool
+    ensures unbound: result == (!sending_image && delta_bytes == 0 && snapshot_bytes == 0)
+{
+    if sending_image || delta_bytes != 0 { return false; }
+    return snapshot_bytes == 0;
+}

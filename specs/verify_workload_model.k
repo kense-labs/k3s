@@ -9,6 +9,10 @@ import src.domain.raft_ctx;
 import src.domain.cluster_ctx;
 
 fn check_model() {
+    assert(raft_ctx::can_capture_catchup(false,0,0));
+    assert(!raft_ctx::can_capture_catchup(true,0,0));
+    assert(!raft_ctx::can_capture_catchup(false,1,0));
+    assert(!raft_ctx::can_capture_catchup(false,0,1));
     assert(ieee_crc::table_index(0xffffff00,255) == 255);
     assert(raft_ctx::campaign_current(1,1,0,0,true,true));
     assert(!raft_ctx::campaign_current(1,2,0,0,true,false));

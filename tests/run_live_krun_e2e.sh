@@ -34,6 +34,7 @@ K3S_BIN="$K3S_BIN" "$PY" -B "$ROOT/tests/watch_revision.py"
 K3S_BIN="$K3S_BIN" "$PY" -B "$ROOT/tests/delegated_auth.py"
 K3S_BIN="$K3S_BIN" "$PY" -B "$ROOT/tests/watch_load.py"
 K3S_BIN="$K3S_BIN" "$PY" -B "$ROOT/tests/raft_race.py"
+K3S_BIN="$K3S_BIN" "$PY" -B "$ROOT/tests/raft_image.py"
 K3S_BIN="$K3S_BIN" "$PY" -B "$ROOT/tests/krun_only.py"
 if [[ "$(uname -s)" == Linux ]]; then
     K3S_BIN="$K3S_BIN" "$PY" -B "$ROOT/tests/worker_memory.py"

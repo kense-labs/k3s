@@ -25,6 +25,7 @@ test: build
 	"$(TLS_PYTHON)" -B tests/test_bench_efficiency.py
 	"$(TLS_PYTHON)" -B tests/tls_dispatch.py
 	"$(TLS_PYTHON)" -B tests/raft_race.py
+	"$(TLS_PYTHON)" -B tests/raft_image.py
 	"$(TLS_PYTHON)" -B tests/test_coredns_stability.py -v
 	KRUN_BIN="$(CURDIR)/build/runtime/krun" KRUN_KNIX_BIN="$(CURDIR)/build/runtime/knix" python3 -B tests/run_cri_e2e.py "$(K)" test --build --locked --offline
 	KRUN_BIN="$(CURDIR)/build/runtime/krun" KRUN_KNIX_BIN="$(CURDIR)/build/runtime/knix" "$(TLS_PYTHON)" -B tests/write_transactions.py
@@ -75,6 +76,7 @@ verify-proofs: verify-native
 	python3 -B tests/verify_crc.py
 	python3 -B tests/verify_darwin_elf.py
 	PATH="$(JAVA_BIN):$$PATH" bash tests/verify_raft_campaign.sh
+	PATH="$(JAVA_BIN):$$PATH" bash tests/verify_raft_image.sh
 	PATH="$(JAVA_BIN):$$PATH" bash tests/verify_snapshot_watch.sh
 	PATH="$(JAVA_BIN):$$PATH" bash tests/verify_cri.sh
 	PATH="$(JAVA_BIN):$$PATH" DMOKA_TLA_SCRIPTS="$(TLA_SKILL)/scripts" bash tests/verify_tla.sh
