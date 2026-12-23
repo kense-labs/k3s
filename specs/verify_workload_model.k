@@ -8,6 +8,11 @@ import src.domain.raft_ctx;
 import src.domain.cluster_ctx;
 
 fn check_model() {
+    assert(workload_ctx::may_project_volume(true,true,true,false,false,true));
+    assert(workload_ctx::may_project_volume(true,true,false,true,false,true));
+    assert(!workload_ctx::may_project_volume(false,true,true,false,false,true));
+    assert(!workload_ctx::may_project_volume(true,true,true,false,true,true));
+    assert(!workload_ctx::may_project_volume(true,true,true,false,false,false));
     assert(raft_ctx::can_publish_join(true,1,0,1,0));
     assert(!raft_ctx::can_publish_join(true,1,0,2,0));
     assert(!raft_ctx::can_publish_join(true,1,0,1,1));

@@ -39,9 +39,33 @@ Write(n,claimed,u,r,env,scheduled,deleting,activeNS,ref,requested) ==
            safe == scheduled /\ ~deleting /\ activeNS /\ ref # 0 /\ source = ref
        IN accepted' = {[actor |-> n, active |-> n \in valid, request |-> Row(claimed,u,r), target |-> pod, leaked |-> env /\ ~safe]}
     /\ UNCHANGED <<pod,valid,visible>>
+\* The volume selector and its key list come from the persisted assignment.
+\* Each request checks one stale/foreign field, or all fields match.
+Volume(n,request,mounted,live,activeNS,sameSource,selected) ==
+    /\ n \in valid
+    /\ n = request.node
+    /\ request = pod
+    /\ mounted
+    /\ live
+    /\ activeNS
+    /\ sameSource
+    /\ selected
+    /\ accepted' = {[actor |-> n, active |-> n \in valid, request |-> request,
+                      target |-> pod, leaked |-> ~(mounted /\ live /\ activeNS /\ sameSource /\ selected)]}
+    /\ UNCHANGED <<pod,valid,visible>>
 Done == valid = {} /\ pod.uid = 2 /\ pod.rev = 2 /\ UNCHANGED vars
 Next ==
     \/ Done
+    \/ \E n \in Nodes :
+        \/ Volume(n,pod,TRUE,TRUE,TRUE,TRUE,TRUE)
+        \/ Volume(n,Row(n,3-pod.uid,pod.rev),TRUE,TRUE,TRUE,TRUE,TRUE)
+        \/ Volume(n,Row(n,pod.uid,3-pod.rev),TRUE,TRUE,TRUE,TRUE,TRUE)
+        \/ Volume(n,Row(n,pod.uid,pod.rev),TRUE,TRUE,TRUE,TRUE,TRUE)
+        \/ Volume(n,pod,FALSE,TRUE,TRUE,TRUE,TRUE)
+        \/ Volume(n,pod,TRUE,FALSE,TRUE,TRUE,TRUE)
+        \/ Volume(n,pod,TRUE,TRUE,FALSE,TRUE,TRUE)
+        \/ Volume(n,pod,TRUE,TRUE,TRUE,FALSE,TRUE)
+        \/ Volume(n,pod,TRUE,TRUE,TRUE,TRUE,FALSE)
     \/ Progress
     \/ \E n \in Nodes : Revoke(n) \/ Replace(n) \/ Read(n)
     \/ \E n,c \in Nodes, u,r \in 1..2 :

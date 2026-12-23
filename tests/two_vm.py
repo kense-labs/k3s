@@ -55,6 +55,10 @@ def run_worker(ip, root):
                     assert os.WIFSTOPPED(os.waitpid(child.pid,os.WUNTRACED)[1])
                 if op == "resume":
                     child.send_signal(signal.SIGCONT)
+                if op == "projection":
+                    until(lambda: any(b"projection-ok" in log.read_bytes()
+                                      for log in (root/"krun/logs").glob("*.log")),
+                          "remote guest read mounted keys and rejected writes",child)
                 emit(objects=count(str(root/"krun/cri.sock")))
         finally:
             if child.poll() is None:
@@ -128,6 +132,18 @@ def exercise(api, worker, ip):
         api.call(target,"DELETE")
         wait_for(api,target,None)
     assert request("count")==0
+    api.create(NS+"configmaps","worker-config",data={"config":"projection-test\n","host":"k3s-node-1"})
+    volume = {"name":"selected","configMap":{"name":"worker-config","items":[
+        {"key":"config","path":"Corefile"},{"key":"host","path":"NodeHosts"}]}}
+    reader = dict(guest,ports=[],command=["/bin/hello","projection"],
+                  volumeMounts=[{"name":"selected","mountPath":"/etc/coredns","readOnly":True}])
+    api.create(NS+"pods","reader",spec={"containers":[reader],"volumes":[volume]})
+    assert wait_for(api,NS+"pods/reader","Running")["spec"]["nodeName"]==WORKER
+    assert request("projection")==2
+    api.call(NS+"pods/reader","DELETE")
+    wait_for(api,NS+"pods/reader",None)
+    assert request("count")==0
+    print("PASS remote non-root ConfigMap key mapping and read-only mount",file=sys.stderr,flush=True)
     print("PASS cross-VM TLS registration, remote hostPort echo, lease expiry, endpoint withdrawal, "
           "pending admission, same UID/CID recovery, zero CRI objects",flush=True)
 
@@ -191,7 +207,7 @@ def bridge(control_args, worker_args):
                     if op.startswith("PASS "):
                         print(op)
                         break
-                    if op not in ("pause","resume","count"):
+                    if op not in ("pause","resume","count","projection"):
                         raise RuntimeError("controller stopped")
                     worker.stdin.write(op+"\n")
                     worker.stdin.flush()

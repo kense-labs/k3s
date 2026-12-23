@@ -165,9 +165,10 @@ fn authorize_full(db: const kboot_orm::Db&, id: const AuthIdentity&,
         if resource == "pods" && method == "GET" { return true; }
         if resource == "pods" && method == "POST" && (req_path == "/internal/agent/http-hook" || req_path == "/_k3s/overlay/allow") { return true; }
         if resource == "pods/status" && method == "PUT" { return true; }
-        if (resource == "pods/finalize" || resource == "pods/environment") && method == "POST" { return true; }
+        if (resource == "pods/finalize" || resource == "pods/environment" || resource == "pods/volume-source") && method == "POST" { return true; }
         return false;
     }
+    if resource == "pods/volume-source" { return false; }
     if resource == "pods/environment" {
         return id.role[..] == "system:masters" || id.role[..] == "admin";
     }

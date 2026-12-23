@@ -7124,6 +7124,27 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     }
 
     // 10. Enterprise routes (DaemonSet, Job, CronJob, PVC, Ingress, SA/TokenRequest, RBAC, Quota, Events, CRDs, Agent Status)
+    if kboot_http::match_route("POST","/api/v1/namespaces/{ns}/pods/{name}/volume-source",req) {
+        var id = auth_middleware::AuthIdentity { .. };
+        if !require_access(ctx,db,req,resp,"pods/volume-source",id) { return; }
+        var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
+        let root, err = json::parse(req.body[..],nodes,buf);
+        var out: u8[>..] = []; var missing = false;
+        let allowed = tls && err.len == 0 && root && id.role[..] == "system:nodes" &&
+            id.node_name[..] == jstr(root,"nodeName") && id.node_uid[..] == jstr(root,"nodeUID") &&
+            apiserver_service::qry_volume_source(db,kboot_http::req_param(req,"ns"),
+                kboot_http::req_param(req,"name"),jstr(root,"uid"),id.node_name[..],id.node_uid[..],
+                jint(root,"expectedVersion",0),jstr(root,"volume"),jstr(root,"sourceKind"),
+                jstr(root,"sourceName"),out,missing);
+        let status: i32 = if allowed { 200 } else if missing { 404 } else { 403 };
+        auth_middleware::write_audit_event(ctx.audit_log_path[..],id,req.method[..],req.path[..],
+            "pods/volume-source",status);
+        if missing { reply_err(resp,kboot_ddd::err_not_found("volume","source")); return; }
+        if !allowed { reply_auth_err(resp,status,"volume unavailable"); return; }
+        kboot_http::resp_json(resp,200,out[..]);
+        kboot_http::resp_set_header(resp,"Cache-Control","no-store");
+        return;
+    }
     if kboot_http::match_route("POST","/api/v1/namespaces/{ns}/pods/{name}/environment",req) {
         var id = auth_middleware::AuthIdentity { .. };
         if !require_access(ctx,db,req,resp,"pods/environment",id) { return; }

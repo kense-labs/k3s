@@ -516,3 +516,12 @@ fn compensate_start(exclusive: bool, recovered: bool, rolled_back: bool,
     if recovered || !exclusive || !rolled_back { return false; }
     return same_assignment && unbound;
 }
+
+// A refresh may read a mounted source only during a live node assignment.
+fn may_project_volume(assigned: bool, active: bool, scheduled: bool, running: bool,
+                      deleting: bool, mounted: bool) -> bool
+    ensures authorized: result == (assigned && active && (scheduled || running) && !deleting && mounted)
+{
+    if !assigned || !active || deleting || !mounted { return false; }
+    return scheduled || running;
+}

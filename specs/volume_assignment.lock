@@ -1,0 +1,3 @@
+K_VERIFY_LOCK_V1
+FN	workload_ctx::may_project_volume	none	f4680766d3ffbcd15b504b958005a5fb921db7bf9aae853574ca46feb1560ea0	flags=none|ens:authorized=(workload_ctx::result == ((((workload_ctx::assigned && workload_ctx::active) && (workload_ctx::scheduled || workload_ctx::running)) && !workload_ctx::deleting) && workload_ctx::mounted))
+BUNDLE_SHA256	9b9a02387b03d55056d1cff0528a4751c4c5b5f56fc1d100ceb49fd982bb052f

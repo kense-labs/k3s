@@ -5,6 +5,8 @@ namespace apiserver_service;
 
 import std;
 import json;
+import base64;
+import src.infrastructure.pod_wire;
 import kboot_ddd;
 import kboot_orm;
 import kboot_realtime;
@@ -1869,6 +1871,127 @@ fn append_prefixed_kv(data_json: const u8[:], pfx: const u8[:], out: u8[>..]&, f
         }
         cur .= cur.next;
     }
+}
+
+fn mounts_volume(container: json::Node?, volume: const u8[:]) -> bool {
+    let mounts = json::member(container,"volumeMounts");
+    if !mounts { return false; }
+    var m .= mounts.first;
+    while m {
+        if pod_wire::field(m,"name") == volume { return true; }
+        m .= m.next;
+    }
+    return false;
+}
+
+fn group_mounts_volume(group: json::Node?, volume: const u8[:]) -> bool {
+    if !group { return false; }
+    var c .= group.first;
+    while c {
+        if mounts_volume(c,volume) { return true; }
+        c .= c.next;
+    }
+    return false;
+}
+
+fn mounted_source(extra: json::Node?, volume: const u8[:], kind: const u8[:], object_name: const u8[:]) -> json::Node? {
+    if !extra || volume.len == 0 || object_name.len == 0 || (kind != "configMap" && kind != "secret") ||
+       !(mounts_volume(extra,volume) || group_mounts_volume(json::member(extra,"sidecars"),volume) ||
+          group_mounts_volume(json::member(extra,"initContainers"),volume)) { return null; }
+    let volumes = json::member(extra,"volumes");
+    if !volumes { return null; }
+    var v .= volumes.first;
+    while v {
+        if pod_wire::field(v,"name") == volume {
+            let direct = json::member(v,kind);
+            if direct && pod_wire::field(direct,if kind == "secret" { "secretName" } else { "name" }) == object_name {
+                return direct;
+            }
+            let sources = json::member(json::member(v,"projected"),"sources");
+            if !sources { return null; }
+            var entry .= sources.first;
+            while entry {
+                let source = json::member(entry,kind);
+                if source && pod_wire::field(source,"name") == object_name { return source; }
+                entry .= entry.next;
+            }
+            return null;
+        }
+        v .= v.next;
+    }
+    return null;
+}
+
+fn projected_key(items: json::Node?, key: const u8[:]) -> bool {
+    if !items { return true; }
+    var item .= items.first;
+    while item {
+        if pod_wire::field(item,"key") == key { return true; }
+        item .= item.next;
+    }
+    return false;
+}
+
+// Resolve the persisted volume and its keys in the same read transaction as
+// the assignment. Never use a caller-supplied key list or expose the object metadata.
+fn qry_volume_source(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:],
+                     uid: const u8[:], node: const u8[:], node_uid: const u8[:], version: i64,
+                     volume: const u8[:], kind: const u8[:], object_name: const u8[:],
+                     out: u8[>..]&, missing: bool&) -> bool {
+    missing = false;
+    if node_uid.len == 0 || node.len == 0 || kboot_ddd::is_err(kboot_orm::db_exec(db,"BEGIN;")) { return false; }
+    defer { let _ = kboot_orm::db_rollback(db); }
+    var pod = workload_ctx::PodAggregate { .. };
+    let found, err = qry_get_pod(db,ns,name,pod);
+    if !found || kboot_ddd::is_err(err) { return false; }
+    var space = cluster_ctx::NamespaceAggregate { .. };
+    let active, nerr = qry_get_namespace(db,ns,space);
+    if kboot_ddd::is_err(nerr) { return false; }
+    var xn: json::Node[>..] = []; var xb: u8[>..] = [];
+    let xr, xe = json::parse(pod.extra[..],xn,xb);
+    if xe.len > 0 || !xr { return false; }
+    let source = mounted_source(xr,volume,kind,object_name);
+    if !workload_ctx::may_project_volume(matches_pod_assignment(pod,uid,node,version,node_uid),
+        active && space.phase[..] == "Active",pod.phase[..] == "Scheduled",pod.phase[..] == "Running",
+        pod.deletion_timestamp_ms != 0,source != null) { return false; }
+    var plain: u8[>..] = [];
+    if kind == "secret" {
+        var sec = config_ctx::SecretAggregate { .. };
+        let ok, serr = qry_get_secret_decrypted(db,ns,object_name,sec,plain);
+        if kboot_ddd::is_err(serr) { return false; }
+        if !ok { missing = true; return false; }
+    } else {
+        var cm = config_ctx::ConfigMapAggregate { .. };
+        let ok, cerr = qry_get_configmap(db,ns,object_name,cm);
+        if kboot_ddd::is_err(cerr) { return false; }
+        if !ok { missing = true; return false; }
+        plain.append(cm.data_json[..]);
+    }
+    var dn: json::Node[>..] = []; var dbuf: u8[>..] = [];
+    let data, de = json::parse(plain[..],dn,dbuf);
+    if de.len > 0 || !data { return false; }
+    let items = json::member(source,"items");
+    out.append("{\"data\":{");
+    var first = true;
+    var kv .= data.first;
+    while kv {
+        if projected_key(items,kv.key) {
+            let value, ok = json::as_string(kv);
+            if !ok { return false; }
+            if !first { out.push(','); }
+            first = false;
+            json::format_string(out,kv.key);
+            out.push(':');
+            if kind == "secret" {
+                var encoded: u8[>..] = [];
+                base64::encode(encoded,value);
+                json::format_string(out,encoded[..]);
+            } else { json::format_string(out,value); }
+        }
+        kv .= kv.next;
+    }
+    out.append("}}");
+    return true;
 }
 
 // Resolve only references stored on the assigned Pod, in a single read snapshot.

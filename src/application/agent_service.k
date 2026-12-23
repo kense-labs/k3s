@@ -207,7 +207,7 @@ fn remote_remove_stale_files(dir: const u8[:], keep_nl: const u8[:]) {
 }
 
 fn materialize_remote_kv_source(cfg: const AgentConfig&, pod: const workload_ctx::PodAggregate&,
-                                src_n: json::Node?, target: const u8[:], sub_path: const u8[:],
+                                volume: const u8[:], src_n: json::Node?, target: const u8[:], sub_path: const u8[:],
                                 is_secret: bool, name_key: const u8[:], fallback_mode: i32,
                                 sub_target_name: const u8[:] = "", prune_stale: bool = false) -> bool {
     let obj_name = jstr(src_n, name_key);
@@ -220,25 +220,29 @@ fn materialize_remote_kv_source(cfg: const AgentConfig&, pod: const workload_ctx
         return optional;
     }
     var st: i32 = 0; var resp: u8[>..] = [];
-    let res_pl: const u8[:] = if is_secret { "/secrets/" } else { "/configmaps/" };
-    let path = str("/api/v1/namespaces/", pod.ns[..], res_pl, obj_name);
+    let path = str("/api/v1/namespaces/",pod.ns[..],"/pods/",pod.name[..],"/volume-source");
+    var body: u8[>..] = [];
+    body.append("{\"uid\":"); json::format_string(body,pod.meta.id[..]);
+    body.append(",\"nodeName\":"); json::format_string(body,pod.node_name[..]);
+    body.append(",\"nodeUID\":"); json::format_string(body,pod.node_uid[..]);
+    format(body,",\"expectedVersion\":",pod.meta.loaded_version,",\"volume\":");
+    json::format_string(body,volume);
+    body.append(",\"sourceName\":"); json::format_string(body,obj_name);
+    body.append(",\"sourceKind\":"); json::format_string(body,if is_secret { "secret" } else { "configMap" });
+    body.push('}');
     let err = tls_pki::https_request(cfg.server_host[..], cfg.server_port, cfg.ca_cert_path[..],
-        "GET", path[..], cfg.token[..], "", st, resp, "X-Agent-Relay: 1\r\n");
-    if kboot_ddd::is_err(err) || st != 200 {
-        if prune_stale && sub_path.len == 0 { remote_remove_stale_files(target, "\n"); }
-        return optional;
-    }
-    var cn: json::Node[>..] = []; var cb: u8[>..] = [];
-    let cr, cpe = json::parse(resp[..], cn, cb);
-    if cpe.len > 0 || !cr {
-        if prune_stale && sub_path.len == 0 { remote_remove_stale_files(target, "\n"); }
-        return optional;
-    }
-    let data = json::member(cr, "data");
-    if !data {
+        "POST", path[..], cfg.token[..], body[..], st, resp, "X-Agent-Relay: 1\r\n");
+    if kboot_ddd::is_err(err) { return false; }
+    if st == 404 && optional {
         if prune_stale && sub_path.len == 0 { remote_remove_stale_files(target, "\n"); }
         return true;
     }
+    if st != 200 { return false; }
+    var cn: json::Node[>..] = []; var cb: u8[>..] = [];
+    let cr, cpe = json::parse(resp[..], cn, cb);
+    if cpe.len > 0 || !cr { return false; }
+    let data = json::member(cr, "data");
+    if !data { return false; }
     if sub_path.len > 0 {
         let out_name: const u8[:] = if sub_target_name.len > 0 { sub_target_name } else { sub_path };
         let items = json::member(src_n, "items");
@@ -287,9 +291,9 @@ fn materialize_remote_kv_source(cfg: const AgentConfig&, pod: const workload_ctx
             if vok && p.len > 0 {
                 if is_secret {
                     var dec: u8[>..] = [];
-                    if base64::decode(dec, raw_v) { let _ = write_rel_file(target, p, dec[..], imode); }
+                    if !base64::decode(dec, raw_v) || !write_rel_file(target, p, dec[..], imode) { return false; }
                 } else {
-                    let _ = write_rel_file(target, p, raw_v, imode);
+                    if !write_rel_file(target, p, raw_v, imode) { return false; }
                 }
                 keep.append(p); keep.push('\n');
             } else if !optional {
@@ -306,9 +310,9 @@ fn materialize_remote_kv_source(cfg: const AgentConfig&, pod: const workload_ctx
         if vok {
             if is_secret {
                 var dec: u8[>..] = [];
-                if base64::decode(dec, val) { let _ = write_rel_file(target, kv.key, dec[..], fmode); }
+                if !base64::decode(dec, val) || !write_rel_file(target, kv.key, dec[..], fmode) { return false; }
             } else {
-                let _ = write_rel_file(target, kv.key, val, fmode);
+                if !write_rel_file(target, kv.key, val, fmode) { return false; }
             }
             keep.append(kv.key); keep.push('\n');
         }
@@ -560,9 +564,9 @@ fn project_remote_mount_list(cfg: const AgentConfig&, rt: const cri_runtime::Run
                 host_path_direct.append("image://");
                 host_path_direct.append(iref);
             } else if cm_n {
-                if !materialize_remote_kv_source(cfg, pod, cm_n, target[..], sp, false, "name", 420, "", prune_stale) { return false; }
+                if !materialize_remote_kv_source(cfg, pod, mname, cm_n, target[..], sp, false, "name", 420, "", prune_stale) { return false; }
             } else if sec_n {
-                if !materialize_remote_kv_source(cfg, pod, sec_n, target[..], sp, true, "secretName", 420, "", prune_stale) { return false; }
+                if !materialize_remote_kv_source(cfg, pod, mname, sec_n, target[..], sp, true, "secretName", 420, "", prune_stale) { return false; }
             } else if dapi_n {
                 materialize_remote_dapi(pod, dapi_n, target[..], 420, sp, "");
             } else if proj_n {
@@ -582,9 +586,9 @@ fn project_remote_mount_list(cfg: const AgentConfig&, rt: const cri_runtime::Run
                         let pctb = json::member(ps, "clusterTrustBundle");
                         let pcert = json::member(ps, "podCertificate");
                         if pcm {
-                            if !materialize_remote_kv_source(cfg, pod, pcm, target[..], sp, false, "name", pmode, "", proj_prune) { return false; }
+                            if !materialize_remote_kv_source(cfg, pod, mname, pcm, target[..], sp, false, "name", pmode, "", proj_prune) { return false; }
                         } else if psec {
-                            if !materialize_remote_kv_source(cfg, pod, psec, target[..], sp, true, "name", pmode, "", proj_prune) { return false; }
+                            if !materialize_remote_kv_source(cfg, pod, mname, psec, target[..], sp, true, "name", pmode, "", proj_prune) { return false; }
                         } else if pdapi {
                             materialize_remote_dapi(pod, pdapi, target[..], pmode, sp, "");
                         } else if pctb {
@@ -1432,6 +1436,7 @@ fn sync_agent_once(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClient
                         name: kboot_ddd::clip(p_name, 253),
                         labels_json: kboot_ddd::clip(rlbl_s[..], 511),
                         node_name: cfg.node_name,
+                        node_uid: kboot_ddd::clip(node_uid,63),
                         pod_ip: kboot_ddd::clip(jstr(st, "podIP"), 31),
                         extra: rc.extra,
                     };

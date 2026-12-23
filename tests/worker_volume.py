@@ -1,0 +1,106 @@
+"""Real worker assignment, mounted-key authorization and live projection refresh."""
+import base64
+import os
+from contextlib import closing
+from pathlib import Path
+import subprocess
+import tempfile
+
+from managed_runtime import (Api, BIN, ENV, RUN, command, count, doctor, free_port, issue,
+                             prepare_image, process, registration, until, wait_for, worker_call)
+
+
+def runtime_drained(state):
+    # A zero CRI inventory can precede supervisor exit. Keep the private
+    # directory alive until the runtime has finished reaping its children.
+    for exe in Path("/proc").glob("[0-9]*/exe"):
+        try:
+            if os.readlink(exe).startswith(str(state)+"/bin-"):
+                return False
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            continue
+    return True
+
+
+def exercise(api, root, port):
+    worker = root/"worker"
+    tag = prepare_image(root)
+    subprocess.run([RUN,"cri","load",root/"demo.tar","--tag",tag,"--state-dir",worker/"krun"],
+                   check=True,env=ENV,timeout=10)
+    token = issue(root)
+    other = issue(root,"other-worker")
+    agent = [BIN,"agent","--server",f"https://127.0.0.1:{port}","--data-dir",worker,
+             "--node","managed-worker","--token",token,"--ca-cert",root/"tls/server-ca.crt","--tick-ms","200"]
+    base = "/api/v1/namespaces/default/"
+    pods = base+"pods"
+    path = pods+"/mounted"
+    api.create(base+"configmaps","setting",data={"value":"before","core":"projection-test\n","host":"k3s-node-1","private":"not-mounted"})
+    api.create(base+"secrets","credential",stringData={"value":"scoped","private":"not-mounted"})
+    with process(agent) as node:
+        until(lambda: doctor(worker),"worker gateway",node)
+        until(lambda: any(n["metadata"]["name"]=="managed-worker"
+                          for n in api.call("/api/v1/nodes")["items"]),"worker registration",node)
+        items = [{"key":"value","path":"path/to/value"}]
+        config_items = items + [{"key":"core","path":"Corefile"},{"key":"host","path":"NodeHosts"}]
+        volumes = [{"name":"settings","configMap":{"name":"setting","items":config_items}},
+                   {"name":"password","projected":{"sources":[{"secret":{"name":"credential","items":items}}]}},
+                   {"name":"unused","secret":{"secretName":"credential"}},
+                   {"name":"later","configMap":{"name":"later","optional":True}}]
+        mounts = [{"name":name,"mountPath":"/etc/coredns" if name=="settings" else "/password","readOnly":True} for name in ("settings","password")]
+        mounts.append({"name":"later","mountPath":"/later","readOnly":True})
+        api.create(pods,"mounted",spec={"nodeName":"managed-worker","volumes":volumes,
+            "containers":[{"name":"guest","image":tag,"command":["/bin/hello","projection"],"securityContext":{"runAsUser":405,"runAsGroup":100},"volumeMounts":mounts}]})
+        try:
+            pod = wait_for(api,path,"Running")
+            assert pod["spec"]["nodeName"]=="managed-worker"
+            until(lambda: any(b"projection-ok" in f.read_bytes() for f in (worker/"krun/logs").glob("*.log")),
+                  "non-root guest read mounted files and rejected writes",node)
+            uid = pod["metadata"]["uid"]
+            node_uid = api.call("/api/v1/nodes/managed-worker")["metadata"]["uid"]
+            binding = dict(nodeName="managed-worker",nodeUID=node_uid,uid=uid,
+                           expectedVersion=int(pod["metadata"]["resourceVersion"]),
+                           volume="settings",sourceKind="configMap",sourceName="setting")
+            endpoint = path+"/volume-source"
+            later = dict(binding,volume="later",sourceName="later")
+            assert worker_call(root,port,token,endpoint,"POST",later,404)["reason"]=="NotFound"
+            worker_call(root,port,other,"/api/v1/nodes","POST",registration("other-worker"))
+            for obj in ("secrets/credential","configmaps/setting"):
+                worker_call(root,port,token,base+obj,status=403)
+            worker_call(root,port,other,endpoint,"POST",binding,403)
+            for change in (dict(uid="old"),dict(nodeUID="old"),dict(expectedVersion=1),
+                           dict(sourceName="other"),dict(sourceKind="secret"),
+                           dict(volume="unused",sourceKind="secret",sourceName="credential")):
+                worker_call(root,port,token,endpoint,"POST",dict(binding,**change),403)
+            assert worker_call(root,port,token,endpoint,"POST",binding)=={
+                "data":{"value":"before","core":"projection-test\n","host":"k3s-node-1"}}
+            secret = dict(binding,volume="password",sourceName="credential",sourceKind="secret")
+            assert worker_call(root,port,token,endpoint,"POST",secret)=={
+                "data":{"value":base64.b64encode(b"scoped").decode()}}
+            folder, = worker.rglob(".k3s-agent-vol-"+uid)
+            assert (folder/"m_0/path/to/value").read_text()=="before"
+            assert (folder/"m_1/path/to/value").read_text()=="scoped"
+            api.call(base+"configmaps/setting","PATCH",{"data":{"value":"after"}})
+            until(lambda: (folder/"m_0/path/to/value").read_text()=="after","refresh",node)
+            api.create(base+"configmaps","later",data={"key":"arrived"})
+            late = folder/"m_2/key"
+            until(lambda: late.exists() and late.read_text()=="arrived","optional source added",node)
+        finally:
+            api.call(path,"DELETE")
+            wait_for(api,path,None)
+        worker_call(root,port,token,endpoint,"POST",binding,403)
+        assert count(str(worker/"krun/cri.sock"))==0
+    if Path("/proc/self/exe").exists():
+        until(lambda: runtime_drained(worker/"krun"),"private runtime descendants")
+    print("PASS assigned worker projected keys, refresh, wrong node/UID/version/source, deletion and CRI drain")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(dir="/tmp",prefix="vol-") as tmp:
+        root = Path(tmp).resolve()
+        args = command(root,"--disable-agent","--dns-port",str(free_port()),"--ingress-port","0")
+        port = int(args[args.index("--https-listen-port")+1])
+        with process(args) as server:
+            until(lambda: (root/"kubeconfig.yaml").exists(),"server bootstrap",server)
+            api = Api(port,root/"tls")
+            with closing(api.conn):
+                exercise(api,root,port)

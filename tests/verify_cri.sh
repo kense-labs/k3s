@@ -174,6 +174,17 @@ for fault in read revoked identity node uid rev scheduled deleting activeNS ref 
     grep "Invariant $invariant is violated" "worker-$fault.log" || { cat "worker-$fault.log"; exit 1; }
 done
 
+for guard in mounted live activeNS sameSource selected 'request = pod' 'n = request.node'; do
+    invariant=PrivateEnvironment
+    if [[ $guard == 'request = pod' ]]; then invariant=CurrentAssignment; fi
+    if [[ $guard == 'n = request.node' ]]; then invariant=BoundWriter; fi
+    awk -v guard="$guard" '/^Volume\(/ {scope=1} /^Done ==/ {scope=0}
+        !(scope && $0 == "    /\\ " guard)' worker >WorkerScope.tla
+    if check_worker "volume-$guard"; then echo "Missed volume fault $guard"; exit 1; fi
+    grep "Invariant $invariant is violated" "volume-$guard.log" || { cat "volume-$guard.log"; exit 1; }
+    echo "CAUGHT volume $guard"
+done
+
 check_lifetime() {
     run_tlc NodeLifetime.tla >"$1.log" 2>&1
 }
