@@ -4462,8 +4462,10 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
         rt.ca_cert_path = kboot_ddd::clip(str(tls_dir[..], "/server-ca.crt")[..], 255);
         rt.jwt_secret = kboot_ddd::clip(jwt[..], 127);
         var ca_seed_pem: u8[>..] = [];
-        if read_file(rt.ca_cert_path[..], ca_seed_pem) && ca_seed_pem.len > 0 {
-            apiserver_service::cmd_seed_root_ca_configmaps(db, ca_seed_pem[..]);
+        if !read_file(rt.ca_cert_path[..], ca_seed_pem) ||
+           !apiserver_service::cmd_seed_root_ca_configmaps(db, ca_seed_pem[..]) {
+            write_stderr("fatal: cannot publish root CA ConfigMaps\n");
+            return 1;
         }
     }
     let relay_secret_arr = node_relay::derive_relay_secret(jwt[..]);

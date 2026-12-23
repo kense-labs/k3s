@@ -177,52 +177,74 @@ fn cmd_create_namespace(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     // Auto-create kube-root-ca.crt ConfigMap in every new Namespace (K8s root_ca_cert_publisher parity)
     var ca_data: u8[>..] = [];
     let ca_q, ca_qerr = kboot_orm::db_prepare(db, "SELECT data_json FROM k3s_configmaps WHERE namespace = 'kube-system' AND name = 'kube-root-ca.crt'");
-    if !kboot_ddd::is_err(ca_qerr) {
-        if kboot_orm::sqlite_step(ca_q) == kboot_orm::SQLITE_ROW {
-            kboot_orm::sqlite_col_text(ca_q, 0, ca_data);
-        }
-        kboot_orm::sqlite_finalize(ca_q);
+    if kboot_ddd::is_err(ca_qerr) { let _ = kboot_orm::db_rollback(db); return ca_qerr; }
+    let ca_rc = kboot_orm::sqlite_step(ca_q);
+    if ca_rc == kboot_orm::SQLITE_ROW { col_str(ca_q,0,ca_data); }
+    kboot_orm::sqlite_finalize(ca_q);
+    // During bootstrap the publisher has not created the source yet.
+    if ca_rc == kboot_orm::SQLITE_DONE { ca_data.append("{\"ca.crt\":\"\"}"); }
+    else if ca_rc != kboot_orm::SQLITE_ROW || !config_ctx::valid_configmap_data(ca_data[..]) {
+        let _ = kboot_orm::db_rollback(db);
+        return kboot_ddd::err_infra("namespace_ca","cannot read root CA ConfigMap");
     }
-    if ca_data.len < 2 { ca_data.clear(); ca_data.append("{\"ca.crt\":\"\"}"); }
-    let cm_st, cm_err = kboot_orm::db_prepare(db, "INSERT OR IGNORE INTO k3s_configmaps (id, namespace, name, data_json, immutable, rv, version, created_at_ms, updated_at_ms) VALUES (?, ?, 'kube-root-ca.crt', ?, 0, ?, 1, ?, ?)");
+    let cm_st, cm_err = kboot_orm::db_prepare(db, "INSERT INTO k3s_configmaps (id, namespace, name, data_json, immutable, rv, version, created_at_ms, updated_at_ms) VALUES (?, ?, 'kube-root-ca.crt', ?, 0, ?, 1, ?, ?)");
     if kboot_ddd::is_err(cm_err) { let _ = kboot_orm::db_rollback(db); return cm_err; }
     let cmid = str("cm_ca_", ns.meta.id[..]);
-    let _ = kboot_orm::sqlite_bind_text(cm_st, 1, cmid[..]);
-    let _ = kboot_orm::sqlite_bind_text(cm_st, 2, ns.name[..]);
-    let _ = kboot_orm::sqlite_bind_text(cm_st, 3, ca_data[..]);
-    let _ = kboot_orm::sqlite_bind_int(cm_st, 4, rv);
-    let _ = kboot_orm::sqlite_bind_int(cm_st, 5, ns.meta.created_at_ms);
-    let _ = kboot_orm::sqlite_bind_int(cm_st, 6, ns.meta.updated_at_ms);
-    let _ = kboot_orm::sqlite_step(cm_st);
+    let published = kboot_orm::sqlite_bind_text(cm_st,1,cmid[..]) == 0 &&
+                    kboot_orm::sqlite_bind_text(cm_st,2,ns.name[..]) == 0 &&
+                    kboot_orm::sqlite_bind_text(cm_st,3,ca_data[..]) == 0 &&
+                    kboot_orm::sqlite_bind_int(cm_st,4,rv) == 0 &&
+                    kboot_orm::sqlite_bind_int(cm_st,5,ns.meta.created_at_ms) == 0 &&
+                    kboot_orm::sqlite_bind_int(cm_st,6,ns.meta.updated_at_ms) == 0 &&
+                    kboot_orm::sqlite_step(cm_st) == kboot_orm::SQLITE_DONE;
     kboot_orm::sqlite_finalize(cm_st);
+    if !published || kboot_orm::sqlite_changes(db.handle) != 1 {
+        let _ = kboot_orm::db_rollback(db);
+        return kboot_ddd::err_infra("namespace_ca","cannot publish root CA ConfigMap");
+    }
     let ec = commit_uow(db, events, hub, "namespaces");
     if kboot_ddd::is_err(ec) { return ec; }
     out = ns;
     return kboot_ddd::ok_err();
 }
 
-fn cmd_seed_root_ca_configmaps(db: const kboot_orm::Db&, ca_pem: const u8[:]) {
-    if ca_pem.len == 0 { return; }
+// Publish one complete CA bundle or roll back the whole startup transaction.
+// Verify the stored values as well so an ignored trigger cannot signal success.
+fn cmd_seed_root_ca_configmaps(db: const kboot_orm::Db&, ca_pem: const u8[:]) -> bool {
+    if ca_pem.len == 0 || !config_ctx::configmap_value_fits(0,ca_pem.len) { return false; }
     var data_j: u8[>..] = [];
     data_j.append("{\"ca.crt\":");
     json::format_string(data_j, ca_pem);
     data_j.push('}');
-    if data_j.len > 2047 { return; }
-    var nss: cluster_ctx::NamespaceAggregate[>..] = [];
-    if kboot_ddd::is_err(qry_list_namespaces(db, nss)) { return; }
-    let now = kboot_ddd::now_ms();
-    for i in nss.len {
-        let cmid = str("cm_ca_", nss[i].meta.id[..]);
-        let st, err = kboot_orm::db_prepare(db, "INSERT INTO k3s_configmaps (id, namespace, name, data_json, immutable, rv, version, created_at_ms, updated_at_ms) VALUES (?, ?, 'kube-root-ca.crt', ?, 0, 1, 1, ?, ?) ON CONFLICT(namespace, name) DO UPDATE SET data_json=excluded.data_json, updated_at_ms=excluded.updated_at_ms");
-        if kboot_ddd::is_err(err) { continue; }
-        let _ = kboot_orm::sqlite_bind_text(st, 1, cmid[..]);
-        let _ = kboot_orm::sqlite_bind_text(st, 2, nss[i].name[..]);
-        let _ = kboot_orm::sqlite_bind_text(st, 3, data_j[..]);
-        let _ = kboot_orm::sqlite_bind_int(st, 4, now);
-        let _ = kboot_orm::sqlite_bind_int(st, 5, now);
-        let _ = kboot_orm::sqlite_step(st);
-        kboot_orm::sqlite_finalize(st);
+    if kboot_ddd::is_err(kboot_orm::db_begin(db)) { return false; }
+    let ok = publish_root_ca(db,data_j[..]);
+    if !ok || kboot_ddd::is_err(kboot_orm::db_commit(db)) {
+        let _ = kboot_orm::db_rollback(db);
+        return false;
     }
+    return true;
+}
+
+fn publish_root_ca(db: const kboot_orm::Db&, data: const u8[:]) -> bool {
+    let now = kboot_ddd::now_ms();
+    let st, err = kboot_orm::db_prepare(db, """
+        INSERT INTO k3s_configmaps (id,namespace,name,data_json,immutable,rv,version,created_at_ms,updated_at_ms)
+        SELECT 'cm_ca_' || id,name,'kube-root-ca.crt',?,0,1,1,?,? FROM k3s_namespaces WHERE 1=1
+        ON CONFLICT(namespace,name) DO UPDATE SET data_json=excluded.data_json,updated_at_ms=excluded.updated_at_ms
+        WHERE k3s_configmaps.immutable=0 AND k3s_configmaps.data_json<>excluded.data_json
+    """);
+    if kboot_ddd::is_err(err) { return false; }
+    defer kboot_orm::sqlite_finalize(st);
+    if kboot_orm::sqlite_bind_text(st,1,data) != 0 || kboot_orm::sqlite_bind_int(st,2,now) != 0 ||
+       kboot_orm::sqlite_bind_int(st,3,now) != 0 || kboot_orm::sqlite_step(st) != kboot_orm::SQLITE_DONE { return false; }
+    let check, ce = kboot_orm::db_prepare(db, """
+        SELECT 1 FROM k3s_namespaces n WHERE NOT EXISTS (
+            SELECT 1 FROM k3s_configmaps c WHERE c.namespace=n.name AND c.name='kube-root-ca.crt' AND c.data_json=?
+        ) LIMIT 1
+    """);
+    if kboot_ddd::is_err(ce) { return false; }
+    defer kboot_orm::sqlite_finalize(check);
+    return kboot_orm::sqlite_bind_text(check,1,data) == 0 && kboot_orm::sqlite_step(check) == kboot_orm::SQLITE_DONE;
 }
 
 // The caller holds the write transaction. Keep the namespace name reserved
@@ -1601,21 +1623,36 @@ fn qry_get_configmap(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:
     if rc != kboot_orm::SQLITE_ROW { return false,kboot_ddd::err_infra("configmap_read","cannot read ConfigMap"); }
     var id: u8[>..] = []; col_str(stmt,0,id);
     var dj: u8[>..] = []; col_str(stmt,1,dj);
-    out = config_ctx::ConfigMapAggregate {
+    if !config_ctx::valid_configmap_data(dj[..]) {
+        return false,kboot_ddd::err_infra("configmap_data","invalid stored ConfigMap");
+    }
+    let stored = config_ctx::ConfigMapAggregate {
         meta: kboot_ddd::aggregate_reconstitute(id[..], kboot_orm::sqlite_col_int(stmt,3),
             kboot_orm::sqlite_col_int(stmt,4), kboot_orm::sqlite_col_int(stmt,5), 0),
         ns: kboot_ddd::clip(ns,63),
-        name: kboot_ddd::clip(name,63),
-        data_json: kboot_ddd::clip(dj[..],2047),
+        name: kboot_ddd::clip(name,253),
         immutable: kboot_orm::sqlite_col_int(stmt,2) != 0,
         rv: kboot_orm::sqlite_col_int(stmt,6),
     };
+    out = copy(stored);
+    out.data_json.append(dj[..]);
     return true,kboot_ddd::ok_err();
+}
+
+// Rows in a list share one payload buffer. Filtering moves offsets with metadata.
+struct ConfigMapRow {
+    meta: kboot_ddd::AggregateMeta = kboot_ddd::AggregateMeta { .. },
+    ns: u8[..63] = "",
+    name: u8[..253] = "",
+    immutable: bool = false,
+    rv: i64 = 0,
+    start: i64 = 0,
+    end: i64 = 0,
 }
 
 @kboot_ddd::QueryHandlerSync("ListConfigMaps")
 fn qry_list_configmaps(db: const kboot_orm::Db&, ns: const u8[:],
-                       out: config_ctx::ConfigMapAggregate[>..]&) -> kboot_ddd::DomainError {
+                       out: ConfigMapRow[>..]&, payload: u8[>..]&) -> kboot_ddd::DomainError {
     let sql = if ns.len > 0 {
         "SELECT id, namespace, name, data_json, immutable, version, created_at_ms, updated_at_ms, rv FROM k3s_configmaps WHERE namespace = ? ORDER BY name ASC"
     } else {
@@ -1634,18 +1671,23 @@ fn qry_list_configmaps(db: const kboot_orm::Db&, ns: const u8[:],
         if rc == kboot_orm::SQLITE_DONE { break; }
         if rc != kboot_orm::SQLITE_ROW { return kboot_ddd::err_infra("configmap_list","cannot list ConfigMaps"); }
         col_str(stmt,0,id); col_str(stmt,1,nss); col_str(stmt,2,nm); col_str(stmt,3,dj);
+        if !config_ctx::valid_configmap_data(dj[..]) {
+            return kboot_ddd::err_infra("configmap_data","invalid stored ConfigMap");
+        }
         let imm = kboot_orm::sqlite_col_int(stmt, 4) != 0;
         let ver = kboot_orm::sqlite_col_int(stmt, 5);
         let c_at = kboot_orm::sqlite_col_int(stmt, 6);
         let u_at = kboot_orm::sqlite_col_int(stmt, 7);
         let cm_rv = kboot_orm::sqlite_col_int(stmt, 8);
-        out.push(config_ctx::ConfigMapAggregate {
+        let start = payload.len;
+        payload.append(dj[..]);
+        out.push(ConfigMapRow {
             meta: kboot_ddd::aggregate_reconstitute(id[..], ver, c_at, u_at, 0),
             ns: kboot_ddd::clip(nss[..], 63),
             name: kboot_ddd::clip(nm[..], 253),
-            data_json: kboot_ddd::clip(dj[..], 2047),
             immutable: imm,
             rv: cm_rv,
+            start: start, end: payload.len,
         });
     }
     return kboot_ddd::ok_err();
@@ -1695,7 +1737,7 @@ fn cmd_write_configmap(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         existing.rv = rv;
         let ec = commit_uow(db, events, hub, "configmaps");
         if kboot_ddd::is_err(ec) { return ec; }
-        out = existing;
+        out = copy(existing);
         return kboot_ddd::ok_err();
     }
 
@@ -1726,7 +1768,7 @@ fn cmd_write_configmap(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     }
     let ec = commit_uow(db, events, hub, "configmaps");
     if kboot_ddd::is_err(ec) { return ec; }
-    out = cm;
+    out = copy(cm);
     out.rv = rv;
     return kboot_ddd::ok_err();
 }

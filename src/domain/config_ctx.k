@@ -33,9 +33,40 @@ struct ConfigMapAggregate {
     meta: kboot_ddd::AggregateMeta = kboot_ddd::AggregateMeta { .. },
     ns: u8[..63] = "default",
     name: u8[..253] = "",
-    data_json: u8[..2047] = "{}",
     immutable: bool = false,
     rv: i64 = 0,
+    data_json: u8[>..] = [],
+}
+
+// Kubernetes accounts for the decoded values, excluding keys and JSON escaping.
+fn configmap_value_fits(used: i64, size: i64) -> bool
+    ensures bounded: result == (used >= 0 && used <= 1048576 && size >= 0 && size <= 1048576 - used)
+{
+    if used < 0 || used > 1048576 || size < 0 { return false; }
+    return size <= 1048576 - used;
+}
+
+fn valid_configmap_data(body: const u8[:]) -> bool {
+    var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
+    let root, err = json::parse(body,nodes,buf);
+    if err.len != 0 { return false; }
+    guard root else { return false; }
+    match root.val { Obj => {}, _ => { return false; }, }
+    var used: i64 = 0;
+    var f .= root.first;
+    while f {
+        let value, ok = json::as_string(f);
+        if !ok || !configmap_value_fits(used,value.len) { return false; }
+        used += value.len;
+        f .= f.next;
+    }
+    return true;
+}
+
+fn configmap_bytes(body: const u8[:]) -> u8[>..] {
+    var owned: u8[>..] = [];
+    owned.append(body);
+    return owned;
 }
 
 fn configmap_create(ns: const cluster_ctx::NamespaceAggregate&, name: const u8[:],
@@ -49,15 +80,15 @@ fn configmap_create(ns: const cluster_ctx::NamespaceAggregate&, name: const u8[:
     let lbl, err = cluster_ctx::dns_subdomain_parse(name);
     if kboot_ddd::is_err(err) { return ConfigMapAggregate { .. }, err; }
     let body = if data_json.len > 0 { data_json } else { "{}" };
-    if body.len > 2047 || body[0] != '{' {
-        return ConfigMapAggregate { .. }, kboot_ddd::err_validation("data", "ConfigMap data must be a JSON object <= 2047 bytes");
+    if !valid_configmap_data(body) {
+        return ConfigMapAggregate { .. }, kboot_ddd::err_validation("data", "ConfigMap data must be a string map with at most 1 MiB of values");
     }
     let cm = ConfigMapAggregate {
         meta: kboot_ddd::aggregate_create("cm"),
         ns: ns.name,
         name: lbl.raw,
-        data_json: kboot_ddd::clip(body, 2047),
         immutable: immutable,
+        data_json: configmap_bytes(body),
     };
     var payload: u8[>..] = [];
     payload.append("{\"namespace\":"); json::format_string(payload, cm.ns[..]);
@@ -75,10 +106,10 @@ fn configmap_update(cm: ConfigMapAggregate&, data_json: const u8[:], immutable: 
     if cm.immutable && (!immutable || body != cm.data_json[..]) {
         return kboot_ddd::err_invariant("configmap_immutable", "cannot modify an immutable ConfigMap");
     }
-    if body.len > 2047 || body[0] != '{' {
-        return kboot_ddd::err_validation("data", "ConfigMap data must be a JSON object <= 2047 bytes");
+    if !valid_configmap_data(body) {
+        return kboot_ddd::err_validation("data", "ConfigMap data must be a string map with at most 1 MiB of values");
     }
-    cm.data_json = kboot_ddd::clip(body, 2047);
+    cm.data_json = configmap_bytes(body);
     cm.immutable = immutable;
     kboot_ddd::aggregate_touch(cm.meta);
     var payload: u8[>..] = [];

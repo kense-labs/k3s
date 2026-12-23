@@ -39,6 +39,23 @@ fn main() {
     var ns = cluster_ctx::NamespaceAggregate { .. };
     assert(!kboot_ddd::is_err(apiserver_service::cmd_create_namespace(db, hub, "work", "baseline", corr, ns)));
     assert(kboot_orm::outbox_count_status(db, "pending") >= 1);
+    var ca: u8[>..] = [];
+    for _ in 4096 { ca.push('A'); }
+    assert(apiserver_service::cmd_seed_root_ca_configmaps(db,ca[..]));
+    var root_cm = config_ctx::ConfigMapAggregate { .. };
+    let root_found, root_err = apiserver_service::qry_get_configmap(db,"work","kube-root-ca.crt",root_cm);
+    assert(root_found && !kboot_ddd::is_err(root_err));
+    assert(root_cm.data_json[..] == str("{\"ca.crt\":\"",ca[..],"\"}")[..]);
+    assert(!apiserver_service::cmd_seed_root_ca_configmaps(db,""));
+    assert(!kboot_ddd::is_err(kboot_orm::db_exec(db,"""
+        CREATE TRIGGER ignore_ca BEFORE UPDATE ON k3s_configmaps
+        WHEN OLD.namespace='work' AND OLD.name='kube-root-ca.crt' BEGIN SELECT RAISE(IGNORE); END;
+    """)));
+    assert(!apiserver_service::cmd_seed_root_ca_configmaps(db,"replacement"));
+    assert(!kboot_ddd::is_err(kboot_orm::db_exec(db,"DROP TRIGGER ignore_ca")));
+    let same_ca, same_err = apiserver_service::qry_get_configmap(db,"work","kube-root-ca.crt",root_cm);
+    assert(same_ca && !kboot_ddd::is_err(same_err));
+    assert(root_cm.data_json[..] == str("{\"ca.crt\":\"",ca[..],"\"}")[..]);
 
     var node = cluster_ctx::NodeAggregate { .. };
     assert(!kboot_ddd::is_err(apiserver_service::cmd_register_or_renew_node(db, hub, "krun-n1", "127.0.0.1", "krun://0.1", "arm64", 60000, now, corr, node,true)));

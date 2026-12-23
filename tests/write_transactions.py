@@ -205,6 +205,7 @@ def check(api,db):
     ns = spaces+"/atomic"
     create = {"metadata":{"name":"atomic"}}
     for target,status in (("INSERT ON k3s_namespaces",409), ("INSERT ON k3s_service_accounts",500),
+                          ("INSERT ON k3s_configmaps",500),
                           ("INSERT ON _kboot_outbox",500), ("UPDATE ON k3s_seq",500)):
         with reject(db,target):
             api.call(spaces,"POST",create,(status,))
@@ -251,10 +252,16 @@ def check(api,db):
     cm = ns+"/configmaps"
     api.create(cm,"settings",data={"key":"first"})
     before = snapshot(db)
-    oversized = {"data":{"x":"a"*2040}}
+    # Keep the original 2048-byte serialized payload as a round-trip case.
+    oversized = {"data":{"x":"a"*(1048576+1)}}
     api.call(cm,"POST",dict(oversized,metadata={"name":"oversized"}),(422,))
     api.call(cm+"/settings","PATCH",oversized,(422,))
     assert snapshot(db)==before
+    former = {"data":{"x":"a"*2040}}
+    assert api.create(cm,"former",**former)["data"] == former["data"]
+    assert api.call(cm+"/former","PATCH",former)["data"] == former["data"]
+    assert api.call(cm+"/former")["data"] == former["data"]
+    api.call(cm+"/former","DELETE")
     with reject(db,"UPDATE ON k3s_configmaps"):
         api.call(cm+"/settings","PATCH",{"data":{"key":"next"}},(409,))
     api.create(ns+"/secrets","credentials",stringData={"value":"private"})

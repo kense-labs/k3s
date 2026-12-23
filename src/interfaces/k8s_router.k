@@ -6076,8 +6076,9 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         var want_name: u8[>..] = [];
         if starts_with(fsel[..], "metadata.name==") { want_name.append(fsel[15..]); }
         else if starts_with(fsel[..], "metadata.name=") { want_name.append(fsel[14..]); }
-        var items: config_ctx::ConfigMapAggregate[>..] = [];
-        let err = apiserver_service::qry_list_configmaps(db, ns, items);
+        var items: apiserver_service::ConfigMapRow[>..] = [];
+        var payload: u8[>..] = [];
+        let err = apiserver_service::qry_list_configmaps(db, ns, items, payload);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
         if want_name.len > 0 {
             var kept: i64 = 0;
@@ -6087,7 +6088,7 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                     kept += 1;
                 }
             }
-            items.resize(kept, config_ctx::ConfigMapAggregate { .. });
+            items.resize(kept, apiserver_service::ConfigMapRow { .. });
         }
         var p_start: i64 = 0; var p_end: i64 = items.len; var next_cont: u8[>..] = [];
         if !paginate_bounds(req.query[..], items.len, p_start, p_end, next_cont) {
@@ -6101,7 +6102,7 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         var cm_emitted: i64 = 0;
         for i in p_start..p_end {
             var base_cm: u8[>..] = [];
-            k8s_format::format_configmap(items[i], base_cm);
+            k8s_format::format_configmap_row(items[i], payload[..], base_cm);
             var full_cm: u8[>..] = [];
             overlay_cm_json(db, items[i].ns[..], items[i].name[..], base_cm[..], full_cm);
             if lsel_cm.len > 0 && !generic_store::doc_matches_label_selector(full_cm[..], lsel_cm[..]) { continue; }
@@ -6254,13 +6255,14 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         let ns = kboot_http::req_param(req, "ns");
         var lsel: u8[>..] = []; let _ = query_param(req.query[..], "labelSelector", lsel);
         var fsel: u8[>..] = []; let _ = query_param(req.query[..], "fieldSelector", fsel);
-        var items: config_ctx::ConfigMapAggregate[>..] = [];
-        let err = apiserver_service::qry_list_configmaps(db, ns, items);
+        var items: apiserver_service::ConfigMapRow[>..] = [];
+        var payload: u8[>..] = [];
+        let err = apiserver_service::qry_list_configmaps(db, ns, items, payload);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
         let corr = kboot_ddd::correlation_new("user", id.subject[..], ns);
         for i in items.len {
             var cdoc: u8[>..] = [];
-            k8s_format::format_configmap(items[i], cdoc);
+            k8s_format::format_configmap_row(items[i], payload[..], cdoc);
             var mdoc: u8[>..] = [];
             overlay_cm_json(db, items[i].ns[..], items[i].name[..], cdoc[..], mdoc);
             if lsel.len > 0 && !generic_store::doc_matches_label_selector(mdoc[..], lsel[..]) { continue; }
@@ -6271,7 +6273,7 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                 var del_item = items[i];
                 del_item.rv = del_rv;
                 var dbase: u8[>..] = [];
-                k8s_format::format_configmap(del_item, dbase);
+                k8s_format::format_configmap_row(del_item, payload[..], dbase);
                 var dfull: u8[>..] = [];
                 overlay_cm_json(db, items[i].ns[..], items[i].name[..], dbase[..], dfull);
                 generic_store::record_watch_event(db, del_rv, "core/v1/configmaps", ns, items[i].name[..], "DELETED", dfull[..]);

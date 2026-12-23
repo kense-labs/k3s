@@ -7,6 +7,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SCOPES = {
+    "config_ctx::configmap_value_fits": ("configmap_value", ("bounded",)),
     "cluster_ctx::admitted_extra_fits": ("admitted_extra", ("complete",)),
     "workload_ctx::pull_volume_image": ("volume_pull", ("forbidden","needed")),
     "workload_ctx::can_place_daemon": ("daemon_placement", ("current","available")),
