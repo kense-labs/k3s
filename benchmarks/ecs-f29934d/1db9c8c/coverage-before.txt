@@ -1,0 +1,7 @@
+Result=exit-code
+ExecMainStatus=1
+ActiveState=failed
+PASS ResourceQuota malformed POST/PATCH/PUT preserve state and numeric zero denies creation
+PASS ResourceQuota exact capacity, independent resource overflows and unchanged usage
+bd87cda3c415e809fd87091cf602c0c4e43c9160
+AssertionError: DELETE /api/v1/namespaces/auto-ns/pods/pod-unhealthy -> 409 (expected (200, 202, 204)): b'{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Failure","message":"pod modified concurrently during delete","reason":"Conflict","code":409}'

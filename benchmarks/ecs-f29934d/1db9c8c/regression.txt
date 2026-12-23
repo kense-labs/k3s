@@ -1,0 +1,2 @@
+test tests/test_krun_live.k ... FAILED (53262 ms)
+klang runtime error: assert failed (tests/test_krun_live.k:104)
