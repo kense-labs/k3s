@@ -361,3 +361,12 @@ fn initial_tls_workers(managed: bool) -> i64
     if managed { return 16; }
     return 2;
 }
+
+// Two warm forwarders service light traffic. Only the overlay listener can
+// acquire any of the remaining 30 slots, once for each outstanding queue item.
+fn overlay_growth_slot(extra: i64, pending: i64) -> bool
+    ensures eligible: result == (extra >= 0 && extra < 30 && pending > 0)
+{
+    if pending <= 0 || extra < 0 { return false; }
+    return extra < 30;
+}

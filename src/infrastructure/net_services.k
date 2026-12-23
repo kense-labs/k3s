@@ -2485,7 +2485,7 @@ struct OverlayPool {
     ch: channel::Channel<OverlayProxyConn> = channel::Channel<OverlayProxyConn> { .. },
     routes: channel::Channel<OverlayDial> = channel::Channel<OverlayDial> { .. },
     sync_tid: i64 = -1,
-    workers: i64[32] = [-1; 32],
+    workers: i64[2] = [-1; 2],
     dialers: i64[8] = [-1; 8],
     active: bool = false,
 }
@@ -2557,12 +2557,14 @@ async fn overlay_dial_loop(routes: channel::Channel<OverlayDial>, wdb: kboot_orm
 }
 
 thread_fn overlay_sync_thread(db_path: u8[], local_node: u8[], routes_file: u8[],
-                              ch: channel::Channel<OverlayProxyConn>, https_port: i32,
+                              ch: channel::Channel<OverlayProxyConn>, routes: channel::Channel<OverlayDial>, https_port: i32,
                               rt: cri_runtime::RuntimeClient, relay_secret: u8[]) {
     var odb, oerr = kboot_orm::db_open_sqlite(db_path[..]);
     qput(OverlayReady { ok: !kboot_ddd::is_err(oerr) });
     if kboot_ddd::is_err(oerr) { channel::close(ch); return; }
     defer kboot_orm::db_close(odb);
+    var extra_workers: i64[30] = [-1; 30];
+    var extra: i64 = 0;
     var active: OverlayRoute[>..] = [];
     var last_manifest: u8[>..] = [];
     var rr_seq: i64 = 0;
@@ -2613,10 +2615,22 @@ thread_fn overlay_sync_thread(db_path: u8[], local_node: u8[], routes_file: u8[]
                 if channel::try_send<OverlayProxyConn>(ch, job) != 1 { net::close(cfd); }
             }
         }
+        // Grow only when work remains queued. A dial in progress or a long
+        // stream must not hold up unrelated clients. Keep the dial pool live
+        // through the last forwarder join, including on a partial spawn.
+        while cluster_ctx::overlay_growth_slot(extra, channel::len(ch)) {
+            let tid = thread_spawn(overlay_worker_thread, ch, routes);
+            if !cluster_ctx::proxy_thread_started(tid) { break; }
+            let ready = qget<OverlayReady>();
+            if !ready.ok { thread_wait(tid); break; }
+            extra_workers[extra] = tid;
+            extra += 1;
+        }
         sleep_ms(if active.len > 0 { 5 } else { 50 });
     }
     for i in active.len { net::close(active[i].fd); }
     channel::close(ch);
+    for i in extra { thread_wait(extra_workers[i]); }
 }
 
 fn start_overlay_pool(db_path: const u8[:], rt: const cri_runtime::RuntimeClient&,
@@ -2637,7 +2651,7 @@ fn start_overlay_pool(db_path: const u8[:], rt: const cri_runtime::RuntimeClient
         let ready = qget<OverlayReady>();
         if !ready.ok { return; }
     }
-    for i in 32 {
+    for i in 2 {
         pool.workers[i] = thread_spawn(overlay_worker_thread, pool.ch, pool.routes);
         if !cluster_ctx::proxy_thread_started(pool.workers[i]) { return; }
         let ready = qget<OverlayReady>();
@@ -2647,7 +2661,7 @@ fn start_overlay_pool(db_path: const u8[:], rt: const cri_runtime::RuntimeClient
     var ln1: u8[>..] = []; ln1.append(local_node);
     var rf1: u8[>..] = []; rf1.append(routes_file);
     var rs1: u8[>..] = []; rs1.append(relay_secret);
-    pool.sync_tid = thread_spawn(overlay_sync_thread, db1[..], ln1[..], rf1[..], pool.ch, https_port, rt, rs1[..]);
+    pool.sync_tid = thread_spawn(overlay_sync_thread, db1[..], ln1[..], rf1[..], pool.ch, pool.routes, https_port, rt, rs1[..]);
     if !cluster_ctx::proxy_thread_started(pool.sync_tid) { return; }
     let sync_ready = qget<OverlayReady>();
     pool.active = sync_ready.ok;
@@ -2657,7 +2671,7 @@ fn drain_overlay_pool(pool: OverlayPool&) {
     if cluster_ctx::proxy_thread_started(pool.sync_tid) { thread_wait(pool.sync_tid); }
     channel::close(pool.ch);
     // Forwarders can still be awaiting replies while the input queue drains.
-    for i in 32 {
+    for i in 2 {
         if cluster_ctx::proxy_thread_started(pool.workers[i]) { thread_wait(pool.workers[i]); }
     }
     channel::close(pool.routes);
