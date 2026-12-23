@@ -1,0 +1,3 @@
+K_VERIFY_LOCK_V1
+FN	raft_ctx::can_publish_join	none	b63602168f0af5fd663d329db1ed8c5c367a4993bbb8519986666dc80b5cac2c	flags=none|ens:stable=(raft_ctx::result == (((((raft_ctx::leader && (raft_ctx::term > 0)) && (raft_ctx::index >= 0)) && (raft_ctx::index < 9223372036854775807)) && (raft_ctx::current_term == raft_ctx::term)) && (raft_ctx::current_index == raft_ctx::index)))
+BUNDLE_SHA256	49705d28215d309cf4eef1806534ec95bef20a5aa07b7fcb0292cf8a3ea22b13

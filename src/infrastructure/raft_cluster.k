@@ -411,6 +411,14 @@ fn bootstrap_join(server_url: const u8[:], token: const u8[:], ca_cert_path: con
     var host: u8[>..] = [];
     var port: i32 = 6443;
     if !tls_pki::parse_https_url(server_url, host, port) { return false; }
+    // A local directory at a required credential path must not create a voter.
+    if !make_dir_all(data_dir) || !make_dir_all(tls_dir) || !make_dir_all(str(data_dir,"/server")[..]) { return false; }
+    for suffix in ["/server-ca.crt","/server-ca.key"] {
+        let kind = stat_kind(str(tls_dir,suffix)[..],false);
+        if kind != 0 && kind != 1 { return false; }
+    }
+    let jwt_kind = stat_kind(str(data_dir,"/server/jwt-key")[..],false);
+    if jwt_kind != 0 && jwt_kind != 1 { return false; }
     var body: u8[>..] = [];
     body.append("{\"name\":");
     json::format_string(body, self_name);
@@ -600,6 +608,37 @@ fn replicate_to_quorum(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_
            final_meta.term == m.term && final_meta.peers_csv[..] == m.peers_csv[..];
 }
 
+// Build a join image on a private copy first. A failed backup must not
+// publish a voter that never received an image.
+fn set_join_member(db: const kboot_orm::Db&, name: const u8[:], url: const u8[:],
+                   peer: const u8[:], observer: bool) -> bool {
+    if observer {
+        let _ = enterprise_service::cmd_delete_cluster_member(db,name);
+    } else {
+        enterprise_service::cmd_register_cluster_member(db,name,url,peer);
+    }
+    var members: enterprise_service::ClusterMemberRecord[>..] = [];
+    if kboot_ddd::is_err(enterprise_service::qry_list_cluster_members(db,members)) { return false; }
+    for i in members.len {
+        if members[i].name[..] == name { return !observer && members[i].client_url[..] == url; }
+    }
+    return observer;
+}
+
+fn stage_join(db: const kboot_orm::Db&, data_dir: const u8[:], name: const u8[:], url: const u8[:],
+              peer: const u8[:], observer: bool, image: u8[>..]&) -> bool {
+    var copy: u8[>..] = [];
+    unique_apply_path(data_dir,copy);
+    if stat_kind(copy[..],false) != 0 { return false; }
+    defer { let _ = delete_file(copy[..]); }
+    if kboot_ddd::is_err(kboot_orm::db_backup_to_file(db,copy[..])) { return false; }
+    let staged, failure = kboot_orm::db_open_sqlite(copy[..]);
+    if kboot_ddd::is_err(failure) { return false; }
+    defer kboot_orm::db_close(staged);
+    return set_join_member(staged,name,url,peer,observer) &&
+           encode_db_snapshot_gz_b64(staged,data_dir,"join",image);
+}
+
 // Handle `/_k3s/raft/*` RPC endpoints. Returns true if handled.
 fn handle_raft_rpc(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path: const u8[:],
                    req: const kboot_http::RequestSync&, resp: kboot_http::ResponseSync&) -> bool {
@@ -655,29 +694,49 @@ fn handle_raft_rpc(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path
             kboot_http::resp_json(resp, 400, "{\"error\":\"name and url required\"}");
             return true;
         }
-        if j_no_etcd {
-            let _ = enterprise_service::cmd_delete_cluster_member(db, jname);
-        } else {
-            var phost: u8[>..] = []; var pport: i32 = 6443;
-            let _ = tls_pki::parse_https_url(jurl, phost, pport);
-            let purl = str("https://", phost[..], ":2380");
-            enterprise_service::cmd_register_cluster_member(db, jname, jurl, purl[..]);
+        var phost: u8[>..] = []; var pport: i32 = 6443;
+        if jname.len > 63 || jurl.len > 127 || !tls_pki::parse_https_url(jurl,phost,pport) ||
+           find(jname,",") >= 0 || find(jname,"=") >= 0 || find(jurl,",") >= 0 {
+            kboot_http::resp_json(resp,400,"{\"error\":\"invalid member\"}");
+            return true;
+        }
+        let purl = str("https://", phost[..], ":2380");
+        let gate, gate_error = kboot_orm::db_open_sqlite(str(data_dir,"/.raft-repl.lock"));
+        if kboot_ddd::is_err(gate_error) {
+            kboot_http::resp_json(resp,503,"{\"error\":\"membership unavailable\"}");
+            return true;
+        }
+        defer kboot_orm::db_close(gate);
+        if kboot_ddd::is_err(kboot_orm::db_exec(gate,"PRAGMA busy_timeout=5000; BEGIN IMMEDIATE")) ||
+           !load_meta(data_dir,m) || !m.enabled || m.role[..] != "leader" || m.commit_index == 9223372036854775807 {
+            kboot_http::resp_json(resp,503,"{\"error\":\"membership unavailable\"}");
+            return true;
+        }
+        var snap_b64: u8[>..] = [];
+        var ca_crt: u8[>..] = []; var ca_key: u8[>..] = []; var jwt_key: u8[>..] = [];
+        if !read_file(str(data_dir, "/tls/server-ca.crt")[..], ca_crt) || ca_crt.len == 0 ||
+           !read_file(str(data_dir, "/tls/server-ca.key")[..], ca_key) || ca_key.len == 0 ||
+           !read_file(str(data_dir, "/server/jwt-key")[..], jwt_key) || trim(jwt_key[..]).len != 64 ||
+           !stage_join(db,data_dir,jname,jurl,purl[..],j_no_etcd,snap_b64) {
+            kboot_http::resp_json(resp, 500, "{\"error\":\"snapshot backup failed\"}");
+            return true;
+        }
+        var latest = RaftMeta { .. };
+        if !load_meta(data_dir,latest) || latest.peers_csv[..] != m.peers_csv[..] ||
+           !raft_ctx::can_publish_join(latest.enabled && latest.role[..] == "leader",m.term,m.commit_index,
+                                      latest.term,latest.commit_index) ||
+           !set_join_member(db,jname,jurl,purl[..],j_no_etcd) {
+            kboot_http::resp_json(resp,503,"{\"error\":\"membership changed\"}");
+            return true;
         }
         sync_peers_from_db(db, m);
         m.commit_index += 1;
         m.last_applied = m.commit_index;
         m.last_rv = schema::current_rv(db);
-        let _ = save_meta(data_dir, m);
-
-        var snap_b64: u8[>..] = [];
-        if !encode_db_snapshot_gz_b64(db, data_dir, "join", snap_b64) {
-            kboot_http::resp_json(resp, 500, "{\"error\":\"snapshot backup failed\"}");
+        if !save_meta(data_dir,m) {
+            kboot_http::resp_json(resp,500,"{\"error\":\"cannot persist membership\"}");
             return true;
         }
-        var ca_crt: u8[>..] = []; var ca_key: u8[>..] = []; var jwt_key: u8[>..] = [];
-        let _ = read_file(str(data_dir, "/tls/server-ca.crt")[..], ca_crt);
-        let _ = read_file(str(data_dir, "/tls/server-ca.key")[..], ca_key);
-        let _ = read_file(str(data_dir, "/server/jwt-key")[..], jwt_key);
         var out: u8[>..] = [];
         out.append("{\"caCrt\":"); json::format_string(out, ca_crt[..]);
         out.append(",\"caKey\":"); json::format_string(out, ca_key[..]);

@@ -1,5 +1,6 @@
 """Live E2E contracts for Enterprise GA M13-M19, YAML auto-deploy, S3/gzip snapshots,
 3-server Raft HA failover, dual-stack IPv6, cross-node relay/overlay, and SPDY/v4 port-forward."""
+from contextlib import closing
 import base64
 import gzip
 import hashlib
@@ -2067,12 +2068,22 @@ def run_block3_raft_ha_and_crossnode_relay(tmp: Path, demo_tar: Path, tag: str):
         # The failed bootstrap can span an election. Target the current
         # leader and block the snapshot on that same member before the RPC.
         l2, f2 = wait_until(current_pair, "one leader and two followers after failed bootstrap")
+        def voters(port):
+            peers = api_json(port, "GET", "/_k3s/raft/status", tok, ca_path=ca1)[1]["peersCsv"]
+            return sorted(peers.split(","))
+
+        initial_members = voters(l2)
+        assert len(initial_members) == 3 and not any(p.startswith("raft-jf=") for p in initial_members)
         block_join_dir = directories[l2] / ".raft-join.db"
         block_join_dir.mkdir(exist_ok=True)
         try:
             api_json(l2, "POST", "/_k3s/raft/join", tok, {"name": "fail-join", "url": "https://127.0.0.1:1"}, expected=(500,), ca_path=ca1)
         finally:
             block_join_dir.rmdir()
+        assert voters(l2) == initial_members, "failed snapshot published a voter"
+        with closing(sqlite3.connect(directories[l2] / "state.db")) as membership:
+            assert not membership.execute(
+                "SELECT name FROM k3s_cluster_members WHERE name IN ('fail-join','raft-jf')").fetchall()
         bad_sqlite_b64 = base64.b64encode(gzip.compress(b"NOT_A_VALID_SQLITE_DB_" * 20)).decode()
         cur_term = api_json(l2, "GET", "/_k3s/raft/status", tok, ca_path=ca1)[1].get("term", 1)
         api_json(f2, "POST", "/_k3s/raft/append", tok,
@@ -2113,6 +2124,19 @@ def run_block3_raft_ha_and_crossnode_relay(tmp: Path, demo_tar: Path, tag: str):
                    "s_nl candidate stepped down on higher term", timeout=10.0)
         s_nl.terminate()
         s_nl.wait(timeout=12)
+        # The injected higher-term vote invalidates the old leader. Observe
+        # election convergence before issuing the one (never retried) delete.
+        def elected():
+            pair = current_pair()
+            if not pair:
+                return None
+            states = [api_json(port, "GET", "/_k3s/raft/status", tok, ca_path=ca1)[1]
+                      for port in (p1, p2, p3)]
+            if len({s["term"] for s in states}) == 1 and states[0]["term"] >= 1005:
+                if len({s["leaderUrl"] for s in states}) == 1 and states[0]["leaderUrl"]:
+                    return pair
+        l2, f2 = wait_until(elected, "converged leadership after higher-term vote")
+        assert voters(l2) == initial_members
         api_json(l2, "DELETE", "/api/v1/namespaces/default/pods/pod-r2", tok,
                  expected=(200, 202, 204), ca_path=ca1)
         wait_until(lambda: count(str(d2 / "krun/cri.sock")) == 0, "pod-r2 runtime cleanup", timeout=20)

@@ -70,6 +70,10 @@ def request(node, action, name=""):
         doc = json.dumps(dict(apiVersion="v1",kind="ConfigMap",
                               metadata=dict(name=name, namespace="default"), data=dict(run=unit)))
         extra = f"-H 'Content-Type: application/json' --data '{doc}'"
+    if action == "reject_join":
+        path = "/_k3s/raft/join"
+        doc = json.dumps(dict(name="rejected", url="https://127.0.0.1:1"))
+        extra = f"-H 'Content-Type: application/json' --data '{doc}'"
     out = remote(node, f"""cd {folder}
 . ./token.env
 printf 'Authorization: Bearer %s\\n' "$K3S_TOKEN" | curl --noproxy '*' -sS --max-time 30 \
@@ -127,6 +131,16 @@ def run():
         if code!=200 or obj["data"]["run"]!=unit:
             raise RuntimeError(f"baseline missing on {n}")
     print("PASS write read on all three", flush=True)
+    remote(leader, f"mkdir {folder}/db/.raft-join.db")
+    try:
+        code, body = request(leader, "reject_join")
+        if code != 500 or body.get("error") != "snapshot backup failed":
+            raise RuntimeError(f"expected failed snapshot, got HTTP {code}")
+    finally:
+        remote(leader, f"rmdir {folder}/db/.raft-join.db")
+    if set(status(leader)["peersCsv"].split(",")) != {n+"="+url(n) for n in nodes}:
+        raise RuntimeError("failed join modified membership")
+    print("PASS failed join kept three voters", flush=True)
     stop(followers[0])
     name = "majority-" + unit
     code, obj = request(leader, "create", name)
