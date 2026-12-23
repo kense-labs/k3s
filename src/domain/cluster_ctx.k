@@ -350,3 +350,14 @@ fn admitted_extra_fits(length: i64) -> bool
 {
     return length > 1 && length < 65536;
 }
+
+// Managed overlay reserves eight database owners for routing. Start the
+// entire TLS pool within the previous combined idle budget of 34 owners.
+fn initial_tls_workers(managed: bool) -> i64
+    ensures bounded: result >= 2 && result <= 16
+    ensures fixed: !managed || result == 16
+    ensures idle: managed || result == 2
+{
+    if managed { return 16; }
+    return 2;
+}

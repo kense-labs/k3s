@@ -3240,9 +3240,9 @@ async fn handle_plain_http_connection(fd: i64, sctx: k8s_router::ServerCtx, db: 
 struct AcceptStop { stop: bool }
 
 thread_fn accept_https_thread(https_fd: i64, sup_fd: i64, ch: channel::Channel<i64>,
-                              grow: channel::Channel<i64>, done: channel::Channel<i64>) {
+                              grow: channel::Channel<i64>, done: channel::Channel<i64>, initial: i64) {
     var pending: i64 = 0;
-    var requested: i64 = 2;
+    var requested: i64 = initial;
     loop {
         let _, stopped = qpoll<AcceptStop>();
         if stopped { break; }
@@ -3277,7 +3277,7 @@ thread_fn accept_https_thread(https_fd: i64, sup_fd: i64, ch: channel::Channel<i
 
 // Spawn on the main reactor so every OS thread inherits the initialized
 // program globals. Only the listener tracks overlapping connections.
-async fn tls_pool_task(https_fd: i64, sup_fd: i64, ch: channel::Channel<i64>, grow: channel::Channel<i64>,
+async fn tls_pool_task(managed: bool, https_fd: i64, sup_fd: i64, ch: channel::Channel<i64>, grow: channel::Channel<i64>,
                        sctx: k8s_router::ServerCtx, db_path: const u8[:], srv_der: const u8[:],
                        srv_key: const u8[:], ca_der: const u8[:], extra_chain_der: const u8[:],
                        prev_ca_der: const u8[:]) {
@@ -3289,8 +3289,8 @@ async fn tls_pool_task(https_fd: i64, sup_fd: i64, ch: channel::Channel<i64>, gr
     let done = channel::open<i64>(384);
     var workers: i64[16] = [0; 16];
     var count: i64 = 0;
-    var target: i64 = 2;
-    let accept_tid = thread_spawn(accept_https_thread, https_fd, sup_fd, ch, grow, done);
+    var target = cluster_ctx::initial_tls_workers(managed);
+    let accept_tid = thread_spawn(accept_https_thread, https_fd, sup_fd, ch, grow, done, target);
     defer {
         if cluster_ctx::proxy_thread_started(accept_tid) { qput(AcceptStop { stop: true }); thread_wait(accept_tid); }
         channel::close(ch);
@@ -4687,6 +4687,7 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
     var overlay_pool = net_services::OverlayPool { .. };
     if overlay_routes_buf.len > 0 {
         net_services::start_overlay_pool(db_path[..], rt, local_nd_buf[..], relay_sec_buf[..], overlay_routes_buf[..], overlay_pool, https_port);
+        if !overlay_pool.active { write_stderr("k3s: overlay pool startup failed\n"); return 1; }
     }
     defer net_services::stop_overlay_pool(overlay_pool);
     qput(k8s_router::KubeletPermit { available: true });
@@ -4699,7 +4700,7 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
     defer channel::release(grow);
     task_scope(
         accept_to_channel_task(http_fd, http_ch),
-        tls_pool_task(https_fd, sup_fd, tls_ch, grow, sctx, db_path[..], srv_der[..], srv_key[..],
+        tls_pool_task(overlay_pool.active, https_fd, sup_fd, tls_ch, grow, sctx, db_path[..], srv_der[..], srv_key[..],
                       ca_der[..], extra_chain_der[..], prev_ca_der[..]),
         http_worker_task(http_ch, sctx, db),
         http_worker_task(http_ch, sctx, db),
