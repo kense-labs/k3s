@@ -2672,8 +2672,25 @@ def run_block5_m20_m25_parity(tmp: Path, demo_tar: Path, tag: str):
             },
         }, ca_path=ca)
         wait_until(lambda: api_req(np_nodeport, "GET", "/", None, tls=False)[0] == 200, "np-allow allows 127.0.0.1", timeout=10.0)
-        # 3) Policy with /0 CIDR + invalid ipv4 strings to cover all ip_in_cidr/parse_ipv4_u32 checks cleanly
+        # Hold the backend and port fixed. Removing only the TCP grant must
+        # block fresh TCP connections even while a UDP grant remains active.
+        policies = "/apis/networking.k8s.io/v1/namespaces/m22-ns/networkpolicies"
+        api_json(p_https, "POST", policies, tok, {
+            "metadata": {"name": "np-udp-only"},
+            "spec": {
+                "podSelector": {"matchLabels": {"net": "guarded"}},
+                "ingress": [{"ports": [{"protocol": "UDP", "port": 8080}]}],
+            },
+        }, ca_path=ca)
+        assert api_req(np_nodeport, "GET", "/", None, tls=False)[0] == 200
         api_json(p_https, "DELETE", "/apis/networking.k8s.io/v1/namespaces/m22-ns/networkpolicies/np-allow", tok, ca_path=ca)
+        for _ in range(3):
+            status, body = api_req(np_nodeport, "GET", "/", None, tls=False)
+            assert (status, body) == (502, b"k3s proxy: backend error\n"), (status, body[:80])
+        api_json(p_https, "DELETE", policies + "/np-udp-only", tok, ca_path=ca)
+        assert api_req(np_nodeport, "GET", "/", None, tls=False)[0] == 200
+        print("PASS live TCP NodePort blocked by UDP-only ingress on port 8080 and restored")
+        # 3) Policy with /0 CIDR + invalid ipv4 strings to cover all ip_in_cidr/parse_ipv4_u32 checks cleanly
         api_json(p_https, "POST", "/apis/networking.k8s.io/v1/namespaces/m22-ns/networkpolicies", tok, {
             "metadata": {"name": "np-edge"},
             "spec": {
