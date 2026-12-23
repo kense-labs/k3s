@@ -1078,3 +1078,29 @@ fn https_probe_fd(fd: i64, path: const u8[:]) -> bool {
     let code, cok = parse_int(raw[sp + 1..sp + 4]);
     return cok && code >= 200 && code < 400;
 }
+
+// Accept only the empty-subject, empty-attributes P-256 request produced by
+// build_p256_pod_cert_req. Verify possession before persisting a request.
+fn verify_pod_request(encoded: const u8[:], spki: u8[>..]&) -> bool {
+    var der: u8[>..] = [];
+    if encoded.len > 256 || !base64::decode(der,encoded) || der.len < 126 || der.len > 190 { return false; }
+    let start: i64 = if der.len < 130 { 2 } else { 3 };
+    if der[0] != 48 || (start == 3 && der[1] != 129) || der[start-1] != der.len-start { return false; }
+    let body = der[start..];
+    if body[..7] != "\x30\x62\x02\x01\x00\x30\x00" ||
+       body[7..33] != "\x30\x59\x30\x13\x06\x07\x2a\x86\x48\xce\x3d\x02\x01\x06\x08\x2a\x86\x48\xce\x3d\x03\x01\x07\x03\x42\x00" ||
+       body[98..113] != "\xa0\x00\x30\x0a\x06\x08\x2a\x86\x48\xce\x3d\x04\x03\x02\x03" ||
+       body[113] != body.len-114 || body[114] != 0 ||
+       !crypto_tls::ecdsa_verify_p256(body[33..98],body[..100],body[115..]) { return false; }
+    spki.clear();
+    spki.append(body[7..98]);
+    return true;
+}
+
+fn pod_certificate_matches(chain: const u8[:], spki: const u8[:]) -> bool {
+    var der: u8[>..] = []; var sig: u8[>..] = []; var pub: u8[>..] = [];
+    var serial: u8[>..] = []; var cn: u8[>..] = []; var org: u8[>..] = [];
+    var first: i64 = 0; var last: i64 = 0;
+    return spki.len == 91 && pem_decode_tagged(chain,"-----BEGIN CERTIFICATE-----",der) &&
+           crypto_tls::x509_parse_p256(der[..],first,last,sig,pub,serial,cn,org) && pub[..] == spki[26..];
+}

@@ -82,6 +82,7 @@ verify-proofs: verify-native
 	PATH="$(JAVA_BIN):$$PATH" bash tests/verify_raft_turn.sh
 	PATH="$(JAVA_BIN):$$PATH" bash tests/verify_pod_identity.sh
 	PATH="$(JAVA_BIN):$$PATH" bash tests/verify_projection_scope.sh
+	PATH="$(JAVA_BIN):$$PATH" bash tests/verify_pod_certificate.sh
 	PATH="$(JAVA_BIN):$$PATH" bash tests/verify_snapshot_watch.sh
 	PATH="$(JAVA_BIN):$$PATH" bash tests/verify_cri.sh
 	PATH="$(JAVA_BIN):$$PATH" DMOKA_TLA_SCRIPTS="$(TLA_SKILL)/scripts" bash tests/verify_tla.sh

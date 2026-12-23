@@ -695,91 +695,7 @@ fn project_remote_mount_list(cfg: const AgentConfig&, rt: const cri_runtime::Run
                                    !write_rel_file(target[..],spath,token[..],pmode) { return false; }
                             }
                         } else if pcert {
-                            let signer_nm = jstr(pcert, "signerName");
-                            let bundle_p = jstr(pcert, "credentialBundlePath");
-                            let key_p = jstr(pcert, "keyPath");
-                            let chain_p = jstr(pcert, "certificateChainPath");
-                            let max_exp_v, max_exp_ok = json::as_i64(json::member(pcert, "maxExpirationSeconds"));
-                            let max_exp: i64 = if max_exp_ok && max_exp_v > 0 { max_exp_v } else { 86400 };
-                            let check_path: const u8[:] = if bundle_p.len > 0 { bundle_p } else if chain_p.len > 0 { chain_p } else { "" };
-                            let existing_f = if check_path.len > 0 { str(target[..], "/", check_path) } else { str("") };
-                            if signer_nm.len > 0 && check_path.len > 0 && stat_kind(existing_f[..], false) == 0 {
-                                var spki_der: u8[>..] = []; var pop_sig: u8[>..] = []; var key_pem: u8[>..] = [];
-                                if tls_pki::build_p256_pod_cert_req(pod.meta.id[..], spki_der, pop_sig, key_pem) {
-                                    var spki_b64: u8[>..] = []; var pop_b64: u8[>..] = [];
-                                    base64::encode(spki_b64, spki_der[..]);
-                                    base64::encode(pop_b64, pop_sig[..]);
-                                    var sa_nm: u8[..63] = "default";
-                                    if pod.extra.len > 2 {
-                                        var pn2: json::Node[>..] = []; var pb2: u8[>..] = [];
-                                        let pr2, pe2 = json::parse(pod.extra[..], pn2, pb2);
-                                        if pe2.len == 0 && pr2 {
-                                            let san = jstr(pr2, "serviceAccountName");
-                                            if san.len > 0 { sa_nm = kboot_ddd::clip(san, 63); }
-                                        }
-                                    }
-                                    var pcr_body: u8[>..] = [];
-                                    pcr_body.append("{\"apiVersion\":\"certificates.k8s.io/v1\",\"kind\":\"PodCertificateRequest\",\"metadata\":{\"generateName\":\"pcr-\",\"namespace\":");
-                                    json::format_string(pcr_body, pod.ns[..]);
-                                    pcr_body.append("},\"spec\":{\"podName\":"); json::format_string(pcr_body, pod.name[..]);
-                                    pcr_body.append(",\"podUID\":"); json::format_string(pcr_body, pod.meta.id[..]);
-                                    pcr_body.append(",\"serviceAccountName\":"); json::format_string(pcr_body, sa_nm[..]);
-                                    pcr_body.append(",\"serviceAccountUID\":\"sa-uid\",\"nodeName\":"); json::format_string(pcr_body, cfg.node_name[..]);
-                                    pcr_body.append(",\"nodeUID\":\"node-uid\",\"signerName\":"); json::format_string(pcr_body, signer_nm);
-                                    format(pcr_body, ",\"maxExpirationSeconds\":", max_exp, ",\"pkixPublicKey\":");
-                                    json::format_string(pcr_body, spki_b64[..]);
-                                    pcr_body.append(",\"stubPKCS10Request\":");
-                                    json::format_string(pcr_body, pop_b64[..]);
-                                    pcr_body.append(",\"proofOfPossession\":");
-                                    json::format_string(pcr_body, pop_b64[..]);
-                                    let uann = json::member(pcert, "userAnnotations");
-                                    if uann && uann.first {
-                                        pcr_body.append(",\"unverifiedUserAnnotations\":");
-                                        generic_store::write_json(uann, pcr_body, 0);
-                                    }
-                                    pcr_body.append("}}");
-                                    var pst: i32 = 0; var presp: u8[>..] = [];
-                                    let pcr_col = str("/apis/certificates.k8s.io/v1/namespaces/", pod.ns[..], "/podcertificaterequests");
-                                    let perr2 = tls_pki::https_request(cfg.server_host[..], cfg.server_port, cfg.ca_cert_path[..],
-                                        "POST", pcr_col[..], cfg.token[..], pcr_body[..], pst, presp, "X-Agent-Relay: 1\r\n");
-                                    if !kboot_ddd::is_err(perr2) && (pst == 200 || pst == 201) {
-                                        var crn: json::Node[>..] = []; var crb: u8[>..] = [];
-                                        let crr, cre = json::parse(presp[..], crn, crb);
-                                        let pcr_nm = if cre.len == 0 && crr { jstr(json::member(crr, "metadata"), "name") } else { "" };
-                                        if pcr_nm.len > 0 {
-                                            let get_p = str(pcr_col[..], "/", pcr_nm);
-                                            var cert_chain: u8[>..] = [];
-                                            for _ in 40 {
-                                                var gst: i32 = 0; var gresp: u8[>..] = [];
-                                                let gerr = tls_pki::https_request(cfg.server_host[..], cfg.server_port, cfg.ca_cert_path[..],
-                                                    "GET", get_p[..], cfg.token[..], "", gst, gresp, "X-Agent-Relay: 1\r\n");
-                                                if !kboot_ddd::is_err(gerr) && gst == 200 {
-                                                    var gn: json::Node[>..] = []; var gb: u8[>..] = [];
-                                                    let gr, ge = json::parse(gresp[..], gn, gb);
-                                                    let cc = if ge.len == 0 && gr { jstr(json::member(gr, "status"), "certificateChain") } else { "" };
-                                                    if cc.len > 0 { cert_chain.append(cc); break; }
-                                                }
-                                                sleep_ms(100);
-                                            }
-                                            if cert_chain.len > 0 {
-                                                if bundle_p.len > 0 {
-                                                    var bund: u8[>..] = [];
-                                                    bund.append(key_pem[..]);
-                                                    if bund.len > 0 && bund[bund.len - 1] != '\n' { bund.push('\n'); }
-                                                    bund.append(cert_chain[..]);
-                                                    let _ = write_rel_file(target[..], bundle_p, bund[..], pmode);
-                                                }
-                                                if key_p.len > 0 { let _ = write_rel_file(target[..], key_p, key_pem[..], pmode); }
-                                                if chain_p.len > 0 { let _ = write_rel_file(target[..], chain_p, cert_chain[..], pmode); }
-                                            } else {
-                                                return false;
-                                            }
-                                        }
-                                    } else {
-                                        return false;
-                                    }
-                                }
-                            }
+                            if !project_certificate(cfg,pod,mname,pcert,target[..],pmode) { return false; }
                         }
                         ps .= ps.next;
                     }
@@ -2220,4 +2136,57 @@ fn run_agent_forever(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClie
     }
     write_stderr("k3s agent shutting down gracefully\n");
     return 0;
+}
+
+fn project_certificate(cfg: const AgentConfig&, pod: const workload_ctx::PodAggregate&,
+                       volume: const u8[:], source: json::Node?, target: const u8[:], mode: i32) -> bool {
+    let bundle = jstr(source,"credentialBundlePath");
+    let key = jstr(source,"keyPath");
+    let chain = jstr(source,"certificateChainPath");
+    let path = if bundle.len > 0 { bundle } else { chain };
+    if path.len == 0 || path[0] == '/' || find(path,"..") >= 0 || jstr(source,"keyType") != "ECDSAP256" { return false; }
+    if stat_kind(str(target,"/",path)[..],false) == 1 &&
+       (key.len == 0 || stat_kind(str(target,"/",key)[..],false) == 1) &&
+       (chain.len == 0 || stat_kind(str(target,"/",chain)[..],false) == 1) { return true; }
+    var spki: u8[>..] = []; var csr: u8[>..] = []; var pem: u8[>..] = [];
+    if !tls_pki::build_p256_pod_cert_req(pod.meta.id[..],spki,csr,pem) { return false; }
+    var encoded: u8[>..] = []; base64::encode(encoded,csr[..]);
+    let url = str("/api/v1/namespaces/",pod.ns[..],"/pods/",pod.name[..],"/certificate");
+    var body: u8[>..] = [];
+    body.append("{\"uid\":"); json::format_string(body,pod.meta.id[..]);
+    body.append(",\"nodeName\":"); json::format_string(body,pod.node_name[..]);
+    body.append(",\"nodeUID\":"); json::format_string(body,pod.node_uid[..]);
+    body.append(",\"volume\":"); json::format_string(body,volume);
+    body.append(",\"path\":"); json::format_string(body,path);
+    body.append(",\"stubPKCS10Request\":"); json::format_string(body,encoded[..]);
+    format(body,",\"expectedVersion\":",pod.meta.loaded_version,"}");
+    for attempt in 41 {
+        var st: i32 = 0; var resp: u8[>..] = [];
+        let err = tls_pki::https_request(cfg.server_host[..],cfg.server_port,cfg.ca_cert_path[..],
+            "POST",url[..],cfg.token[..],body[..],st,resp,"X-Agent-Relay: 1\r\n");
+        if kboot_ddd::is_err(err) || st != 200 { return false; }
+        var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
+        let root, perr = json::parse(resp[..],nodes,buf);
+        if perr.len != 0 || !root { return false; }
+        if attempt == 0 {
+            let name = str(jstr(json::member(root,"metadata"),"name"));
+            if name.len == 0 { return false; }
+            body.pop();
+            body.append(",\"requestName\":"); json::format_string(body,name[..]); body.push('}');
+            continue;
+        }
+        let cc = jstr(root,"certificateChain");
+        if cc.len == 0 { sleep_ms(100); continue; }
+        if !tls_pki::pod_certificate_matches(cc,spki[..]) { return false; }
+        if key.len > 0 && !write_rel_file(target,key,pem[..],mode) { return false; }
+        if chain.len > 0 && !write_rel_file(target,chain,cc,mode) { return false; }
+        if bundle.len > 0 {
+            if pem.len == 0 { return false; }
+            if pem[pem.len-1] != '\n' { pem.push('\n'); }
+            pem.append(cc);
+            if !write_rel_file(target,bundle,pem[..],mode) { return false; }
+        }
+        return true;
+    }
+    return false;
 }

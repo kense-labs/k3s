@@ -7,6 +7,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SCOPES = {
+    "workload_ctx::certificate_lifetime": ("certificate_lifetime", ("defaulted","exact","rejected")),
     "cluster_ctx::dns_proxy_ready": ("dns_proxy", ("paired",)),
     "workload_ctx::projection_lifetime": ("projection_lifetime", ("bounded","valid","exact","capped")),
     "workload_ctx::allow_pod_identity": ("pod_identity", ("bound",)),

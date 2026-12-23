@@ -7138,6 +7138,24 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     }
 
     // 10. Enterprise routes (DaemonSet, Job, CronJob, PVC, Ingress, SA/TokenRequest, RBAC, Quota, Events, CRDs, Agent Status)
+    if kboot_http::match_route("POST","/api/v1/namespaces/{ns}/pods/{name}/certificate",req) {
+        var id = auth_middleware::AuthIdentity { .. };
+        if !require_access(ctx,db,req,resp,"pods/certificate",id) { return; }
+        var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
+        let root, err = json::parse(req.body[..],nodes,buf);
+        var out: u8[>..] = [];
+        let allowed = tls && err.len == 0 && root && id.role[..] == "system:nodes" &&
+            id.worker_grant.len > 0 && id.node_name[..] == jstr(root,"nodeName") && id.node_uid[..] == jstr(root,"nodeUID") &&
+            !json::member(root,"signerName") && !json::member(root,"maxExpirationSeconds") &&
+            !json::member(root,"serviceAccountName") && !json::member(root,"serviceAccountUID") &&
+            pod_identity::pod_certificate(db,kboot_http::req_param(req,"ns"),kboot_http::req_param(req,"name"),root,out);
+        auth_middleware::write_audit_event(ctx.audit_log_path[..],id,req.method[..],req.path[..],
+            "pods/certificate",if allowed { 200 } else { 403 });
+        if !allowed { reply_auth_err(resp,403,"pod certificate unavailable"); return; }
+        kboot_http::resp_json(resp,200,out[..]);
+        kboot_http::resp_set_header(resp,"Cache-Control","no-store");
+        return;
+    }
     if kboot_http::match_route("POST","/api/v1/namespaces/{ns}/pods/{name}/identity",req) {
         var id = auth_middleware::AuthIdentity { .. };
         if !require_access(ctx,db,req,resp,"pods/identity",id) { return; }

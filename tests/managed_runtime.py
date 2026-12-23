@@ -202,7 +202,7 @@ def worker_call(root, port, token, path, method="GET", body=None, status=200):
         r = conn.getresponse()
         data = r.read()
         assert r.status==status,(path,method,r.status,status)
-        if path.endswith(("/environment","/volume-source","/identity")) and status==200:
+        if path.endswith(("/environment","/volume-source","/identity","/certificate")) and status==200:
             assert r.getheader("Cache-Control")=="no-store"
         return json.loads(data)
     finally:

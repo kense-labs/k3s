@@ -169,10 +169,10 @@ fn authorize_full(db: const kboot_orm::Db&, id: const AuthIdentity&,
         if resource == "pods" && method == "GET" { return true; }
         if resource == "pods" && method == "POST" && (req_path == "/internal/agent/http-hook" || req_path == "/_k3s/overlay/allow") { return true; }
         if resource == "pods/status" && method == "PUT" { return true; }
-        if (resource == "pods/finalize" || resource == "pods/environment" || resource == "pods/volume-source" || resource == "pods/identity") && method == "POST" { return true; }
+        if (resource == "pods/finalize" || resource == "pods/environment" || resource == "pods/volume-source" || resource == "pods/identity" || resource == "pods/certificate") && method == "POST" { return true; }
         return false;
     }
-    if resource == "pods/volume-source" { return false; }
+    if resource == "pods/volume-source" || resource == "pods/certificate" { return false; }
     if resource == "pods/identity" {
         return id.method[..] == "token" && id.role[..] == "system:masters" && method == "POST";
     }

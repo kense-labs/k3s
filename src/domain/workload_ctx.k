@@ -547,3 +547,15 @@ fn projection_lifetime(seconds: i64) -> i64
     if seconds > 86400 { return 86400; }
     return seconds;
 }
+
+// Kubernetes PodCertificate sources default to one day. A supplied duration
+// outside the API admission range must never be silently defaulted.
+fn certificate_lifetime(present: bool, value: i64) -> i64
+    ensures defaulted: present || result == 86400
+    ensures exact: !present || value < 3600 || value > 7862400 || result == value
+    ensures rejected: (result == 0) == (present && (value < 3600 || value > 7862400))
+{
+    if !present { return 86400; }
+    if value < 3600 || value > 7862400 { return 0; }
+    return value;
+}

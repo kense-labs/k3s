@@ -65,6 +65,10 @@ def exercise(api, root, port):
             binding = dict(nodeName="managed-worker",nodeUID=node_uid,uid=uid,
                            expectedVersion=int(pod["metadata"]["resourceVersion"]),
                            volume="settings",sourceKind="configMap",sourceName="setting")
+            collection = "/apis/certificates.k8s.io/v1/namespaces/default/podcertificaterequests"
+            worker_call(root,port,token,collection,"POST",{"metadata":{"generateName":"unbound-"}},403)
+            worker_call(root,port,token,collection,"GET",None,403)
+            print("PASS node denied direct certificate creation and listing")
             identity = path + "/identity"
             request = {key: binding[key] for key in ("nodeName","nodeUID","uid","expectedVersion")}
             sa_dir, = worker.rglob(".k3s-agent-sa-"+uid)
@@ -206,6 +210,53 @@ def exercise(api, root, port):
             wait_for(api,projected_path,None)
         assert not directory.exists() and not authenticate(signed)["authenticated"]
         print("PASS explicit API and OIDC projections, audience isolation, renewal and revocation")
+        cert_path = pods+"/certificate"
+        source = {"podCertificate":{"signerName":"test.example.com/worker","keyType":"ECDSAP256",
+                                    "credentialBundlePath":"identity.pem"}}
+        api.create(pods,"certificate",spec={"nodeName":"managed-worker","automountServiceAccountToken":False,
+            "volumes":[{"name":n,"projected":{"sources":[source]}} for n in ("cert","unused")],
+            "containers":[{"name":"guest","image":tag,"command":["/bin/hello","web","cert"],
+                           "volumeMounts":[{"name":"cert","mountPath":"/cert","readOnly":True}]}]})
+        try:
+            until(lambda: api.call(collection)["items"],"worker certificate request",node)
+            item, = api.call(collection)["items"]
+            spec = item["spec"]
+            assert spec["serviceAccountUID"] == api.call(accounts+"/default")["metadata"]["uid"]
+            assert spec["nodeUID"] == node_uid and spec["podUID"] == api.call(cert_path)["metadata"]["uid"]
+            assert spec["signerName"] == "test.example.com/worker" and spec["maxExpirationSeconds"] == 86400
+            csr = base64.b64decode(spec["stubPKCS10Request"],validate=True)
+            cert = subprocess.run(["openssl","x509","-req","-inform","DER","-CA",root/"tls/server-ca.crt",
+                                   "-CAkey",root/"tls/server-ca.key","-set_serial","345","-days","1"],
+                                  input=csr,check=True,capture_output=True,timeout=5).stdout.decode()
+            record = collection+"/"+item["metadata"]["name"]
+            item["status"] = {"certificateChain":cert}
+            api.call(record+"/status","PUT",item)
+            current = wait_for(api,cert_path,"Running")
+            cert_uid = current["metadata"]["uid"]
+            directory, = worker.rglob(".k3s-agent-vol-"+cert_uid)
+            bundle, = directory.rglob("identity.pem")
+            assert bundle.read_text().endswith(cert)
+            public = subprocess.run(["openssl","pkey","-in",bundle,"-pubout","-outform","DER"],
+                                    check=True,capture_output=True,timeout=5).stdout
+            assert public == base64.b64decode(spec["pkixPublicKey"],validate=True)
+            url = cert_path+"/certificate"
+            target = dict(request,uid=cert_uid,expectedVersion=int(current["metadata"]["resourceVersion"]),
+                          volume="cert",path="identity.pem",stubPKCS10Request=spec["stubPKCS10Request"])
+            poll = dict(target,requestName=item["metadata"]["name"])
+            assert worker_call(root,port,token,url,"POST",poll)=={"certificateChain":cert}
+            bad = base64.b64encode(csr[:-1]+bytes([csr[-1]^1])).decode()
+            for change in (dict(volume="unused"),dict(path="other"),dict(uid="other"),dict(nodeUID="other"),
+                           dict(expectedVersion=0),dict(signerName="other"),dict(maxExpirationSeconds=4000),
+                           dict(serviceAccountName="other"),dict(stubPKCS10Request=bad)):
+                worker_call(root,port,token,url,"POST",dict(target,**change),403)
+            worker_call(root,port,other,url,"POST",poll,403)
+            assert len(api.call(collection)["items"])==1
+        finally:
+            api.call(cert_path,"DELETE")
+            wait_for(api,cert_path,None)
+        worker_call(root,port,token,url,"POST",poll,403)
+        assert not directory.exists()
+        print("PASS worker certificate request, matching key, scoped retrieval and deletion")
         assert count(str(worker/"krun/cri.sock"))==0
     if Path("/proc/self/exe").exists():
         until(lambda: runtime_drained(worker/"krun"),"private runtime descendants")
