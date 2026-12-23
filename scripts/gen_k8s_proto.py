@@ -3,6 +3,8 @@
 directly from authoritative k8s.io/api and k8s.io/apimachinery generated.proto + types.go."""
 
 import os
+from pathlib import Path
+import struct
 import re
 import sys
 from collections import OrderedDict, deque
@@ -11,7 +13,7 @@ API_ROOT = "/Users/roylin/go/pkg/mod/k8s.io/api@v0.37.3"
 MACH_ROOT = "/Users/roylin/go/pkg/mod/k8s.io/apimachinery@v0.37.3"
 APIEXT_ROOT = "/Users/roylin/go/pkg/mod/k8s.io/apiextensions-apiserver@v0.37.3"
 AGG_ROOT = "/Users/roylin/go/pkg/mod/k8s.io/kube-aggregator@v0.37.3"
-OUT_PATH = "/Volumes/GXF-Q-8T/kense/k3s/src/interfaces/k8s_proto.k"
+OUT_PATH = Path(__file__).resolve().parents[1] / "src/interfaces/k8s_proto.k"
 
 PROTO_GROUPS = [
     (MACH_ROOT, "pkg/apis/meta/v1"),
@@ -302,6 +304,7 @@ def main():
     out.append("import base64;")
     out.append("import krun_client.wire;")
     out.append("import src.interfaces.api_write;")
+    out.append("import src.interfaces.proto_layout;")
     out.append("")
     out.append("const K_NONE: i32 = 0;")
     out.append("const K_STR: i32 = 1;")
@@ -322,6 +325,7 @@ def main():
     out.append("const K_MAP_SB: i32 = 16;")
     out.append("const K_MAP_SQ: i32 = 17;")
     out.append("const K_MAP_SM: i32 = 18;")
+    out.append("const K_MAP_ST: i32 = 19;")
     out.append("")
     out.append("struct FieldDef {")
     out.append("    name: const u8[:] = \"\",")
@@ -361,6 +365,8 @@ def main():
             return None
         if not jname:
             jname = fname
+        if jname.startswith("xKubernetes"):
+            jname = re.sub(r"([A-Z])", r"-\1", jname).lower()
         om = "true" if omit_zero else "false"
         if kind_tag == "map":
             vt = resolve_type(t2, pkg, all_msgs)
@@ -409,29 +415,46 @@ def main():
         msg_end[mid] = len(rows)
 
     total_fields = len(rows)
-    out.append("struct FieldRow {")
-    out.append("    fnum: u32 = 0,")
-    out.append("    name: const u8[:] = \"\",")
-    out.append("    kind: i32 = 0,")
-    out.append("    sub: i32 = 0,")
-    out.append("    rep: bool = false,")
-    out.append("    omit: bool = false,")
-    out.append("}")
-    out.append("")
-    out.append(f"let MSG_START: i32[{len(msg_start)}] = [{', '.join(str(x) for x in msg_start)}];")
-    out.append(f"let MSG_END: i32[{len(msg_end)}] = [{', '.join(str(x) for x in msg_end)}];")
-    out.append(f"let FIELD_ROWS: FieldRow[{len(rows)}] = [")
-    for fnum, jname, knd, sub, rep, om in rows:
-        out.append(f'    FieldRow {{ fnum: {fnum}, name: "{jname}", kind: {knd}, sub: {sub}, rep: {rep}, omit: {om} }},')
-    out.append("];")
+    # K copies module-level arrays into every OS thread. A function-local
+    # literal lives in read-only storage. Encode offsets explicitly to avoid
+    # depending on alignment, native endianness or a pointer representation.
+    kinds = {k: int(v) for k, v in re.findall(r"const (K_\w+): i32 = (\d+);", "\n".join(out))}
+    names = bytearray()
+    offsets = {}
+    packed = bytearray()
+    for number, name, kind, sub, repeated, omit in rows:
+        if name not in offsets:
+            offsets[name] = len(names)
+            names.extend(name.encode("ascii"))
+        flags = (repeated == "true") | ((omit == "true") << 1)
+        packed.extend(struct.pack("<BBHHBB", number, kinds[kind], sub, offsets[name], len(name), flags))
+    if len(packed) != 1890 * 8:
+        raise ValueError("review the frozen protobuf layout bounds")
+    def literal(data):
+        return "".join(f"\\x{b:02x}" for b in data)
+    for key, data in (("start", msg_start), ("end", msg_end)):
+        table = literal(struct.pack(f"<{len(data)}H", *data))
+        out.append(f'fn message_{key}(mid: i32) -> i32 {{')
+        out.append(f'    let bounds: const u8[:] = "{table}";')
+        out.append('    let i = (mid as i64) * 2;')
+        out.append('    return bounds[i] + 256 * (bounds[i+1] as i32);')
+        out.append('}')
+    out.append('fn field_row(index: i32) -> proto_layout::FieldRow {')
+    out.append(f'    let rows: const u8[:] = "{literal(packed)}";')
+    out.append(f'    let names: const u8[:] = "{literal(names)}";')
+    out.append('    return proto_layout::decode_row(rows, names, index);')
+    out.append('}')
     out.append("")
     out.append("fn lookup_field(mid: i32, fnum: u32) -> FieldDef {")
+    out.append('    if mid == 124 && fnum == 2 {')
+    out.append('        return FieldDef { name: "disruptedPods", kind: K_MAP_ST, sub: 0, rep: false, omit: true };')
+    out.append('    }')
     out.append(f"    if mid <= 0 || mid >= {len(msg_start)} {{ return FieldDef {{ .. }}; }}")
-    out.append("    var lo = MSG_START[mid];")
-    out.append("    var hi = MSG_END[mid] - 1;")
+    out.append("    var lo = message_start(mid);")
+    out.append("    var hi = message_end(mid) - 1;")
     out.append("    while lo <= hi {")
     out.append("        let m = lo + ((hi - lo) / 2);")
-    out.append("        let r = FIELD_ROWS[m];")
+    out.append("        let r = field_row(m);")
     out.append("        if r.fnum == fnum {")
     out.append("            return FieldDef { name: r.name, kind: r.kind, sub: r.sub, rep: r.rep, omit: r.omit };")
     out.append("        }")
@@ -660,6 +683,98 @@ recursive fn decode_single_val(buf: const u8[:], val_pos: i64, wt: u32, f: const
     if f.kind == K_DURATION { return np, decode_duration(sub_buf, out); }
     if f.kind == K_RAW_EXT { return np, decode_raw_ext(sub_buf, out); }
     if f.kind == K_MSG {
+        if f.sub == 491 {
+            // JSONSchemaPropsOrArray: unwrap protobuf field 1 (schema) or repeated field 2 (jSONSchemas) into K8s JSON.
+            var sp: i64 = 0;
+            var has_schema = false;
+            var s_st: i64 = 0; var s_ln: i64 = 0;
+            var has_arr = false;
+            while sp < sub_buf.len {
+                let stg, swt, snx, sok = krun_cri::pb_read_tag(sub_buf, sp, sub_buf.len);
+                if !sok { return np, false; }
+                if stg == 1 && swt == krun_cri::PB_WIRE_BYTES {
+                    let a_st, a_ln, a_np, a_ok = krun_cri::pb_read_bytes_range(sub_buf, snx, sub_buf.len);
+                    if !a_ok { return np, false; }
+                    has_schema = true; s_st = a_st; s_ln = a_ln; sp = a_np;
+                } else if stg == 2 && swt == krun_cri::PB_WIRE_BYTES {
+                    let _, _, a_np, a_ok = krun_cri::pb_read_bytes_range(sub_buf, snx, sub_buf.len);
+                    if !a_ok { return np, false; }
+                    has_arr = true; sp = a_np;
+                } else {
+                    let a_np, a_ok = krun_cri::pb_skip_field(sub_buf, snx, sub_buf.len, swt, 1);
+                    if !a_ok { return np, false; }
+                    sp = a_np;
+                }
+            }
+            if has_schema {
+                out.push('{');
+                var inner_first = true;
+                if !decode_msg_fields(sub_buf[s_st..s_st+s_ln], 467, out, inner_first, depth + 1) { return np, false; }
+                out.push('}');
+                return np, true;
+            }
+            if has_arr {
+                out.push('[');
+                var af = true;
+                var sp2: i64 = 0;
+                while sp2 < sub_buf.len {
+                    let stg, swt, snx, sok = krun_cri::pb_read_tag(sub_buf, sp2, sub_buf.len);
+                    if !sok { return np, false; }
+                    if stg == 2 && swt == krun_cri::PB_WIRE_BYTES {
+                        let a_st, a_ln, a_np, a_ok = krun_cri::pb_read_bytes_range(sub_buf, snx, sub_buf.len);
+                        if !a_ok { return np, false; }
+                        if !af { out.push(','); }
+                        af = false;
+                        out.push('{');
+                        var inner_first = true;
+                        if !decode_msg_fields(sub_buf[a_st..a_st+a_ln], 467, out, inner_first, depth + 1) { return np, false; }
+                        out.push('}');
+                        sp2 = a_np;
+                    } else {
+                        let a_np, a_ok = krun_cri::pb_skip_field(sub_buf, snx, sub_buf.len, swt, 1);
+                        if !a_ok { return np, false; }
+                        sp2 = a_np;
+                    }
+                }
+                out.push(']');
+                return np, true;
+            }
+            out.append("{}");
+            return np, true;
+        }
+        if f.sub == 492 {
+            // JSONSchemaPropsOrBool: unwrap protobuf field 2 (schema) or field 1 (allows bool) into K8s JSON.
+            var sp: i64 = 0;
+            var has_schema = false;
+            var s_st: i64 = 0; var s_ln: i64 = 0;
+            var allows_v = false;
+            while sp < sub_buf.len {
+                let stg, swt, snx, sok = krun_cri::pb_read_tag(sub_buf, sp, sub_buf.len);
+                if !sok { return np, false; }
+                if stg == 1 && swt == krun_cri::PB_WIRE_VARINT {
+                    let av, a_np, a_ok = read_varint_u64(sub_buf, snx, sub_buf.len);
+                    if !a_ok { return np, false; }
+                    allows_v = av != 0; sp = a_np;
+                } else if stg == 2 && swt == krun_cri::PB_WIRE_BYTES {
+                    let a_st, a_ln, a_np, a_ok = krun_cri::pb_read_bytes_range(sub_buf, snx, sub_buf.len);
+                    if !a_ok { return np, false; }
+                    has_schema = true; s_st = a_st; s_ln = a_ln; sp = a_np;
+                } else {
+                    let a_np, a_ok = krun_cri::pb_skip_field(sub_buf, snx, sub_buf.len, swt, 1);
+                    if !a_ok { return np, false; }
+                    sp = a_np;
+                }
+            }
+            if has_schema {
+                out.push('{');
+                var inner_first = true;
+                if !decode_msg_fields(sub_buf[s_st..s_st+s_ln], 467, out, inner_first, depth + 1) { return np, false; }
+                out.push('}');
+                return np, true;
+            }
+            out.append(if allows_v { "true" } else { "false" });
+            return np, true;
+        }
         out.push('{');
         var inner_first = true;
         if !decode_msg_fields(sub_buf, f.sub, out, inner_first, depth + 1) { return np, false; }
@@ -722,19 +837,22 @@ recursive fn decode_map_entry(entry: const u8[:], f: const FieldDef&, out: u8[>.
         out.push('}');
         return true;
     }
+    if f.kind == K_MAP_ST {
+        return decode_time(vslice, out, false);
+    }
     return false;
 }
 
 fn is_map_kind(k: i32) -> bool {
-    return k == K_MAP_SS || k == K_MAP_SB || k == K_MAP_SQ || k == K_MAP_SM;
+    return k == K_MAP_SS || k == K_MAP_SB || k == K_MAP_SQ || k == K_MAP_SM || k == K_MAP_ST;
 }
 
 fn pod_spec_field(name: const u8[:]) -> bool {
     let spec = lookup_field(root_msg_id("v1", "Pod"), 2);
     if spec.kind != K_MSG || spec.sub <= 0 { return false; }
-    var i = MSG_START[spec.sub];
-    while i < MSG_END[spec.sub] {
-        if FIELD_ROWS[i].name == name { return true; }
+    var i = message_start(spec.sub);
+    while i < message_end(spec.sub) {
+        if field_row(i).name == name { return true; }
         i += 1;
     }
     return false;

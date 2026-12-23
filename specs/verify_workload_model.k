@@ -2,6 +2,7 @@
 namespace verify_workload_model;
 import std;
 import src.infrastructure.ieee_crc;
+import src.interfaces.proto_layout;
 import specs.state_space;
 import specs.deployment_reconcile;
 import src.domain.workload_ctx;
