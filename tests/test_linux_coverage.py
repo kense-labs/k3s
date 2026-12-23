@@ -24,6 +24,28 @@ class LinuxCoverage(TestCase):
             self.assertEqual((result["hit"], result["total"]), (1, 3))
             self.assertEqual(result["files"][name]["missed"], [1, 3])
 
+    def test_preflight_rejects_mapping_beyond_source_even_for_hits(self):
+        name = "src/infrastructure/cri_runtime.k"
+        limit = len((gate.cov.ROOT / name).read_bytes().splitlines())
+        for number in (0, -1, True, limit + 1):
+            report = dict(files=[dict(file=name, lines=[dict(line_number=number, count=9)])])
+            with self.subTest(number=number), self.assertRaisesRegex(ValueError, "invalid gcov mapping"):
+                gate.cov.mapped_lines(report)
+
+    def test_preflight_has_no_hits_and_freezes_line_numbers(self):
+        name = "src/infrastructure/cri_runtime.k"
+        report = dict(files=[dict(file=name, lines=[dict(line_number=1, count=0)])])
+        initial = gate.cov.mapped_lines(report)
+        mapping = {k: set(v) for k,v in initial.items()}
+        with self.assertRaisesRegex(RuntimeError, "no live coverage"):
+            gate.cov.measure(report, mapping)
+        row = report["files"][0]["lines"][0]
+        row["count"] = 1
+        self.assertEqual(gate.cov.measure(report, mapping)["hit"], 1)
+        row["line_number"] = 2
+        with self.assertRaisesRegex(RuntimeError, "map changed"):
+            gate.cov.measure(report, mapping)
+
     def test_elf_header(self):
         with tempfile.TemporaryDirectory() as tmp:
             binary = Path(tmp) / "server"

@@ -74,17 +74,22 @@ def check_full(result):
     print(f"All {result['total']} mapped lines executed across {len(result['files'])} files")
 
 
-def measure(report):
+def mapped_lines(report):
     files = {}
+    limits = {}
     for entry in report["files"]:
         path = Path(entry["file"])
         if path.is_absolute() and path.is_relative_to(ROOT):
             path = path.relative_to(ROOT)
         if path.suffix != ".k" or (path != Path("main.k") and path.parts[0] != "src"):
             continue
+        if path not in limits:
+            limits[path] = len((ROOT/path).read_bytes().splitlines())
         lines = files.setdefault(str(path), {})
         for line in entry["lines"]:
             number = line["line_number"]
+            if type(number) is not int or not 1 <= number <= limits[path]:
+                raise ValueError(f"invalid gcov mapping {path}:{number}, source has {limits[path]} lines")
             count = line["count"]
             if type(count) is not int:
                 raise ValueError(f"invalid gcov counter at {path}:{number}")
@@ -96,6 +101,13 @@ def measure(report):
             lines[number] = min(old, count) if min(old, count) < 0 else old + count
     if "src/infrastructure/cri_runtime.k" not in files:
         raise RuntimeError("missing CRI line map, compile with k --debug")
+    return files
+
+
+def measure(report, mapping=None):
+    files = mapped_lines(report)
+    if mapping is not None and {k: set(v) for k, v in files.items()} != mapping:
+        raise RuntimeError("gcov source map changed during collection")
     total = sum(map(len, files.values()))
     hit = sum(count > 0 for lines in files.values() for count in lines.values())
     if not hit:
@@ -130,18 +142,29 @@ _Noreturn void __wrap__Exit(int code) { __gcov_dump(); __real__Exit(code); }
                         "-Wl,--wrap=_Exit", "-lm", "-ldl", "-o", "server"],
                        cwd=work, check=True)
         machine = elf_machine(Path(work) / "server")
+        def read_gcov():
+            subprocess.run(["gcov", "--json-format", "server.gcno"], cwd=work, check=True,
+                           stdout=subprocess.DEVNULL)
+            with gzip.open(Path(work)/"server.gcov.json.gz") as stream:
+                return json.load(stream)
+
+        # Read the compiler map before any test runs. gcov marks all lines
+        # unexecuted until a .gcda exists. This pass never supplies hit counts.
+        initial = mapped_lines(read_gcov())
+        if set(initial) != set(inputs):
+            raise RuntimeError("instrumented source set differs before E2E")
+        mapping = {name: set(lines) for name, lines in initial.items()}
+        del initial
+
+        def counts():
+            return measure(read_gcov(), mapping)
+
         suites = [LIVE]
         if os.environ.get("K3S_GO_ROOT"):
             suites.append(PARITY)
         for suite in suites:
             subprocess.run([sys.executable, "-B", "tests/run_cri_e2e.py", "bash", suite],
                            cwd=ROOT, env=dict(os.environ, K3S_BIN=str(Path(work)/"server")), check=True)
-        def counts():
-            subprocess.run(["gcov", "--json-format", "server.gcno"], cwd=work, check=True,
-                           stdout=subprocess.DEVNULL)
-            with gzip.open(Path(work)/"server.gcov.json.gz") as stream:
-                return measure(json.load(stream))
-
         live = counts()
         # Relink the identical server.o with only the two OS entropy sources
         # unavailable. No production flags or test hooks in the server.
