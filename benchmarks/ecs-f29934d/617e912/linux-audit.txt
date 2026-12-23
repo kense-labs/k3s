@@ -1,0 +1,7 @@
+174c2af4ff43e7ab8162691ac0b2d89be15a8afd3034cc4dcc5fac8073650b31  k3s/build/k3s
+68878bc97c6cce89ddf44112a99d8cd80d1043505aee05dba150a138b61ac6f4  k3s/k.lock
+d5174e7b0af298ae33f8ad9dcbbda8293ea13b7655f5b92b30cd2571f9647fb4  k3s/build/runtime/krun
+28e6c6c58e10aae4c7e99a1b3d0e15c85163dfc106e1f37ab6910143a9501c7c  k3s/build/runtime/knix
+audit86-1.log:PASS mTLS audit failure 503, retained denials, worker rollback, rotation and 80 concurrent reads
+audit86-2.log:PASS mTLS audit failure 503, retained denials, worker rollback, rotation and 80 concurrent reads
+audit86-3.log:PASS mTLS audit failure 503, retained denials, worker rollback, rotation and 80 concurrent reads
