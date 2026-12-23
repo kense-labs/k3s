@@ -2,11 +2,32 @@
 import copy
 import unittest
 
-from bench_efficiency import compare
+from bench_efficiency import compare, timeline
 from check_efficiency import check, check_series
+from inspect_latency import inspect
 
 
 class EfficiencyTest(unittest.TestCase):
+    def test_trace_replay(self):
+        row = dict(dispatch_and_total_ms=[[4, 5], [1, 8]], n=2, writes=1,
+                   p99_ms=8, p999_ms=8, max_ms=8, write_p99_ms=8)
+        run = dict(rate=2, seconds=1, write_every=2, p99_limit_ms=3.5,
+                   rows={"k": row, "go": copy.deepcopy(row)})
+        out = inspect(run)
+        self.assertEqual(out["k"]["read"]["late_before_dispatch"], 1)
+        self.assertEqual(out["k"]["read"]["slow_after_dispatch"], 0)
+        self.assertEqual(out["go"]["write"]["slow_after_dispatch"], 1)
+        row["write_p99_ms"] = 2
+        with self.assertRaises(ValueError):
+            inspect(run)
+
+    def test_trace_order_and_accounting(self):
+        self.assertEqual(timeline([(1, 7, 8), (0, 0, 40)], 2), [[0, 40], [7, 8]])
+        for points in ([], [(0, 0, 1)], [(0, 0, 1), (0, 0, 2)],
+                       [(0, 3, 2), (1, 0, 1)], [(0, 0, float("nan")), (1, 0, 2)]):
+            with self.assertRaises(ValueError):
+                timeline(points, 2)
+
     def setUp(self):
         self.rows = {kind: dict(qps=1000, p99_ms=3.5, requests_per_cpu_s=value,
                                 qps_per_mib=value) for kind, value in (("go", 10), ("k", 50))}
@@ -79,6 +100,12 @@ class EfficiencyTest(unittest.TestCase):
             runs[0]["rows"]["k"][key] = bad
             with self.assertRaises(ValueError):
                 check(runs, 0)
+
+    def test_reject_instrumented_series(self):
+        runs = self.pairs()
+        runs[1]["rows"]["k"]["dispatch_and_total_ms"] = []
+        with self.assertRaisesRegex(ValueError, "diagnostic"):
+            check(runs, 0)
 
     def test_five_pairs(self):
         runs = self.pairs()

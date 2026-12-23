@@ -28,6 +28,8 @@ def check(runs, write_every, rate=250):
             raise ValueError("different workload or service objective")
         identities.add(identity(run))
         for kind, row in rows.items():
+            if "dispatch_and_total_ms" in row:
+                raise ValueError("diagnostic runs cannot qualify")
             if not re.fullmatch("[a-f0-9]{64}", row["sha256"]):
                 raise ValueError("invalid binary hash")
             n = rate * 60

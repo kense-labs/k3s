@@ -41,12 +41,15 @@ def client(port, ctx, start, lane, args, seconds, phase):
     conn = http.client.HTTPSConnection("127.0.0.1", port, context=ctx, timeout=10)
     latencies = []
     writes = []
+    trace = [] if args.trace_latency and phase == "sample" else None
     try:
         for seq in range(lane, args.rate * seconds, args.clients):
             due = start + seq / args.rate
             delay = due - time.monotonic()
             if delay > 0:
                 time.sleep(delay)
+            if trace is not None:
+                dispatch = time.monotonic()
             write = args.write_every and (seq + 1) % args.write_every == 0
             name = f"{phase}-{seq}" if write else NAME
             if write:
@@ -58,6 +61,8 @@ def client(port, ctx, start, lane, args, seconds, phase):
             response = conn.getresponse()
             payload = response.read()
             elapsed = (time.monotonic() - due) * 1000
+            if trace is not None:
+                trace.append((seq, (dispatch - due) * 1000, elapsed))
             obj = json.loads(payload)
             if (response.status != (201 if write else 200) or obj["metadata"]["name"] != name
                     or obj["metadata"]["namespace"] != "default" or obj["data"] != DATA):
@@ -67,7 +72,18 @@ def client(port, ctx, start, lane, args, seconds, phase):
                 writes.append(elapsed)
     finally:
         conn.close()
-    return latencies, writes
+    return latencies, writes, trace
+
+
+def timeline(points, expected):
+    """Index by scheduled sequence. Dispatch includes any previous request backlog."""
+    ordered = sorted(points)
+    if len(ordered) != expected:
+        raise ValueError("incomplete trace")
+    for i, (seq, lag, elapsed) in enumerate(ordered):
+        if i != seq or not (0 <= lag <= elapsed < math.inf):
+            raise ValueError("invalid trace")
+    return [[lag, elapsed] for _, lag, elapsed in ordered]
 
 
 @contextlib.contextmanager
@@ -129,12 +145,16 @@ def measure(kind, binary, args):
                 raise RuntimeError("incomplete write sample")
             qps = len(lat)/duration
             mean = sum(samples)/len(samples)
-            return dict(sha256=hashlib.sha256(Path(binary).read_bytes()).hexdigest(),
+            row = dict(sha256=hashlib.sha256(Path(binary).read_bytes()).hexdigest(),
                         n=len(lat), writes=len(writes), write_p99_ms=bench.pct(writes,99),
                         qps=qps, seconds=duration, cpu_s=cpu,
                         requests_per_cpu_s=len(lat)/cpu, pss_mib=mean, peak_pss_mib=max(samples),
                         qps_per_mib=qps/mean, p99_ms=bench.pct(lat,99),
                         p999_ms=bench.pct(lat,99.9), max_ms=max(lat))
+            if args.trace_latency:
+                row["dispatch_and_total_ms"] = timeline(
+                    (point for job in jobs for point in job.result()[2]), len(lat))
+            return row
         finally:
             bench.stop_proc(proc)
             log.close()
@@ -170,6 +190,8 @@ if __name__ == "__main__":
     parser.add_argument("--p99-ms", type=float, default=3.5)
     parser.add_argument("--write-every", type=int, default=0, help="replace every Nth GET with a unique create")
     parser.add_argument("--go-first", action="store_true")
+    parser.add_argument("--trace-latency", action="store_true",
+                        help="diagnostic only, include dispatch lag and total ms by scheduled sequence")
     args = parser.parse_args()
     if min(args.rate, args.warmup, args.seconds, args.clients, args.p99_ms) <= 0 or not math.isfinite(args.p99_ms):
         parser.error("positive finite parameters required")
