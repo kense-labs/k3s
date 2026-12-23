@@ -41,6 +41,15 @@ done
 
 cp "$root"/specs/tla/SecretCheckpointRetry.{tla,cfg} .
 cp SecretCheckpointRetry.tla retry_original
+# A blocking sqlite_step or delayed wakeup can spend the time budget
+# before another attempt. Exercise every effective retry count, including 0.
+for limit in {0..19}; do
+    sed "s/Limit = 20/Limit = $limit/" "$root/specs/tla/SecretCheckpointRetry.cfg" >effective.cfg
+    grep -qx "CONSTANT Limit = $limit" effective.cfg
+    java "-Djava.io.tmpdir=$PWD/modules" -cp "$jar" tlc2.TLC -workers 1 -cleanup -config effective.cfg SecretCheckpointRetry.tla >log 2>&1 || { cat log; exit 1; }
+    grep -q 'No error has been found' log
+    echo "PASS SecretCheckpointRetry limit=$limit"
+done
 for fault in base overrun premature dirty stalled; do
     case "$fault" in
         base) rule='' ;;
