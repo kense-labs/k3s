@@ -72,6 +72,7 @@ verify-proofs: verify-native
 	PATH="$(JAVA_BIN):$$PATH" python3 -B tests/verify_raft_admission.py
 	python3 -B tests/verify_poly1305.py
 	python3 -B tests/verify_api.py
+	python3 -B tests/verify_crc.py
 	python3 -B tests/verify_darwin_elf.py
 	PATH="$(JAVA_BIN):$$PATH" bash tests/verify_raft_campaign.sh
 	PATH="$(JAVA_BIN):$$PATH" bash tests/verify_snapshot_watch.sh

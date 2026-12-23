@@ -1,6 +1,7 @@
 // Small verification root. Import the production implementation directly.
 namespace verify_workload_model;
 import std;
+import src.infrastructure.ieee_crc;
 import specs.state_space;
 import specs.deployment_reconcile;
 import src.domain.workload_ctx;
@@ -8,6 +9,7 @@ import src.domain.raft_ctx;
 import src.domain.cluster_ctx;
 
 fn check_model() {
+    assert(ieee_crc::table_index(0xffffff00,255) == 255);
     assert(raft_ctx::campaign_current(1,1,0,0,true,true));
     assert(!raft_ctx::campaign_current(1,2,0,0,true,false));
     assert(!raft_ctx::campaign_current(1,1,0,1,true,true));

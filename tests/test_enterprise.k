@@ -444,6 +444,11 @@ fn main() {
     sample_snap.append("K3s-Enterprise-GA-Snapshot-Payload-Repeat-");
     for _ in 64 { sample_snap.push('A'); }
     var gz_buf: u8[>..] = [];
+    assert(snapshot_io::crc32("") == 0);
+    assert(snapshot_io::crc32("123456789") == 0xcbf43926);
+    var all_bytes: u8[>..] = [];
+    for i in 256 { all_bytes.push(i as u8); }
+    assert(snapshot_io::crc32(all_bytes[..]) == 0x29058c73);
     snapshot_io::gzip_compress(sample_snap[..], gz_buf);
     assert(snapshot_io::is_gzip(gz_buf[..]) && gz_buf.len < sample_snap.len);
     var ungz_buf: u8[>..] = [];

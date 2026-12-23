@@ -4,6 +4,7 @@
 namespace snapshot_io;
 
 import std;
+import src.infrastructure.ieee_crc;
 import os;
 import net;
 import crypto_tls;
@@ -16,13 +17,20 @@ import src.infrastructure.tls_pki;
 // ---------------------------------------------------------------------------
 
 fn crc32(data: const u8[:]) -> u32 {
+    // Reuse the eight reflected shifts for every matching low byte.
+    // A private 1 KiB table needs no shared initialization or lock.
+    var table: u32[256] = [0; 256];
+    for i in 256 {
+        var v: u32 = i as u32;
+        for _ in 8 {
+            let mask: u32 = if (v & 1) != 0 { 0xedb88320 } else { 0 };
+            v = (v >> 1) ^ mask;
+        }
+        table[i] = v;
+    }
     var c: u32 = 0xffffffff;
     for b in data {
-        c ^= b;
-        for _ in 8 {
-            let mask: u32 = if (c & 1) != 0 { 0xedb88320 } else { 0 };
-            c = (c >> 1) ^ mask;
-        }
+        c = (c >> 8) ^ table[ieee_crc::table_index(c,b)];
     }
     return c ^ 0xffffffff;
 }
