@@ -1,0 +1,16 @@
+Result=exit-code
+ExecMainStatus=1
+ActiveState=failed
+PASS ResourceQuota malformed POST/PATCH/PUT preserve state and numeric zero denies creation
+PASS ResourceQuota exact capacity, independent resource overflows and unchanged usage
+  [OK] server and agent Service src routes reach the remote Pod
+=== ALL 3 ENTERPRISE GA K3S + KRUN + KUBECTL E2E RUNS PASSED ===
+  [PASS] Suite 8 (startup & 12-pod scale + 0 leaks)
+  [PASS] Suite 8 (startup & 12-pod scale + 0 leaks)
+  [PASS] Suite 8 (startup & 12-pod scale + 0 leaks)
+ALL 8 k3s-go ENTERPRISE GA E2E PARITY SUITES PASSED (3/3 RUNS)!
+  [OK] quota scan and usage errors fail closed and permit retry
+k3s server and agent, GCC mapped lines in main.k and src/ 29065 / 38425 75.64 % /work/k3s-ga-f29934d/coverage-8a7e5a0/
+Full E2E coverage unmet. 9360 of 38425 mapped lines missed
+8a7e5a059cd3eb48b09d77b110f0abd49bd634a3
+4919d40592972ef0a9a48c11028cfb6138c4b386f67d2c4ad462fdad6878b70c  build/live-coverage.json
