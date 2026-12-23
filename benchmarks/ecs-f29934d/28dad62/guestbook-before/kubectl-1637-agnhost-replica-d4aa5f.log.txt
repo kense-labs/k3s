@@ -1,0 +1,14 @@
+I1223 13:54:25.146338       1 log.go:244] unable to get IP agnhost-primary:6379: dial udp 10.43.0.12:6379: connect: connection refused. Retrying in 1s.
+I1223 13:54:26.150155       1 log.go:244] unable to get IP agnhost-primary:6379: dial udp 10.43.0.12:6379: connect: connection refused. Retrying in 1s.
+I1223 13:54:27.154516       1 log.go:244] unable to get IP agnhost-primary:6379: dial udp 10.43.0.12:6379: connect: connection refused. Retrying in 1s.
+I1223 13:54:28.157271       1 log.go:244] unable to get IP agnhost-primary:6379: dial udp 10.43.0.12:6379: connect: connection refused. Retrying in 1s.
+I1223 13:54:29.160108       1 log.go:244] unable to get IP agnhost-primary:6379: dial udp 10.43.0.12:6379: connect: connection refused. Retrying in 1s.
+I1223 13:54:30.163603       1 log.go:244] unable to get IP agnhost-primary:6379: dial udp 10.43.0.12:6379: connect: connection refused. Retrying in 1s.
+I1223 13:54:31.166080       1 log.go:244] unable to get IP agnhost-primary:6379: dial udp 10.43.0.12:6379: connect: connection refused. Retrying in 1s.
+I1223 13:54:32.170533       1 log.go:244] unable to get IP agnhost-primary:6379: dial udp 10.43.0.12:6379: connect: connection refused. Retrying in 1s.
+I1223 13:54:33.173098       1 log.go:244] unable to get IP agnhost-primary:6379: dial udp 10.43.0.12:6379: connect: connection refused. Retrying in 1s.
+I1223 13:54:34.177406       1 log.go:244] unable to get IP agnhost-primary:6379: dial udp 10.43.0.12:6379: connect: connection refused. Retrying in 1s.
+I1223 13:54:35.182896       1 log.go:244] unable to get IP agnhost-primary:6379: dial udp 10.43.0.12:6379: connect: connection refused. Retrying in 1s.
+I1223 13:54:36.185870       1 log.go:244] unable to get IP agnhost-primary:6379: dial udp 10.43.0.12:6379: connect: connection refused. Retrying in 1s.
+I1223 13:54:37.189639       1 log.go:244] unable to get IP agnhost-primary:6379: dial udp 10.43.0.12:6379: connect: connection refused. Retrying in 1s.
+I1223 13:54:38.194063       1 log.go:244] unable to get IP agnhost-primary:6379: dial udp 10.43.0.12:6379: connect: connection refused. Retrying in 1s.

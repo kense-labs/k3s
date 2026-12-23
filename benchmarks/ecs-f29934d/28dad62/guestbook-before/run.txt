@@ -1,0 +1,4 @@
+Linux x86_64 node1 + node2, ga91-05a2609dfc, 28dad62
+K3s SHA256 9c84727a08919c6fef795c2b20349bca56a966fc0691c5a09bb8e56b69759146
+e2e.test SHA256 8cc673218a2768e651d477de460ecb10cf3eed5ac645d64de610f47076075671
+One Guestbook spec selected, failed after 187 s. Pod logs are excerpts from the running test.
