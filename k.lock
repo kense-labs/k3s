@@ -1,7 +1,7 @@
 KLOCK	1
-project	k3s	.	1.37.10	c8724987a8f92dddfb938b8e1e2b9f16afaf51e944bbd85074473e43962ff52d
+project	k3s	.	1.37.10	784d08cc1e9e54dcce6e48d53c8683d529c3d39224b677b8ef127547cb3cadca
 git	knix_core	https://github.com/kense-labs/knix	0.1.0	29319fcb701f1b5284b2c62aa6b0b0b3739fa0da	23e253c7a6601dc9e55ebc6764906616709d3d6bc92e5afdea88638469162fce	29319fcb701f1b5284b2c62aa6b0b0b3739fa0da
-git	krun_client	https://github.com/kense-labs/krun	2.2.0	0e7331aded4eddbcc5c8dae941dcf5a540f509a6	0d4399897bbcc2106438bc3d18848ba20a2ba01ee0943d7f8f1797813e65a218	0e7331aded4eddbcc5c8dae941dcf5a540f509a6
+git	krun_client	https://github.com/kense-labs/krun	2.2.0	4cb6dbe9cf373945f4262160a3f235208eba9272	ce8af904c34558e2d449a76fb1d65229234083c0cae87795bbd7b36fc46d38bb	4cb6dbe9cf373945f4262160a3f235208eba9272
 git	kboot_ddd	https://github.com/kense-labs/kboot-ddd	0.5.0	002573435e9016687f04bf25c868a04f494f7605	8f74273d9db86148d5b320bbd16589bf5ecef761835a2b22abfe578a3613befc	main
 git	kboot_config	https://github.com/kense-labs/kboot-config	0.5.0	747d096357b10c71f9c95208d3f875aade875368	1f59bde2e9017aa6e8f80b281ceed26376c491ae957155fd060769240354abd6	main
 git	kboot_validation	https://github.com/kense-labs/kboot-validation	0.5.0	a6a42c893d3f9c7d524f9f8953b21c50573d2488	353f21b1899e5cbf98d6a48d6fad29ce5592bb2fceaa76641a9197abf21a5192	main
@@ -12,7 +12,7 @@ git	kboot_realtime	https://github.com/kense-labs/kboot-realtime	0.5.0	8e953c010b
 git	kcli	https://github.com/kense-labs/kcli	1.0.0	f7355ccf3bf32b8cc5c7d9aeb06212e4e58de4fe	00f2331b65ebcc6d4ed2144deca8f9deb8753b79e008d8ef83995415b2aacabb	main
 git	crypto_tls	https://github.com/kense-labs/k-crypto-tls	0.3.0	9c6e47e36e4dde0d24b6977461d4690da0ced807	8b0459e3c1851f5e2961543f5c72c51a941b2862d3370e59d3fba4ebe955e1f3	9c6e47e36e4dde0d24b6977461d4690da0ced807
 edge	0	1	run	29319fcb701f1b5284b2c62aa6b0b0b3739fa0da
-edge	0	2	run	0e7331aded4eddbcc5c8dae941dcf5a540f509a6
+edge	0	2	run	4cb6dbe9cf373945f4262160a3f235208eba9272
 edge	0	3	run	main
 edge	0	4	run	main
 edge	0	5	run	main
@@ -31,4 +31,4 @@ edge	7	5	run	main
 edge	8	3	run	main
 edge	9	3	run	main
 edge	9	7	run	main
-checksum	9a3dc87c27fdca943f61e0eb12c88ca4109788923b78de293f7edafcb8a720ec
+checksum	8f5e526b22dec2879fee8935019330f4b5df689b20eac80279d3a2784ca675e2
