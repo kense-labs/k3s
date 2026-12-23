@@ -16,3 +16,7 @@
 旧版在配置损坏时仍然接受 Pod 创建。当前版要求读取到完整游标，使用同一校验函数检查新建、合并后的更新和准入时的存量配置。默认值合并超出 65,535 字节时返回 422。并发命名空间终止与重复名称分别保留 404 和 409。Linux 真实 SQLite 注入覆盖两个参数绑定、首行和游标结束错误，并核对失败后未写入。其他专项包含三服务节点 Raft、跨节点转发、S3、双 TLS 监听器和 128 个并发请求。linux-checks.txt 为定向摘录。suite41.log 对应发行二进制，sql41.log 对应同一生产源码加数据库故障注入链接选项的测试二进制。
 
 本机使用 K v0.9.3-3-g3b7fb1f-dirty，执行 make audit test build verify 和 make verify-start-ownership 均通过。verification.txt 汇集 26 个原生证明范围内的 37 项冻结条件，均未命中缓存。新增 cluster_ctx::admitted_extra_fits 直接来自生产代码。单独执行 `k verify verify_workload.k --solver builtin --stats --only cluster_ctx::admitted_extra_fits --no-cache --check-freeze specs/admitted_extra.lock`，1 项义务通过，见证可满足，变异被检出。该条件仅证明可接受长度范围，数据库读写和 HTTP 状态由实测检查。10 项原生模型与 TLC 的状态数一致，不据此扩大声明到全部 Kubernetes 行为。
+
+## Linux x86_64 GCC 覆盖率回归
+
+node2 三轮真实集群 E2E 和三轮八套 Go 对等测试均通过。GCC 映射 39,982 行，正常路径命中 30,127 行，故障注入新增 87 行，合计 30,214 行，覆盖率 75.57%。相对 90ce2be 的 9,835 行，未命中降至 9,768 行。agent_service.k 第 1886 行计数为 -3，按未命中处理。门禁失败，不能用此报告更新通过状态。coverage-summary.txt 记录执行摘要和未压缩原始 JSON 对应的 SHA-256，live-coverage.json.gz 保留完整报告。
