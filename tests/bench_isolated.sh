@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Compare the API servers on Linux with a private network, PID tree and runtime paths.
 set -euo pipefail
-if [[ $# -lt 2 || ( $# -gt 2 && $3 != --efficiency ) ]]; then
-    echo "usage: $0 <k3s-k> <k3s-go> [--efficiency options...]" >&2
+if [[ $# -lt 2 || ( $# -gt 2 && $3 != --efficiency && $3 != --read-tail ) ]]; then
+    echo "usage: $0 <k3s-k> <k3s-go> [--efficiency options... | --read-tail options...]" >&2
     exit 2
 fi
 server=$(realpath "$1")
@@ -25,6 +25,7 @@ exec unshare -Urnm --pid --fork --mount-proc sh -eu -c '
     mount --bind /run/etc /etc
     export HOME=/run/home
     if [ "$#" -gt 2 ]; then
+        if [ "$3" = --read-tail ]; then exec python3 -B bench_read_tail.py "$@"; fi
         exec python3 -B bench_efficiency.py "$@"
     fi
     exec python3 -B bench_vs_go_k3s.py "$1" "$2"
