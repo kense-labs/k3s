@@ -1,0 +1,12 @@
+loaded sha256:b0a5a985c706cf35f6320838dc662c513a857876a213603dd79cbc6342f78130 (1433866 bytes)
+{"ready_s": 12.765596866607666, "accepted_s": 0.34770437702536583}
+Traceback (most recent call last):
+  File "/work/k3s-ga-f29934d/burst70/tests/bench_pod_burst.py", line 177, in <module>
+    main(args.count,args.rounds)
+  File "/work/k3s-ga-f29934d/burst70/tests/bench_pod_burst.py", line 162, in main
+    result = exercise(root,n,group,child.pid,port,str(state/"cri.sock"),tag)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/work/k3s-ga-f29934d/burst70/tests/bench_pod_burst.py", line 118, in exercise
+    assert len(records)==n and all(p["status"]["phase"]=="Running" for p in records)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError
