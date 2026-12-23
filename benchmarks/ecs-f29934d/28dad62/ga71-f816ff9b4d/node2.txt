@@ -1,0 +1,17 @@
+registry.k8s.io/e2e-test-images/kitten:1.8 sha256:4ace6854e38a877d5efab88c402e5ce0061162410187421adae0e803fd286603 sha256:fe1146c3afeda282bce46eadb2d9d98969f5901cde89fbd7f7e71cdbac2a842f 13
+127.0.0.1 - - [23/Dec/2026 11:14:56] "GET /v2/e2e-test-images/kitten/manifests/1.8 HTTP/1.1" 200 -
+127.0.0.1 - - [23/Dec/2026 11:15:30] "GET /v2/e2e-test-images/kitten/manifests/1.8 HTTP/1.1" 200 -
+127.0.0.1 - - [23/Dec/2026 11:15:30] "GET /v2/e2e-test-images/kitten/blobs/sha256:fe1146c3afeda282bce46eadb2d9d98969f5901cde89fbd7f7e71cdbac2a842f HTTP/1.1" 200 -
+127.0.0.1 - - [23/Dec/2026 11:15:30] "GET /v2/e2e-test-images/kitten/blobs/sha256:f637881d1138581d892d9eb942c56e0ccc7758fe3bdc0f1e6cd66059fdfd8185 HTTP/1.1" 200 -
+127.0.0.1 - - [23/Dec/2026 11:15:30] "GET /v2/e2e-test-images/kitten/blobs/sha256:94eefb0c9ebc8f1c22b537ef225e6e6d54ba01cbf7738a5efdeabed85f462c1d HTTP/1.1" 200 -
+127.0.0.1 - - [23/Dec/2026 11:15:30] "GET /v2/e2e-test-images/kitten/blobs/sha256:661d3888a6b1ee2aeded5af3b57cee184aba55521a7229768196dc9ae92b4e04 HTTP/1.1" 200 -
+127.0.0.1 - - [23/Dec/2026 11:15:30] "GET /v2/e2e-test-images/kitten/blobs/sha256:ac9af3d034fdfaa4edde1415e0ec1913df2a310ec206cf6e1c15b865f4a33272 HTTP/1.1" 200 -
+127.0.0.1 - - [23/Dec/2026 11:15:30] "GET /v2/e2e-test-images/kitten/blobs/sha256:b12f65524b5684b01aa6b05145d4201861260ba1dab6fef7c5c9711ce1f4e6c8 HTTP/1.1" 200 -
+127.0.0.1 - - [23/Dec/2026 11:15:30] "GET /v2/e2e-test-images/kitten/blobs/sha256:2a5b0949c2336d0dddb7294fbb92e54043fa29a8514198cb9e5cebac53f50dd9 HTTP/1.1" 200 -
+127.0.0.1 - - [23/Dec/2026 11:15:30] "GET /v2/e2e-test-images/kitten/blobs/sha256:f985c23f2b90d493a5f038eb400f59c745cdeaf7dbe679d1bcb1e386baa0bd77 HTTP/1.1" 200 -
+127.0.0.1 - - [23/Dec/2026 11:15:30] "GET /v2/e2e-test-images/kitten/blobs/sha256:3fe39fab864c3e71aceb3c3a91e44853e46154a2451790c960e58dd875c7e9a3 HTTP/1.1" 200 -
+127.0.0.1 - - [23/Dec/2026 11:15:30] "GET /v2/e2e-test-images/kitten/blobs/sha256:4bcef948c6ba220ebe8172bd0f31102de7c57b14b0d55aa3d1baabf2402d32c5 HTTP/1.1" 200 -
+127.0.0.1 - - [23/Dec/2026 11:15:30] "GET /v2/e2e-test-images/kitten/blobs/sha256:53fb89d49d5c30f828cb2a9d4b2b2972a9144f47ed83d0e19acbbbe07fe72a77 HTTP/1.1" 200 -
+127.0.0.1 - - [23/Dec/2026 11:15:30] "GET /v2/e2e-test-images/kitten/blobs/sha256:451682c35ca3bc0a58649ea1d59e8f394d44d0e45314b82c687e583c9b38a186 HTTP/1.1" 200 -
+127.0.0.1 - - [23/Dec/2026 11:15:30] "GET /v2/e2e-test-images/kitten/blobs/sha256:a327bbc33939951f47addc698cec1845f30aded122ea1e86bc1607635be9a993 HTTP/1.1" 200 -
+127.0.0.1 - - [23/Dec/2026 11:15:30] "GET /v2/e2e-test-images/kitten/blobs/sha256:1d37e370ea61348287e1ac48a79aff86159d6882ed7d9dea38a7fafebcd3b326 HTTP/1.1" 200 -

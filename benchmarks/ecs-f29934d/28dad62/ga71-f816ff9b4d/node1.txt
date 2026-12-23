@@ -1,0 +1,2 @@
+registry.k8s.io/e2e-test-images/kitten:1.8 sha256:4ace6854e38a877d5efab88c402e5ce0061162410187421adae0e803fd286603 sha256:fe1146c3afeda282bce46eadb2d9d98969f5901cde89fbd7f7e71cdbac2a842f 13
+127.0.0.1 - - [23/Dec/2026 11:14:56] "GET /v2/e2e-test-images/kitten/manifests/1.8 HTTP/1.1" 200 -
