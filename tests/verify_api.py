@@ -126,6 +126,7 @@ def tls_growth():
             await handle_tls_connection(fd, sctx, db, srv_der, srv_key, ca_der, extra_chain_der, prev_ca_der);
             fd = -1;
             let _ = channel::try_send<i64>(done, 1);
+            trim_managed_worker(sctx.krun.socket_path.len > 0);
         }""")
     activation = """
 (set-logic QF_LIA)

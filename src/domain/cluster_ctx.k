@@ -311,6 +311,14 @@ fn checkpoint_due(previous_ms: i64, now_ms: i64) -> bool
     return now_ms - previous_ms >= 1000;
 }
 
+// Managed worker stack reclamation is rate-limited independently of WAL work.
+fn worker_trim_due(managed: bool, previous_ms: i64, now_ms: i64) -> bool
+    ensures eligible: result == (managed && previous_ms >= 0 && now_ms >= previous_ms && now_ms - previous_ms >= 1000)
+{
+    if !managed || previous_ms < 0 || now_ms < previous_ms { return false; }
+    return now_ms - previous_ms >= 1000;
+}
+
 // A bounded snapshot must still complete if reconciliation stalls.
 fn defer_snapshot(in_flight: i64, now_ns: i64, deadline_ns: i64) -> bool
     ensures bounded: result == (in_flight > 0 && now_ns < deadline_ns)

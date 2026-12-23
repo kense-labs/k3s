@@ -105,6 +105,12 @@ fn check_model() {
     assert(!cluster_ctx::secret_wal_cleared(1,0,0));
     assert(!cluster_ctx::secret_wal_cleared(0,-1,-1));
     assert(!cluster_ctx::secret_wal_cleared(0,2,2));
+    assert(!cluster_ctx::worker_trim_due(false,0,1000));
+    assert(!cluster_ctx::worker_trim_due(true,-1,1000));
+    assert(!cluster_ctx::worker_trim_due(true,2,1));
+    assert(!cluster_ctx::worker_trim_due(true,2,1001));
+    assert(cluster_ctx::worker_trim_due(true,2,1002));
+    assert(cluster_ctx::worker_trim_due(true,9223372036854774807,9223372036854775807));
     assert(!cluster_ctx::checkpoint_due(3,2));
     assert(!cluster_ctx::checkpoint_due(1,1000));
     assert(cluster_ctx::checkpoint_due(1,1001));

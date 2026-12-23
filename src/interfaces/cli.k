@@ -3373,6 +3373,19 @@ root struct TlsCertBundle {
 }
 var g_tls_certs = TlsCertBundle { .. };
 
+// K globals are private to each OS worker. Cooperative lanes share this
+// timestamp and only reclaim unused stack pages after returning a connection.
+var g_worker_trim_ms: i64 = 0;
+
+fn trim_managed_worker(managed: bool) {
+    if !managed { return; }
+    let now = clock_ns() / 1000000;
+    if cluster_ctx::worker_trim_due(managed, g_worker_trim_ms, now) {
+        g_worker_trim_ms = now;
+        let _ = trim_memory();
+    }
+}
+
 async fn tls_worker_task_mt(ch: channel::Channel<i64>, done: channel::Channel<i64>, sctx: k8s_router::ServerCtx, db: kboot_orm::Db,
                             srv_der: const u8[:], srv_key: const u8[:], ca_der: const u8[:],
                             extra_chain_der: const u8[:], prev_ca_der: const u8[:], initial_fd: i64) {
@@ -3388,6 +3401,7 @@ async fn tls_worker_task_mt(ch: channel::Channel<i64>, done: channel::Channel<i6
         await handle_tls_connection(fd, sctx, db, srv_der, srv_key, ca_der, extra_chain_der, prev_ca_der);
         fd = -1;
         let _ = channel::try_send<i64>(done, 1);
+        trim_managed_worker(sctx.krun.socket_path.len > 0);
     }
 }
 
@@ -3521,6 +3535,7 @@ thread_fn reconcile_bg_thread(tick_ms: i32, sctx: k8s_router::ServerCtx, db_path
             let sample = clock_ns() / 1000000;
             if cluster_ctx::checkpoint_due(last_checkpoint,sample) {
                 schema::checkpoint_idle(db);
+                trim_managed_worker(managed);
                 let finished = clock_ns() / 1000000;
                 if finished >= sample { waited += finished - sample; }
                 last_checkpoint = finished;
