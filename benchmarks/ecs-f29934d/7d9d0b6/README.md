@@ -16,3 +16,5 @@
 [100 Pod 样本](pods-100.jsonl)及[复算](burst.json)使用 tests/bench_pod_burst.py --count 100 --rounds 2，四核配额与 8 GiB 限额。两轮全部响应分别为 13.549、13.472 秒，服务端 FD 均保持 72，工作负载 PSS 分别为 2.460、2.470 MiB/Pod。服务端第二轮清空后 PSS 126853 KiB。未达到吞吐、内存和 Sandbox 专项要求。
 
 本机 K v0.9.3-3-g3b7fb1f-dirty，32 个生产函数、45 项[原生契约](native.txt)无缓存通过。新增 overlay_growth_slot 验证扩容槽位可用且有排队请求，未证明完整线程生命周期。
+
+在 K v0.9.3-3-g3b7fb1f-dirty 上，make audit test build verify check-start-recovery 整体退出 0，包括 6 组测试、启动所有权变异、10 项原生模型与 TLC 状态数比对。此记录未对全部历史证明逐一计数。[Linux 专项](linux-release.txt)及补充跨节点 Service 检查也均退出 0。补充测试 ae76f2a 与构建版的 src、k.kcl、k.lock 无差异。
