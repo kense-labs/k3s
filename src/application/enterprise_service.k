@@ -1050,6 +1050,25 @@ fn check_namespace_quota(db: const kboot_orm::Db&, ns: const u8[:], resource: co
 // 6. DaemonSets (`apps/v1`), Jobs & CronJobs (`batch/v1`), PVCs (`v1`), Ingresses (`networking.k8s.io/v1`)
 // ---------------------------------------------------------------------------
 
+fn upsert_ds_extra_in_tx(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:],
+                         body_json: const u8[:], rv: i64, now_ms: i64) -> bool {
+    if body_json.len <= 2 { return true; }
+    let st, err = kboot_orm::db_prepare(db,
+        "INSERT INTO k3s_generic_docs (id, gvk_key, namespace, name, body_json, rv, version, created_at_ms, updated_at_ms) VALUES (?, '_internal/ds-extra', ?, ?, ?, ?, 1, ?, ?) ON CONFLICT(gvk_key, namespace, name) DO UPDATE SET body_json=excluded.body_json, rv=excluded.rv, version=version+1, updated_at_ms=excluded.updated_at_ms");
+    if kboot_ddd::is_err(err) { return false; }
+    defer kboot_orm::sqlite_finalize(st);
+    var uid: u8[>..] = [];
+    kboot_ddd::uuid_v4(uid);
+    return kboot_orm::sqlite_bind_text(st, 1, uid[..]) == 0 &&
+           kboot_orm::sqlite_bind_text(st, 2, ns) == 0 &&
+           kboot_orm::sqlite_bind_text(st, 3, name) == 0 &&
+           kboot_orm::sqlite_bind_text(st, 4, body_json) == 0 &&
+           kboot_orm::sqlite_bind_int(st, 5, rv) == 0 &&
+           kboot_orm::sqlite_bind_int(st, 6, now_ms) == 0 &&
+           kboot_orm::sqlite_bind_int(st, 7, now_ms) == 0 &&
+           kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_DONE;
+}
+
 fn cmd_create_daemonset(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                         ns_name: const u8[:], name: const u8[:], image: const u8[:],
                         command: const u8[:], args: const u8[:], env_json: const u8[:],
@@ -1057,7 +1076,8 @@ fn cmd_create_daemonset(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                         security: const workload_ctx::PodSecurityPosture&,
                         corr: const kboot_ddd::CorrelationContext&,
                         out: enterprise_ctx::DaemonSetAggregate&,
-                      labels_json: const u8[:] = "{}", annotations_json: const u8[:] = "{}") -> kboot_ddd::DomainError {
+                        labels_json: const u8[:] = "{}", annotations_json: const u8[:] = "{}",
+                        ds_extra_doc: const u8[:] = "") -> kboot_ddd::DomainError {
     var ns = cluster_ctx::NamespaceAggregate { .. };
     let found, qerr = apiserver_service::qry_get_namespace(db, ns_name, ns);
     if kboot_ddd::is_err(qerr) { return qerr; }
@@ -1097,6 +1117,10 @@ fn cmd_create_daemonset(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     let rc = kboot_orm::sqlite_step(stmt);
     kboot_orm::sqlite_finalize(stmt);
     if rc != kboot_orm::SQLITE_DONE || kboot_orm::sqlite_changes(db.handle) != 1 { let _ = kboot_orm::db_rollback(db); return kboot_ddd::err_conflict("daemonset_exists", "daemonset already exists"); }
+    if !upsert_ds_extra_in_tx(db, ds.ns[..], ds.name[..], ds_extra_doc, rv, ds.meta.updated_at_ms) {
+        let _ = kboot_orm::db_rollback(db);
+        return kboot_ddd::err_infra("ds_extra", "failed saving daemonset extra");
+    }
     let ec = apiserver_service::commit_uow(db, events, hub, "daemonsets");
     if kboot_ddd::is_err(ec) { return ec; }
     ds.labels_json = kboot_ddd::clip(labels_json,511);
@@ -1183,7 +1207,8 @@ fn cmd_update_daemonset(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                         ns: const u8[:], name: const u8[:],
                         image: const u8[:], command: const u8[:], args: const u8[:], env_json: const u8[:],
                         labels_json: const u8[:], annotations_json: const u8[:],
-                        out: enterprise_ctx::DaemonSetAggregate&) -> kboot_ddd::DomainError {
+                        out: enterprise_ctx::DaemonSetAggregate&,
+                        ds_extra_doc: const u8[:] = "") -> kboot_ddd::DomainError {
     var list: enterprise_ctx::DaemonSetAggregate[>..] = [];
     let read_err = qry_list_daemonsets(db, ns, list, name);
     if kboot_ddd::is_err(read_err) { return read_err; }
@@ -1191,22 +1216,33 @@ fn cmd_update_daemonset(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     let cur = list[0];
     let img: const u8[:] = if image.len > 0 { image } else { cur.image[..] };
     if !workload_ctx::image_ref_valid(img) { return kboot_ddd::err_validation("image", "invalid image"); }
+    let eb = kboot_orm::db_begin(db);
+    if kboot_ddd::is_err(eb) { return eb; }
+    var committed = false;
+    defer { if !committed { let _ = kboot_orm::db_rollback(db); } }
     let rv, rerr = schema::next_rv(db);
     if kboot_ddd::is_err(rerr) { return rerr; }
     let now_m = kboot_ddd::now_ms();
     let stmt, perr = kboot_orm::db_prepare(db, "UPDATE k3s_daemonsets SET image=?, command=?, args=?, env_json=?, labels_json=?, annotations_json=?, rv=?, version=version+1, updated_at_ms=? WHERE id=?");
     if kboot_ddd::is_err(perr) { return perr; }
-    defer kboot_orm::sqlite_finalize(stmt);
-    let _ = kboot_orm::sqlite_bind_text(stmt, 1, img);
-    let _ = kboot_orm::sqlite_bind_text(stmt, 2, command);
-    let _ = kboot_orm::sqlite_bind_text(stmt, 3, args);
-    let _ = kboot_orm::sqlite_bind_text(stmt, 4, env_json);
-    let _ = kboot_orm::sqlite_bind_text(stmt, 5, labels_json);
-    let _ = kboot_orm::sqlite_bind_text(stmt, 6, annotations_json);
-    let _ = kboot_orm::sqlite_bind_int(stmt, 7, rv);
-    let _ = kboot_orm::sqlite_bind_int(stmt, 8, now_m);
-    let _ = kboot_orm::sqlite_bind_text(stmt, 9, cur.meta.id[..]);
-    if kboot_orm::sqlite_step(stmt) != kboot_orm::SQLITE_DONE { return kboot_ddd::err_infra("daemonset_update_failed", "failed updating daemonset"); }
+    let ok_u = kboot_orm::sqlite_bind_text(stmt, 1, img) == 0 &&
+               kboot_orm::sqlite_bind_text(stmt, 2, command) == 0 &&
+               kboot_orm::sqlite_bind_text(stmt, 3, args) == 0 &&
+               kboot_orm::sqlite_bind_text(stmt, 4, env_json) == 0 &&
+               kboot_orm::sqlite_bind_text(stmt, 5, labels_json) == 0 &&
+               kboot_orm::sqlite_bind_text(stmt, 6, annotations_json) == 0 &&
+               kboot_orm::sqlite_bind_int(stmt, 7, rv) == 0 &&
+               kboot_orm::sqlite_bind_int(stmt, 8, now_m) == 0 &&
+               kboot_orm::sqlite_bind_text(stmt, 9, cur.meta.id[..]) == 0 &&
+               kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_DONE;
+    kboot_orm::sqlite_finalize(stmt);
+    if !ok_u { return kboot_ddd::err_infra("daemonset_update_failed", "failed updating daemonset"); }
+    if !upsert_ds_extra_in_tx(db, ns, name, ds_extra_doc, rv, now_m) {
+        return kboot_ddd::err_infra("ds_extra", "failed saving daemonset extra");
+    }
+    let ec = kboot_orm::db_commit(db);
+    if kboot_ddd::is_err(ec) { return ec; }
+    committed = true;
     let _ = kboot_realtime::hub_publish(hub, "daemonsets", "MODIFIED", "{}");
     list.clear();
     let _ = qry_list_daemonsets(db, ns, list, name);

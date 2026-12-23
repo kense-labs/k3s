@@ -1019,6 +1019,25 @@ def enterprise_api_contracts(api):
             "metadata": {"name": "ds-st", "namespace": ns},
             "status": {"numberReady": 0, "desiredNumberScheduled": 0},
         })
+        # Verify atomic DaemonSet update + rollback restores exact initial templateHash
+        crs_ep = f"/apis/apps/v1/namespaces/{ns}/controllerrevisions"
+        h1_ds = next(
+            c["metadata"]["labels"]["controller-revision-hash"]
+            for c in api.call(crs_ep)["items"]
+            if c["metadata"]["name"].startswith("ds-st-") and c["revision"] == 1
+        )
+        ds_cur = api.call(ds_path)
+        ds_cur["spec"]["template"]["spec"]["containers"][0]["image"] = "foo:non-existent"
+        ds_u = api.call(ds_path, "PUT", ds_cur)
+        ds_u["spec"]["template"]["spec"]["containers"][0]["image"] = "alpine:3.10"
+        api.call(ds_path, "PUT", ds_u)
+        ds_revs = {
+            c["revision"]: c["metadata"]["labels"]["controller-revision-hash"]
+            for c in api.call(crs_ep)["items"]
+            if c["metadata"]["name"].startswith("ds-st-")
+        }
+        assert ds_revs.get(2) and ds_revs[2] != h1_ds, ds_revs
+        assert ds_revs.get(3) == h1_ds, (h1_ds, ds_revs)
         api.call(ds_path, "DELETE")
 
         # 8. Deployment orphan RS adoption + /revisions + /rollback

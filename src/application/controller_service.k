@@ -659,7 +659,7 @@ fn reconcile_daemonsets(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
 
     for di in dsets.len {
         if !kboot_orm::lock_fence_check(db, lock, now_ms) { break; }
-        let ds = dsets[di];
+        var ds = dsets[di];
         var ds_extra: u8[>..] = [];
         var ds_tlbls: u8[>..] = [];
         var ds_slbls: u8[>..] = [];
@@ -668,7 +668,36 @@ fn reconcile_daemonsets(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         var ds_on_del = false;
         var ds_max_unavail: i64 = 1;
         var ds_ex_raw: u8[>..] = [];
-        let has_dex, _ = generic_store::qry_get(db, "_internal/ds-extra", ds.ns[..], ds.name[..], ds_ex_raw);
+        // Read DaemonSet template fields and _internal/ds-extra in one atomic WAL snapshot so
+        // concurrent RollingUpdate/rollback writes never pair a new image with a stale templateHash.
+        var has_dex = false;
+        var ds_exists = true;
+        let snap_st, snap_err = kboot_orm::db_prepare(db,
+            "SELECT d.image, d.command, d.args, d.env_json, COALESCE(g.body_json, '') FROM k3s_daemonsets d LEFT JOIN k3s_generic_docs g ON g.gvk_key='_internal/ds-extra' AND g.namespace=d.namespace AND g.name=d.name WHERE d.id=?");
+        if !kboot_ddd::is_err(snap_err) {
+            let _ = kboot_orm::sqlite_bind_text(snap_st, 1, ds.meta.id[..]);
+            let src = kboot_orm::sqlite_step(snap_st);
+            if src == kboot_orm::SQLITE_ROW {
+                var s_img: u8[>..] = []; var s_cmd: u8[>..] = []; var s_arg: u8[>..] = []; var s_env: u8[>..] = [];
+                let _ = kboot_orm::sqlite_col_text(snap_st, 0, s_img);
+                let _ = kboot_orm::sqlite_col_text(snap_st, 1, s_cmd);
+                let _ = kboot_orm::sqlite_col_text(snap_st, 2, s_arg);
+                let _ = kboot_orm::sqlite_col_text(snap_st, 3, s_env);
+                let _ = kboot_orm::sqlite_col_text(snap_st, 4, ds_ex_raw);
+                ds.image = kboot_ddd::clip(s_img[..], 255);
+                ds.command = kboot_ddd::clip(s_cmd[..], 255);
+                ds.args = kboot_ddd::clip(s_arg[..], 511);
+                ds.env_json = kboot_ddd::clip(s_env[..], 1023);
+                has_dex = ds_ex_raw.len > 2;
+            } else {
+                ds_exists = false;
+            }
+            kboot_orm::sqlite_finalize(snap_st);
+        } else {
+            let hd, _ = generic_store::qry_get(db, "_internal/ds-extra", ds.ns[..], ds.name[..], ds_ex_raw);
+            has_dex = hd;
+        }
+        if !ds_exists { continue; }
         if has_dex && ds_ex_raw.len > 2 {
             var dxn: json::Node[>..] = []; var dxb: u8[>..] = [];
             let dxr, dxe = json::parse(ds_ex_raw[..], dxn, dxb);

@@ -2870,9 +2870,6 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
             new_env.clear(); new_env.append(c_upd.env[..]);
             if c_upd.extra.len > 2 { new_extra.append(c_upd.extra[..]); }
         }
-        var upd_ds = enterprise_ctx::DaemonSetAggregate { .. };
-        let uerr = enterprise_service::cmd_update_daemonset(db, hub, ns, name, new_img[..], new_cmd[..], new_args[..], new_env[..], new_lbls[..], new_anns[..], upd_ds);
-        if kboot_ddd::is_err(uerr) { reply_err(resp, uerr); return true; }
         var prev_ex: u8[>..] = [];
         let has_prev_ex, _ = generic_store::qry_get(db, "_internal/ds-extra", ns, name, prev_ex);
         var prev_hash: u8[..63] = "";
@@ -2891,15 +2888,16 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         var slbls_s: u8[>..] = [];
         let sml = json::member(json::member(spec_m, "selector"), "matchLabels");
         if sml && sml.first { generic_store::write_json(sml, slbls_s, 0); }
+        let eff_img: const u8[:] = if new_img.len > 0 { new_img[..] } else { items[0].image[..] };
         var new_hash: u8[>..] = [];
-        ds_template_hash(upd_ds.image[..], upd_ds.command[..], upd_ds.args[..], upd_ds.env_json[..], new_extra[..], tlbls_s[..], new_hash);
-        let max_cr_rev = ds_max_existing_revision(db, ns, name, upd_ds.meta.id[..]);
+        ds_template_hash(eff_img, new_cmd[..], new_args[..], new_env[..], new_extra[..], tlbls_s[..], new_hash);
+        let max_cr_rev = ds_max_existing_revision(db, ns, name, items[0].meta.id[..]);
         let base_rev = if max_cr_rev > prev_rev { max_cr_rev } else { prev_rev };
         var next_rev = base_rev;
         if new_hash[..] != prev_hash[..] { next_rev = base_rev + 1; }
         var tpl_j: u8[>..] = [];
         if tpl_m { generic_store::write_json(tpl_m, tpl_j, 0); }
-        var dx_doc: u8[>..] = []; var dx_out: u8[>..] = [];
+        var dx_doc: u8[>..] = [];
         dx_doc.append("{\"metadata\":{\"name\":"); json::format_string(dx_doc, name);
         dx_doc.append(",\"namespace\":"); json::format_string(dx_doc, ns);
         dx_doc.append("},\"templateHash\":"); json::format_string(dx_doc, new_hash[..]);
@@ -2911,8 +2909,9 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         let us_m = json::member(spec_m, "updateStrategy");
         if us_m { dx_doc.append(",\"updateStrategy\":"); generic_store::write_json(us_m, dx_doc, 0); }
         dx_doc.push('}');
-        if has_prev_ex { let _ = generic_store::cmd_update(db, "_internal/ds-extra", "apps/v1", "DsExtra", ns, name, dx_doc[..], false, dx_out); }
-        else { let _ = generic_store::cmd_create(db, "_internal/ds-extra", "apps/v1", "DsExtra", ns, dx_doc[..], dx_out); }
+        var upd_ds = enterprise_ctx::DaemonSetAggregate { .. };
+        let uerr = enterprise_service::cmd_update_daemonset(db, hub, ns, name, new_img[..], new_cmd[..], new_args[..], new_env[..], new_lbls[..], new_anns[..], upd_ds, dx_doc[..]);
+        if kboot_ddd::is_err(uerr) { reply_err(resp, uerr); return true; }
         if new_hash[..] != prev_hash[..] {
             ds_sync_controller_revision(db, upd_ds, new_hash[..], next_rev, tpl_j[..], slbls_s[..], tlbls_s[..]);
         }
@@ -2954,19 +2953,18 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         if !api_write::metadata_maps(root,false,"{}","{}",meta_labels,annotations) {
             reply_err(resp,kboot_ddd::err_validation("metadata","invalid or oversized labels or annotations")); return true;
         }
-        let err = enterprise_service::cmd_create_daemonset(db, hub, ns, nm, c.image[..], c.command[..], c.args[..], c.env[..], sk[..], sv[..], c.port, c.security, corr, ds,meta_labels[..],annotations[..]);
-        if kboot_ddd::is_err(err) { reply_err(resp, err); return true; }
         var tlbls_p: u8[>..] = [];
         let tml_p = json::member(json::member(tpl_p, "metadata"), "labels");
         if tml_p && tml_p.first { generic_store::write_json(tml_p, tlbls_p, 0); }
         var slbls_p: u8[>..] = [];
         if ml && ml.first { generic_store::write_json(ml, slbls_p, 0); }
+        let extra_h: const u8[:] = if c.extra.len > 2 { c.extra[..] } else { "" };
         var ds_h: u8[>..] = [];
-        ds_template_hash(ds.image[..], ds.command[..], ds.args[..], ds.env_json[..], c.extra[..], tlbls_p[..], ds_h);
+        ds_template_hash(c.image[..], c.command[..], c.args[..], c.env[..], extra_h, tlbls_p[..], ds_h);
         var tpl_j: u8[>..] = [];
         if tpl_p { generic_store::write_json(tpl_p, tpl_j, 0); }
-        var dx_doc: u8[>..] = []; var dx_out: u8[>..] = [];
-        dx_doc.append("{\"metadata\":{\"name\":"); json::format_string(dx_doc, ds.name[..]);
+        var dx_doc: u8[>..] = [];
+        dx_doc.append("{\"metadata\":{\"name\":"); json::format_string(dx_doc, nm);
         dx_doc.append(",\"namespace\":"); json::format_string(dx_doc, ns);
         dx_doc.append("},\"templateHash\":"); json::format_string(dx_doc, ds_h[..]);
         dx_doc.append(",\"revision\":1");
@@ -2977,7 +2975,8 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         let us_p = json::member(spec, "updateStrategy");
         if us_p { dx_doc.append(",\"updateStrategy\":"); generic_store::write_json(us_p, dx_doc, 0); }
         dx_doc.push('}');
-        let _ = generic_store::cmd_create(db, "_internal/ds-extra", "apps/v1", "DsExtra", ns, dx_doc[..], dx_out);
+        let err = enterprise_service::cmd_create_daemonset(db, hub, ns, nm, c.image[..], c.command[..], c.args[..], c.env[..], sk[..], sv[..], c.port, c.security, corr, ds, meta_labels[..], annotations[..], dx_doc[..]);
+        if kboot_ddd::is_err(err) { reply_err(resp, err); return true; }
         ds_sync_controller_revision(db, ds, ds_h[..], 1, tpl_j[..], slbls_p[..], tlbls_p[..]);
         var out: u8[>..] = [];
         format_daemonset_full(db, ds, out);
