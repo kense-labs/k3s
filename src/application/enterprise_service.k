@@ -852,19 +852,24 @@ fn quota_pod_res_val(pex: const u8[:], section: const u8[:], key: const u8[:], i
 fn check_namespace_quota(db: const kboot_orm::Db&, ns: const u8[:], resource: const u8[:], pod_extra: const u8[:] = "") -> kboot_ddd::DomainError {
     // 1. Enforce generic ResourceQuota specs (`v1/resourcequotas`: pods with scopes + compute/storage/extended resources, services, replicationcontrollers)
     let gq, gqerr = kboot_orm::db_prepare(db, "SELECT body_json FROM k3s_generic_docs WHERE gvk_key='v1/resourcequotas' AND namespace=?");
-    if !kboot_ddd::is_err(gqerr) {
-        let _ = kboot_orm::sqlite_bind_text(gq, 1, ns);
+    if kboot_ddd::is_err(gqerr) { return gqerr; }
+    else {
+        if kboot_orm::sqlite_bind_text(gq, 1, ns) != 0 { kboot_orm::sqlite_finalize(gq); return kboot_ddd::err_infra("quota_read_failed", "cannot read ResourceQuota state"); }
         var qdoc: u8[>..] = [];
         var hit_limit = false;
-        while kboot_orm::sqlite_step(gq) == kboot_orm::SQLITE_ROW {
+        while true {
+            let gq_rc = kboot_orm::sqlite_step(gq);
+            if gq_rc == kboot_orm::SQLITE_DONE { break; }
+            if gq_rc != kboot_orm::SQLITE_ROW { kboot_orm::sqlite_finalize(gq); return kboot_ddd::err_infra("quota_read_failed", "cannot read ResourceQuota state"); }
             qdoc.clear();
             let _ = kboot_orm::sqlite_col_text(gq, 0, qdoc);
             var qn: json::Node[>..] = []; var qb: u8[>..] = [];
             let qr, qpe = json::parse(qdoc[..], qn, qb);
-            if qpe.len > 0 || !qr { continue; }
+            if qpe.len > 0 || !qr { kboot_orm::sqlite_finalize(gq); return kboot_ddd::err_infra("quota_read_failed", "cannot read ResourceQuota state"); }
             let spec_n = json::member(qr, "spec");
             let hard = json::member(spec_n, "hard");
-            if !hard { continue; }
+            guard hard else { kboot_orm::sqlite_finalize(gq); return kboot_ddd::err_infra("quota_read_failed", "cannot read ResourceQuota state"); }
+            match hard.val { Obj => {}, _ => { kboot_orm::sqlite_finalize(gq); return kboot_ddd::err_infra("quota_read_failed", "cannot read ResourceQuota state"); }, }
             let scopes = json::member(spec_n, "scopes");
             if resource == "pods" && !pod_matches_quota_scopes(pod_extra, scopes) { continue; }
             if resource == "pods" {
@@ -874,10 +879,14 @@ fn check_namespace_quota(db: const kboot_orm::Db&, ns: const u8[:], resource: co
                 var used_rmem: i64 = 0; var used_lmem: i64 = 0;
                 var used_reph: i64 = 0; var used_leph: i64 = 0;
                 var pex_all: u8[>..] = [];
-                if !kboot_ddd::is_err(pserr) {
-                    let _ = kboot_orm::sqlite_bind_text(ps, 1, ns);
+                if kboot_ddd::is_err(pserr) { kboot_orm::sqlite_finalize(gq); return pserr; }
+                else {
+                    if kboot_orm::sqlite_bind_text(ps, 1, ns) != 0 { kboot_orm::sqlite_finalize(ps); kboot_orm::sqlite_finalize(gq); return kboot_ddd::err_infra("quota_read_failed", "cannot read ResourceQuota state"); }
                     var pex: u8[>..] = [];
-                    while kboot_orm::sqlite_step(ps) == kboot_orm::SQLITE_ROW {
+                    while true {
+                        let ps_rc = kboot_orm::sqlite_step(ps);
+                        if ps_rc == kboot_orm::SQLITE_DONE { break; }
+                        if ps_rc != kboot_orm::SQLITE_ROW { kboot_orm::sqlite_finalize(ps); kboot_orm::sqlite_finalize(gq); return kboot_ddd::err_infra("quota_read_failed", "cannot read ResourceQuota state"); }
                         pex.clear();
                         let _ = kboot_orm::sqlite_col_text(ps, 0, pex);
                         if !pod_matches_quota_scopes(pex[..], scopes) { continue; }
@@ -906,27 +915,27 @@ fn check_namespace_quota(db: const kboot_orm::Db&, ns: const u8[:], resource: co
                         } else if hf.key == "cpu" || hf.key == "requests.cpu" {
                             var has_v = false;
                             let pv = quota_pod_res_val(pod_extra, "requests", "cpu", true, false, has_v);
-                            if !has_v || used_rcpu + pv > quota_parse_cpu_m(hs) { hit_limit = true; break; }
+                            if !has_v || !enterprise_ctx::quota_fits(used_rcpu, pv, quota_parse_cpu_m(hs)) { hit_limit = true; break; }
                         } else if hf.key == "limits.cpu" {
                             var has_v = false;
                             let pv = quota_pod_res_val(pod_extra, "limits", "cpu", true, false, has_v);
-                            if !has_v || used_lcpu + pv > quota_parse_cpu_m(hs) { hit_limit = true; break; }
+                            if !has_v || !enterprise_ctx::quota_fits(used_lcpu, pv, quota_parse_cpu_m(hs)) { hit_limit = true; break; }
                         } else if hf.key == "memory" || hf.key == "requests.memory" {
                             var has_v = false;
                             let pv = quota_pod_res_val(pod_extra, "requests", "memory", false, true, has_v);
-                            if !has_v || used_rmem + pv > quota_parse_mem_b(hs) { hit_limit = true; break; }
+                            if !has_v || !enterprise_ctx::quota_fits(used_rmem, pv, quota_parse_mem_b(hs)) { hit_limit = true; break; }
                         } else if hf.key == "limits.memory" {
                             var has_v = false;
                             let pv = quota_pod_res_val(pod_extra, "limits", "memory", false, true, has_v);
-                            if !has_v || used_lmem + pv > quota_parse_mem_b(hs) { hit_limit = true; break; }
+                            if !has_v || !enterprise_ctx::quota_fits(used_lmem, pv, quota_parse_mem_b(hs)) { hit_limit = true; break; }
                         } else if hf.key == "ephemeral-storage" || hf.key == "requests.ephemeral-storage" {
                             var has_v = false;
                             let pv = quota_pod_res_val(pod_extra, "requests", "ephemeral-storage", false, true, has_v);
-                            if !has_v || used_reph + pv > quota_parse_mem_b(hs) { hit_limit = true; break; }
+                            if !has_v || !enterprise_ctx::quota_fits(used_reph, pv, quota_parse_mem_b(hs)) { hit_limit = true; break; }
                         } else if hf.key == "limits.ephemeral-storage" {
                             var has_v = false;
                             let pv = quota_pod_res_val(pod_extra, "limits", "ephemeral-storage", false, true, has_v);
-                            if !has_v || used_leph + pv > quota_parse_mem_b(hs) { hit_limit = true; break; }
+                            if !has_v || !enterprise_ctx::quota_fits(used_leph, pv, quota_parse_mem_b(hs)) { hit_limit = true; break; }
                         } else if starts_with(hf.key, "requests.") && find(hf.key, "/") > 0 {
                             let ext_k = hf.key[9..];
                             let hlim, hok = parse_int(hs);
@@ -942,7 +951,7 @@ fn check_namespace_quota(db: const kboot_orm::Db&, ns: const u8[:], resource: co
                                     used_ext += quota_pod_res_val(pex_all[ep0..ee0], "requests", ext_k, false, false, h1);
                                     ep0 = ee0 + 1;
                                 }
-                                if used_ext + pv > hlim { hit_limit = true; break; }
+                                if !enterprise_ctx::quota_fits(used_ext, pv, hlim) { hit_limit = true; break; }
                             }
                         }
                     }
@@ -966,10 +975,12 @@ fn check_namespace_quota(db: const kboot_orm::Db&, ns: const u8[:], resource: co
                 else { "" };
             if gsql.len > 0 {
                 let gs, gserr = kboot_orm::db_prepare(db, gsql);
-                if !kboot_ddd::is_err(gserr) {
-                    let _ = kboot_orm::sqlite_bind_text(gs, 1, ns);
-                    var gcnt: i64 = 0;
-                    if kboot_orm::sqlite_step(gs) == kboot_orm::SQLITE_ROW { gcnt = kboot_orm::sqlite_col_int(gs, 0); }
+                if kboot_ddd::is_err(gserr) { kboot_orm::sqlite_finalize(gq); return gserr; }
+                else {
+                    if kboot_orm::sqlite_bind_text(gs, 1, ns) != 0 { kboot_orm::sqlite_finalize(gs); kboot_orm::sqlite_finalize(gq); return kboot_ddd::err_infra("quota_read_failed", "cannot read ResourceQuota state"); }
+                    if kboot_orm::sqlite_step(gs) != kboot_orm::SQLITE_ROW { kboot_orm::sqlite_finalize(gs); kboot_orm::sqlite_finalize(gq); return kboot_ddd::err_infra("quota_read_failed", "cannot read ResourceQuota state"); }
+                    let gcnt = kboot_orm::sqlite_col_int(gs, 0);
+                    if gcnt < 0 || kboot_orm::sqlite_step(gs) != kboot_orm::SQLITE_DONE { kboot_orm::sqlite_finalize(gs); kboot_orm::sqlite_finalize(gq); return kboot_ddd::err_infra("quota_read_failed", "cannot read ResourceQuota state"); }
                     kboot_orm::sqlite_finalize(gs);
                     if gcnt >= hlim { hit_limit = true; break; }
                 }
@@ -982,9 +993,12 @@ fn check_namespace_quota(db: const kboot_orm::Db&, ns: const u8[:], resource: co
     // 2. Enforce legacy table-backed ResourceQuotas (only unscoped)
     let stmt, err = kboot_orm::db_prepare(db, "SELECT hard_pods, hard_secrets, hard_configmaps, hard_pvcs FROM k3s_resource_quotas WHERE namespace = ?");
     if kboot_ddd::is_err(err) { return err; }
-    let _ = kboot_orm::sqlite_bind_text(stmt, 1, ns);
+    if kboot_orm::sqlite_bind_text(stmt, 1, ns) != 0 { kboot_orm::sqlite_finalize(stmt); return kboot_ddd::err_infra("quota_read_failed", "cannot read ResourceQuota state"); }
     var quotas: enterprise_ctx::ResourceQuotaAggregate[>..] = [];
-    while kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_ROW {
+    while true {
+        let stmt_rc = kboot_orm::sqlite_step(stmt);
+        if stmt_rc == kboot_orm::SQLITE_DONE { break; }
+        if stmt_rc != kboot_orm::SQLITE_ROW { kboot_orm::sqlite_finalize(stmt); return kboot_ddd::err_infra("quota_read_failed", "cannot read ResourceQuota state"); }
         var q = enterprise_ctx::ResourceQuotaAggregate { .. };
         q.hard_pods = kboot_orm::sqlite_col_int(stmt, 0);
         q.hard_secrets = kboot_orm::sqlite_col_int(stmt, 1);
@@ -1003,9 +1017,10 @@ fn check_namespace_quota(db: const kboot_orm::Db&, ns: const u8[:], resource: co
     if csql.len == 0 { return kboot_ddd::ok_err(); }
     let cs, cerr = kboot_orm::db_prepare(db, csql);
     if kboot_ddd::is_err(cerr) { return cerr; }
-    let _ = kboot_orm::sqlite_bind_text(cs, 1, ns);
-    var cnt: i64 = 0;
-    if kboot_orm::sqlite_step(cs) == kboot_orm::SQLITE_ROW { cnt = kboot_orm::sqlite_col_int(cs, 0); }
+    if kboot_orm::sqlite_bind_text(cs, 1, ns) != 0 { kboot_orm::sqlite_finalize(cs); return kboot_ddd::err_infra("quota_read_failed", "cannot read ResourceQuota state"); }
+    if kboot_orm::sqlite_step(cs) != kboot_orm::SQLITE_ROW { kboot_orm::sqlite_finalize(cs); return kboot_ddd::err_infra("quota_read_failed", "cannot read ResourceQuota state"); }
+    let cnt = kboot_orm::sqlite_col_int(cs, 0);
+    if cnt < 0 || kboot_orm::sqlite_step(cs) != kboot_orm::SQLITE_DONE { kboot_orm::sqlite_finalize(cs); return kboot_ddd::err_infra("quota_read_failed", "cannot read ResourceQuota state"); }
     kboot_orm::sqlite_finalize(cs);
 
     for qi in quotas.len {

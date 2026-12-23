@@ -108,6 +108,28 @@ def check(root):
             api.create(ns+"secrets","private",stringData={"key":"value"})
             deps = "/apis/apps/v1/namespaces/default/deployments"
             template = {"spec":{"containers":[{"name":"main","image":tag,"command":["/bin/hello"]}]}}
+            # A bind or cursor error must never become a zero quota or zero usage.
+            api.create(ns+"resourcequotas", "read-fault", apiVersion="v1", kind="ResourceQuota",
+                       spec={"hard":{"pods":"8","configmaps":"8"}})
+            for resource, query, rows in (
+                ("pods","SELECT body_json FROM k3s_generic_docs WHERE gvk_key='v1/resourcequotas'",1),
+                ("pods","SELECT template_extra FROM k3s_pods WHERE namespace=?",0),
+                ("pods","SELECT hard_pods, hard_secrets, hard_configmaps, hard_pvcs",1),
+                ("pods","SELECT COUNT(*) FROM k3s_pods WHERE namespace = ? AND deletion_timestamp_ms",1),
+                ("configmaps","SELECT COUNT(*) FROM k3s_configmaps WHERE namespace=?",1),
+                ("configmaps","SELECT COUNT(*) FROM k3s_configmaps WHERE namespace = ?",1),
+            ):
+                path = ns+resource
+                request = dict(template if resource == "pods" else {"data":{"k":"v"}},
+                               metadata={"name":"quota-fault"})
+                for op, second in [("text",False),("step",False)] + [("step",True)]*rows:
+                    with fault(op+"|"+query,second=second):
+                        api.call(path,"POST",request,(500,))
+                    api.call(path+"/quota-fault",status=(404,))
+            api.create(ns+"configmaps","quota-retry",data={"k":"v"})
+            api.call(ns+"configmaps/quota-retry","DELETE")
+            api.call(ns+"resourcequotas/read-fault","DELETE")
+            print("  [OK] quota scan and usage errors fail closed and permit retry")
             # No partial binding or webhook scan may authorize a Pod.
             for suffix in ("LIKE ? ORDER BY name ASC","=? ORDER BY name ASC"):
                 sql = "SELECT body_json FROM k3s_generic_docs WHERE gvk_key"+(" " if suffix.startswith("LIKE") else "")+suffix
