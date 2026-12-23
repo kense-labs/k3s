@@ -2875,7 +2875,10 @@ async fn handle_tls_connection(fd: i64, sctx: k8s_router::ServerCtx, db: kboot_o
     var ch = crypto_tls::Channel { .. };
     var cli_cn: u8[>..] = [];
     var cli_org: u8[>..] = [];
-    if !(await crypto_tls::tls13_server_handshake_async(fd, srv_der, srv_key, ca_der, ch, cli_cn, cli_org, 10000, extra_chain_der, prev_ca_der, sctx.tls_ticket_key[..])) {
+    if !g_tls_identity.active {
+        let _ = crypto_tls::tls_server_identity_init(srv_der, srv_key, ca_der, g_tls_identity);
+    }
+    if !(await crypto_tls::tls13_server_handshake_async(fd, srv_der, srv_key, ca_der, ch, cli_cn, cli_org, 10000, extra_chain_der, prev_ca_der, sctx.tls_ticket_key[..], g_tls_identity)) {
         return;
     }
     var hub = kboot_realtime::WakeHub { .. };
@@ -3376,6 +3379,7 @@ var g_tls_certs = TlsCertBundle { .. };
 // K globals are private to each OS worker. Cooperative lanes share this
 // timestamp and only reclaim unused stack pages after returning a connection.
 var g_worker_trim_ms: i64 = 0;
+var g_tls_identity = crypto_tls::TlsServerIdentity { .. };
 
 fn trim_managed_worker(managed: bool) {
     if !managed { return; }
