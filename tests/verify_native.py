@@ -15,6 +15,7 @@ SCOPES = {
     "cluster_ctx::valid_audit_path": ("audit_path", ("bounded",)),
     "cluster_ctx::status_protocol_allowed": ("status_protocol", ("guarded",)),
     "workload_ctx::host_port_conflict": ("host_port_conflict", ("overlaps",)),
+    "workload_ctx::pod_start_worker_count": ("pod_start_workers", ("serial","bounded")),
     "workload_ctx::deletion_generation": ("deletion_generation", ("rejected","successor")),
     "workload_ctx::allow_host_ports": ("host_ports", ("authorized",)),
     "cluster_ctx::worker_trim_due": ("worker_trim", ("eligible",)),

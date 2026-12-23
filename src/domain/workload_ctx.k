@@ -612,3 +612,13 @@ fn host_port_conflict(a: i64, b: i64, same_protocol: bool, any_a: bool, any_b: b
     if a <= 0 || b != a || !same_protocol { return false; }
     return same_ip || any_a || any_b;
 }
+
+// Bound parallel CRI start workers for a batch of independent Scheduled Pods.
+// Single-pod starts run inline with zero thread overhead.
+fn pod_start_worker_count(pending: i64, limit: i64) -> i64
+    ensures serial: (pending <= 1 || limit <= 1) == (result == 0)
+    ensures bounded: result == 0 || (result >= 2 && result <= limit && result <= pending)
+{
+    if pending <= 1 || limit <= 1 { return 0; }
+    return if pending < limit { pending } else { limit };
+}

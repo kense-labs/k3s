@@ -18,6 +18,11 @@ fn check_model() {
     assert(!workload_ctx::host_port_conflict(80,80,false,true,true,true));
     assert(!workload_ctx::host_port_conflict(80,80,true,false,false,false));
     assert(!workload_ctx::host_port_conflict(80,81,true,true,true,true));
+    assert(workload_ctx::pod_start_worker_count(0, 8) == 0);
+    assert(workload_ctx::pod_start_worker_count(1, 8) == 0);
+    assert(workload_ctx::pod_start_worker_count(4, 8) == 4);
+    assert(workload_ctx::pod_start_worker_count(100, 8) == 8);
+    assert(workload_ctx::pod_start_worker_count(5, 1) == 0);
     assert(workload_ctx::deletion_generation(0)==0);
     assert(workload_ctx::deletion_generation(1)==2);
     assert(workload_ctx::deletion_generation(9223372036854775806)==9223372036854775807);
