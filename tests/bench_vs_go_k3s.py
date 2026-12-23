@@ -300,7 +300,7 @@ def start_k3s_k(bin_path, data_dir, https_port, http_port, dns_port, ing_port, e
     raise RuntimeError("k3s-k failed to become ready:\n" + open(os.path.join(data_dir, "server.log")).read())
 
 
-def start_k3s_go(bin_path, data_dir, https_port):
+def start_k3s_go(bin_path, data_dir, https_port, extra_args=()):
     log_f = open(os.path.join(data_dir, "server.log"), "wb")
     kc_p = os.path.join(data_dir, "k3s.yaml")
     pem_dir = os.path.join(data_dir, "bench-pems")
@@ -321,6 +321,7 @@ def start_k3s_go(bin_path, data_dir, https_port):
             "--disable", "local-storage",
             "--disable", "metrics-server",
             "--secrets-encryption",
+            *extra_args,
         ],
         stdout=log_f, stderr=log_f, start_new_session=True,
     )

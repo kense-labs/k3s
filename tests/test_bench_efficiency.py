@@ -3,7 +3,7 @@ import copy
 import json
 import unittest
 
-from bench_efficiency import BASE, NAME, audit_counts, compare, timeline
+from bench_efficiency import BASE, NAME, audit_counts, go_audit_counts, compare, timeline
 from check_efficiency import check, check_series
 from inspect_latency import inspect
 from inspect_sync import intervals, overlap
@@ -20,6 +20,40 @@ class EfficiencyTest(unittest.TestCase):
                     [record("GET",BASE),post],[get,b"{"]):
             with self.assertRaises(ValueError):
                 audit_counts(bad,1,1)
+
+    def test_audited_series(self):
+        runs = self.pairs()
+        for run in runs:
+            run["audit_both"] = True
+            for row in run["rows"].values():
+                row["audit_counts"] = {"GET":15000,"POST":0}
+        self.assertTrue(check(runs,0))
+        for kind in ("go","k"):
+            for bad in (None,{"GET":14999,"POST":1},{"GET":15000,"POST":False}):
+                invalid = copy.deepcopy(runs)
+                invalid[0]["rows"][kind]["audit_counts"] = bad
+                with self.assertRaises(ValueError):
+                    check(invalid,0)
+        del runs[0]["rows"]["go"]["audit_counts"]
+        with self.assertRaises(ValueError):
+            check(runs,0)
+        runs[0]["audit_both"] = False
+        with self.assertRaises(ValueError):
+            check(runs,0)
+
+    def test_go_audit_counts(self):
+        def record(**fields):
+            row = dict(verb="get",stage="ResponseComplete",requestURI=BASE+"/"+NAME,
+                       user={"username":"system:admin"},level="Metadata",
+                       objectRef={"resource":"configmaps"},responseStatus={"code":200})
+            return json.dumps(dict(row,**fields)).encode()+b"\n"
+        create = record(verb="create",requestURI=BASE,responseStatus={"code":201})
+        self.assertEqual(go_audit_counts([record(),create],1,1),{"GET":1,"POST":1})
+        for bad in ([], [record()], [create,create], [record(stage="RequestReceived"),create],
+                    [record(user={"username":"other"}),create], [record(level="Request"),create],
+                    [record(),create[:-1]]):
+            with self.assertRaises(ValueError):
+                go_audit_counts(bad,1,1)
 
     def test_sync_intervals(self):
         entry = " 7 10.010000000: syscalls:sys_enter_fdatasync: fd: 0x3"

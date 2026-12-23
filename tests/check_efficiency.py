@@ -10,7 +10,8 @@ from bench_efficiency import compare
 
 def identity(run):
     return (run["arch"], run["kernel"], run["cpus"],
-            run["rows"]["k"]["sha256"], run["rows"]["go"]["sha256"])
+            run["rows"]["k"]["sha256"], run["rows"]["go"]["sha256"],
+            run.get("audit_both"), "audit_counts" in run["rows"]["k"])
 
 
 def check(runs, write_every, rate=250):
@@ -26,6 +27,8 @@ def check(runs, write_every, rate=250):
         if (run["rate"], run["clients"], run["write_every"], run["seconds"],
             run["warmup"], run["p99_limit_ms"]) != (rate, 8, write_every, 60, 30, 3.5):
             raise ValueError("different workload or service objective")
+        if "audit_both" in run and type(run["audit_both"]) is not bool:
+            raise ValueError("invalid audit mode")
         identities.add(identity(run))
         for kind, row in rows.items():
             if "dispatch_and_total_ms" in row:
@@ -35,6 +38,15 @@ def check(runs, write_every, rate=250):
             n = rate * 60
             if row["n"] != n or row["writes"] != (n // write_every if write_every else 0):
                 raise ValueError("incomplete sample")
+            expected_audit = kind == "k" or run.get("audit_both",False)
+            if "audit_both" in run or "audit_counts" in row:
+                if expected_audit != ("audit_counts" in row):
+                    raise ValueError("missing or unexpected audit counts")
+                if expected_audit:
+                    counts = row["audit_counts"]
+                    if (counts != {"GET":n-row["writes"],"POST":row["writes"]}
+                            or any(type(x) is not int for x in counts.values())):
+                        raise ValueError("inconsistent audit counts")
             sample = (kind, row["cpu_s"], row["seconds"], row["pss_mib"])
             if sample in observations:
                 raise ValueError("reused measurement")
@@ -72,11 +84,15 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
     parser.add_argument("--prefix", default="candidate")
+    parser.add_argument("--audit-both", action="store_true",
+                        help="require a separate two-sided audit campaign")
     args = parser.parse_args()
     series = []
     for label in ("read", "mixed"):
         files = [args.folder / f"{args.prefix}-{label}-{i}.json" for i in range(1, 6)]
         series.append([json.loads(p.read_text()) for p in files])
+    if any(run.get("audit_both",False) is not args.audit_both for runs in series for run in runs):
+        raise SystemExit("audit mode mismatch")
     results = check_series(*series)
     for label, ok in zip(("read", "mixed"), results):
         print(label, "PASS" if ok else "FAIL")

@@ -114,14 +114,45 @@ def audit_counts(lines, reads, creates):
     return counts
 
 
+def go_audit_options(tmp):
+    policy = Path(tmp) / "policy.json"
+    policy.write_text(json.dumps(dict(
+        apiVersion="audit.k8s.io/v1", kind="Policy",
+        omitStages=["RequestReceived", "ResponseStarted"],
+        rules=[dict(level="Metadata", resources=[{"group":"","resources":["configmaps"]}],
+                    namespaces=["default"], verbs=["get","create"], users=["system:admin"])])))
+    return [f"--kube-apiserver-arg={k}={v}" for k,v in (
+        ("audit-policy-file",policy), ("audit-log-path",Path(tmp)/"audit.jsonl"),
+        ("audit-log-mode","blocking-strict"))]
+
+
+def go_audit_counts(lines, reads, creates):
+    counts = {"GET":0, "POST":0}
+    for line in lines:
+        event = json.loads(line)
+        method = {"get":"GET","create":"POST"}[event["verb"]]
+        expected = BASE + "/" + NAME if method == "GET" else BASE
+        if (event["requestURI"] != expected or event["stage"] != "ResponseComplete"
+                or event["level"] != "Metadata" or event["user"]["username"] != "system:admin"
+                or event["objectRef"]["resource"] != "configmaps"
+                or event["responseStatus"]["code"] != (200 if method=="GET" else 201)
+                or not line.endswith(b"\n")):
+            raise ValueError("unexpected upstream audit event")
+        counts[method] += 1
+    if counts != {"GET":reads, "POST":creates}:
+        raise ValueError(f"upstream audit counts differ from responses: {counts}")
+    return counts
+
+
 def measure(kind, binary, args):
+    audit_both = getattr(args,"audit_both",False)
     port = 26443
     with tempfile.TemporaryDirectory() as tmp, accounting_group() as group:
         if kind == "k":
             proc, log, ctx, _ = bench.start_k3s_k(binary, tmp, port, 27443, 28443, 29443,
                                                  ["--disable-agent"])
         else:
-            proc, log, ctx, _ = bench.start_k3s_go(binary, tmp, port)
+            proc, log, ctx, _ = bench.start_k3s_go(binary, tmp, port, go_audit_options(tmp) if audit_both else ())
         try:
             for pid in bench.proc_tree_pids(proc.pid):
                 (group/"cgroup.procs").write_text(str(pid))
@@ -146,7 +177,7 @@ def measure(kind, binary, args):
                 for job in jobs:
                     job.result()
             audit = Path(tmp) / "audit.jsonl"
-            if kind == "k":
+            if kind == "k" or audit_both:
                 offset = audit.stat().st_size
             samples = []
             with concurrent.futures.ThreadPoolExecutor(args.clients) as pool:
@@ -173,10 +204,11 @@ def measure(kind, binary, args):
                         requests_per_cpu_s=len(lat)/cpu, pss_mib=mean, peak_pss_mib=max(samples),
                         qps_per_mib=qps/mean, p99_ms=bench.pct(lat,99),
                         p999_ms=bench.pct(lat,99.9), max_ms=max(lat))
-            if kind == "k":
+            if kind == "k" or audit_both:
+                count_events = audit_counts if kind == "k" else go_audit_counts
                 with audit.open("rb") as stream:
                     stream.seek(offset)
-                    row["audit_counts"] = audit_counts(stream, len(lat)-len(writes), len(writes))
+                    row["audit_counts"] = count_events(stream, len(lat)-len(writes), len(writes))
             if args.trace_latency:
                 row["sample_start_mono_ns"] = round(start * 1e9)
                 row["dispatch_and_total_ms"] = timeline(
@@ -216,6 +248,8 @@ if __name__ == "__main__":
     parser.add_argument("--clients", type=int, default=8)
     parser.add_argument("--p99-ms", type=float, default=3.5)
     parser.add_argument("--write-every", type=int, default=0, help="replace every Nth GET with a unique create")
+    parser.add_argument("--audit-both", action="store_true",
+                        help="additional comparison with Go blocking metadata audit on test ConfigMaps")
     parser.add_argument("--go-first", action="store_true")
     parser.add_argument("--trace-latency", action="store_true",
                         help="diagnostic only, include dispatch lag and total ms by scheduled sequence")
@@ -228,6 +262,6 @@ if __name__ == "__main__":
             for kind in (("go","k") if args.go_first else ("k","go"))}
     result = compare(rows, args.rate, args.p99_ms)
     print(json.dumps(dict(arch=platform.machine(), kernel=platform.release(),
-                          cpus=os.cpu_count(), write_every=args.write_every, rate=args.rate, clients=args.clients,
+                          cpus=os.cpu_count(), audit_both=args.audit_both, write_every=args.write_every, rate=args.rate, clients=args.clients,
                           seconds=args.seconds, warmup=args.warmup, p99_limit_ms=args.p99_ms, rows=rows, **result)))
     raise SystemExit(0 if result["both_5x"] else 1)
