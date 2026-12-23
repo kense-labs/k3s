@@ -1,0 +1,27 @@
+9af496fda6f8a0598a5d481c952139a321f91ecc14db06f8dc7f271e1b415c16  ../release88/k3s/build/k3s
+f64311c8963246ce0fab30b725f4b8e7a192ebd0c100518205e8c4b5752f867a  k3s/build/k3s
+68878bc97c6cce89ddf44112a99d8cd80d1043505aee05dba150a138b61ac6f4  k3s/k.lock
+28e6c6c58e10aae4c7e99a1b3d0e15c85163dfc106e1f37ab6910143a9501c7c  k3s/build/runtime/knix
+d5174e7b0af298ae33f8ad9dcbbda8293ea13b7655f5b92b30cd2571f9647fb4  k3s/build/runtime/krun
+9b4bb7e1b0f2bc3a3d66d8b7dcef72e01f76e1483bbab49783508ac0f60c7538  k3s/tests/network_policy_store.py
+01e2a7ed65bfb7f28f9699c8b370701eee103caff360e1473fb2ded6e4eefcd6  k3s/tests/enterprise_multinode_contracts.py
+AssertionError: unrelated source inherited trusted client labels
+policy89-1.log:PASS indexed source lookup denies ambiguous Pod IP and recovers after termination
+policy89-1.log:PASS overlay TCP and UDP isolation, default protocol, egress, invalid port and stale Pod
+policy89-1.log:PASS policy scan denies partial reads and missing tables, restores access and enforces isolation
+policy89-2.log:PASS indexed source lookup denies ambiguous Pod IP and recovers after termination
+policy89-2.log:PASS overlay TCP and UDP isolation, default protocol, egress, invalid port and stale Pod
+policy89-2.log:PASS policy scan denies partial reads and missing tables, restores access and enforces isolation
+policy89-3.log:PASS indexed source lookup denies ambiguous Pod IP and recovers after termination
+policy89-3.log:PASS overlay TCP and UDP isolation, default protocol, egress, invalid port and stale Pod
+policy89-3.log:PASS policy scan denies partial reads and missing tables, restores access and enforces isolation
+  [OK] Block 1: Enterprise APIs, YAML auto-deploy, Gateway HTTPRoute, DNS, RFC 6902 Patch, Taints/Affinity, Init/Sidecar/Probes, SPDY+v4 port-forward
+  [OK] Block 2: S3 SigV4 + Pure-K RFC 1952 Gzip Snapshot save/ls/restore/prune/delete + corrupt-gzip rejection
+PASS remote Service rejects unrelated source despite matching local Pod labels
+  [OK] Block 3: 3-Server Raft HA, Follower forwarding, Dual-Stack Agent, Cross-Node Relay/Overlay, Live Leader Failover + Catch-Up
+  [OK] Block 4: Split-role flags, CLI validations, schema migration & YAML supervisor-port
+PASS live TCP NodePort blocked by UDP-only ingress on port 8080 and restored
+  [OK] Block 5: M20-M29 full parity (Raft delta/PreVote/remove, UDP relay, NetPol, SSA, Webhooks CREATE/UPDATE/DELETE, agg ClusterRole, imagePullSecrets, datastore-endpoint, preemption, rollout undo, HPA CPU, HelmChart)
+PASS enterprise + multi-node Raft HA + cross-node relay + S3/gzip + YAML auto-deploy + M20-M25 contracts
+Finished with result: success
+Service runtime: 1min 12.628s
