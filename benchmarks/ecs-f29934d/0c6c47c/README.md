@@ -21,3 +21,14 @@
 [实测及证明摘要](checks.txt)包含双机非 root 只读挂载、真实回显、租约过期及相同 UID/CID 恢复。Linux 独立 cgroup 复验包括 ConfigMap 更新、可选对象延迟创建、Secret 键过滤、外部节点和过期请求拒绝、删除后拒绝、零 CRI 对象及进程退出。历史异常退出曾遗留两组共 6 个进程，已定向回收。ECS 测试可用 `python3 -B tests/ecs_isolated.py python3 -Bu tests/worker_volume.py` 执行。检查发生在 systemd 回收之前，发现幸存进程会失败。
 
 隔离副本通过 `make audit test build verify` 和独立 `make verify-start-ownership`。K v0.9.3-3-g3b7fb1f-dirty 与 Linux K v0.9.2 均使用 builtin、关闭缓存，9 个生产函数、10 个后置条件。新增 may_project_volume 证明授权布尔条件。解析和身份绑定通过真实请求验证。WorkerScope 在 2 和 3 个节点边界检查，新增 7 个变异体全部捕获。生产代码与模型在验收副本逐文件比对。尚未在本候选完成 72 小时长稳、全量一致性或五轮资源验收。
+
+## 单机 Pod 突发诊断（失败）
+
+node1，独立 systemd cgroup，PrivateNetwork 和 PrivateTmp，CPUQuota 400%，MemoryMax 8G，Nice 10。同机还有另一隔离的一致性任务，仅用于定位。运行 `tests/bench_pod_burst.py --count 100 --rounds 2`，同一服务、预载本地测试镜像。100 个客户端同时经独立 mTLS 连接创建 Pod，以各自 hostPort 收到唯一预期响应为准。[逐 Pod 原始数据](pod-burst.jsonl)记录请求、UID、进程、PSS 和 FD。未含上游 Sandbox 控制器和 WarmPool，无 runc 配对。
+
+| 轮次 | 全部接收 s | 全部响应 s | 工作负载 PSS MiB/Pod | 删除至清空 s | 控制面 FD |
+|---|---:|---:|---:|---:|---:|
+| 1 | 0.399 | 17.374 | 2.459 | 6.594 | 92 → 120 |
+| 2 | 0.295 | 18.169 | 2.465 | 6.644 | 120 → 120 |
+
+两轮均核对 Running、UID/CID、CRI 沙箱归属、删除后 CRI 和客体进程归零，网关 FD 保持 21。首轮控制面增加 14 个线程，以及 state.db 和 WAL 各 14 个 FD，与 TLS 池从 2 增至 16 个线程一致。第二轮未继续增加 FD，但控制面回收后 PSS 从 120006 KiB 增至 138198 KiB。进程停止后无残留，运行期间 FD 未恢复冷启动水平，脚本退出 1。两轮无法排除长时泄漏。
