@@ -1,0 +1,9 @@
+parsed ok: 120 top-level declarations, 6 file(s)
+typechecked ok: 94 specialization(s), 13 struct/4 enum instance(s); optimized -O0: 0 inlined, 0 base case(s), 5 folded, 1 propagated, 0 tail loop(s), 0 reassociated
+bce: elided 0/0 index and 0/0 slice checks
+fn knix_net_policy::pod_connect_result (/work/k3s-ga-f29934d/knix67/src/domain/policy/net_policy.k:250)
+  [SMT-Verified (builtin)] ensures success: ((knix_net_policy::result == 0) == (knix_net_policy::status == 0)) (line 251) -> proved overflow-free and postcondition valid, witness sat, mutant caught
+  [SMT-Verified (builtin)] ensures refused: (!((knix_net_policy::datagram && (knix_net_policy::status == -2))) || (knix_net_policy::result == -111)) (line 252) -> proved overflow-free and postcondition valid, witness sat, mutant caught
+  [SMT-Verified (builtin)] ensures preserved: ((knix_net_policy::datagram && (knix_net_policy::status == -2)) || (knix_net_policy::result == knix_net_policy::status)) (line 253) -> proved overflow-free and postcondition valid, witness sat, mutant caught
+stats: functions=1 obligations=3 solver=builtin
+summary: compiler_proved=0 smt_verified=3 cached=0 counterexamples=0 vacuous=0 weak_spec=0 unknown=0 failed=0 assumed_ffi=0

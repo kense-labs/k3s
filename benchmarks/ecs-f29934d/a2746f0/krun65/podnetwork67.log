@@ -1,0 +1,2 @@
+loaded sha256:341a38cf8f69764594ed23e2a68aabdeeba3443626b01178764ac6f40b9a6d68 (1362186 bytes)
+PASS cross-Pod IP TCP/UDP, generation reuse, private loopback, same-port isolation, host denial, TCP/UDP hostPort and PortForward

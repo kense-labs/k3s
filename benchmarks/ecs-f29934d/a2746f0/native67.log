@@ -1,0 +1,7 @@
+parsed ok: 120 top-level declarations, 6 file(s)
+typechecked ok: 94 specialization(s), 13 struct/4 enum instance(s); optimized -O0: 0 inlined, 0 base case(s), 5 folded, 1 propagated, 0 tail loop(s), 0 reassociated
+bce: elided 0/0 index and 0/0 slice checks
+fn knix_ro_mounts::allow_leaf_creation (/work/k3s-ga-f29934d/knix67/src/domain/resources/ro_mounts.k:192)
+  [SMT-Verified (builtin)] ensures authorized: (knix_ro_mounts::result == (knix_ro_mounts::requested && !((knix_ro_mounts::root_layer && knix_ro_mounts::device_parent)))) (line 193) -> proved overflow-free and postcondition valid, witness sat, mutant caught
+stats: functions=1 obligations=1 solver=builtin
+summary: compiler_proved=0 smt_verified=1 cached=0 counterexamples=0 vacuous=0 weak_spec=0 unknown=0 failed=0 assumed_ffi=0
