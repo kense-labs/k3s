@@ -1,0 +1,10 @@
+{
+  "counts": {
+    "skipped": 2744,
+    "passed": 461,
+    "failed": 1
+  },
+  "failed": [
+    "should succeed with pod and pull policy of Always [LinuxOnly] [MinimumKubeletVersion:1.35] [Conformance]"
+  ]
+}
