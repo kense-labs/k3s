@@ -4801,6 +4801,7 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                 let pfin_n = json::member(pmeta_fin, "finalizers");
                 let pown_n = json::member(pmeta_fin, "ownerReferences");
                 let check_fin = pfin_n || (req.method[..] == "PUT" && find(pod.extra[..], "\"_userFinalizers\"") >= 0);
+                var fin_or_ow_changed = false;
                 if (check_fin || pown_n) && !is_dry {
                     var ufa: u8[>..] = [];
                     var ufc: i64 = 0;
@@ -4848,6 +4849,8 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                         ow_changed = !api_write::same_value(prior_owners, pown_n, 0);
                     }
                     if fin_changed || ow_changed || (check_fin && pod.deletion_timestamp_ms > 0 && pod.finalizer.len == 0 && ufc == 0) {
+                        let id_err = api_write::check_identity(req, proot, ns, name, pod.meta, true);
+                        if kboot_ddd::is_err(id_err) { reply_err(resp, id_err); return; }
                         var nexf: u8[>..] = [];
                         nexf.push('{');
                         var f_ex = true;
@@ -4905,6 +4908,7 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                                 let _ = kboot_orm::sqlite_step(ust);
                                 kboot_orm::sqlite_finalize(ust);
                                 pod.meta.version += 1;
+                                fin_or_ow_changed = true;
                             }
                             if fin_changed && pod.deletion_timestamp_ms > 0 {
                                 let _ = kboot_realtime::hub_publish(hub, "pods", "MODIFIED", "{}");
@@ -5090,12 +5094,13 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                     kboot_http::resp_json(resp, 200, out[..]);
                     return;
                 }
-                if spec_changed {
+                if spec_changed || fin_or_ow_changed {
                     let pmeta = json::member(proot, "metadata");
                     if pmeta && (json::member(pmeta, "labels") || json::member(pmeta, "annotations")) {
                         var nl: u8[>..] = []; var na: u8[>..] = [];
                         let merge_m = req.method[..] == "PATCH" && !is_jp;
-                        if api_write::metadata_maps(proot, merge_m, pod.labels_json[..], pod.annotations_json[..], nl, na) {
+                        if api_write::metadata_maps(proot, merge_m, pod.labels_json[..], pod.annotations_json[..], nl, na) &&
+                           (nl[..] != pod.labels_json[..] || na[..] != pod.annotations_json[..]) {
                             pod.labels_json = kboot_ddd::clip(nl[..], 511);
                             pod.annotations_json = kboot_ddd::clip(na[..], 4095);
                             let mrv, _ = schema::next_rv(db);

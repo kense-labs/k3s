@@ -40,19 +40,28 @@ class Api:
         self.context = context
         self.conn = ApiConnection(host, port, context=context, timeout=10)
 
-    def call(self, path, method="GET", body=None, status=(200,), table=False):
-        accept = "application/json"
+    def call(self, path, method="GET", body=None, status=(200,), table=False,
+             content_type=None, raw=False, headers=None):
+        accept = "text/plain" if raw else "application/json"
         if table:
             accept += ";as=Table;g=meta.k8s.io;v=v1"
-        content = "application/merge-patch+json" if method == "PATCH" else "application/json"
+        content = content_type or ("application/merge-patch+json" if method == "PATCH" else "application/json")
         if isinstance(body, bytes):
-            content = "application/vnd.kubernetes.protobuf"
+            if content_type is None:
+                content = "application/vnd.kubernetes.protobuf"
+        elif isinstance(body, str):
+            body = body.encode()
         elif body is not None:
             body = json.dumps(body)
-        self.conn.request(method, path, body, {"Content-Type": content, "Accept": accept})
+        req_headers = {"Content-Type": content, "Accept": accept}
+        if headers:
+            req_headers.update(headers)
+        self.conn.request(method, path, body, req_headers)
         response = self.conn.getresponse()
         data = response.read()
-        assert response.status in status, (method, path, response.status, status)
+        assert response.status in status, (method, path, response.status, status, data[:240])
+        if raw:
+            return data.decode("utf-8", errors="replace")
         obj = json.loads(data)
         if response.status >= 400:
             assert obj["kind"] == "Status" and obj["code"] == response.status, path
@@ -689,6 +698,396 @@ def namespace_lifecycle(api, db_path):
     api.call(path, "DELETE", status=(404,))
 
 
+def enterprise_api_contracts(api):
+    """Exercise enterprise K8s v1.37 APIs: PDB, CRD SSA/PUT/PATCH, LimitRange,
+    EndpointSlice mirroring, Pod resize/ephemeral/status/logs/finalizers,
+    Indexed Job, DaemonSet status, Deployment RS adoption/rollback, RC, Node status."""
+    ns = "ent-contracts"
+    ns_path = "/api/v1/namespaces/" + ns
+    api.create("/api/v1/namespaces", ns)
+    try:
+        # 1. PodDisruptionBudget full lifecycle (int, %, null, PUT, status subresource)
+        pdbs = f"/apis/policy/v1/namespaces/{ns}/poddisruptionbudgets"
+        pdb_path = pdbs + "/pdb-1"
+        api.call(pdbs, "POST", {
+            "apiVersion": "policy/v1", "kind": "PodDisruptionBudget",
+            "metadata": {"name": "pdb-1", "namespace": ns},
+            "spec": {"minAvailable": 1, "selector": {"matchLabels": {"app": "pdb-v1"}}},
+        }, (201,))
+        assert api.call(pdb_path)["spec"]["minAvailable"] == 1
+        patched_pdb = api.call(pdb_path, "PATCH", {
+            "spec": {"minAvailable": "50%", "maxUnavailable": None,
+                     "selector": {"matchLabels": {"app": "pdb-v2"}}},
+        })
+        assert patched_pdb["metadata"]["name"] == "pdb-1"
+        api.call(pdb_path, "PUT", {
+            "apiVersion": "policy/v1", "kind": "PodDisruptionBudget",
+            "metadata": {"name": "pdb-1", "namespace": ns},
+            "spec": {"maxUnavailable": 1, "minAvailable": None,
+                     "selector": {"matchLabels": {"app": "pdb-v2"}}},
+        })
+        api.call(pdb_path + "/status", "PATCH", {
+            "status": {"currentHealthy": 2, "desiredHealthy": 1,
+                       "disruptionsAllowed": 1, "expectedPods": 2},
+        })
+        api.call(pdb_path + "/status", "PUT", {
+            "apiVersion": "policy/v1", "kind": "PodDisruptionBudget",
+            "metadata": {"name": "pdb-1", "namespace": ns},
+            "status": {"currentHealthy": 3, "desiredHealthy": 2,
+                       "disruptionsAllowed": 1, "expectedPods": 3},
+        })
+        api.call(pdb_path, "DELETE")
+
+        # 2. Namespaced & Cluster-scoped CRD SSA / merge PATCH / JSON-Patch test / PUT / labelSelector
+        widgets = f"/apis/apps.k3s.io/v1/namespaces/{ns}/widgets"
+        w_path = widgets + "/ssa-w"
+        api.call(w_path + "?fieldManager=k3s-test", "PATCH", {
+            "apiVersion": "apps.k3s.io/v1", "kind": "Widget",
+            "metadata": {"name": "ssa-w", "namespace": ns,
+                         "labels": {"env": "prod", "tier": "high", "a": "x"}},
+            "spec": {"tier": "silver"},
+        }, content_type="application/apply-patch+yaml")
+        merged_w = api.call(w_path, "PATCH", {"spec": {"tier": "gold"}})
+        assert merged_w["spec"]["tier"] == "gold"
+        jp_w = api.call(w_path, "PATCH", [
+            {"op": "test", "path": "/spec/tier", "value": "gold"},
+            {"op": "replace", "path": "/spec/tier", "value": "platinum"},
+        ], content_type="application/json-patch+json")
+        assert jp_w["spec"]["tier"] == "platinum"
+        api.call(w_path, "PATCH", [
+            {"op": "test", "path": "/spec/tier", "value": "wrong"},
+        ], (422,), content_type="application/json-patch+json")
+        api.call(w_path, "PUT", {
+            "apiVersion": "apps.k3s.io/v1", "kind": "Widget",
+            "metadata": {"name": "ssa-w", "namespace": ns,
+                         "labels": {"env": "prod", "tier": "high", "a": "x"}},
+            "spec": {"tier": "enterprise"},
+        })
+        # Exercise generic_store labelSelector parser: in, notin, !=, =, !key, key
+        lsel = "env%20in%20(prod,staging),tier%20notin%20(low),a!=b,env=prod,!absent,env"
+        es_path = f"/apis/discovery.k8s.io/v1/namespaces/{ns}/endpointslices"
+        api.call(es_path, "POST", {
+            "apiVersion": "discovery.k8s.io/v1", "kind": "EndpointSlice",
+            "addressType": "IPv4",
+            "metadata": {"name": "sel-es", "namespace": ns,
+                         "labels": {"env": "prod", "tier": "high", "a": "x"}},
+            "endpoints": [], "ports": [],
+        }, (201,))
+        matched_es = api.call(es_path + "?labelSelector=" + lsel)["items"]
+        assert [i["metadata"]["name"] for i in matched_es] == ["sel-es"]
+        api.call(es_path + "/sel-es", "DELETE")
+        api.call(w_path, "DELETE")
+
+        crds = "/apis/apiextensions.k8s.io/v1/customresourcedefinitions"
+        api.call(crds, "POST", {
+            "apiVersion": "apiextensions.k8s.io/v1", "kind": "CustomResourceDefinition",
+            "metadata": {"name": "clusterwidgets.apps.k3s.io"},
+            "spec": {
+                "group": "apps.k3s.io", "scope": "Cluster",
+                "names": {"plural": "clusterwidgets", "kind": "ClusterWidget"},
+                "versions": [{"name": "v1", "served": True, "storage": True}],
+            },
+        }, (201,))
+        cw_path = "/apis/apps.k3s.io/v1/clusterwidgets/cw-1"
+        try:
+            api.call(cw_path + "?fieldManager=k3s-test", "PATCH", {
+                "apiVersion": "apps.k3s.io/v1", "kind": "ClusterWidget",
+                "metadata": {"name": "cw-1"}, "spec": {"mode": "a"},
+            }, content_type="application/apply-patch+yaml")
+            assert api.call(cw_path, "PATCH", {"spec": {"mode": "b"}})["spec"]["mode"] == "b"
+            assert api.call(cw_path, "PUT", {
+                "apiVersion": "apps.k3s.io/v1", "kind": "ClusterWidget",
+                "metadata": {"name": "cw-1"}, "spec": {"mode": "c"},
+            })["spec"]["mode"] == "c"
+            assert api.call(cw_path)["spec"]["mode"] == "c"
+            api.call(cw_path, "DELETE")
+        finally:
+            api.call(crds + "/clusterwidgets.apps.k3s.io", "DELETE", status=(200, 404))
+
+        # 3. LimitRange min & max container enforcement
+        lrs = ns_path + "/limitranges"
+        api.call(lrs, "POST", {
+            "apiVersion": "v1", "kind": "LimitRange",
+            "metadata": {"name": "bounds", "namespace": ns},
+            "spec": {"limits": [{"type": "Container",
+                                 "min": {"cpu": "100m", "memory": "32Mi"},
+                                 "max": {"cpu": "1", "memory": "256Mi"}}]},
+        }, (201,))
+        pods = ns_path + "/pods"
+        api.call(pods, "POST", {
+            "metadata": {"name": "too-small"},
+            "spec": {"containers": [{"name": "c", "image": "alpine:3.10",
+                                     "resources": {"requests": {"cpu": "50m", "memory": "32Mi"}}}]},
+        }, (403,))
+        api.call(pods, "POST", {
+            "metadata": {"name": "too-big"},
+            "spec": {"containers": [{"name": "c", "image": "alpine:3.10",
+                                     "resources": {"limits": {"cpu": "2", "memory": "64Mi"}}}]},
+        }, (403,))
+        api.call(lrs + "/bounds", "DELETE")
+
+        # 4. Endpoints -> EndpointSlice automatic mirroring
+        eps = ns_path + "/endpoints"
+        api.call(eps, "POST", {
+            "apiVersion": "v1", "kind": "Endpoints",
+            "metadata": {"name": "ep-mir", "namespace": ns},
+            "subsets": [{"addresses": [{"ip": "10.244.0.99"}],
+                         "ports": [{"name": "http", "port": 8080, "protocol": "TCP"}]}],
+        }, (201,))
+        mir1 = api.call(es_path + "/ep-mir-mirror")
+        assert mir1["endpoints"][0]["addresses"] == ["10.244.0.99"]
+        api.call(eps + "/ep-mir", "PUT", {
+            "apiVersion": "v1", "kind": "Endpoints",
+            "metadata": {"name": "ep-mir", "namespace": ns},
+            "subsets": [{"addresses": [{"ip": "10.244.0.100"}],
+                         "ports": [{"name": "http", "port": 8080, "protocol": "TCP"}]}],
+        })
+        mir2 = api.call(es_path + "/ep-mir-mirror")
+        assert mir2["endpoints"][0]["addresses"] == ["10.244.0.100"]
+        api.call(eps + "/ep-mir", "DELETE")
+        api.call(es_path + "/ep-mir-mirror", "DELETE", status=(200, 404))
+
+        # 5. Multi-container Pod: /logs flags, /portforward, /resize, /ephemeralcontainers, /status, finalizers
+        mp_path = pods + "/multi-pod"
+        api.call(pods, "POST", {
+            "metadata": {"name": "multi-pod", "namespace": ns},
+            "spec": {
+                "restartPolicy": "Never",
+                "initContainers": [{
+                    "name": "init1", "image": "alpine:3.10",
+                    "command": ["/bin/sh", "-c"], "args": ["exit 0"],
+                    "resources": {"requests": {"cpu": "50m", "memory": "32Mi"},
+                                  "limits": {"cpu": "100m", "memory": "64Mi"}},
+                }],
+                "containers": [
+                    {
+                        "name": "main", "image": "alpine:3.10",
+                        "command": ["/bin/sh", "-c"],
+                        "args": ["printf '2020-01-01T00:00:00Z old\\n2099-01-01T00:00:00Z fresh\\nI0101 00:00:00 klog\\n'; sleep 60"],
+                        "resources": {"requests": {"cpu": "100m", "memory": "32Mi"},
+                                      "limits": {"cpu": "200m", "memory": "64Mi"}},
+                    },
+                    {
+                        "name": "side", "image": "alpine:3.10",
+                        "command": ["/bin/sh", "-c"], "args": ["sleep 60"],
+                        "resources": {"requests": {"cpu": "50m", "memory": "32Mi"},
+                                      "limits": {"cpu": "100m", "memory": "64Mi"}},
+                    },
+                ],
+            },
+        }, (201,))
+        wait_for(api, mp_path, "Running")
+        # Wait briefly for stdout lines to flush
+        for _ in range(20):
+            if "fresh" in api.call(mp_path + "/log", raw=True):
+                break
+            time.sleep(0.05)
+        log_ts = api.call(mp_path + "/log?timestamps=true&tailLines=5&limitBytes=1024&sinceSeconds=300", raw=True)
+        assert "fresh" in log_ts
+        log_st = api.call(mp_path + "/log?sinceTime=2025-01-01T00:00:00Z&tailLines=2", raw=True)
+        assert "fresh" in log_st and "old" not in log_st
+        assert api.call(mp_path + "/log?tailLines=0", raw=True) == ""
+        api.call(mp_path + "/log?container=side", raw=True)
+        api.call(mp_path + "/log?container=missing", status=(404,))
+        api.call(mp_path + "/log?sinceSeconds=0", status=(422,))
+        api.call(mp_path + "/log?tailLines=-1", status=(422,))
+        api.call(mp_path + "/log?limitBytes=0", status=(422,))
+        api.call(mp_path + "/portforward", "POST", {}, (422,))
+
+        # /resize GET, PATCH (primary + sidecar + initContainer), PUT
+        assert api.call(mp_path + "/resize")["metadata"]["name"] == "multi-pod"
+        resized = api.call(mp_path + "/resize", "PATCH", {
+            "spec": {
+                "containers": [
+                    {"name": "main", "resources": {"requests": {"cpu": "150m", "memory": "48Mi"},
+                                                   "limits": {"cpu": "300m", "memory": "96Mi"}}},
+                    {"name": "side", "resources": {"requests": {"cpu": "75m", "memory": "40Mi"},
+                                                   "limits": {"cpu": "150m", "memory": "80Mi"}}},
+                ],
+                "initContainers": [
+                    {"name": "init1", "resources": {"requests": {"cpu": "60m", "memory": "36Mi"}}},
+                ],
+            },
+        })
+        assert resized["spec"]["containers"][0]["resources"]["limits"]["cpu"] == "300m"
+        api.call(mp_path + "/resize", "PUT", {
+            "spec": {"containers": [{"name": "main", "resources": {"requests": {"cpu": "120m"},
+                                                                   "limits": {"cpu": "250m"}}}]},
+        })
+
+        # /ephemeralcontainers GET, PATCH, PUT
+        assert api.call(mp_path + "/ephemeralcontainers")["metadata"]["name"] == "multi-pod"
+        ephem = api.call(mp_path + "/ephemeralcontainers", "PATCH", {
+            "spec": {"ephemeralContainers": [{"name": "dbg", "image": "alpine:3.10"}]},
+        })
+        assert ephem["spec"]["ephemeralContainers"][0]["name"] == "dbg"
+        api.call(mp_path + "/ephemeralcontainers", "PUT", {
+            "spec": {"ephemeralContainers": [{"name": "dbg2", "image": "alpine:3.10"}]},
+        })
+
+        # /status PATCH with custom conditions, Ready toggle, and reason
+        st_pod = api.call(mp_path + "/status", "PATCH", {
+            "status": {
+                "reason": "MaintenanceCheck",
+                "conditions": [
+                    {"type": "Ready", "status": "False"},
+                    {"type": "CustomGate", "status": "True", "reason": "GateOpen"},
+                ],
+            },
+        })
+        assert any(c.get("type") == "CustomGate" for c in st_pod["status"].get("conditions", []))
+        api.call(mp_path + "/status", "PATCH", {
+            "status": {"reason": "", "conditions": [{"type": "Ready", "status": "True"}]},
+        })
+
+        # Pod finalizers + ownerReferences via JSON-Patch with test op, stale-RV guard, then clear via PUT
+        cur_mp = api.call(mp_path)
+        api.call(mp_path, "PATCH", {
+            "metadata": {"resourceVersion": "0", "finalizers": ["example.com/stale"]},
+        }, (409,))
+        assert "example.com/stale" not in api.call(mp_path)["metadata"].get("finalizers", [])
+        api.call(mp_path, "PATCH", [
+            {"op": "test", "path": "/metadata/name", "value": "multi-pod"},
+            {"op": "add", "path": "/metadata/finalizers", "value": ["example.com/hold"]},
+            {"op": "add", "path": "/metadata/ownerReferences", "value": [
+                {"apiVersion": "v1", "kind": "ConfigMap", "name": "owner-cm", "uid": "11111111-1111-1111-1111-111111111111"},
+            ]},
+        ], content_type="application/json-patch+json")
+        cur_mp2 = api.call(mp_path)
+        assert "example.com/hold" in cur_mp2["metadata"].get("finalizers", [])
+        cur_mp2["metadata"]["finalizers"] = []
+        api.call(mp_path, "PUT", cur_mp2)
+        assert "example.com/hold" not in api.call(mp_path)["metadata"].get("finalizers", [])
+        api.call(mp_path, "DELETE")
+        wait_for(api, mp_path, None)
+
+        # 6. Indexed Job + PATCH (suspend/parallelism/completions/labels) + /status
+        jobs = f"/apis/batch/v1/namespaces/{ns}/jobs"
+        job_path = jobs + "/idx-job"
+        api.call(jobs, "POST", {
+            "apiVersion": "batch/v1", "kind": "Job",
+            "metadata": {"name": "idx-job", "namespace": ns},
+            "spec": {
+                "completions": 2, "parallelism": 2, "completionMode": "Indexed",
+                "suspend": True,
+                "successPolicy": {"rules": [{"succeededIndexes": "0-1", "succeededCount": 2}]},
+                "template": {"spec": {"restartPolicy": "Never",
+                                      "containers": [{"name": "w", "image": "alpine:3.10",
+                                                      "command": ["/bin/sh", "-c"], "args": ["exit 0"]}]}},
+            },
+        }, (201,))
+        api.call(job_path, "PATCH", {
+            "metadata": {"labels": {"batch": "v1"}, "annotations": {"note": "cov"}},
+            "spec": {"suspend": False, "parallelism": 2, "completions": 2},
+        })
+        api.call(job_path + "/status", "PATCH", {
+            "status": {"conditions": [{"type": "SuccessCriteriaMet", "status": "True"}]},
+        })
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline:
+            api.call("/k3s/reconcile", "POST")
+            jobj = api.call(job_path)
+            if jobj.get("status", {}).get("succeeded", 0) >= 2:
+                break
+            time.sleep(0.15)
+        api.call(job_path, "DELETE")
+        for p in api.call(pods)["items"]:
+            if p["metadata"]["name"].startswith("idx-job"):
+                api.call(pods + "/" + p["metadata"]["name"], "DELETE", status=(200, 202, 404))
+
+        # 7. DaemonSet /status GET/PATCH/PUT
+        dss = f"/apis/apps/v1/namespaces/{ns}/daemonsets"
+        ds_path = dss + "/ds-st"
+        api.call(dss, "POST", {
+            "apiVersion": "apps/v1", "kind": "DaemonSet",
+            "metadata": {"name": "ds-st", "namespace": ns},
+            "spec": {
+                "selector": {"matchLabels": {"app": "ds-st"}},
+                "template": {"metadata": {"labels": {"app": "ds-st"}},
+                             "spec": {"nodeSelector": {"nonexistent-cov": "true"},
+                                      "containers": [{"name": "c", "image": "alpine:3.10"}]}},
+            },
+        }, (201,))
+        assert api.call(ds_path + "/status")["metadata"]["name"] == "ds-st"
+        api.call(ds_path + "/status", "PATCH", {"status": {"numberReady": 0, "desiredNumberScheduled": 0}})
+        api.call(ds_path + "/status", "PUT", {
+            "apiVersion": "apps/v1", "kind": "DaemonSet",
+            "metadata": {"name": "ds-st", "namespace": ns},
+            "status": {"numberReady": 0, "desiredNumberScheduled": 0},
+        })
+        api.call(ds_path, "DELETE")
+
+        # 8. Deployment orphan RS adoption + /revisions + /rollback
+        rss = f"/apis/apps/v1/namespaces/{ns}/replicasets"
+        api.call(rss, "POST", {
+            "apiVersion": "apps/v1", "kind": "ReplicaSet",
+            "metadata": {"name": "adopt-rs-1", "namespace": ns,
+                         "labels": {"app": "adopt-demo"},
+                         "annotations": {"deployment.kubernetes.io/revision": "2"}},
+            "spec": {"replicas": 0, "selector": {"matchLabels": {"app": "adopt-demo"}},
+                     "template": {"metadata": {"labels": {"app": "adopt-demo"}},
+                                  "spec": {"containers": [{"name": "c", "image": "alpine:3.10"}]}}},
+        }, (201,))
+        deps = f"/apis/apps/v1/namespaces/{ns}/deployments"
+        dep_path = deps + "/adopt-dep"
+        api.call(deps, "POST", {
+            "apiVersion": "apps/v1", "kind": "Deployment",
+            "metadata": {"name": "adopt-dep", "namespace": ns},
+            "spec": {"replicas": 0, "selector": {"matchLabels": {"app": "adopt-demo"}},
+                     "template": {"metadata": {"labels": {"app": "adopt-demo"}},
+                                  "spec": {"containers": [{"name": "c", "image": "alpine:3.10"}]}}},
+        }, (201,))
+        api.call(dep_path + "/revisions")
+        api.call(dep_path + "/rollback", "POST", {"revision": 1})
+        api.call(dep_path, "DELETE")
+        api.call(rss + "/adopt-rs-1", "DELETE", status=(200, 404))
+
+        # 9. ReplicationController lifecycle + /scale
+        rcs = ns_path + "/replicationcontrollers"
+        rc_path = rcs + "/rc-demo"
+        api.call(rcs, "POST", {
+            "apiVersion": "v1", "kind": "ReplicationController",
+            "metadata": {"name": "rc-demo", "namespace": ns},
+            "spec": {
+                "replicas": 1, "selector": {"app": "rc-demo"},
+                "template": {"metadata": {"labels": {"app": "rc-demo"}},
+                             "spec": {"containers": [{"name": "c", "image": "alpine:3.10",
+                                                      "command": ["/bin/sh", "-c"], "args": ["sleep 60"]}]}},
+            },
+        }, (201,))
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            api.call("/k3s/reconcile", "POST")
+            if any(p["metadata"]["name"].startswith("rc-demo-") for p in api.call(pods)["items"]):
+                break
+            time.sleep(0.15)
+        assert api.call(rc_path + "/scale")["spec"]["replicas"] == 1
+        api.call(rc_path + "/scale", "PATCH", {"spec": {"replicas": 0}})
+        api.call(rc_path, "DELETE")
+
+        # 10. Node registration validation + /status GET/PATCH + relay header + DELETE
+        api.call("/api/v1/nodes", "POST", {
+            "metadata": {"name": "tmp-node-cov"}, "ip": "10.254.0.9",
+        }, (422,))
+        reg = api.call("/api/v1/nodes", "POST", {
+            "metadata": {"name": "tmp-node-cov"}, "ip": "10.254.0.9",
+            "runtimeVersion": "krun://2.2.0-k", "arch": "amd64", "ready": True,
+        }, headers={"X-Agent-Relay": "1"})
+        assert reg["metadata"]["name"] == "tmp-node-cov"
+        try:
+            assert api.call("/api/v1/nodes/tmp-node-cov/status")["metadata"]["name"] == "tmp-node-cov"
+            api.call("/api/v1/nodes/tmp-node-cov/status", "PATCH", {
+                "status": {"capacity": {"cpu": "4", "memory": "8Gi"}},
+            })
+            assert api.call("/api/v1/nodes/tmp-node-cov")["metadata"]["name"] == "tmp-node-cov"
+        finally:
+            api.call("/api/v1/nodes/tmp-node-cov", "DELETE", status=(200, 404))
+    finally:
+        api.call(ns_path, "DELETE", status=(200, 202, 404))
+        wait_for(api, ns_path, None)
+    print("  [OK] Enterprise API contracts (PDB, CRD SSA/PUT/PATCH, LimitRange, EndpointSlice mirror, Pod resize/ephemeral/status/logs, Indexed Job, RC, Node status)")
+
+
 if __name__ == "__main__":
     server = Api(int(sys.argv[1]), Path(sys.argv[2]))
     try:
@@ -698,6 +1097,7 @@ if __name__ == "__main__":
         representations(server)
         namespace_lifecycle(server, Path(sys.argv[2]).parent/"state.db")
         pod_lifecycle(server)
+        enterprise_api_contracts(server)
     finally:
         server.conn.close()
     print("  [OK] API discovery, JSON lists, tables, NetworkPolicy persistence, hostPort reuse, Downward API and stale deletion guards")
