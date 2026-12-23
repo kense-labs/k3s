@@ -4277,7 +4277,8 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         var id = auth_middleware::AuthIdentity { .. };
         if !check_auth(db, req, resp, admin_tok, jwt_sec, tls_sec, audit_log, "networkpolicies", "", id) { return true; }
         var items: enterprise_service::NetworkPolicyRecord[>..] = [];
-        let _ = enterprise_service::qry_list_network_policies(db, "", items);
+        let qe = enterprise_service::qry_list_network_policies(db, "", items);
+        if kboot_ddd::is_err(qe) { reply_err(resp,qe); return true; }
         var out: u8[>..] = [];
         if wants_table(req) { k8s_format::format_network_policies_table(items[..], schema::current_rv(db), out); }
         else { k8s_format::format_network_policy_list(items[..], schema::current_rv(db), out); }

@@ -476,6 +476,21 @@ fn main() {
     assert(enterprise_service::networkpolicy_allows_ingress(db, "default", "{\"app\":\"web\"}", 8080));
     assert(!enterprise_service::networkpolicy_allows_ingress(db, "default", "{\"app\":\"web\"}", 9090));
     assert(!enterprise_service::networkpolicy_allows_ingress(db, "default", "{\"app\":\"other\"}", 8080));
+    // A partial result must never authorize a connection, even after allow-web-8080.
+    var bad_policy = enterprise_service::NetworkPolicyRecord { .. };
+    assert(kboot_ddd::is_err(enterprise_service::cmd_write_network_policy(db,"default","bad","{\"spec\":{\"podSelector\":{},\"ingress\":[null]}}",false,bad_policy)));
+    assert(!kboot_ddd::is_err(kboot_orm::db_exec(db,"SAVEPOINT policy_fault")));
+    assert(!kboot_ddd::is_err(kboot_orm::db_exec(db,"UPDATE k3s_network_policies SET spec_json='{' WHERE name='default-deny'")));
+    assert(!enterprise_service::networkpolicy_allows_ingress(db,"default","{\"app\":\"web\"}",8080));
+    assert(!enterprise_service::networkpolicy_allows_egress(db,"default","{}",8080));
+    assert(kboot_ddd::is_err(enterprise_service::qry_list_network_policies(db,"default",nps)));
+    assert(nps.len == 0);
+    assert(!kboot_ddd::is_err(kboot_orm::db_exec(db,"ROLLBACK TO policy_fault")));
+    assert(!kboot_ddd::is_err(kboot_orm::db_exec(db,"ALTER TABLE k3s_network_policies RENAME TO unavailable_policies")));
+    assert(!enterprise_service::networkpolicy_allows_ingress(db,"default","{}",8080));
+    assert(!enterprise_service::networkpolicy_allows_egress(db,"default","{}",8080));
+    assert(!kboot_ddd::is_err(kboot_orm::db_exec(db,"ROLLBACK TO policy_fault; RELEASE policy_fault")));
+    assert(enterprise_service::networkpolicy_allows_ingress(db,"default","{\"app\":\"web\"}",8080));
     assert(!kboot_ddd::is_err(enterprise_service::cmd_delete_network_policy(db, "default", "default-deny")));
     assert(!kboot_ddd::is_err(enterprise_service::cmd_delete_network_policy(db, "default", "allow-web-8080")));
 

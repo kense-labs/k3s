@@ -16,6 +16,7 @@ import src.domain.cluster_ctx;
 import src.domain.workload_ctx;
 import src.domain.enterprise_ctx;
 import src.infrastructure.schema;
+import src.infrastructure.network_policy_store;
 import src.infrastructure.secret_cipher;
 import src.infrastructure.tls_pki;
 import src.application.apiserver_service;
@@ -1585,7 +1586,9 @@ fn cmd_write_network_policy(db: const kboot_orm::Db&, ns: const u8[:], name: con
                 kboot_orm::sqlite_step(read) == kboot_orm::SQLITE_ROW;
     if valid { col_s(read,0,spec); col_s(read,1,selector); }
     kboot_orm::sqlite_finalize(read);
-    if !valid || spec.len > 2047 || selector.len > 511 {
+    var policy_nodes: json::Node[>..] = []; var policy_buf: u8[>..] = [];
+    let policy, policy_err = json::parse(spec[..],policy_nodes,policy_buf);
+    if !valid || spec.len > 2047 || selector.len > 511 || policy_err.len > 0 || !enterprise_ctx::valid_policy_spec(policy) {
         return kboot_ddd::err_validation("spec","invalid or oversized NetworkPolicy spec");
     }
     let begin = kboot_orm::db_begin(db);
@@ -1638,19 +1641,33 @@ fn qry_list_network_policies(db: const kboot_orm::Db&, ns: const u8[:],
     };
     let st, err = kboot_orm::db_prepare(db, sql);
     if kboot_ddd::is_err(err) { return err; }
-    if ns.len > 0 { let _ = kboot_orm::sqlite_bind_text(st, 1, ns); }
+    defer kboot_orm::sqlite_finalize(st);
+    if ns.len > 0 && kboot_orm::sqlite_bind_text(st,1,ns) != 0 {
+        return kboot_ddd::err_infra("policy_read_failed","cannot bind policy namespace");
+    }
     var id: u8[>..] = []; var nsb: u8[>..] = []; var nm: u8[>..] = [];
     var ps: u8[>..] = []; var sj: u8[>..] = [];
-    while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
+    loop {
+        let rc = kboot_orm::sqlite_step(st);
+        if rc == kboot_orm::SQLITE_DONE { break; }
+        if rc != kboot_orm::SQLITE_ROW {
+            out.clear();
+            return kboot_ddd::err_infra("policy_read_failed","incomplete NetworkPolicy scan");
+        }
         col_s(st, 0, id); col_s(st, 1, nsb); col_s(st, 2, nm);
         col_s(st, 3, ps); col_s(st, 4, sj);
+        var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
+        let spec, parse_err = json::parse(sj[..],nodes,buf);
+        if parse_err.len > 0 || sj.len > 2047 || ps.len > 511 || !enterprise_ctx::valid_policy_spec(spec) {
+            out.clear();
+            return kboot_ddd::err_infra("policy_read_failed","invalid stored NetworkPolicy");
+        }
         out.push(NetworkPolicyRecord {
             id: kboot_ddd::clip(id[..], 63), ns: kboot_ddd::clip(nsb[..], 63), name: kboot_ddd::clip(nm[..], 63),
             pod_selector_json: kboot_ddd::clip(ps[..], 511),
             spec_json: kboot_ddd::clip(sj[..], 2047), version: kboot_orm::sqlite_col_int(st, 5), created_at_ms: kboot_orm::sqlite_col_int(st, 6),
         });
     }
-    kboot_orm::sqlite_finalize(st);
     return kboot_ddd::ok_err();
 }
 
@@ -2389,17 +2406,7 @@ fn rewrite_secret_rows(db: const kboot_orm::Db&, next_state: const EncStateRecor
 fn networkpolicy_allows_dir(db: const kboot_orm::Db&, ns: const u8[:], pod_labels_json: const u8[:],
                             dst_port: i32, peer_ns: const u8[:], is_egress: bool,
                             peer_ip: const u8[:] = "", peer_labels_json: const u8[:] = "{}") -> bool {
-    var policies: NetworkPolicyRecord[>..] = [];
-    if kboot_ddd::is_err(qry_list_network_policies(db, ns, policies)) { return true; }
-    var isolated = false;
-    var allowed = false;
-    for i in policies.len {
-        var sel = false;
-        let ok = enterprise_ctx::netpol_eval_spec(policies[i].spec_json[..], pod_labels_json, dst_port, peer_ns, sel, is_egress, peer_ip, peer_labels_json);
-        if sel { isolated = true; }
-        if ok { allowed = true; }
-    }
-    return !isolated || allowed;
+    return network_policy_store::allows(db,ns,pod_labels_json,dst_port,peer_ns,is_egress,peer_ip,peer_labels_json);
 }
 
 fn networkpolicy_allows_ingress(db: const kboot_orm::Db&, ns: const u8[:], pod_labels_json: const u8[:],

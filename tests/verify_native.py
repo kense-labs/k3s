@@ -7,6 +7,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SCOPES = {
+    "enterprise_ctx::policy_scan_allows": ("policy_scan", ("decision",)),
     "cluster_ctx::audited_access_code": ("audit_code", ("unavailable","preserved")),
     "cluster_ctx::valid_audit_path": ("audit_path", ("bounded",)),
     "cluster_ctx::status_protocol_allowed": ("status_protocol", ("guarded",)),

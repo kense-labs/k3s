@@ -123,6 +123,11 @@ fn check_model() {
     assert(cluster_ctx::audited_access_code(404,false)==503);
     assert(cluster_ctx::audited_access_code(401,false)==401);
     assert(cluster_ctx::audited_access_code(403,false)==403);
+    assert(enterprise_ctx::policy_scan_allows(true,false,false));
+    assert(enterprise_ctx::policy_scan_allows(true,true,true));
+    assert(!enterprise_ctx::policy_scan_allows(false,true,true));
+    assert(!enterprise_ctx::policy_scan_allows(false,false,false));
+    assert(!enterprise_ctx::policy_scan_allows(true,true,false));
     assert(cluster_ctx::valid_audit_path(false,0));
     assert(!cluster_ctx::valid_audit_path(true,0));
     assert(cluster_ctx::valid_audit_path(true,255));

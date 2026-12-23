@@ -671,14 +671,47 @@ fn netpol_peer_allows(peer: json::Node?, peer_ns: const u8[:], peer_ip: const u8
     return true;
 }
 
+fn policy_scan_allows(complete: bool, isolated: bool, allowed: bool) -> bool
+    ensures decision: result == (complete && (!isolated || allowed))
+{
+    if !complete { return false; }
+    return !isolated || allowed;
+}
+
+fn valid_policy_spec(spec: json::Node?) -> bool {
+    let selector = json::member(spec,"podSelector");
+    if !selector { return false; }
+    match selector.val { Obj => {}, _ => { return false; }, }
+    for field in ["policyTypes","ingress","egress"] {
+        let group = json::member(spec,field);
+        if group {
+            match group.val { Arr => {}, _ => { return false; }, }
+            var entry .= group.first;
+            while entry {
+                if field == "policyTypes" {
+                    let kind, ok = json::as_string(entry);
+                    if !ok || (kind != "Ingress" && kind != "Egress") { return false; }
+                } else {
+                    match entry.val { Obj => {}, _ => { return false; }, }
+                }
+                entry .= entry.next;
+            }
+        }
+    }
+    return true;
+}
+
 fn netpol_eval_spec(spec_json: const u8[:], pod_labels_json: const u8[:],
-                    dst_port: i32, peer_ns: const u8[:], selected_out: bool&,
+                    dst_port: i32, peer_ns: const u8[:], selected_out: bool&, valid_out: bool&,
                     is_egress: bool = false, peer_ip: const u8[:] = "",
                     peer_labels_json: const u8[:] = "{}") -> bool {
     selected_out = false;
+    valid_out = false;
+    if spec_json.len > 2047 { return false; }
     var sn: json::Node[>..] = []; var sb: u8[>..] = [];
     let spec, serr = json::parse(spec_json, sn, sb);
-    if serr.len > 0 || !spec { return false; }
+    if serr.len > 0 || !spec || !valid_policy_spec(spec) { return false; }
+    valid_out = true;
 
     let want_type: const u8[:] = if is_egress { "Egress" } else { "Ingress" };
     let ptypes = json::member(spec, "policyTypes");
@@ -696,7 +729,8 @@ fn netpol_eval_spec(spec_json: const u8[:], pod_labels_json: const u8[:],
     }
 
     var pn: json::Node[>..] = []; var pb: u8[>..] = [];
-    let plbls, _ = json::parse(if pod_labels_json.len > 0 { pod_labels_json } else { "{}" }, pn, pb);
+    let plbls, label_err = json::parse(if pod_labels_json.len > 0 { pod_labels_json } else { "{}" }, pn, pb);
+    if label_err.len > 0 || !plbls { valid_out = false; return false; }
     let psel = json::member(spec, "podSelector");
     if psel && !netpol_labels_match(json::member(psel, "matchLabels"), plbls) {
         return false;
@@ -704,8 +738,9 @@ fn netpol_eval_spec(spec_json: const u8[:], pod_labels_json: const u8[:],
     selected_out = true;
 
     var prn: json::Node[>..] = []; var prb: u8[>..] = [];
-    let peer_lbls, _ = json::parse(if peer_labels_json.len > 0 { peer_labels_json } else { "{}" }, prn, prb);
+    let peer_lbls, peer_err = json::parse(if peer_labels_json.len > 0 { peer_labels_json } else { "{}" }, prn, prb);
 
+    if peer_err.len > 0 || !peer_lbls { valid_out = false; return false; }
     let rules = json::member(spec, if is_egress { "egress" } else { "ingress" });
     if !rules || !rules.first { return false; }
     var rule .= rules.first;

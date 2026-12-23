@@ -17,6 +17,7 @@ import kboot_http;
 import kboot_orm;
 import crypto_tls;
 import src.infrastructure.cri_runtime;
+import src.infrastructure.network_policy_store;
 import src.infrastructure.node_relay;
 import src.domain.config_ctx;
 
@@ -1280,8 +1281,8 @@ fn dial_backend(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClient&,
     let has_eff_src = has_pod_src || has_cross_src;
     let eff_src_ns: const u8[:] = if has_eff_src && r_src_ns.len > 0 { r_src_ns[..] } else { src_ns };
     let eff_src_lbl: const u8[:] = if has_eff_src && r_src_lbl.len > 0 { r_src_lbl[..] } else { src_labels };
-    if !enterprise_service::networkpolicy_allows_ingress(db, pod_ns[..], pod_labels[..], port, eff_src_ns, src_ip, eff_src_lbl) ||
-       (has_eff_src && !enterprise_service::networkpolicy_allows_egress(db, eff_src_ns, r_src_lbl[..], port, pod_ns[..], ip, pod_labels[..])) { return -1; }
+    if !network_policy_store::allows(db,pod_ns[..],pod_labels[..],port,eff_src_ns,false,src_ip,eff_src_lbl) ||
+       (has_eff_src && !network_policy_store::allows(db,eff_src_ns,r_src_lbl[..],port,pod_ns[..],true,ip,pod_labels[..])) { return -1; }
     if local_node.len > 0 && node[..] != local_node && kport > 0 && relay_secret.len > 0 {
         return node_relay::remote_dial_pod(node_ip[..], kport as! i32, relay_secret, cid[..], uid, node[..], ip, port, node_uid[..], src_ip);
     }
