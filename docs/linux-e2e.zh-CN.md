@@ -1,5 +1,7 @@
 # K3s Linux 双架构端到端验收计划
 
+> **状态说明（`v1.37.10`）**：本文档为 `v1.37.9` 阶段制定的双架构验收基线计划；在最新的 `v1.37.10` 中，跨节点 Overlay Pod 路由、透明 ClusterIP 转发与 `NetworkPolicy` 流量过滤均已落地，并在 Linux ARM64 真实双节点集群上通过 **462 / 462（100.0%）** 官方 Kubernetes v1.37.3 CNCF Conformance（见 [conformance-v1.37.10-linux-arm64.json](../benchmarks/conformance-v1.37.10-linux-arm64.json) 与 [README.zh-CN.md](../README.zh-CN.md)）。下文保留原始验收脚本与长稳检查流程供复测参考。
+
 适用 Linux x86_64（发布包 linux-x64）和 Linux aarch64（linux-arm64）。只使用 krun CRI v1 和 knix，覆盖内嵌托管与独立 krun 两种部署方式。计划基线为 v1.37.9。新结果必须对应同一候选提交。
 
 ## 当前判断与优先级

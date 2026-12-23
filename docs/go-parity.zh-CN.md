@@ -1,5 +1,7 @@
 # Go K3s 对等验收
 
+> **状态说明（`v1.37.10`）**：K3s `v1.37.10` 已在 Linux ARM64 真实双节点集群上通过 **462 / 462（100.0%）** 官方 Kubernetes v1.37.3 CNCF Conformance（见 [conformance-v1.37.10-linux-arm64.json](../benchmarks/conformance-v1.37.10-linux-arm64.json)）。本文档记录上游 `k3s-io/k3s` 仓库特有的 Ginkgo 发行版集成套件（`tests/e2e`、`tests/docker`）对等发现与验证框架。
+
 对照 [k3s-io/k3s v1.37.3+k3s1](https://github.com/k3s-io/k3s/tree/77c474604bef328a4fd421fd5161c9ab3acedf32/tests)，与此前二进制对照版本一致。K 版的发布号单独维护。上游升级时重新发现并逐条审查变更。
 
 | 上游目录 | Ginkgo 套件 | 注册用例 | 每端验收目标 |
