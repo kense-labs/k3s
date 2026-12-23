@@ -31,6 +31,9 @@ class Relay(socketserver.BaseRequestHandler):
                     if not data:
                         return
                     request.extend(data)
+                    if getattr(self.server,"deny_pulls",False) and b"/runtime.v1.ImageService/PullImage" in request:
+                        self.server.attempts += 1
+                        return
                     gateway.sendall(data)
                 if gateway in ready:
                     header = gateway.recv(9, socket.MSG_WAITALL)
@@ -73,6 +76,26 @@ def exercise(root, relay):
         until(lambda: (server/"kubeconfig.yaml").exists() and serving(server,port), "API", proc)
         api = Api(port,server/"tls")
         with closing(api.conn):
+            # A disconnected PullImage must not authorize a cached Always
+            # volume. A missing Never volume must never initiate a pull.
+            relay.deny_pulls = True
+            try:
+                for policy, ref in (("Always","krun-demo:test"),("Never","missing.invalid/demo:absent")):
+                    relay.attempts = 0
+                    name = "blocked-volume-"+policy.lower()
+                    volume = dict(name="payload",image=dict(reference=ref,pullPolicy=policy))
+                    container = dict(name="main",image="krun-demo:test",command=["/bin/hello"],
+                                     volumeMounts=[dict(name="payload",mountPath="/payload",readOnly=True)])
+                    api.create(pods,name,spec=dict(restartPolicy="Never",containers=[container],volumes=[volume]))
+                    api.call("/k3s/reconcile","POST")
+                    assert scheduled(server,api.call(pods+"/"+name))
+                    assert count(relay.endpoint)==0
+                    assert (relay.attempts > 0 if policy=="Always" else relay.attempts==0), (policy,relay.attempts)
+                    api.call(pods+"/"+name,"DELETE")
+                    wait_for(api,pods+"/"+name,None)
+            finally:
+                relay.deny_pulls = False
+            print("PASS disconnected Always and absent Never image volumes")
             # Without a complete inventory the server cannot identify the
             # committed sandbox. Deletion must reclaim it without launching.
             relay.drop = ["RunPodSandbox", "ListPodSandbox"]
@@ -297,6 +320,33 @@ def restart_worker(root, relay):
                     wait_for(api,path,None)
                     assert count(relay.endpoint)==0 and not receipt.exists()
                 print("  [OK] agent killed before",method,"reply, one start, zero residual objects")
+
+            with process(agent) as node:
+                configs = "/api/v1/namespaces/default/configmaps"
+                api.create(configs,"dynamic",data={"value":"before"})
+                volumes = [dict(name="image",image=dict(reference="krun-demo:test",pullPolicy="Always")),
+                           dict(name="dynamic",configMap=dict(name="dynamic"))]
+                mounts = [dict(name=v["name"],mountPath="/"+v["name"],readOnly=True) for v in volumes]
+                guest = dict(name="main",image="krun-demo:test",command=["/bin/hello"],volumeMounts=mounts)
+                path = pods+"/refresh"
+                api.create(pods,"refresh",spec=dict(nodeName="managed-worker",volumes=volumes,containers=[guest]))
+                live = wait_for(api,path,"Running")
+                folder, = worker.rglob(".k3s-agent-vol-"+live["metadata"]["uid"])
+                value = folder/"m_1/value"
+                assert value.read_text()=="before"
+                relay.attempts = 0
+                relay.deny_pulls = True
+                try:
+                    api.call(configs+"/dynamic","PATCH",{"data":{"value":"after"}})
+                    until(lambda: value.read_text()=="after","refresh alongside image",node)
+                    assert relay.attempts==0
+                    assert api.call(path)["status"]["phase"]=="Running"
+                finally:
+                    relay.deny_pulls = False
+                api.call(path,"DELETE")
+                wait_for(api,path,None)
+                assert count(relay.endpoint)==0
+                print("PASS live ConfigMap refresh beside immutable image without another pull")
 
 
 def main(root):

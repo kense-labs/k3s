@@ -562,7 +562,7 @@ fn project_remote_mount_list(cfg: const AgentConfig&, rt: const cri_runtime::Run
             } else if img_n {
                 let iref = jstr(img_n, "reference");
                 let ipp = jstr(img_n, "pullPolicy");
-                if iref.len == 0 || !cri_runtime::ensure_image_local(rt, iref, ipp == "Always") { return false; }
+                if iref.len == 0 || !cri_runtime::ensure_image_local(rt, iref, ipp, prune_stale) { return false; }
                 host_path_direct.append("image://");
                 host_path_direct.append(iref);
             } else if cm_n {

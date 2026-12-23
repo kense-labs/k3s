@@ -1,0 +1,3 @@
+K_VERIFY_LOCK_V1
+FN	workload_ctx::pull_volume_image	none	a2bf6da9ca630560298236e0ad64970a32fd9231cec1ee13193b4a5658481d75	flags=none|ens:forbidden=(!workload_ctx::result || (!workload_ctx::refresh && !workload_ctx::never))|ens:needed=(workload_ctx::result == ((!workload_ctx::refresh && !workload_ctx::never) && (workload_ctx::always || !workload_ctx::present)))
+BUNDLE_SHA256	1951325badcfd51365cf24b9b6f2adbd6873f58e603257cb1cb09e41d5c23260

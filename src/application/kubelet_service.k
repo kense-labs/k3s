@@ -77,7 +77,7 @@ fn prepare_pod_start(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeCli
                 if imgn {
                     let iref = pod_wire::field(imgn, "reference");
                     let ipp = pod_wire::field(imgn, "pullPolicy");
-                    if iref.len == 0 || !cri_runtime::ensure_image_local(rt, iref, ipp == "Always") { return false; }
+                    if iref.len == 0 || !cri_runtime::ensure_image_local(rt, iref, ipp) { return false; }
                 }
                 iv .= iv.next;
             }

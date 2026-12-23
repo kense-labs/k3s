@@ -567,3 +567,13 @@ fn can_place_daemon(expected: i64, current_version: i64, occupied: bool) -> bool
     if occupied || expected < 1 { return false; }
     return expected == current_version;
 }
+
+// A mounted OCI volume is fixed for the life of its container. Refresh
+// mutable sources without initiating another image pull.
+fn pull_volume_image(refresh: bool, always: bool, never: bool, present: bool) -> bool
+    ensures forbidden: !result || (!refresh && !never)
+    ensures needed: result == (!refresh && !never && (always || !present))
+{
+    if refresh || never { return false; }
+    return always || !present;
+}

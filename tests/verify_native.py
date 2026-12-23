@@ -7,6 +7,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SCOPES = {
+    "workload_ctx::pull_volume_image": ("volume_pull", ("forbidden","needed")),
     "workload_ctx::can_place_daemon": ("daemon_placement", ("current","available")),
     "workload_ctx::certificate_lifetime": ("certificate_lifetime", ("defaulted","exact","rejected")),
     "cluster_ctx::dns_proxy_ready": ("dns_proxy", ("paired",)),

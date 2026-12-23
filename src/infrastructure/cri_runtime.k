@@ -763,18 +763,28 @@ fn lock_receipts(rt: const RuntimeClient&, start_lock: kboot_orm::Db&) -> bool {
         !kboot_ddd::is_err(kboot_orm::db_exec(start_lock,"PRAGMA busy_timeout=0; BEGIN IMMEDIATE"));
 }
 
-fn ensure_image_local(rt: const RuntimeClient&, img_ref: const u8[:], force_pull: bool = false) -> bool {
-    if img_ref.len == 0 { return false; }
+fn ensure_image_local(rt: const RuntimeClient&, img_ref: const u8[:],
+                      policy: const u8[:] = "IfNotPresent", refresh: bool = false) -> bool {
+    if img_ref.len == 0 || (policy.len > 0 && policy != "Always" && policy != "Never" &&
+                           policy != "IfNotPresent") { return false; }
+    let always = policy == "Always";
+    let never = policy == "Never";
     var image: u8[>..] = []; var req: u8[>..] = []; var resp: u8[>..] = []; var err: u8[>..] = [];
-    krun_cri::pb_write_string_field(image, 1, img_ref);
-    krun_cri::pb_write_submsg_always(req, 1, image[..]);
-    if force_pull {
-        let _ = rpc(rt, "PullImage", req[..], resp, err);
-        resp.clear(); err.clear();
+    var present = false;
+    if !refresh {
+        krun_cri::pb_write_string_field(image, 1, img_ref);
+        krun_cri::pb_write_submsg_always(req, 1, image[..]);
+        if !always {
+            if rpc(rt,"ImageStatus",req[..],resp,err) != 0 { return false; }
+            present = value(resp[..],1,image,true);
+            if !present && resp.len > 0 { return false; }
+        }
     }
-    if rpc(rt, "ImageStatus", req[..], resp, err) != 0 { return false; }
-    if value(resp[..], 1, image) { return true; }
-    return rpc(rt, "PullImage", req[..], resp, err) == 0;
+    if !workload_ctx::pull_volume_image(refresh,always,never,present) { return refresh || present; }
+    resp.clear(); err.clear();
+    if rpc(rt,"PullImage",req[..],resp,err) != 0 || !value(resp[..],1,image,true) { return false; }
+    resp.clear(); err.clear();
+    return rpc(rt,"ImageStatus",req[..],resp,err) == 0 && value(resp[..],1,image,true);
 }
 
 fn run_sub_container(rt: const RuntimeClient&, sid: const u8[:], sandbox: const u8[:],

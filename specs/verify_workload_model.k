@@ -9,6 +9,10 @@ import src.domain.raft_ctx;
 import src.domain.cluster_ctx;
 
 fn check_model() {
+    assert(!workload_ctx::pull_volume_image(true,true,false,true));
+    assert(!workload_ctx::pull_volume_image(false,false,true,false));
+    assert(workload_ctx::pull_volume_image(false,true,false,true));
+    assert(workload_ctx::pull_volume_image(false,false,false,false));
     assert(cluster_ctx::dns_proxy_ready(65535,65535));
     assert(!cluster_ctx::dns_proxy_ready(0,0));
     assert(!cluster_ctx::dns_proxy_ready(53,54));
