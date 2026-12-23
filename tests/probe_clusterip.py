@@ -1,6 +1,7 @@
 """Exercise real Service traffic independently of the CoreDNS executable."""
 from contextlib import closing
 from pathlib import Path
+import hashlib
 import socket
 import sys
 import time
@@ -41,6 +42,15 @@ def check_udp_route(root, server):
 
 
 def withdraw_busy_udp(api, root, server):
+    # The CLI used to import the guest must match the managed gateway.
+    children = Path(f'/proc/{server.pid}/task/{server.pid}/children')
+    gateways = [Path(f'/proc/{pid}/exe') for pid in children.read_text().split()
+                if Path(f'/proc/{pid}/exe').resolve().name == 'krun']
+    gateway, = gateways
+    assert gateway.resolve().parent.parent == (root/'krun').resolve()
+    digest = hashlib.sha256(gateway.read_bytes()).hexdigest()
+    assert digest == hashlib.sha256(RUN.read_bytes()).hexdigest()
+    print('PASS running embedded krun SHA256', digest, flush=True)
     # Local ClusterIPs can be direct Pod symlinks. A NodePort on the
     # node address exercises the live relay without altering that fast path.
     api.create(BASE+'services', 'relay', spec={'type': 'NodePort',
