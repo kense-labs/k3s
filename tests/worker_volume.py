@@ -67,6 +67,9 @@ def exercise(api, root, port):
             identity = path + "/identity"
             request = {key: binding[key] for key in ("nodeName","nodeUID","uid","expectedVersion")}
             sa_dir, = worker.rglob(".k3s-agent-sa-"+uid)
+            assert sa_dir.parent.name == ".k3s-identities"
+            assert sa_dir.parent.stat().st_mode & 0o777 == 0o700
+            assert (sa_dir/"token").stat().st_mode & 0o777 == 0o644
             projected = (sa_dir/"token").read_text()
             assert projected and (sa_dir/"namespace").read_text() == "default"
             assert (sa_dir/"ca.crt").read_bytes() == (root/"tls/server-ca.crt").read_bytes()
@@ -131,6 +134,37 @@ def exercise(api, root, port):
             api.call(off_path,"DELETE")
             wait_for(api,off_path,None)
         print("PASS automatic token renewal and explicit mount opt-out")
+        # No user-defined volumes. Exercise renewal even with a long DNS label
+        # and a non-default service account that is replaced under the same name.
+        account = "reader"
+        accounts = base+"serviceaccounts"
+        api.create(accounts,account)
+        long_name = "remote-"+"a"*56
+        plain = pods+"/"+long_name
+        api.create(pods,long_name,spec={"nodeName":"managed-worker","serviceAccountName":account,
+            "containers":[{"name":"guest","image":tag,"command":["/bin/hello","web","plain"]}]})
+        try:
+            current = wait_for(api,plain,"Running")
+            current_uid = current["metadata"]["uid"]
+            leaf, = worker.rglob(".k3s-agent-sa-"+current_uid)
+            credential = leaf/"token"
+            assert len("Bearer "+credential.read_text()) <= 511
+            os.utime(credential,(1,1))
+            until(lambda: credential.stat().st_mtime>1,"renewal without user volumes",node)
+            prior = credential.read_text()
+            check = authenticate(prior)
+            assert check["authenticated"] and check["user"]["username"] == "system:serviceaccount:default:reader"
+            assert check["user"]["extra"]["authentication.kubernetes.io/pod-name"] == [long_name]
+            api.call(accounts+"/"+account,"DELETE")
+            assert not authenticate(prior)["authenticated"]
+            api.create(accounts,account)
+            assert not authenticate(prior)["authenticated"]
+        finally:
+            api.call(plain,"DELETE")
+            wait_for(api,plain,None)
+            api.call(accounts+"/"+account,"DELETE")
+        assert not leaf.exists()
+        print("PASS renewal without user volumes and account replacement revocation")
         assert count(str(worker/"krun/cri.sock"))==0
     if Path("/proc/self/exe").exists():
         until(lambda: runtime_drained(worker/"krun"),"private runtime descendants")

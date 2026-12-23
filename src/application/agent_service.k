@@ -936,24 +936,42 @@ fn project_remote_volumes(cfg: const AgentConfig&, rt: const cri_runtime::Runtim
 
 fn retire_identity(base: const u8[:], uid: const u8[:]) -> bool {
     if base.len == 0 || uid.len == 0 || contains(uid,47) { return false; }
-    let root = str(base,"/.k3s-agent-sa-",uid);
+    let parent = str(base,"/.k3s-identities");
+    if stat_kind(parent[..],false) == 0 { return true; }
+    if stat_kind(parent[..],false) != 2 || stat_mode(parent[..],false) != 448 { return false; }
+    let root = str(parent[..],"/.k3s-agent-sa-",uid);
     if stat_kind(root[..],false) == 0 { return true; }
     if stat_kind(root[..],false) != 2 { return false; }
     remote_remove_stale_files(root[..],"");
     return delete_dir(root[..]);
 }
 
+// Check freshness before reconstructing any Pod data. An opted-out Pod has no directory.
+fn refresh_identity(cfg: const AgentConfig&, base: const u8[:], uid: const u8[:], ns: const u8[:],
+                    name: const u8[:], node_uid: const u8[:], version: i64) {
+    if base.len == 0 || uid.len == 0 || contains(uid,47) { return; }
+    let parent = str(base,"/.k3s-identities");
+    if stat_kind(parent[..],false) != 2 || stat_mode(parent[..],false) != 448 { return; }
+    let root = str(parent[..],"/.k3s-agent-sa-",uid);
+    if stat_kind(root[..],false) != 2 { return; }
+    let now = kboot_ddd::now_ms()/1000;
+    let written = stat_mtime(str(root[..],"/token")[..],false);
+    if written > 0 && now >= written && now-written < 2400 { return; }
+    var pod = workload_ctx::PodAggregate {
+        meta: kboot_ddd::aggregate_reconstitute(uid,version,0,0,0),
+        ns: kboot_ddd::clip(ns,63), name: kboot_ddd::clip(name,253),
+        node_name: cfg.node_name, node_uid: kboot_ddd::clip(node_uid,63),
+    };
+    var renewed: u8[>..] = [];
+    let _ = project_remote_sa(cfg,base,pod,renewed,true);
+}
+
 fn project_remote_sa(cfg: const AgentConfig&, base_dir: const u8[:],
                      pod: const workload_ctx::PodAggregate&, sa_dir_out: u8[>..]&, refresh: bool = false) -> bool {
     sa_dir_out.clear();
     if base_dir.len == 0 || cfg.ca_cert_path.len == 0 || pod.meta.id.len == 0 || contains(pod.meta.id[..],47) { return false; }
-    let root = str(base_dir, "/.k3s-agent-sa-", pod.meta.id[..]);
-    if refresh {
-        if stat_kind(root[..],false) != 2 { return true; }
-        let now = kboot_ddd::now_ms()/1000;
-        let written = stat_mtime(str(root[..],"/token")[..],false);
-        if written > 0 && now >= written && now-written < 2400 { return true; }
-    }
+    let parent = str(base_dir,"/.k3s-identities");
+    let root = str(parent[..], "/.k3s-agent-sa-", pod.meta.id[..]);
     var st: i32 = 0; var resp: u8[>..] = [];
     let path = str("/api/v1/namespaces/",pod.ns[..],"/pods/",pod.name[..],"/identity");
     var body: u8[>..] = [];
@@ -972,14 +990,22 @@ fn project_remote_sa(cfg: const AgentConfig&, base_dir: const u8[:],
     if !mounted { return retire_identity(base_dir,pod.meta.id[..]); }
     let tok = jstr(tr,"token");
     if tok.len == 0 { return false; }
-    if stat_kind(root[..],false) == 0 && !make_dir(root[..]) { return false; }
-    if stat_kind(root[..],false) != 2 || !chmod(root[..],493) { return false; }
     var ca_pem: u8[>..] = [];
     if !read_file(cfg.ca_cert_path[..], ca_pem) || ca_pem.len == 0 { return false; }
-    let ok = write_file_atomic(str(root[..], "/token")[..], tok) && chmod(str(root[..], "/token")[..], 420) &&
-             write_file_atomic(str(root[..], "/ca.crt")[..], ca_pem[..]) && chmod(str(root[..], "/ca.crt")[..], 420) &&
-             write_file_atomic(str(root[..], "/namespace")[..], pod.ns[..]) && chmod(str(root[..], "/namespace")[..], 420);
-    if !ok { return false; }
+    // Only the leaf directory is bind-mounted into the guest.
+    if stat_kind(parent[..],false) == 0 {
+        if refresh || !make_dir(parent[..]) || !chmod(parent[..],448) { return false; }
+    }
+    if stat_kind(parent[..],false) != 2 || stat_mode(parent[..],false) != 448 { return false; }
+    if stat_kind(root[..],false) == 0 && (refresh || !make_dir(root[..])) { return false; }
+    if stat_kind(root[..],false) != 2 || !chmod(root[..],493) { return false; }
+    let ok = write_file_atomic(str(root[..], "/ca.crt")[..], ca_pem[..]) && chmod(str(root[..], "/ca.crt")[..], 420) &&
+             write_file_atomic(str(root[..], "/namespace")[..], pod.ns[..]) && chmod(str(root[..], "/namespace")[..], 420) &&
+             write_file_atomic(str(root[..], "/token")[..], tok) && chmod(str(root[..], "/token")[..], 420);
+    if !ok {
+        if !refresh { let _ = retire_identity(base_dir,pod.meta.id[..]); }
+        return false;
+    }
     sa_dir_out.append(root[..]);
     return true;
 }
@@ -1414,6 +1440,7 @@ fn sync_agent_once(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClient
                         ec_i .= ec_i.next;
                     }
                 }
+                refresh_identity(cfg,rt.receipt_dir[..],p_uid,p_ns,p_name,node_uid,ver_n);
                 // Periodically refresh projected/ConfigMap/Secret/DownwardAPI volumes for running Pods.
                 var rc = pod_wire::Container { .. };
                 if pod_wire::container(spec, rc, true) && rc.extra.len > 2 && find(rc.extra[..], "\"volumes\"") >= 0 &&
@@ -1436,8 +1463,6 @@ fn sync_agent_once(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClient
                         pod_ip: kboot_ddd::clip(jstr(st, "podIP"), 31),
                         extra: rc.extra,
                     };
-                    var renewed: u8[>..] = [];
-                    let _ = project_remote_sa(cfg,rt.receipt_dir[..],rpod,renewed,true);
                     var rbind: u8[>..] = [];
                     let _ = project_remote_volumes(cfg, rt, rt.receipt_dir[..], rpod, rbind, true);
                 }

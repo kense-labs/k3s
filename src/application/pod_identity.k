@@ -84,9 +84,21 @@ fn resolve(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:], uid: co
 
 fn valid_token(db: const kboot_orm::Db&, root: json::Node?) -> bool {
     var subject: u8[>..] = []; var account: u8[>..] = []; var disabled = false;
-    return field(root,"role") == "serviceaccount" &&
-        resolve(db,field(root,"ns"),field(root,"pod"),field(root,"pu"),
-            field(root,"node"),field(root,"nodeUID"),0,false,subject,account,disabled) &&
+    let uid = field(root,"pu");
+    if field(root,"role") != "serviceaccount" || uid.len == 0 { return false; }
+    // Keep the bearer header bounded even for long Pod names. These names
+    // are lookup hints only. resolve rechecks every ID in a single snapshot.
+    var ns: u8[>..] = []; var name: u8[>..] = []; var node: u8[>..] = [];
+    let stmt, err = kboot_orm::db_prepare(db,"SELECT namespace,name,node_name FROM k3s_pods WHERE id=?");
+    if kboot_ddd::is_err(err) { return false; }
+    let _ = kboot_orm::sqlite_bind_text(stmt,1,uid);
+    if kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_ROW {
+        kboot_orm::stmt_text(stmt,0,ns);
+        kboot_orm::stmt_text(stmt,1,name);
+        kboot_orm::stmt_text(stmt,2,node);
+    }
+    kboot_orm::sqlite_finalize(stmt);
+    return resolve(db,ns[..],name[..],uid,node[..],field(root,"nodeUID"),0,false,subject,account,disabled) &&
         subject[..] == field(root,"sub") && account[..] == field(root,"saUID");
 }
 
@@ -103,10 +115,7 @@ fn issue(db: const kboot_orm::Db&, secret: const u8[:], ns: const u8[:],
     var payload: u8[>..] = [];
     payload.append("{\"iss\":\"k3s/pod\",\"role\":\"serviceaccount\",\"sub\":");
     json::format_string(payload,subject[..]);
-    payload.append(",\"ns\":"); json::format_string(payload,ns);
-    payload.append(",\"pod\":"); json::format_string(payload,name);
     payload.append(",\"pu\":"); json::format_string(payload,uid);
-    payload.append(",\"node\":"); json::format_string(payload,node);
     payload.append(",\"nodeUID\":"); json::format_string(payload,node_uid);
     payload.append(",\"saUID\":"); json::format_string(payload,account[..]);
     format(payload,",\"iat\":",now,",\"exp\":",now+3600,"}");
