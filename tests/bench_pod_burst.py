@@ -115,6 +115,13 @@ def exercise(root,n,group,server,port,sock,tag):
         ready = max(x["reply_s"] for x in results)
         print(json.dumps(dict(ready_s=ready,accepted_s=max(x["accepted_s"] for x in results))),flush=True)
         records = api.call(PODS)["items"]
+        if len(records) != n or any(p["status"]["phase"] != "Running" for p in records):
+            print(json.dumps(dict(failed="immediate Running", sha256=hashlib.sha256(BIN.read_bytes()).hexdigest(),
+                    observed=len(records), expected=n, before=before,
+                    phases=dict(Counter(p["status"]["phase"] for p in records)),
+                    pending=[dict(name=p["metadata"]["name"], phase=p["status"]["phase"],
+                                  reason=p["status"].get("reason")) for p in records
+                             if p["status"]["phase"] != "Running"])), flush=True)
         assert len(records)==n and all(p["status"]["phase"]=="Running" for p in records)
         assert {(r["uid"],r["name"]) for r in results}=={(p["metadata"]["uid"],p["metadata"]["name"]) for p in records}
         inventory = {}
