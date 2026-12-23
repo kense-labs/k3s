@@ -586,7 +586,7 @@ def node_address():
 
 
 def raft_quorum_safety():
-    raft = (ROOT.parent/"infrastructure/raft_cluster.k").read_text()
+    raft = (ROOT.parent/"application/raft_cluster.k").read_text()
     require(raft, "if n_voters <= 1 { return 1; }")
     require(raft, "return (n_voters / 2) + 1;")
     require(raft, """
@@ -705,7 +705,7 @@ def taint_toleration_safety():
 
 
 def raft_page_delta_bounds():
-    raft = (ROOT.parent/"infrastructure/raft_cluster.k").read_text()
+    raft = (ROOT.parent/"application/raft_cluster.k").read_text()
     require(raft, "if new_len < 4096 || new_len > 268435456 || (new_len % 4096) != 0 || 16 + count * 4100 != plain.len")
     require(raft, "if off < 0 || off + 4096 > new_len { return false; }")
     model = """

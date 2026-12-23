@@ -29,7 +29,7 @@ import src.infrastructure.runtime_host;
 import src.infrastructure.tls_pki;
 import src.infrastructure.snapshot_io;
 import src.infrastructure.net_services;
-import src.infrastructure.raft_cluster;
+import src.application.raft_cluster;
 import src.infrastructure.node_relay;
 import src.application.apiserver_service;
 import src.application.kubelet_service;

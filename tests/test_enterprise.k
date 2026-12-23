@@ -22,7 +22,7 @@ import k3s.src.infrastructure.snapshot_io;
 import k3s.src.infrastructure.yaml_parser;
 import k3s.src.infrastructure.net_services;
 import k3s.src.infrastructure.cri_runtime;
-import k3s.src.infrastructure.raft_cluster;
+import k3s.src.application.raft_cluster;
 import k3s.src.infrastructure.node_relay;
 import k3s.src.infrastructure.pod_wire;
 import k3s.src.application.apiserver_service;

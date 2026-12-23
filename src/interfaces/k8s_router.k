@@ -27,7 +27,7 @@ import src.domain.enterprise_ctx;
 import src.infrastructure.schema;
 import src.infrastructure.cri_runtime;
 import src.infrastructure.net_services;
-import src.infrastructure.raft_cluster;
+import src.application.raft_cluster;
 import src.infrastructure.node_relay;
 import src.application.apiserver_service;
 import src.application.enterprise_service;
