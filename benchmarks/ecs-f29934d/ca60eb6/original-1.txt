@@ -1,0 +1,18 @@
+loaded sha256:0a5c77f2def74b89a01bdeae5c3d6c23c8304708a382163ae694de69ace473d5 (1433866 bytes)
+Backend listening with matching Endpoint 10.88.0.2
+10.43.0.10:53/UDP -> 1053: ('Succeeded', 0)
+10.43.0.10:53/TCP -> 2053: ('Succeeded', 0)
+10.43.0.10:9153/TCP -> 9153: ('Succeeded', 0)
+PASS published UDP route to mixed guest on port 1053
+krun cri serve listening on cri=/tmp/clusterip-hz9gxey7/krun/cri.sock stream=http://127.0.0.1:32823 cidr=10.88.0.0/16 state=/tmp/clusterip-hz9gxey7/krun
+k3s server (100% pure-K TLS 1.3+mTLS) listening on https://127.0.0.1:53959 node=k3s-node-1 krun=/tmp/clusterip-hz9gxey7/krun/cri.sock
+Traceback (most recent call last):
+  File "/work/k3s-ga-f29934d/release93/k3s/tests/probe_clusterip.py", line 148, in <module>
+    check(api, tag, server, root)
+  File "/work/k3s-ga-f29934d/release93/k3s/tests/probe_clusterip.py", line 133, in check
+    withdraw_busy_udp(api, root, server)
+  File "/work/k3s-ga-f29934d/release93/k3s/tests/probe_clusterip.py", line 73, in withdraw_busy_udp
+    until(lambda: not peer.exists(), 'busy UDP VIP removal', server)
+  File "/work/k3s-ga-f29934d/release93/k3s/tests/managed_runtime.py", line 43, in until
+    raise AssertionError(label)
+AssertionError: busy UDP VIP removal

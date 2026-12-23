@@ -1,0 +1,47 @@
+/work/k3s-ga-f29934d/release61/compiler/k --offline --locked --project-test -o build/krun_vm.c --standalone -O2 krun_vm.k
+cc -O2 -pthread build/krun_vm.c build/posix-abi.c -lm -o build/krun-vm
+python3 -B tests/architecture.py
+krun architecture contracts passed
+python3 -B tests/probe/generate.py --check
+python3 -B tests/cri_socket_paths.py "/work/k3s-ga-f29934d/release93/krun/build/krun"
+PASS managed CRI socket bytes 106 ready and cleanup
+PASS managed CRI socket bytes 107 ready and cleanup
+PASS managed CRI socket bytes 108 refused and cleanup
+python3 -B tests/service_source_peer.py "/work/k3s-ga-f29934d/release93/krun/build/krun"
+UDP withdrawal seconds 0.3209626264870167
+TCP-only baseline and recovered FD/thread counts (17, 3)
+PASS TCP-only Service source selection, denied sends, live UDP replacement and removal
+python3 -B tests/cri_pull_lifetime.py --krun "/work/k3s-ga-f29934d/release93/krun/build/krun"
+krun cri serve listening on cri=/tmp/pull-life-825z489x/cri.sock stream=http://127.0.0.1:33131 cidr=10.88.0.0/16 state=/tmp/pull-life-825z489x
+krun cri serve listening on cri=/tmp/pull-life-eozv0v10/cri.sock stream=http://127.0.0.1:40093 cidr=10.88.0.0/16 state=/tmp/pull-life-eozv0v10
+krun cri serve listening on cri=/tmp/pull-life-ot03z7c3/cri.sock stream=http://127.0.0.1:41863 cidr=10.88.0.0/16 state=/tmp/pull-life-ot03z7c3
+krun cri serve listening on cri=/tmp/pull-life-dn560x4_/cri.sock stream=http://127.0.0.1:42597 cidr=10.88.0.0/16 state=/tmp/pull-life-dn560x4_
+PASS HTTP SIGTERM during PullImage 267.7 ms
+PASS HTTP SIGKILL during PullImage 266.9 ms
+PASS HTTPS SIGTERM during PullImage 179.0 ms
+PASS HTTPS SIGKILL during PullImage 179.6 ms
+/work/k3s-ga-f29934d/release61/compiler/k run --offline --locked --project-test domain_check.k
+ALL_DDD_DOMAIN_CONTRACTS_PASSED
+python3 -B tests/knix_execution_e2e.py --build build --knix "/work/k3s-ga-f29934d/release91/runtime/knix"
+PASS real knix CLI, machine exec, broker, session, service and no host fallback
+KRUN_KNIX_BIN="/work/k3s-ga-f29934d/release91/runtime/knix" python3 -B tests/cri_gateway_e2e.py --krun "/work/k3s-ga-f29934d/release93/krun/build/krun"
+loaded sha256:28373f5c6b14955bc8513559489951a697f95d6912055c41320adebee6e6feb3 (1310986 bytes)
+PASS CRI 32 interleaved streams, fragmented headers and DATA, reset, slot reuse, HPACK dyn table and 256 KiB limit
+PASS CRI v1 sandbox hostname, private root, readonly grants, logs, exec, exit and removal
+KRUN_KNIX_BIN="/work/k3s-ga-f29934d/release91/runtime/knix" python3 -B tests/cri_start_race.py "/work/k3s-ga-f29934d/release93/krun/build/krun"
+loaded sha256:cb7e7c8bcf5fad6ed2621166dceb694ef1554f128a19f4301eefe62c5a21c922 (860426 bytes)
+PASS eight CRI starts, one admission, one guest execution, clean teardown
+KRUN_KNIX_BIN="/work/k3s-ga-f29934d/release91/runtime/knix" python3 -B tests/cri_projection.py "/work/k3s-ga-f29934d/release93/krun/build/krun" --faults --count 2
+{"sha256": "2d16aefdfd0f80ec6d3049caa6b008d9a2bc9f465f07f4c2c0e9dd67447e5b1b", "guest_sha256": "38e7c5384f2d2643464f969f13ad80c2f90af9d9ff49f6f78f91aabf3d3844d1", "network_faults": 2, "faults": 8, "median_ns": 49763220.5, "create_ns": [58770719, 40755722]}
+KRUN_KNIX_BIN="/work/k3s-ga-f29934d/release91/runtime/knix" python3 -B tests/pod_network_e2e.py --krun "/work/k3s-ga-f29934d/release93/krun/build/krun"
+loaded sha256:7ae305f1b21afb32312fbdb26391fef505471935a619c720027b5943fa9fe23c (1362186 bytes)
+PASS deferred TCP/UDP hostPort, stale UID refusal, idempotent publish and retirement
+PASS cross-Pod IP TCP/UDP, generation reuse, private loopback, same-port isolation, host denial, TCP/UDP hostPort and PortForward
+python3 -B tests/oci_e2e.py --krun "/work/k3s-ga-f29934d/release93/krun/build/krun" --knix "/work/k3s-ga-f29934d/release91/runtime/knix"
+[PASS] OCI-01-spec-generation: ociVersion=1.0.2 args=[/bin/app, net_block_private]
+[PASS] OCI-02-multilayer-unpack-and-whiteouts: .tar.gz + .tar unpacked, .wh.* & .wh..wh..opq enforced
+[PASS] OCI-03-fail-closed-security-guards: blob SHA tamper, TAR .., symlink/ancestor/overwrite escape, docker-save traversal, bad ID all rejected
+[PASS] OCI-04-lifecycle-create-start-state-delete: created -> running(BLOCK_PRIVATE_OK) -> stopped -> deleted
+[PASS] OCI-05-oneshot-run-from-layout: oci run --layout unpacked + executed ELF (BLOCK_PRIVATE_OK) + cleaned up
+[PASS] OCI-06-remote-registry-v2-pull-and-run: pulled 127.0.0.1:46745/krun/demo:v1 (multi-arch index) + oci run --image (BLOCK_PRIVATE_OK) + remote tamper rejected
+OCI_E2E_SUMMARY:{"platform": "local", "passed": 6, "total": 6}

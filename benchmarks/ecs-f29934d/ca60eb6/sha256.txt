@@ -1,0 +1,5 @@
+7f6ad846e25b8af8e0ef9e7ef63fedf3b37cdeaff23f9dd3a92254f19bbde33b  build/k3s
+4cacb632a6e6b4a02310661858221b20c965e8f98e99c007a2ecba7f6c708c8a  k.lock
+28e6c6c58e10aae4c7e99a1b3d0e15c85163dfc106e1f37ab6910143a9501c7c  ../runtime/knix
+c08b25601462f326c56f543dde15e23ba2d895e459466cbea3739657feb53f5b  ../runtime/knix-bootstrap
+2d16aefdfd0f80ec6d3049caa6b008d9a2bc9f465f07f4c2c0e9dd67447e5b1b  ../runtime/krun

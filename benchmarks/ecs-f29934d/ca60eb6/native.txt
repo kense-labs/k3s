@@ -1,0 +1,27 @@
+K="/work/k3s-ga-f29934d/release61/compiler/k" python3 -B specs/projection/verify.py
+k v0.9.2 (runtime 2cc3ef25422c)
+parsed ok: 278 top-level declarations, 2 file(s)
+typechecked ok: 180 specialization(s), 3 struct/2 enum instance(s); optimized -O0: 0 inlined, 0 base case(s), 1 folded, 0 propagated, 0 tail loop(s), 0 reassociated
+bce: elided 0/0 index and 0/0 slice checks
+parsed ok: 278 top-level declarations, 2 file(s)
+typechecked ok: 180 specialization(s), 3 struct/2 enum instance(s); optimized -O0: 0 inlined, 0 base case(s), 1 folded, 0 propagated, 0 tail loop(s), 0 reassociated
+bce: elided 0/0 index and 0/0 slice checks
+parsed ok: 278 top-level declarations, 2 file(s)
+typechecked ok: 180 specialization(s), 3 struct/2 enum instance(s); optimized -O0: 0 inlined, 0 base case(s), 1 folded, 0 propagated, 0 tail loop(s), 0 reassociated
+bce: elided 0/0 index and 0/0 slice checks
+parsed ok: 278 top-level declarations, 2 file(s)
+typechecked ok: 180 specialization(s), 3 struct/2 enum instance(s); optimized -O0: 0 inlined, 0 base case(s), 1 folded, 0 propagated, 0 tail loop(s), 0 reassociated
+bce: elided 0/0 index and 0/0 slice checks
+parsed ok: 278 top-level declarations, 2 file(s)
+typechecked ok: 180 specialization(s), 3 struct/2 enum instance(s); optimized -O0: 0 inlined, 0 base case(s), 1 folded, 0 propagated, 0 tail loop(s), 0 reassociated
+bce: elided 0/0 index and 0/0 slice checks
+parsed ok: 278 top-level declarations, 2 file(s)
+typechecked ok: 180 specialization(s), 3 struct/2 enum instance(s); optimized -O0: 0 inlined, 0 base case(s), 1 folded, 0 propagated, 0 tail loop(s), 0 reassociated
+bce: elided 0/0 index and 0/0 slice checks
+PASS krun_cri::cgroup_weight bounded minimum maximum
+PASS krun_cri::host_ports_publishable authorized
+PASS krun_cri::projection_complete complete
+PASS krun_cri::sandbox_files_ready complete
+PASS krun_cri::udp_transfer_allowed live complete deliver
+PASS krun_cri::needs_source_peer scoped exclusive available
+PASS projection join, acknowledgement, cleanup and publication order

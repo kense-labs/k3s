@@ -1,0 +1,9 @@
+UDP withdrawal seconds 0.32093389704823494
+TCP-only baseline and recovered FD/thread counts (17, 3)
+PASS TCP-only Service source selection, denied sends, live UDP replacement and removal
+UDP withdrawal seconds 0.3210102953016758
+TCP-only baseline and recovered FD/thread counts (17, 3)
+PASS TCP-only Service source selection, denied sends, live UDP replacement and removal
+UDP withdrawal seconds 0.3234000653028488
+TCP-only baseline and recovered FD/thread counts (17, 3)
+PASS TCP-only Service source selection, denied sends, live UDP replacement and removal

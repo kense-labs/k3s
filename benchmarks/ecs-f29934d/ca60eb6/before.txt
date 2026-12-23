@@ -1,0 +1,20 @@
+Traceback (most recent call last):
+  File "/work/k3s-ga-f29934d/release93/probe.py", line 90, in exercise
+    wait_for(replaced)
+  File "/work/k3s-ga-f29934d/release93/probe.py", line 19, in wait_for
+    raise AssertionError("overlay update timed out")
+AssertionError: overlay update timed out
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/work/k3s-ga-f29934d/release93/probe.py", line 121, in <module>
+    exercise(Path(tmp), sys.argv[1])
+  File "/work/k3s-ga-f29934d/release93/probe.py", line 110, in exercise
+    daemon.wait(10)
+  File "/usr/lib/python3.12/subprocess.py", line 1264, in wait
+    return self._wait(timeout=timeout)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/subprocess.py", line 2045, in _wait
+    raise TimeoutExpired(self.args, timeout)
+subprocess.TimeoutExpired: Command '['/work/k3s-ga-f29934d/release91/krun/build/krun', 'cri', 'serve', '--socket', '/tmp/route-ykl596oc/cri.sock', '--state-dir', '/tmp/route-ykl596oc/state', '--cidr', '10.88.0.0/16']' timed out after 10 seconds

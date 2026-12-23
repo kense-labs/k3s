@@ -1,0 +1,8 @@
+Model checking completed. No error has been found.
+Progress(14) at 2026-12-23 22:30:42: 159 states generated, 82 distinct states found, 0 states left on queue.
+159 states generated, 82 distinct states found, 0 states left on queue.
+CAUGHT ServiceUdpWithdrawal stale
+CAUGHT ServiceUdpWithdrawal late_reply
+CAUGHT ServiceUdpWithdrawal early
+CAUGHT ServiceUdpWithdrawal stranded
+CAUGHT ServiceUdpWithdrawal unfair
