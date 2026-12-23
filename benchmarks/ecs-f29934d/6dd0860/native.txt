@@ -1,0 +1,69 @@
+test result: ok. 6 passed; 0 failed; 0 skipped; 0 filtered out (115147 ms)
+PASS enterprise_ctx::quota_fits builtin frozen=bounded cached=0
+PASS cluster_ctx::proxy_thread_started builtin frozen=valid cached=0
+PASS cluster_ctx::initial_tls_workers builtin frozen=bounded,fixed,idle cached=0
+PASS cluster_ctx::tls_activation_fd builtin frozen=owner,exact cached=0
+PASS proto_layout::row_offset builtin frozen=valid,bounded,exact cached=0
+PASS cluster_ctx::tls_workers_ready builtin frozen=complete cached=0
+PASS cluster_ctx::overlay_growth_slot builtin frozen=eligible cached=0
+PASS cluster_ctx::proxy_should_forward builtin frozen=live cached=0
+PASS config_ctx::configmap_value_fits builtin frozen=bounded cached=0
+PASS cluster_ctx::admitted_extra_fits builtin frozen=complete cached=0
+PASS workload_ctx::pull_volume_image builtin frozen=forbidden,needed cached=0
+PASS workload_ctx::can_place_daemon builtin frozen=current,available cached=0
+PASS workload_ctx::certificate_lifetime builtin frozen=defaulted,exact,rejected cached=0
+PASS cluster_ctx::dns_proxy_ready builtin frozen=paired cached=0
+PASS workload_ctx::projection_lifetime builtin frozen=bounded,valid,exact,capped cached=0
+PASS workload_ctx::allow_pod_identity builtin frozen=bound cached=0
+PASS raft_ctx::expire_turn builtin frozen=held,advanced,ordered cached=0
+PASS raft_ctx::covered_by_round builtin frozen=covered cached=0
+PASS raft_ctx::can_capture_catchup builtin frozen=unbound cached=0
+PASS ieee_crc::table_index builtin frozen=bounded,low cached=0
+PASS raft_ctx::campaign_current builtin frozen=current cached=0
+PASS cluster_ctx::defer_snapshot builtin frozen=bounded cached=0
+PASS workload_ctx::valid_trust_projection builtin frozen=permitted cached=0
+PASS workload_ctx::may_project_volume builtin frozen=authorized cached=0
+PASS raft_ctx::can_publish_join builtin frozen=stable cached=0
+PASS cluster_ctx::valid_policy_reference builtin frozen=bounded cached=0
+PASS cluster_ctx::may_read_pod_source builtin frozen=live cached=0
+PASS cluster_ctx::secret_wal_cleared builtin frozen=truncated cached=0
+PASS cluster_ctx::checkpoint_due builtin frozen=elapsed cached=0
+PASS workload_ctx::compensate_start builtin frozen=authorized cached=0
+PASS raft_ctx::has_write_quorum builtin frozen=majority cached=0
+PASS workload_ctx::deployment_reconcile_delta builtin frozen=delta,bounded_cleanup cached=0
+PASS state_space::bucket builtin frozen=in_range cached=0
+PASS workload_ctx::watch_history_expired builtin frozen=expired cached=0
+PASS workload_ctx::hpa_sample_target builtin frozen=stable cached=0
+=== ALL 10 TLA+ SPECS (38/38 INVARIANTS) VERIFIED WITH 0 ESCAPE HATCHES ===
+PASS 10 native and TLC state counts matched
+TLC PodStartOwnership base 36 26 0 states left on queue PASS
+TLC PodStartOwnership adopted 36 26 0 states left on queue Invariant KeepAdopted is violated.
+TLC PodStartOwnership none 36 26 0 states left on queue Invariant RequireEvidence is violated.
+TLC PodStartOwnership leak 36 26 0 states left on queue Invariant RetireAborted is violated.
+TLC PodStartOwnership unfair 36 26 0 states left on queue Temporal property Settles was violated.
+PASS: dualstart Running V3; original CID; one start; one event; CRI empty
+PASS: dualburst Running V3; original CID; one start; one event; CRI empty
+PASS dualburst-2 cid=1e7323811ebce06cc93630948685c6ff rpc=2 accepted=1 fork=1 child=86063 main=1
+PASS: dualburst Running V3; original CID; one start; one event; CRI empty
+PASS dualburst-4 cid=99078605336d2af658e53fe3c85907ae rpc=4 accepted=1 fork=1 child=86085 main=1
+PASS: dualburst Running V3; original CID; one start; one event; CRI empty
+PASS dualburst-8 cid=3a63cdc868485d0fada856824f838f12 rpc=8 accepted=1 fork=1 child=86124 main=1
+PASS: dualburst Running V3; original CID; one start; one event; CRI empty
+PASS: dualwrite Running V3; original CID; one start; one event; CRI empty
+PASS: dualstart Running V3; original CID; one start; one event; CRI empty
+PASS: dualbind Running V3; original CID; one start; one event; CRI empty
+PASS: dualexit Failed V3; original CID; one start; one event; CRI empty
+PASS: two stale recovery writes after deletion; no resurrection
+PASS: reexit Failed V3; original CID; one start; one event; CRI empty
+PASS: recreate Running V3; original CID; one start; one event; CRI empty
+PASS: rerun Running V3; original CID; one start; one event; CRI empty
+PASS: committed Running V3; original CID; one start; one event; CRI empty
+PASS: retry Running V3; original CID; one start; one event; CRI empty
+PASS: inventory Running V3; original CID; one start; one event; CRI empty
+PASS: created Running V3; original CID; one start; one event; CRI empty
+PASS: ambiguous inventory deferred; original CID rebound once; one start; CRI empty
+PASS: exit-0 Succeeded V3; original CID; one start; one event; CRI empty
+PASS: exit-7 Failed V3; original CID; one start; one event; CRI empty
+PASS: exit-137 Failed V3; original CID; one start; one event; CRI empty
+k3s-node-1 two attempts seconds 0.788 stop+remove ms [36.336, 34.544]
+managed-worker two attempts seconds 0.82 stop+remove ms [32.319, 35.021]
