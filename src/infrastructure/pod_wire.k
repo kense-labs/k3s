@@ -338,6 +338,24 @@ fn valid_resource_map(m: json::Node?) -> bool {
     return true;
 }
 
+// Use one decoder at creation, after patch merge, and on admission reads.
+fn valid_limit_range(root: json::Node?) -> bool {
+    let limits = json::member(json::member(root,"spec"),"limits");
+    if !limits || !limits.first { return false; }
+    match limits.val { Arr => {}, _ => { return false; }, }
+    var item .= limits.first;
+    while item {
+        let scope = field(item,"type");
+        if scope != "Container" && scope != "Pod" && scope != "PersistentVolumeClaim" { return false; }
+        if !valid_resource_map(json::member(item,"min")) ||
+           !valid_resource_map(json::member(item,"max")) ||
+           !valid_resource_map(json::member(item,"default")) ||
+           !valid_resource_map(json::member(item,"defaultRequest")) { return false; }
+        item .= item.next;
+    }
+    return true;
+}
+
 fn valid_resources(node: json::Node?) -> bool {
     if !only(node,"requests","limits","claims") { return false; }
     let requests = json::member(node,"requests");

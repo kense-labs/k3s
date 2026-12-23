@@ -85,13 +85,25 @@ def exercise(api, root):
     limits = "/api/v1/namespaces/default/limitranges"
     item = dict(type="Container", default={"cpu":"500m","memory":"128Mi"},
                 defaultRequest={"cpu":"100m","memory":"64Mi"}, min={"cpu":"50m"}, max={"cpu":"1"})
+    bad = dict(apiVersion="v1",kind="LimitRange",metadata={"name":"invalid"},
+               spec=dict(limits=[{"type":"Container","min":{"cpu":"invalid"}}]))
+    api.call(limits,"POST",bad,(422,))
+    api.call(limits+"/invalid",status=(404,))
     api.call(limits,"POST",dict(apiVersion="v1",kind="LimitRange",metadata={"name":"compute"},
                                spec=dict(limits=[item])),(201,))
+    saved = api.call(limits+"/compute")
+    for method, invalid in (("PATCH",{"spec":{"limits":[]}}),
+                            ("PUT",dict(saved,spec=bad["spec"]))):
+        api.call(limits+"/compute",method,invalid,(422,))
+        assert api.call(limits+"/compute") == saved
+    api.call(limits+"/compute","PATCH",{"metadata":{"labels":{"checked":"true"}}})
+    assert api.call(limits+"/compute")["spec"]["limits"] == [item]
     def resources(name):
         return submit(name,"approved:v1",201)["spec"]["containers"][0]["resources"]
     expected = {"limits":item["default"], "requests":item["defaultRequest"]}
     assert resources("defaults") == expected
     for invalid in ("{", "{}", '{"spec":{"limits":{}}}', '{"spec":{"limits":[]}}',
+                    '{"spec":{"limits":[{"type":"Container","min":{"cpu":"invalid"}}]}}',
                     '{"spec":{"limits":[{}]}}', '{"spec":{"limits":[{"type":"Container","min":false}]}}'):
         with corrupt(root,"limitranges",invalid,"v1"):
             submit("corrupt-limits","approved:v1",500)
@@ -108,6 +120,13 @@ def exercise(api, root):
         else:
             api.call(PODS+"/"+name,status=(404,))
     api.call(limits+"/compute","DELETE")
+    # Two valid maps fit individually, but their merged container extra cannot.
+    values = {"quota.example.org/"+"r"*47+str(i):"1" for i in range(470)}
+    overflow = dict(type="Container", default=values, defaultRequest=values)
+    api.call(limits,"POST",dict(apiVersion="v1",kind="LimitRange",metadata={"name":"capacity"},
+                               spec=dict(limits=[overflow])),(201,))
+    assert "capacity" in submit("over-capacity","approved:v1",422)["message"]
+    api.call(limits+"/capacity","DELETE")
     submit("after-limits","approved:v1",201)
     print("PASS LimitRange defaults, explicit bounds, corrupt storage and recovery")
     print("PASS image validation, JSON patch, corrupt admission records, restore and unbind")

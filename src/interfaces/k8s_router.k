@@ -1672,17 +1672,6 @@ fn limit_range_error() -> kboot_ddd::DomainError {
     return kboot_ddd::err_infra("admission_read","cannot load LimitRange configuration");
 }
 
-fn limit_map_valid(node: json::Node?) -> bool {
-    guard node else { return true; }
-    match node.val { Obj => {}, _ => { return false; }, }
-    var field .= node.first;
-    while field {
-        if field.key.len == 0 || jstr(node,field.key).len == 0 { return false; }
-        field .= field.next;
-    }
-    return true;
-}
-
 fn apply_limit_range_defaults(db: const kboot_orm::Db&, ns: const u8[:], extra: u8[..65535]&) -> kboot_ddd::DomainError {
     let st, err = kboot_orm::db_prepare(db, "SELECT body_json FROM k3s_generic_docs WHERE gvk_key='v1/limitranges' AND namespace=?");
     if kboot_ddd::is_err(err) { return limit_range_error(); }
@@ -1700,24 +1689,16 @@ fn apply_limit_range_defaults(db: const kboot_orm::Db&, ns: const u8[:], extra: 
         }
         var ns_n: json::Node[>..] = []; var bs: u8[>..] = [];
         let root, pe = json::parse(doc[..], ns_n, bs);
-        if pe.len > 0 || !root { return limit_range_error(); }
+        if pe.len > 0 || !root || !pod_wire::valid_limit_range(root) { return limit_range_error(); }
         let lims = json::member(json::member(root, "spec"), "limits");
-        if !lims || !lims.first { return limit_range_error(); }
-        match lims.val { Arr => {}, _ => { return limit_range_error(); }, }
+        guard lims else { return limit_range_error(); }
         var li .= lims.first;
         while li {
-            let scope = jstr(li, "type");
-            if scope != "Container" && scope != "Pod" && scope != "PersistentVolumeClaim" {
-                return limit_range_error();
-            }
-            if scope == "Container" {
+            if jstr(li, "type") == "Container" {
                 let dl = json::member(li, "default");
                 let dr = json::member(li, "defaultRequest");
                 let mn = json::member(li, "min");
                 let mx = json::member(li, "max");
-                if !limit_map_valid(dl) || !limit_map_valid(dr) || !limit_map_valid(mn) || !limit_map_valid(mx) {
-                    return limit_range_error();
-                }
                 if dl && def_lim_s.len == 0 { generic_store::write_json(dl, def_lim_s, 0); }
                 if dr && def_req_s.len == 0 { generic_store::write_json(dr, def_req_s, 0); }
                 if mn && min_s.len == 0 { generic_store::write_json(mn, min_s, 0); }
