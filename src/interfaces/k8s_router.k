@@ -27,6 +27,7 @@ import src.domain.enterprise_ctx;
 import src.infrastructure.schema;
 import src.infrastructure.cri_runtime;
 import src.infrastructure.net_services;
+import src.infrastructure.network_policy_store;
 import src.application.raft_cluster;
 import src.infrastructure.node_relay;
 import src.application.apiserver_service;
@@ -3107,10 +3108,10 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
             }
             kboot_orm::sqlite_finalize(sst);
         }
-        var has_np = false;
+        var has_np = true;
         let npst, nperr = kboot_orm::db_prepare(db, "SELECT 1 FROM k3s_network_policies LIMIT 1");
         if !kboot_ddd::is_err(nperr) {
-            has_np = kboot_orm::sqlite_step(npst) == kboot_orm::SQLITE_ROW;
+            has_np = kboot_orm::sqlite_step(npst) != kboot_orm::SQLITE_DONE;
             kboot_orm::sqlite_finalize(npst);
         }
         format(out, "],\"hasNetPol\":", if has_np { "true" } else { "false" }, "}");
@@ -3144,37 +3145,12 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         if perr.len > 0 || !root { kboot_http::resp_json(resp, 400, "{\"allowed\":false}"); return; }
         let src_ip = jstr(root, "srcIp");
         let dst_uid = jstr(root, "dstUid");
-        let port = jint(root, "port", 80) as! i32;
-        var dst_ns: u8[>..] = []; var dst_lbl: u8[>..] = []; var dst_ip: u8[>..] = [];
-        let dst_st, derr = kboot_orm::db_prepare(db, "SELECT namespace,labels_json,pod_ip FROM k3s_pods WHERE id=? LIMIT 1");
-        if !kboot_ddd::is_err(derr) {
-            let _ = kboot_orm::sqlite_bind_text(dst_st, 1, dst_uid);
-            if kboot_orm::sqlite_step(dst_st) == kboot_orm::SQLITE_ROW {
-                let _ = kboot_orm::sqlite_col_text(dst_st, 0, dst_ns);
-                let _ = kboot_orm::sqlite_col_text(dst_st, 1, dst_lbl);
-                let _ = kboot_orm::sqlite_col_text(dst_st, 2, dst_ip);
-            }
-            kboot_orm::sqlite_finalize(dst_st);
-        }
-        if dst_ns.len == 0 { kboot_http::resp_json(resp, 200, "{\"allowed\":true}"); return; }
-        var src_ns: u8[>..] = []; var src_lbl: u8[>..] = [];
-        var has_src = false;
-        if src_ip.len > 0 {
-            let sst, serr = kboot_orm::db_prepare(db, "SELECT namespace,labels_json FROM k3s_pods WHERE pod_ip=? AND phase='Running' AND deletion_timestamp_ms=0 LIMIT 1");
-            if !kboot_ddd::is_err(serr) {
-                let _ = kboot_orm::sqlite_bind_text(sst, 1, src_ip);
-                has_src = kboot_orm::sqlite_step(sst) == kboot_orm::SQLITE_ROW;
-                if has_src {
-                    let _ = kboot_orm::sqlite_col_text(sst, 0, src_ns);
-                    let _ = kboot_orm::sqlite_col_text(sst, 1, src_lbl);
-                }
-                kboot_orm::sqlite_finalize(sst);
-            }
-        }
-        let eff_ns: const u8[:] = if has_src && src_ns.len > 0 { src_ns[..] } else { "kube-system" };
-        let eff_lbl: const u8[:] = if has_src && src_lbl.len > 0 { src_lbl[..] } else { "{}" };
-        let ok = enterprise_service::networkpolicy_allows_ingress(db, dst_ns[..], dst_lbl[..], port, eff_ns, src_ip, eff_lbl) &&
-                 (!has_src || enterprise_service::networkpolicy_allows_egress(db, eff_ns, eff_lbl, port, dst_ns[..], dst_ip[..], dst_lbl[..]));
+        let port = jint(root,"port",0);
+        let protocol = json::member(root,"protocol");
+        let proto, typed = json::as_string(protocol);
+        let valid = !protocol || (typed && (proto == "TCP" || proto == "UDP"));
+        let ok = valid && port > 0 && port <= 65535 &&
+            network_policy_store::flow_allowed(db,dst_uid,port as! i32,src_ip,proto == "UDP");
         kboot_http::resp_json(resp, if ok { 200 } else { 403 }, if ok { "{\"allowed\":true}" } else { "{\"allowed\":false}" });
         return;
     }

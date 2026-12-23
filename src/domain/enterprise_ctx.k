@@ -671,6 +671,14 @@ fn netpol_peer_allows(peer: json::Node?, peer_ns: const u8[:], peer_ip: const u8
     return true;
 }
 
+fn policy_port_protocol(udp: bool, specified: bool, tcp_rule: bool, udp_rule: bool) -> bool
+    ensures default_tcp: specified || result == !udp
+    ensures match_transport: !specified || result == ((udp && udp_rule) || (!udp && tcp_rule))
+{
+    if !specified { return !udp; }
+    return if udp { udp_rule } else { tcp_rule };
+}
+
 fn policy_scan_allows(complete: bool, isolated: bool, allowed: bool) -> bool
     ensures decision: result == (complete && (!isolated || allowed))
 {
@@ -704,7 +712,7 @@ fn valid_policy_spec(spec: json::Node?) -> bool {
 fn netpol_eval_spec(spec_json: const u8[:], pod_labels_json: const u8[:],
                     dst_port: i32, peer_ns: const u8[:], selected_out: bool&, valid_out: bool&,
                     is_egress: bool = false, peer_ip: const u8[:] = "",
-                    peer_labels_json: const u8[:] = "{}") -> bool {
+                    peer_labels_json: const u8[:] = "{}", udp: bool = false) -> bool {
     selected_out = false;
     valid_out = false;
     if spec_json.len > 2047 { return false; }
@@ -752,8 +760,10 @@ fn netpol_eval_spec(spec_json: const u8[:], pod_labels_json: const u8[:],
             port_ok = false;
             var pr .= ports.first;
             while pr {
-                let proto, has_p = json::as_string(json::member(pr, "protocol"));
-                if !has_p || proto == "TCP" || proto == "UDP" {
+                let protocol = json::member(pr,"protocol");
+                let proto, has_p = json::as_string(protocol);
+                if protocol && !has_p { valid_out = false; return false; }
+                if policy_port_protocol(udp,has_p,proto == "TCP",proto == "UDP") {
                     let pnode = json::member(pr, "port");
                     if !pnode { port_ok = true; break; }
                     let pnum, is_i = json::as_i64(pnode);

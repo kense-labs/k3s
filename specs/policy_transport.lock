@@ -1,0 +1,3 @@
+K_VERIFY_LOCK_V1
+FN	enterprise_ctx::policy_port_protocol	none	f07c6e19b31edfd0cd6fb143a721d0fa57ef3ee02ade63267edadbda3fc4b47b	flags=none|ens:default_tcp=(enterprise_ctx::specified || (enterprise_ctx::result == !enterprise_ctx::udp))|ens:match_transport=(!enterprise_ctx::specified || (enterprise_ctx::result == ((enterprise_ctx::udp && enterprise_ctx::udp_rule) || (!enterprise_ctx::udp && enterprise_ctx::tcp_rule))))
+BUNDLE_SHA256	56702a9441ad576c9d7e77ab908dc1dc762bb61983b426ce23350bd2996892cd

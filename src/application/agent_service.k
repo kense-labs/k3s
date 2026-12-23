@@ -1430,6 +1430,18 @@ fn hash_ip_pick(ip: const u8[:], n: i64) -> i64 {
     return (h % (n as u64)) as i64;
 }
 
+fn overlay_allowed(cfg: const AgentConfig&, source: const u8[:], uid: const u8[:], port: i32, udp: bool) -> bool {
+    if uid.len == 0 || port <= 0 || port > 65535 { return false; }
+    var body: u8[>..] = [];
+    body.append("{\"srcIp\":"); json::format_string(body,source);
+    body.append(",\"dstUid\":"); json::format_string(body,uid);
+    format(body,",\"port\":",port,",\"protocol\":\"",if udp { "UDP" } else { "TCP" },"\"}");
+    var code: i32 = 0; var response: u8[>..] = [];
+    let err = tls_pki::https_request(cfg.server_host[..],cfg.server_port,cfg.ca_cert_path[..],"POST",
+        "/_k3s/overlay/allow",cfg.token[..],body[..],code,response,"",2000);
+    return !kboot_ddd::is_err(err) && code == 200 && response[..] == "{\"allowed\":true}";
+}
+
 thread_fn agent_overlay_conn_thread(cfd: i64, rt: cri_runtime::RuntimeClient, cfg: AgentConfig,
                                     tgt: AgentOverlayTarget, rr_seq: i64) {
     defer net::close(cfd);
@@ -1454,15 +1466,7 @@ thread_fn agent_overlay_conn_thread(cfd: i64, rt: cri_runtime::RuntimeClient, cf
         };
         if tgt.backend_count > 0 { b = tgt.backends[bi]; }
         let dial_p = if b.port_override > 0 { b.port_override } else { tgt.target_port };
-        if tgt.has_netpol {
-            var req_b: u8[>..] = [];
-            req_b.append("{\"srcIp\":"); json::format_string(req_b, src_ip[..]);
-            req_b.append(",\"dstUid\":"); json::format_string(req_b, b.pod_uid[..]);
-            format(req_b, ",\"port\":", dial_p, "}");
-            var ast: i32 = 0; var aresp: u8[>..] = [];
-            let aerr = tls_pki::https_request(cfg.server_host[..], cfg.server_port, cfg.ca_cert_path[..], "POST", "/_k3s/overlay/allow", cfg.token[..], req_b[..], ast, aresp, "", 2000);
-            if kboot_ddd::is_err(aerr) || ast != 200 { return; }
-        }
+        if tgt.has_netpol && !overlay_allowed(cfg,src_ip[..],b.pod_uid[..],dial_p,false) { return; }
         if b.node_name[..] == cfg.node_name[..] {
             ufd = cri_runtime::dial_pod_tcp(rt, b.cid[..], b.pod_uid[..], b.node_name[..], b.pod_ip[..], dial_p, b.node_uid[..], src_ip[..]);
         } else if b.kubelet_port > 0 && cfg.relay_secret.len > 0 {
@@ -1558,6 +1562,8 @@ fn sync_agent_overlay(cfg: const AgentConfig&, active: AgentOverlayTarget[>..]&,
     var wanted: AgentOverlayTarget[>..] = [];
     var lb_wanted: AgentLbTarget[>..] = [];
     var all_pods: AgentOverlayTarget[>..] = [];
+    let has_np_val, has_np_ok = json::as_bool(json::member(root,"hasNetPol"));
+    let has_netpol = !has_np_ok || has_np_val;
     let pods_n = json::member(root, "pods");
     if pods_n {
         var cur = pods_n.first;
@@ -1581,6 +1587,7 @@ fn sync_agent_overlay(cfg: const AgentConfig&, active: AgentOverlayTarget[>..]&,
                 node_uid: kboot_ddd::clip(p_nuid, 63),
                 node_ip: kboot_ddd::clip(p_nip, 63),
                 kubelet_port: p_kp as! i32,
+                has_netpol: has_netpol,
                 ..
             };
             all_pods.push(t);
@@ -1612,8 +1619,6 @@ fn sync_agent_overlay(cfg: const AgentConfig&, active: AgentOverlayTarget[>..]&,
             cur .= cur.next;
         }
     }
-    let has_np_val, has_np_ok = json::as_bool(json::member(root, "hasNetPol"));
-    let has_netpol = has_np_ok && has_np_val;
     let svcs_n = json::member(root, "services");
     if svcs_n {
         var sc = svcs_n.first;
@@ -2026,6 +2031,7 @@ fn run_agent_forever(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClie
                         };
                         if tgt.backend_count > 0 { b = tgt.backends[bi]; }
                         let udp_p = if b.port_override > 0 { b.port_override } else { tgt.target_port };
+                        if tgt.has_netpol && !overlay_allowed(cfg,upeer[..],b.pod_uid[..],udp_p,true) { break; }
                         if b.node_name[..] == cfg.node_name[..] {
                             ok_u = cri_runtime::udp_pod_roundtrip(rt, b.cid[..], b.pod_uid[..], b.node_name[..], b.pod_ip[..], udp_p, upkt[..], ureply, b.node_uid[..]);
                         } else if b.kubelet_port > 0 && cfg.relay_secret.len > 0 {

@@ -2132,7 +2132,7 @@ struct OverlayProxyConn {
 
 fn dial_udp_backend(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClient&,
                     ip: const u8[:], uid: const u8[:], port: i32, payload: const u8[:],
-                    reply_out: u8[>..]&, local_node: const u8[:] = "", relay_secret: const u8[:] = "") -> bool {
+                    reply_out: u8[>..]&, local_node: const u8[:] = "", relay_secret: const u8[:] = "", src_ip: const u8[:] = "") -> bool {
     reply_out.clear();
     if uid.len == 0 || ip.len == 0 || port <= 0 || port > 65535 { return false; }
     let stmt, err = kboot_orm::db_prepare(db, "SELECT p.runtime_container_id,p.node_name,p.node_uid,n.internal_ip,n.kubelet_port FROM k3s_pods p JOIN k3s_nodes n ON n.id=p.node_uid AND n.name=p.node_name WHERE p.id=? AND p.pod_ip=? AND p.phase='Running' AND p.deletion_timestamp_ms=0 AND n.ready=1 AND n.lease_expires_at_ms>=?");
@@ -2151,6 +2151,7 @@ fn dial_udp_backend(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClie
     }
     kboot_orm::sqlite_finalize(stmt);
     if cid.len == 0 || node_uid.len == 0 { return false; }
+    if !network_policy_store::flow_allowed(db,uid,port,src_ip,true) { return false; }
     if local_node.len > 0 && node[..] != local_node && kport > 0 && relay_secret.len > 0 {
         return node_relay::remote_udp_pod_roundtrip(node_ip[..], kport as! i32, relay_secret, cid[..], uid, node[..], ip, port, node_uid[..], payload, reply_out);
     }
@@ -2160,7 +2161,7 @@ fn dial_udp_backend(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClie
 fn udp_service_roundtrip(rt: const cri_runtime::RuntimeClient&, db: const kboot_orm::Db&,
                          ns: const u8[:], svc_name: const u8[:], rr_seq: i64, svc_port: i32,
                          payload: const u8[:], reply_out: u8[>..]&,
-                         local_node: const u8[:], relay_secret: const u8[:]) -> bool {
+                         local_node: const u8[:], relay_secret: const u8[:], src_ip: const u8[:]) -> bool {
     reply_out.clear();
     let st, err = kboot_orm::db_prepare(db, "SELECT COALESCE(e.addresses_json,''),COALESCE(e.port,s.target_port),s.ports_json FROM k3s_services s LEFT JOIN k3s_endpoints e ON e.namespace=s.namespace AND e.name=s.name WHERE s.namespace=? AND s.name=?");
     if kboot_ddd::is_err(err) { return false; }
@@ -2220,7 +2221,7 @@ fn udp_service_roundtrip(rt: const cri_runtime::RuntimeClient&, db: const kboot_
     let start = ((rr_seq % ips.len) + ips.len) % ips.len;
     for step in ips.len {
         let idx = (start + step) % ips.len;
-        if dial_udp_backend(db, rt, ips[idx][..], uids[idx][..], target_p as! i32, payload, reply_out, local_node, relay_secret) {
+        if dial_udp_backend(db, rt, ips[idx][..], uids[idx][..], target_p as! i32, payload, reply_out, local_node, relay_secret, src_ip) {
             return true;
         }
     }
@@ -2589,9 +2590,9 @@ thread_fn overlay_sync_thread(db_path: u8[], local_node: u8[], routes_file: u8[]
                     var ok_u = false;
                     if active[i].kind == 3 {
                         let eff_sp = if active[i].svc_port > 0 { active[i].svc_port } else { active[i].vport };
-                        ok_u = udp_service_roundtrip(rt, odb, active[i].svc_ns[..], active[i].svc_name[..], rr_seq, eff_sp, upkt[..], ureply, local_node[..], relay_secret[..]);
+                        ok_u = udp_service_roundtrip(rt, odb, active[i].svc_ns[..], active[i].svc_name[..], rr_seq, eff_sp, upkt[..], ureply, local_node[..], relay_secret[..],upeer[..]);
                     } else {
-                        ok_u = dial_udp_backend(odb, rt, active[i].vip[..], active[i].pod_uid[..], active[i].vport, upkt[..], ureply, local_node[..], relay_secret[..]);
+                        ok_u = dial_udp_backend(odb, rt, active[i].vip[..], active[i].pod_uid[..], active[i].vport, upkt[..], ureply, local_node[..], relay_secret[..],upeer[..]);
                     }
                     if ok_u {
                         let _ = net::sendto_some(active[i].fd, ureply[..], upeer[..], uport);
