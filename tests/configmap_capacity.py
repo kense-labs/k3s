@@ -2,10 +2,11 @@
 from contextlib import closing
 from pathlib import Path
 import sqlite3
+import subprocess
 import tempfile
 
 from api_contracts import Api
-from managed_runtime import command, process, serving, until
+from managed_runtime import ENV, command, process, serving, until
 
 
 def check(root):
@@ -49,10 +50,31 @@ def check(root):
             api.call(path,"POST",{"metadata":{"name":"excess"},"data":dict(limit,extra="x")},(422,))
             api.call(path+"/excess",status=(404,))
             print("PASS exactly 1 MiB, excessive CREATE and merged PATCH rejected atomically")
+    # One ignored update must roll back publication in every namespace.
+    with closing(sqlite3.connect(root/"state.db")) as db:
+        with db:
+            db.execute("""UPDATE k3s_configmaps SET data_json='{"ca.crt":"obsolete"}'
+                          WHERE name='kube-root-ca.crt'""")
+            db.execute("""CREATE TRIGGER skip_ca BEFORE UPDATE ON k3s_configmaps
+                          WHEN OLD.name='kube-root-ca.crt' AND OLD.namespace='kube-system'
+                          BEGIN SELECT RAISE(IGNORE); END""")
+        read_ca = "SELECT namespace,data_json FROM k3s_configmaps WHERE name='kube-root-ca.crt' ORDER BY namespace"
+        before = db.execute(read_ca).fetchall()
+        assert len(before) >= 2 and "kube-system" in dict(before)
+        rejected = subprocess.run(args,env=ENV,capture_output=True,timeout=15)
+        assert rejected.returncode == 1 and b"cannot publish root CA ConfigMaps" in rejected.stderr
+        assert db.execute(read_ca).fetchall() == before
+        with db:
+            db.execute("DROP TRIGGER skip_ca")
     with process(args) as server:
         until(lambda: serving(root,port),"ConfigMap restart",server)
         api = Api(port,root/"tls")
         with closing(api.conn), closing(sqlite3.connect(root/"state.db")) as db:
+            ca = (root/"tls/server-ca.crt").read_text()
+            assert api.call(path+"/kube-root-ca.crt")["data"] == {"ca.crt":ca}
+            api.create("/api/v1/namespaces","fresh")
+            assert api.call("/api/v1/namespaces/fresh/configmaps/kube-root-ca.crt")["data"] == {"ca.crt":ca}
+            print("PASS blocked partial CA publication, retry and new namespace")
             assert api.call(url) == obj and api.call(path+"/boundary") == exact
             assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
             for invalid in ('{"key":42}', '{"key":"'+('x'*1048577)+'"}'):
