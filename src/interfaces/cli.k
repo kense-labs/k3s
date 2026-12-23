@@ -3419,6 +3419,14 @@ thread_fn tls_os_worker_thread(ch: channel::Channel<i64>, done: channel::Channel
     // A closed queue wakes every dormant thread during shutdown.
     let first, received = channel::recv_async<i64>(ch).join();
     if !received { return; }
+    serve_tls_lanes(ch, done, sctx, wdb, copy(srv_der), copy(srv_key), copy(ca_der), copy(extra_chain_der), copy(prev_ca_der), first);
+}
+
+// Keep the eight coroutine frames outside the idle worker's stack frame.
+// The caller owns the DB. Each active worker owns its task buffers through join.
+fn serve_tls_lanes(ch: channel::Channel<i64>, done: channel::Channel<i64>, sctx: k8s_router::ServerCtx, wdb: kboot_orm::Db,
+                   srv_der: u8[], srv_key: u8[], ca_der: u8[],
+                   extra_chain_der: u8[], prev_ca_der: u8[], first: i64) {
     task_scope(
         tls_worker_task_mt(ch, done, sctx, wdb, srv_der[..], srv_key[..], ca_der[..], extra_chain_der[..], prev_ca_der[..], cluster_ctx::tls_activation_fd(first, 0)),
         tls_worker_task_mt(ch, done, sctx, wdb, srv_der[..], srv_key[..], ca_der[..], extra_chain_der[..], prev_ca_der[..], cluster_ctx::tls_activation_fd(first, 1)),

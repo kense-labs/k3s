@@ -102,9 +102,17 @@ def tls_growth():
     worker = source.split("thread_fn tls_os_worker_thread(", 1)[1].split("\n}", 1)[0]
     require(worker, """let first, received = channel::recv_async<i64>(ch).join();
         if !received { return; }
+        serve_tls_lanes(ch, done, sctx, wdb, copy(srv_der), copy(srv_key), copy(ca_der), copy(extra_chain_der), copy(prev_ca_der), first);""")
+    fanout = source.split("fn serve_tls_lanes(", 1)[1].split("\n}", 1)[0]
+    if source.count("serve_tls_lanes(") != 2 or "tls_worker_task_mt(" in worker:
+        raise ValueError("review TLS activation boundary")
+    require(fanout, """first: i64) {
         task_scope(""")
-    lanes = re.findall(r"tls_worker_task_mt\([^()]*cluster_ctx::tls_activation_fd\(first, (\d+)\)\)", worker)
-    if lanes != list("01234567") or worker.count("tls_worker_task_mt(") != 8:
+    require(fanout, """) { sc =>
+        sc.join();
+    }""")
+    lanes = re.findall(r"tls_worker_task_mt\([^()]*cluster_ctx::tls_activation_fd\(first, (\d+)\)\)", fanout)
+    if lanes != list("01234567") or fanout.count("tls_worker_task_mt(") != 8:
         raise ValueError("review TLS activation fanout")
     dispatch = source.split("async fn tls_worker_task_mt(", 1)[1].split("\n}", 1)[0]
     require(dispatch, """var fd = initial_fd;
