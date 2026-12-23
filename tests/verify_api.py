@@ -86,7 +86,29 @@ def tls_growth():
     """Prove bounded growth for one listener step with up to two accepts."""
     source = (ROOT / "cli.k").read_text()
     listener = source.split("thread_fn accept_https_thread(", 1)[1].split("\n}", 1)[0]
-    require(listener, "var requested: i64 = 2;")
+    require(listener, "initial: i64) { var pending: i64 = 0; var requested: i64 = initial;")
+    require(source, "tls_pool_task(overlay_pool.active, https_fd, sup_fd, tls_ch, grow,")
+    require(source, """var target = cluster_ctx::initial_tls_workers(managed);
+        let accept_tid = thread_spawn(accept_https_thread, https_fd, sup_fd, ch, grow, done, target);""")
+    domain = (ROOT.parent / "domain/cluster_ctx.k").read_text()
+    initial = domain.split("fn initial_tls_workers(managed: bool)", 1)[1].split("{", 1)[1].split("\n}", 1)[0]
+    if "".join(initial.split()) != "ifmanaged{return16;}return2;":
+        raise ValueError("review TLS initial worker selection")
+    network = (ROOT.parent / "infrastructure/net_services.k").read_text()
+    require(network, "dialers: i64[8] = [-1; 8],")
+    require(network, "for i in 8 { var dbw: u8[>..] = []; dbw.append(db_path);")
+    base = """
+(set-logic QF_LIA)
+(declare-const managed Bool)
+(declare-const pending Int)
+(define-fun start () Int (ite managed 16 2))
+(assert (or (< start 2) (> start 16)
+            (and managed (or (> (+ start 8) 34) (and (< start 16) (< start pending))))
+            (and (not managed) (not (= start 2)))))
+"""
+    check(base)
+    check(base.replace("managed 16 2", "managed 15 2"), "sat")
+    check(base.replace("managed 16 2", "managed 16 3"), "sat")
     require(listener, """if requested < 16 && requested < pending {
         let target = if pending > 16 { 16 } else { pending };
         if channel::try_send<i64>(grow, target) == 1 { requested = target; }
@@ -779,6 +801,7 @@ if __name__ == "__main__":
     filter_step()
     print("PASS PVC quantity bounds and MiB rounding for 9 scales, stable Pod compaction step, 4 counterexamples")
     tls_growth()
+    print("PASS managed and standalone TLS initial capacity, 2 counterexamples")
     print("PASS TLS growth request capacity and monotonic worker targets, 3 counterexamples")
     node_capacity()
     print("PASS serialized scheduler and DaemonSet capacity checks, 3 counterexamples")
