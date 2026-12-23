@@ -1,0 +1,25 @@
+AssertionError: catch-up snapshot differs from the rejected delta target
+AssertionError: catch-up snapshot differs from the rejected delta target
+PASS rejected delta and full catch-up carry identical bytes despite a later commit
+PASS rejected delta and full catch-up carry identical bytes despite a later commit
+PASS rejected delta and full catch-up carry identical bytes despite a later commit
+CAUGHT RaftImage live_retry
+CAUGHT RaftImage first_changed
+CAUGHT RaftImage stale_ack
+stats: functions=1 obligations=2 solver=builtin
+summary: compiler_proved=0 smt_verified=2 cached=0 counterexamples=0 vacuous=0 weak_spec=0 unknown=0 failed=0 assumed_ffi=0
+stats: functions=1 obligations=1 solver=builtin
+summary: compiler_proved=0 smt_verified=1 cached=0 counterexamples=0 vacuous=0 weak_spec=0 unknown=0 failed=0 assumed_ffi=0
+PASS raft_ctx::can_capture_catchup builtin frozen=unbound cached=0
+PASS ieee_crc::table_index builtin frozen=bounded,low cached=0
+PASS IEEE CRC-32 byte transition for all states and bytes, 2 counterexamples
+d324f6c667d33b56b0f103942cf85f8ba86c5ac21582f940eed8286a027aa428  gates15.log
+768bdb5d5a43266b3020037d39170ce9499adbb7a7e65cce975a0dedf3335b7f  gates16.log
+59ac5a7c5d1f65a044f7f255d2825cbb62490b5eea5d6ab90c2b9553e617530d  owner15.log
+59ac5a7c5d1f65a044f7f255d2825cbb62490b5eea5d6ab90c2b9553e617530d  owner16.log
+372ca97a5637c0ac136747ecbe741616560e658c7bdfc5f29800e780be81fe94  native15.log
+11aea8be271903d0717d44926016f3b456d7598d0cd35eb7f5f51c4443b3e5e6  native16.log
+8c91413ea2e8deee1dda1933159538ccf61cd1610ef9066ed7d46aaf86cb1330  image13.log
+606b1352014f742ecf3dc9832ac12358a4bd8f4379b90debb5d60c59c68680b2  image15.log
+41b1fc6cf25dc79f2c6fc7dc23d0b931ebb6ba51fe888a2a9793ac1784cc7f3a  image16.log
+413572d7f38c5a31e48855ad59dba141d49675d9c9cd023ccf4bbb8b77d2d6ce  model16.log
