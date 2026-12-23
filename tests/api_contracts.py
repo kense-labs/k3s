@@ -850,7 +850,7 @@ def enterprise_api_contracts(api):
         # 5. Multi-container Pod: /logs flags, /portforward, /resize, /ephemeralcontainers, /status, finalizers
         mp_path = pods + "/multi-pod"
         api.call(pods, "POST", {
-            "metadata": {"name": "multi-pod", "namespace": ns},
+            "metadata": {"name": "multi-pod", "namespace": ns, "labels": {"app": "multi-pod"}},
             "spec": {
                 "restartPolicy": "Never",
                 "initContainers": [{
@@ -955,9 +955,13 @@ def enterprise_api_contracts(api):
         ], content_type="application/json-patch+json")
         cur_mp2 = api.call(mp_path)
         assert "example.com/hold" in cur_mp2["metadata"].get("finalizers", [])
+        assert cur_mp2["metadata"].get("labels", {}).get("app") == "multi-pod"
         cur_mp2["metadata"]["finalizers"] = []
+        cur_mp2["metadata"].pop("labels", None)
         api.call(mp_path, "PUT", cur_mp2)
-        assert "example.com/hold" not in api.call(mp_path)["metadata"].get("finalizers", [])
+        cur_mp3 = api.call(mp_path)
+        assert "example.com/hold" not in cur_mp3["metadata"].get("finalizers", [])
+        assert not cur_mp3["metadata"].get("labels"), cur_mp3["metadata"]
         api.call(mp_path, "DELETE")
         wait_for(api, mp_path, None)
 

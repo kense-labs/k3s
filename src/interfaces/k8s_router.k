@@ -4846,9 +4846,9 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                     if pown_n { pod_wire::append_raw_json(pown_n, new_ow, 0); }
                     let fin_changed = check_fin && ((prev_uf.len == 0 && ufc > 0) || (prev_uf.len > 0 && ufa[..] != prev_uf[..]));
                     var ow_changed = pown_n && new_ow[..] != prev_ow[..];
-                    // JSON Patch expands to the full public Pod, including controller-derived
-                    // owners. Rewriting unchanged owners would invalidate this patch's own RV.
-                    if is_jp && ow_changed {
+                    // PUT and JSON Patch expand to the full public Pod, including controller-derived
+                    // owners. Rewriting unchanged owners would bump version or bypass metadata clearing.
+                    if ow_changed {
                         var prior_nodes: json::Node[>..] = []; var prior_buf: u8[>..] = [];
                         let prior_doc, prior_err = json::parse(out[..], prior_nodes, prior_buf);
                         if prior_err.len > 0 || !prior_doc {
@@ -5105,9 +5105,9 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                 }
                 if spec_changed || fin_or_ow_changed {
                     let pmeta = json::member(proot, "metadata");
-                    if pmeta && (json::member(pmeta, "labels") || json::member(pmeta, "annotations")) {
+                    let merge_m = req.method[..] == "PATCH" && !is_jp;
+                    if pmeta && (!merge_m || json::member(pmeta, "labels") || json::member(pmeta, "annotations")) {
                         var nl: u8[>..] = []; var na: u8[>..] = [];
-                        let merge_m = req.method[..] == "PATCH" && !is_jp;
                         if api_write::metadata_maps(proot, merge_m, pod.labels_json[..], pod.annotations_json[..], nl, na) &&
                            (nl[..] != pod.labels_json[..] || na[..] != pod.annotations_json[..]) {
                             pod.labels_json = kboot_ddd::clip(nl[..], 511);

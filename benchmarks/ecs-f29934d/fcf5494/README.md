@@ -41,10 +41,20 @@
   - TLA+/TLC (`verify_raft_admission.py`, Raft/CRI/Pod/Service specs, all 10 core TLA+ specs — **38/38 invariants**, mutant-kill proofs, **0 escape hatches**): **PASS**
   - `krun` & `knix` `tests/architecture.py`: **PASS**
 
-## 3. Remaining Asynchronous / Hardware-Bound Items
+## 3. 5-Round AMD EPYC 32C64G Efficiency Series (`k3s-node4`, `54eae906...`)
 
-1. **5-Round AMD EPYC Efficiency Series (`k3s-node4`)**: Queued as `k3s-efficiency-fcf5494.service` behind `k3s-efficiency-9970719.service` (will produce 5-round `results/candidate-mixed-5.json` + `results/read-tail.json` automatically once `9970719` completes).
-2. **72-Hour Continuous Soak (`k3s-node3`)**: Active at >15h elapsed (`RSS ~58.5 MiB` steady; requires 72h wall-clock completion + `tests/check_soak.py`).
-3. **Single-Run 462/462 CNCF Conformance on `fcf5494`**: Prior baseline `ddb7e6b` (`full92`) passed 462/462 on x86_64 (5,219 s); re-running `tests/orb_conformance.py --ecs-amd64` on `fcf5494` requires ~85 minutes of dedicated `node1`+`node2` cluster time.
-4. **Native Linux ARM64 (`aarch64`) Verification & Coverage**: All 4 provisioned ECS hosts (`k3s-node1`..`k3s-node4`) are `x86_64`; native Linux `aarch64` Conformance and GCC coverage require a Linux `aarch64` host.
-5. **100% GCC Line Coverage (`missed == 0`)**: Currently at `80.49%` (`7,826` remaining lines across error/rare paths, up from `75.74%` / `9,330` missed).
+Archived under `node4-efficiency/` (`executables.sha256`, `candidate-isolated.json`, `candidate-read-{1..5}.json`, `candidate-mixed-{1..5}.json`, `read-tail.json.gz`; host: AMD EPYC 7H12 32 vCPU / 62.8 GiB RAM):
+
+- **Idle Control-Plane**: Pure-K **13.00 MiB RSS / 12.95 MiB PSS** vs Go 366.97 MiB RSS / 372.16 MiB PSS (**28.2× RSS / 28.7× PSS lower**); cold start **134.7 ms** vs Go 2,638.3 ms (**19.6× faster**).
+- **Read Tail (`--read-tail --seconds 10`, `0` errors / `0` reconnects)**:
+  - `process-8`: Pure-K **28,294.4 QPS / P50 0.282 ms / P99 0.389 ms / P99.9 0.524 ms** vs Go 1,438.9 QPS / P99 7.609 ms (**19.66× QPS / 19.56× lower P99**).
+  - `process-32`: Pure-K **54,774.5 QPS / P50 0.565 ms / P99 0.968 ms / P99.9 1.168 ms** vs Go 966.6 QPS / P99 57.294 ms (**56.67× QPS / 59.19× lower P99**).
+- **5-Round Pure Read 250 QPS (`candidate-read-{1..5}.json`)**: Pure-K CPU `1.683–1.918 s`, PSS `18.50–18.87 MiB`, P99 **`0.562–0.661 ms`** vs Go CPU `28.589–29.319 s`, PSS `488.40–500.50 MiB`, P99 `2.071–12.823 ms` → **5/5 rounds `14.90×–17.23×` CPU & `25.88×–27.04×` Memory efficiency**.
+- **5-Round Mixed 250 QPS (`--write-every 10`, `candidate-mixed-{1..5}.json`)**: Pure-K CPU `2.195–2.442 s`, PSS `19.37–19.73 MiB`, P99 **`0.861–1.011 ms`**, Write P99 **`2.229–2.607 ms`** (5/5 rounds < 3.5 ms SLO) vs Go CPU `32.345–34.108 s`, PSS `542.46–552.90 MiB`, P99 `7.924–14.411 ms`, Write P99 `15.985–23.056 ms` → **5/5 rounds `13.40×–14.74×` CPU & `27.58×–28.22×` Memory efficiency** (note: `bench_efficiency.py` marked `slo_met=false` on mixed rounds solely because Go K3s exceeded the 3.5 ms P99 SLO).
+
+## 4. Remaining Asynchronous / Hardware-Bound Items
+
+1. **Single-Run 462/462 CNCF Conformance**: `full105-fcf5494` surfaced a Pod `PUT` label-clearing regression in `src/interfaces/k8s_router.k` (`job.go:1127` adopt-release), fixed in the next candidate commit with regression test in `tests/api_contracts.py` for clean 462/462 single-run re-verification.
+2. **72-Hour Continuous Soak (`k3s-node3`)**: Active (`RSS ~58.5 MiB` steady; requires 72h wall-clock completion + `tests/check_soak.py`).
+3. **Native Linux ARM64 (`aarch64`) Verification & Coverage**: All 4 provisioned ECS hosts (`k3s-node1`..`k3s-node4`) are `x86_64`; native Linux `aarch64` Conformance and GCC coverage require a Linux `aarch64` host.
+4. **100% GCC Line Coverage (`missed == 0`)**: Currently at `80.49%` (`7,826` remaining lines across error/rare paths, up from `75.74%` / `9,330` missed).
