@@ -6,6 +6,7 @@
 namespace net_services;
 
 import std;
+import src.domain.cluster_ctx;
 import os;
 import net;
 import json;
@@ -2474,7 +2475,7 @@ struct OverlayStop { stop: bool }
 
 struct OverlayPool {
     ch: channel::Channel<OverlayProxyConn> = channel::Channel<OverlayProxyConn> { .. },
-    sync_tid: i64 = 0,
+    sync_tid: i64 = -1,
     workers: i64[32] = [0; 32],
     active: bool = false,
 }
@@ -2595,10 +2596,10 @@ fn start_overlay_pool(db_path: const u8[:], rt: const cri_runtime::RuntimeClient
 fn stop_overlay_pool(pool: OverlayPool&) {
     if !pool.active { return; }
     qput(OverlayStop { stop: true });
-    if pool.sync_tid > 0 { thread_wait(pool.sync_tid); }
+    if cluster_ctx::proxy_thread_started(pool.sync_tid) { thread_wait(pool.sync_tid); }
     channel::close(pool.ch);
     for i in 32 {
-        if pool.workers[i] > 0 { thread_wait(pool.workers[i]); }
+        if cluster_ctx::proxy_thread_started(pool.workers[i]) { thread_wait(pool.workers[i]); }
     }
     channel::release(pool.ch);
     pool.active = false;

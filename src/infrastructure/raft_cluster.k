@@ -1,6 +1,7 @@
 namespace raft_cluster;
 
 import std;
+import src.domain.cluster_ctx;
 import sync;
 import src.domain.raft_ctx;
 import src.infrastructure.secret_cipher;
@@ -1492,10 +1493,10 @@ async fn replicate_async(db_path: const u8[:], data_dir: const u8[:], ca_cert_pa
     var p_dd: u8[>..] = []; p_dd.append(data_dir);
     var p_ca: u8[>..] = []; p_ca.append(ca_cert_path);
     let tid = thread_spawn(raft_replicate_once_thread, ch, p_db[..], p_dd[..], p_ca[..], send_snap);
-    if tid <= 0 { return false; }
+    if !cluster_ctx::proxy_thread_started(tid) { return false; }
     var res: u8[>..] = [];
     let got = await channel::recv_async(ch, res);
-    if tid > 0 { thread_wait(tid); }
+    if cluster_ctx::proxy_thread_started(tid) { thread_wait(tid); }
     return got && res.len > 0 && res[0] == '1';
 }
 
@@ -1533,7 +1534,7 @@ fn start_forward_mutation(data_dir: const u8[:], ca_cert_path: const u8[:],
                           tls_internal_secret: const u8[:],
                           req: const kboot_http::RequestSync&, resp: kboot_http::ResponseSync&,
                           ch: channel::ByteChannel, tid_out: i64&) -> i32 {
-    tid_out = 0;
+    tid_out = -1;
     if data_dir.len == 0 || req.method[..] == "GET" || req.method[..] == "HEAD" || req.method[..] == "OPTIONS" { return 0; }
     if starts_with(req.path[..], "/_k3s/") || ends_with(req.path[..], "/selfsubjectaccessreviews") { return 0; }
     if kboot_http::req_header(req, "X-Raft-Forwarded") == "1" { return 0; }

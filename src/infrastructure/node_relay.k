@@ -1,6 +1,7 @@
 namespace node_relay;
 
 import std;
+import src.domain.cluster_ctx;
 import os;
 import net;
 import base64;
@@ -293,7 +294,7 @@ struct RelayStop { stop: bool }
 
 struct RelayPool {
     ch: channel::Channel<i64> = channel::Channel<i64> { .. },
-    accept_tid: i64 = 0,
+    accept_tid: i64 = -1,
     workers: i64[8] = [0; 8],
     active: bool = false,
 }
@@ -338,10 +339,10 @@ fn start_relay_pool(lfd: i64, rt: const cri_runtime::RuntimeClient&, secret: con
 fn stop_relay_pool(pool: RelayPool&) {
     if !pool.active { return; }
     qput(RelayStop { stop: true });
-    if pool.accept_tid > 0 { thread_wait(pool.accept_tid); }
+    if cluster_ctx::proxy_thread_started(pool.accept_tid) { thread_wait(pool.accept_tid); }
     channel::close(pool.ch);
     for i in 8 {
-        if pool.workers[i] > 0 { thread_wait(pool.workers[i]); }
+        if cluster_ctx::proxy_thread_started(pool.workers[i]) { thread_wait(pool.workers[i]); }
     }
     channel::release(pool.ch);
     pool.active = false;
