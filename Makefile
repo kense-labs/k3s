@@ -23,6 +23,8 @@ endif
 
 test: build
 	"$(TLS_PYTHON)" -B tests/test_bench_efficiency.py
+	"$(TLS_PYTHON)" -B tests/test_burst_audit.py
+	"$(TLS_PYTHON)" -B tests/test_report_tls_pairs.py
 	"$(TLS_PYTHON)" -B tests/test_configmap_stages.py
 	"$(TLS_PYTHON)" -B tests/tls_dispatch.py
 	"$(TLS_PYTHON)" -B tests/tls_validity.py
