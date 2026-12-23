@@ -1,0 +1,11 @@
+{
+  "relay": "4090",
+  "sha256": "78ca03128d9d94f2d91a8f77d130d2e893b26199dd141e4d9c62193fc7421c3a",
+  "runtime": "/work/k3s-ga-f29934d/k3s/build/runtime",
+  "hosts": {
+    "k3s-node1": "/work/k3s-ga-q7/k3s/build/k3s",
+    "k3s-node2": "/work/k3s-ga-q7/k3s/build/k3s",
+    "k3s-node3": "/work/k3s-ga-q7/k3s/build/k3s",
+    "k3s-node4": "/work/k3s-ga-f29934d/release-f8cd0f6"
+  }
+}

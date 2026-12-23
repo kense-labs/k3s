@@ -74,3 +74,5 @@ python3 -B tests/ecs_quorum.py 4090 /work/k3s-ga-q7 "$(shasum -a 256 /path/to/k3
 ```
 
 基准要求 Linux cgroup v2 写入权限及可用的用户、挂载和网络命名空间。三机测试要求预置同摘要的 k3s/build/k3s、systemd、独立内网地址和空闲端口。仅清理各自运行编号的目录和服务。
+
+四台机器的[运行中抽样](f8cd0f6/hosts.json)记录了 CPU、时钟同步、THP、MTU、挂载传播、cgroup 控制器及三种二进制摘要。通过 `python3 -B tests/ecs_inventory.py benchmarks/ecs-f29934d/f8cd0f6/inventory.example.json` 复核，部署路径在私有清单中调整。SSH 两段均校验主机密钥，输出排除内网地址。抽样在负载运行中执行，包含读取二进制计算摘要的开销。单秒 CPU steal 不能代表整轮性能，也不能证明故障域独立。

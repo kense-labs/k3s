@@ -1,0 +1,142 @@
+{
+  "k3s-node1": {
+    "arch": "x86_64",
+    "kernel": "6.8.0-49-generic",
+    "utc": "2026-12-23T04:43:15Z",
+    "synced": true,
+    "cpu": "Intel Xeon Processor (Icelake)",
+    "cpus": 8,
+    "load": [
+      0.0,
+      0.05078125,
+      0.1533203125
+    ],
+    "steal_fraction_1s": 0.0,
+    "memory_kib": 32845784,
+    "available_kib": 31774312,
+    "free_bytes": 202511982592,
+    "thp": "always [madvise] never",
+    "mtu": 1400,
+    "controllers": [
+      "cpuset",
+      "cpu",
+      "io",
+      "memory",
+      "hugetlb",
+      "pids",
+      "rdma",
+      "misc"
+    ],
+    "propagation": "shared",
+    "sha256": {
+      "k3s": "78ca03128d9d94f2d91a8f77d130d2e893b26199dd141e4d9c62193fc7421c3a",
+      "krun": "f5096db5a7a092fd857af01307d967cf4f637f1f56a1a32f28cf241aac10967e",
+      "knix": "29d6b7cae70db999b18a68ea4e93ed81bfb7ce2ad5eddefa7f763ab8a16e2dfc"
+    }
+  },
+  "k3s-node2": {
+    "arch": "x86_64",
+    "kernel": "6.8.0-49-generic",
+    "utc": "2026-12-23T04:43:15Z",
+    "synced": true,
+    "cpu": "AMD EPYC 7H12 64-Core Processor",
+    "cpus": 8,
+    "load": [
+      0.1484375,
+      0.23974609375,
+      0.4873046875
+    ],
+    "steal_fraction_1s": 0.0,
+    "memory_kib": 32846804,
+    "available_kib": 31736960,
+    "free_bytes": 200425218048,
+    "thp": "always [madvise] never",
+    "mtu": 1400,
+    "controllers": [
+      "cpuset",
+      "cpu",
+      "io",
+      "memory",
+      "hugetlb",
+      "pids",
+      "rdma",
+      "misc"
+    ],
+    "propagation": "shared",
+    "sha256": {
+      "k3s": "78ca03128d9d94f2d91a8f77d130d2e893b26199dd141e4d9c62193fc7421c3a",
+      "krun": "f5096db5a7a092fd857af01307d967cf4f637f1f56a1a32f28cf241aac10967e",
+      "knix": "29d6b7cae70db999b18a68ea4e93ed81bfb7ce2ad5eddefa7f763ab8a16e2dfc"
+    }
+  },
+  "k3s-node3": {
+    "arch": "x86_64",
+    "kernel": "6.8.0-49-generic",
+    "utc": "2026-12-23T04:43:15Z",
+    "synced": true,
+    "cpu": "Intel Xeon Processor (Icelake)",
+    "cpus": 8,
+    "load": [
+      0.07177734375,
+      0.31201171875,
+      0.380859375
+    ],
+    "steal_fraction_1s": 0.0,
+    "memory_kib": 32845780,
+    "available_kib": 31707684,
+    "free_bytes": 203266093056,
+    "thp": "always [madvise] never",
+    "mtu": 1400,
+    "controllers": [
+      "cpuset",
+      "cpu",
+      "io",
+      "memory",
+      "hugetlb",
+      "pids",
+      "rdma",
+      "misc"
+    ],
+    "propagation": "shared",
+    "sha256": {
+      "k3s": "78ca03128d9d94f2d91a8f77d130d2e893b26199dd141e4d9c62193fc7421c3a",
+      "krun": "f5096db5a7a092fd857af01307d967cf4f637f1f56a1a32f28cf241aac10967e",
+      "knix": "29d6b7cae70db999b18a68ea4e93ed81bfb7ce2ad5eddefa7f763ab8a16e2dfc"
+    }
+  },
+  "k3s-node4": {
+    "arch": "x86_64",
+    "kernel": "6.8.0-49-generic",
+    "utc": "2026-12-23T04:43:14Z",
+    "synced": true,
+    "cpu": "AMD EPYC 7H12 64-Core Processor",
+    "cpus": 32,
+    "load": [
+      2.14990234375,
+      0.859375,
+      0.57861328125
+    ],
+    "steal_fraction_1s": 0.0,
+    "memory_kib": 65819332,
+    "available_kib": 63972932,
+    "free_bytes": 201766875136,
+    "thp": "always [madvise] never",
+    "mtu": 1400,
+    "controllers": [
+      "cpuset",
+      "cpu",
+      "io",
+      "memory",
+      "hugetlb",
+      "pids",
+      "rdma",
+      "misc"
+    ],
+    "propagation": "shared",
+    "sha256": {
+      "k3s": "78ca03128d9d94f2d91a8f77d130d2e893b26199dd141e4d9c62193fc7421c3a",
+      "krun": "f5096db5a7a092fd857af01307d967cf4f637f1f56a1a32f28cf241aac10967e",
+      "knix": "29d6b7cae70db999b18a68ea4e93ed81bfb7ce2ad5eddefa7f763ab8a16e2dfc"
+    }
+  }
+}
