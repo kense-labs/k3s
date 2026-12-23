@@ -1,0 +1,8 @@
+=== ALL 3 ENTERPRISE GA K3S + KRUN + KUBECTL E2E RUNS PASSED ===
+  [PASS] Suite 8 (startup & 12-pod scale + 0 leaks)
+  [PASS] Suite 8 (startup & 12-pod scale + 0 leaks)
+  [PASS] Suite 8 (startup & 12-pod scale + 0 leaks)
+ALL 8 k3s-go ENTERPRISE GA E2E PARITY SUITES PASSED (3/3 RUNS)!
+Full E2E coverage unmet. 9642 of 40036 mapped lines missed
+4dc7b2a6f2b442a2aed5ba68d5431211bb79909d
+a2962f8d94f4b3971827c2adfb512202b8f46e865f32b2cd9e850b0329b51af3  build/live-coverage.json
