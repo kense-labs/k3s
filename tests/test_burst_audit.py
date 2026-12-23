@@ -1,6 +1,8 @@
 """Negative controls for the Pod burst diagnostic."""
 import json
 import unittest
+from pathlib import Path
+from report_pod_burst import summarize
 from burst_audit import correlate, timestamp_ns
 
 
@@ -40,6 +42,40 @@ class BurstAuditTest(unittest.TestCase):
     def test_mismatched_identity(self):
         self.inv["runtimeIds"] = [("wrong","krun://c")]
         self.assertRaisesRegex(ValueError,"owners",self.run_case)
+
+
+class BurstReportTest(unittest.TestCase):
+    def setUp(self):
+        path = Path(__file__).resolve().parents[1]/"benchmarks/ecs-f29934d/db1e880/burst/pods-4.jsonl"
+        self.raw = [json.loads(line) for line in path.read_text().splitlines()]
+        self.digest = self.raw[1]["sha256"]
+
+    def replay(self):
+        return list(summarize(map(json.dumps,self.raw),4,2,self.digest))
+
+    def test_reproduce_failed_first_drain(self):
+        first, second = self.replay()
+        self.assertEqual(first["fd_delta"],dict(server=6,gateway=0))
+        self.assertEqual(second["fd_delta"],dict(server=0,gateway=0))
+        self.assertEqual(first["overlapping_neighbors"],0)
+
+    def test_invalid_evidence(self):
+        for key, value in [("sha256","0"*64),("ready_s",0),("pss_mib_per_pod",0)]:
+            with self.subTest(key=key):
+                row = self.raw[3]
+                prior, row[key] = row[key], value
+                self.assertRaises(ValueError,self.replay)
+                row[key] = prior
+        self.raw[3]["after"]["server"]["fds"] -= 1
+        self.assertRaisesRegex(ValueError,"FD count",self.replay)
+
+    def test_reused_identity(self):
+        self.raw[3]["samples"][0]["uid"] = self.raw[1]["samples"][0]["uid"]
+        self.assertRaisesRegex(ValueError,"UID",self.replay)
+
+    def test_missing_drain(self):
+        self.raw.pop()
+        self.assertRaisesRegex(ValueError,"incomplete",self.replay)
 
 
 if __name__ == "__main__":

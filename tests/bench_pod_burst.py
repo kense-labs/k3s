@@ -143,6 +143,8 @@ def exercise(root,n,group,server,port,sock,tag):
 
 
 def main(n, rounds):
+    if not __debug__:
+        raise RuntimeError("enable assertions for the CRI and Running checks")
     group = group_path()
     if members(group)!={os.getpid()}:
         raise RuntimeError("unexpected processes in test unit")
