@@ -2,6 +2,7 @@
 import unittest
 
 from bench_efficiency import compare
+from check_efficiency import check
 
 
 class EfficiencyTest(unittest.TestCase):
@@ -35,6 +36,30 @@ class EfficiencyTest(unittest.TestCase):
             self.rows["go"]["requests_per_cpu_s"] = bad
             with self.assertRaises(ValueError):
                 compare(self.rows, 1000, 3.5)
+
+    def test_five_pairs(self):
+        runs = []
+        for i in range(5):
+            rows = {}
+            for kind in (("go", "k") if i % 2 == 0 else ("k", "go")):
+                scale = 6 if kind == "go" else 1
+                rows[kind] = dict(cpu_s=scale * (1 + i / 10), seconds=60, pss_mib=scale * 10,
+                                  requests_per_cpu_s=15000 / (scale * (1 + i / 10)),
+                                  qps_per_mib=250 / (10 * scale), qps=250, n=15000,
+                                  writes=0, p99_ms=2, sha256=str(scale) * 64)
+            runs.append(dict(arch="x86_64", kernel="test", cpus=8, rate=250, clients=8,
+                             write_every=0, seconds=60, warmup=30, p99_limit_ms=3.5,
+                             rows=rows, **compare(rows, 250, 3.5)))
+        self.assertTrue(check(runs, 0))
+        for invalid in (runs[:4], runs[:4] + runs[:1]):
+            with self.assertRaises(ValueError):
+                check(invalid, 0)
+        runs[-1]["rows"]["go"]["p99_ms"] = 4
+        runs[-1].update(compare(runs[-1]["rows"], 250, 3.5))
+        self.assertFalse(check(runs, 0))
+        runs[-1]["rows"]["go"]["cpu_s"] *= 2
+        with self.assertRaises(ValueError):
+            check(runs, 0)
 
 
 if __name__ == "__main__":
