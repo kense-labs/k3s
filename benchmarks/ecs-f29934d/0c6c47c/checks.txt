@@ -1,0 +1,51 @@
+gates9.log:PASS workload_ctx::may_project_volume builtin frozen=authorized cached=0
+gates9.log:PASS raft_ctx::can_publish_join builtin frozen=stable cached=0
+gates9.log:PASS cluster_ctx::checkpoint_due builtin frozen=elapsed cached=0
+gates9.log:PASS workload_ctx::compensate_start builtin frozen=authorized cached=0
+gates9.log:PASS raft_ctx::has_write_quorum builtin frozen=majority cached=0
+gates9.log:PASS workload_ctx::deployment_reconcile_delta builtin frozen=delta,bounded_cleanup cached=0
+gates9.log:PASS state_space::bucket builtin frozen=in_range cached=0
+gates9.log:PASS workload_ctx::watch_history_expired builtin frozen=expired cached=0
+gates9.log:PASS workload_ctx::hpa_sample_target builtin frozen=stable cached=0
+gates9.log:PASS DeploymentReconcile 2 bounds, 3 mutants per bound
+gates9.log:PASS ResourceVersionCAS 2 bounds, 3 mutants per bound
+gates9.log:PASS AgentJoinAndLeaseFailover 2 bounds, 3 mutants per bound
+gates9.log:PASS PvcBindingAndJobCompletion 2 bounds, 3 mutants per bound
+gates9.log:PASS SecretRotation 2 bounds, 5 mutants per bound
+gates9.log:PASS Raft quorum equivalence and intersection safety for all N>=1, 4 counterexamples
+gates9.log:PASS Raft 4 KiB page delta bounds and exact framing, 2 counterexamples
+gates9.log:CAUGHT volume mounted
+gates9.log:CAUGHT volume live
+gates9.log:CAUGHT volume activeNS
+gates9.log:CAUGHT volume sameSource
+gates9.log:CAUGHT volume selected
+gates9.log:CAUGHT volume request = pod
+gates9.log:CAUGHT volume n = request.node
+gates9.log:=== ALL 10 TLA+ SPECS (38/38 INVARIANTS) VERIFIED WITH 0 ESCAPE HATCHES ===
+gates9.log:PASS 10 native and TLC state counts matched
+owner9-path.log:Z3 PodStartOwnership guard unsat
+owner9-path.log:Z3 PodStartOwnership found sat ((present false)  (ok true)  (replacement true)  (bound false)  (different false)  (cleanup true)  (evidence false)  (violation true))
+owner9-path.log:Z3 PodStartOwnership current.runtime_container_id.len > 0 sat ((present true)  (ok true)  (replacement false)  (bound false)  (different true)  (cleanup true)  (evidence false)  (violation true))
+owner9-path.log:Z3 PodStartOwnership current.runtime_container_id[..] != eff_cid sat ((present true)  (ok true)  (replacement false)  (bound true)  (different false)  (cleanup true)  (evidence false)  (violation true))
+owner9-path.log:TLC PodStartOwnership base 36 26 0 states left on queue PASS
+owner9-path.log:TLC PodStartOwnership adopted 36 26 0 states left on queue Invariant KeepAdopted is violated.
+owner9-path.log:TLC PodStartOwnership none 36 26 0 states left on queue Invariant RequireEvidence is violated.
+owner9-path.log:TLC PodStartOwnership leak 36 26 0 states left on queue Invariant RetireAborted is violated.
+owner9-path.log:TLC PodStartOwnership unfair 36 26 0 states left on queue Temporal property Settles was violated.
+dual9.log:PASS remote non-root ConfigMap key mapping and read-only mount
+dual9.log:PASS cross-VM TLS registration, remote hostPort echo, lease expiry, endpoint withdrawal, pending admission, same UID/CID recovery, zero CRI objects
+worker9-linux.log:PASS assigned worker projected keys, refresh, wrong node/UID/version/source, deletion and CRI drain
+release9.log:PASS workload_ctx::may_project_volume builtin frozen=authorized cached=0
+release9.log:PASS raft_ctx::can_publish_join builtin frozen=stable cached=0
+release9.log:PASS cluster_ctx::checkpoint_due builtin frozen=elapsed cached=0
+release9.log:PASS workload_ctx::compensate_start builtin frozen=authorized cached=0
+release9.log:PASS raft_ctx::has_write_quorum builtin frozen=majority cached=0
+release9.log:PASS workload_ctx::deployment_reconcile_delta builtin frozen=delta,bounded_cleanup cached=0
+release9.log:PASS state_space::bucket builtin frozen=in_range cached=0
+release9.log:PASS workload_ctx::watch_history_expired builtin frozen=expired cached=0
+release9.log:PASS workload_ctx::hpa_sample_target builtin frozen=stable cached=0
+release9.log:PASS DeploymentReconcile 2 bounds, 3 mutants per bound
+release9.log:PASS ResourceVersionCAS 2 bounds, 3 mutants per bound
+release9.log:PASS AgentJoinAndLeaseFailover 2 bounds, 3 mutants per bound
+release9.log:PASS PvcBindingAndJobCompletion 2 bounds, 3 mutants per bound
+release9.log:PASS SecretRotation 2 bounds, 5 mutants per bound
