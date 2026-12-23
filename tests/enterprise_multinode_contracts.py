@@ -1942,6 +1942,48 @@ def run_block3_raft_ha_and_crossnode_relay(tmp: Path, demo_tar: Path, tag: str):
                     assert reply.status == 200 and body.strip() == b"hello-r2", (path, reply.status, body)
         print("  [OK] server and agent Service src routes reach the remote Pod")
 
+        # A local Pod with a matching label is not evidence that a different
+        # source owns that label. Keep the same listener and remote backend.
+        pods = "/api/v1/namespaces/default/pods"
+        policies = "/apis/networking.k8s.io/v1/namespaces/default/networkpolicies"
+        api_json(p1, "POST", pods, tok, {
+            "metadata": {"name": "policy-client", "labels": {"caller": "trusted"}},
+            "spec": {"nodeName": "raft-n1", "containers": [
+                {"name": "c", "image": tag, "command": ["/bin/hello", "web", "local-client"]}]},
+        }, ca_path=ca1)
+        def client_status():
+            return api_json(p1, "GET", pods + "/policy-client", tok, ca_path=ca1)[1]["status"]
+        wait_until(lambda: client_status()["phase"] == "Running", "policy client Running")
+        client_ip = client_status()["podIP"]
+        assert client_ip and client_ip != "192.0.2.171"
+        api_json(p1, "POST", policies, tok, {
+            "metadata": {"name": "require-client"},
+            "spec": {"podSelector": {"matchLabels": {"only-r2": "yes"}},
+                     "ingress": [{"from": [{"podSelector": {"matchLabels": {"caller": "trusted"}}}]}]},
+        }, ca_path=ca1)
+
+        def check_remote(source, allowed):
+            address = ("127.0.0.1", source_listener(d1 / "krun/overlay-routes.txt"))
+            with socket.create_connection(address, timeout=5) as conn:
+                conn.sendall(f"SRC {source}\nGET / HTTP/1.1\r\nHost: remote-web\r\nConnection: close\r\n\r\n".encode())
+                if not allowed:
+                    try:
+                        assert conn.recv(1) == b"", "unrelated source inherited trusted client labels"
+                    except ConnectionResetError:
+                        pass
+                    return
+                with http.client.HTTPResponse(conn) as reply:
+                    reply.begin()
+                    assert reply.status == 200 and reply.read().strip() == b"hello-r2"
+
+        check_remote(client_ip, True)
+        check_remote("192.0.2.171", False)
+        check_remote(client_ip, True)
+        api_json(p1, "DELETE", policies + "/require-client", tok, ca_path=ca1)
+        check_remote("192.0.2.171", True)
+        api_json(p1, "DELETE", pods + "/policy-client", tok, expected=(200, 202, 204), ca_path=ca1)
+        print("PASS remote Service rejects unrelated source despite matching local Pod labels")
+
         # Exercise mTLS client-cert forwarding + node_relay errors BEFORE disrupting Raft terms!
         st_roles = {pp: api_json(pp, "GET", "/_k3s/raft/status", tok, ca_path=ca1)[1].get("role") for pp in (p1, p2, p3)}
         leader_p = next((pp for pp, r in st_roles.items() if r == "leader"), p1)
