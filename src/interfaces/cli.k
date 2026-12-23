@@ -3524,10 +3524,12 @@ thread_fn reconcile_bg_thread(tick_ms: i32, sctx: k8s_router::ServerCtx, db_path
     var stats: u8[>..] = [];
     k8s_router::sync_server_manifests(data_dir[..], sctx, db, hub, applied_manifests);
     var last_checkpoint = clock_ns() / 1000000;
+    var immediate_next = false;
     while true {
         let _, stop = qpoll<ReconcileStop>();
         if stop { break; }
-        let target_wait: i64 = if tick_ms > 0 { tick_ms as i64 } else { 100 };
+        let target_wait: i64 = if immediate_next { 0 } else if tick_ms > 0 { tick_ms as i64 } else { 100 };
+        immediate_next = false;
         var waited: i64 = 0;
         var stop2 = false;
         while waited < target_wait {
@@ -3557,6 +3559,9 @@ thread_fn reconcile_bg_thread(tick_ms: i32, sctx: k8s_router::ServerCtx, db_path
             service_routes::sync(db,sctx.krun,sctx.node_name[..],routes);
         }
         k8s_router::run_reconcile_pass(sctx, db, hub, now, stats);
+        if stats[..] != "{\"controller_ops\":0,\"scheduled\":0,\"kubelet_ops\":0,\"endpoints_synced\":0}" {
+            immediate_next = true;
+        }
         if raft_cluster::is_leader_or_standalone(data_dir[..]) {
             let _, _ = kboot_orm::outbox_reclaim_expired(db, now);
             let _ = kboot_orm::cache_prune_expired(db, now);

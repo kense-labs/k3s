@@ -870,18 +870,22 @@ fn run_sub_container(rt: const RuntimeClient&, sid: const u8[:], sandbox: const 
 
 fn create_pod_container(rt: const RuntimeClient&, pod: const workload_ctx::PodAggregate&, cm: const u8[:],
                         secret: const u8[:], bind: const u8[:], node_ip: const u8[:], readonly: bool,
-                        sid: u8[>..]&, cid: u8[>..]&, sa_dir: const u8[:] = "") -> i64 {
+                        sid: u8[>..]&, cid: u8[>..]&, sa_dir: const u8[:] = "", batch_locked: bool = false) -> i64 {
     var config: u8[>..] = []; var sandbox: u8[>..] = [];
     var receipt: u8[>..] = [];
     receipt_path(rt,pod.node_uid[..],pod.meta.id[..],receipt);
     var start_lock = kboot_orm::Db { .. };
     defer kboot_orm::db_close(start_lock);
     if receipt.len > 0 {
-        if !lock_receipts(rt,start_lock) { return -1; }
-        // Another reconciler may have committed after our batch inventory.
-        var current: WorkerContainer[>..] = [];
-        if !worker_inventory(rt,pod.node_name[..],pod.node_uid[..],current,pod.meta.id[..]) ||
-           current.len != 0 || !recover_sandbox(rt,pod,receipt[..]) { return -1; }
+        if batch_locked {
+            if !recover_sandbox(rt,pod,receipt[..]) { return -1; }
+        } else {
+            if !lock_receipts(rt,start_lock) { return -1; }
+            // Another reconciler may have committed after our batch inventory.
+            var current: WorkerContainer[>..] = [];
+            if !worker_inventory(rt,pod.node_name[..],pod.node_uid[..],current,pod.meta.id[..]) ||
+               current.len != 0 || !recover_sandbox(rt,pod,receipt[..]) { return -1; }
+        }
     }
     sandbox_config(pod,sandbox,rt.cluster_dns[..]);
     if rt.private_kubelet && pod.host_port > 0 {
@@ -1033,7 +1037,8 @@ fn encode_dockerconfig_auth(docker_json: const u8[:], image_ref: const u8[:], au
 fn prepare_pod_container(rt: const RuntimeClient&, pod: const workload_ctx::PodAggregate&, cm: const u8[:],
                          secret: const u8[:], bind: const u8[:], node_ip: const u8[:],
                          sid: u8[>..]&, cid: u8[>..]&, st: runtime_ctx::ContainerState&,
-                         sa_dir: const u8[:] = "", pull_auth: const u8[:] = "") -> i64 {
+                         sa_dir: const u8[:] = "", pull_auth: const u8[:] = "",
+                         batch_locked: bool = false, verified_image: const u8[:] = "") -> i64 {
     sid.clear(); cid.clear();
     if pod.meta.id.len == 0 || pod.node_name.len == 0 { return -1; }
     var pull_policy: u8[..15] = "IfNotPresent";
@@ -1045,28 +1050,31 @@ fn prepare_pod_container(rt: const RuntimeClient&, pod: const workload_ctx::PodA
             if pp.len > 0 { pull_policy = kboot_ddd::clip(pp, 15); }
         }
     }
-    var image: u8[>..] = []; var req: u8[>..] = []; var pull_req: u8[>..] = []; var resp: u8[>..] = []; var err: u8[>..] = [];
-    krun_cri::pb_write_string_field(image,1,pod.image[..]);
-    krun_cri::pb_write_submsg_always(req,1,image[..]);
-    pull_req.append(req[..]);
-    if pull_auth.len > 0 { krun_cri::pb_write_submsg_always(pull_req, 2, pull_auth); }
-    if pull_policy[..] == "Always" && !rt.background_pull {
-        let _ = rpc(rt,"PullImage",pull_req[..],resp,err);
-    }
-    resp.clear(); err.clear();
-    if rpc(rt,"ImageStatus",req[..],resp,err) != 0 { return -1; }
-    if !value(resp[..],1,image) {
-        if pull_policy[..] == "Never" { st.image_rejected = true; return -1; }
-        if rt.background_pull {
-            let _, available = qpoll<PullSlot>();
-            if available { qput(PullRequest { image: pod.image }); }
-            return -1;
+    let image_prechecked = pull_policy[..] != "Always" && verified_image.len > 0 && verified_image == pod.image[..];
+    if !image_prechecked {
+        var image: u8[>..] = []; var req: u8[>..] = []; var pull_req: u8[>..] = []; var resp: u8[>..] = []; var err: u8[>..] = [];
+        krun_cri::pb_write_string_field(image,1,pod.image[..]);
+        krun_cri::pb_write_submsg_always(req,1,image[..]);
+        pull_req.append(req[..]);
+        if pull_auth.len > 0 { krun_cri::pb_write_submsg_always(pull_req, 2, pull_auth); }
+        if pull_policy[..] == "Always" && !rt.background_pull {
+            let _ = rpc(rt,"PullImage",pull_req[..],resp,err);
         }
-        if rpc(rt,"PullImage",pull_req[..],resp,err) != 0 { st.image_rejected = true; return -1; }
+        resp.clear(); err.clear();
+        if rpc(rt,"ImageStatus",req[..],resp,err) != 0 { return -1; }
+        if !value(resp[..],1,image) {
+            if pull_policy[..] == "Never" { st.image_rejected = true; return -1; }
+            if rt.background_pull {
+                let _, available = qpoll<PullSlot>();
+                if available { qput(PullRequest { image: pod.image }); }
+                return -1;
+            }
+            if rpc(rt,"PullImage",pull_req[..],resp,err) != 0 { st.image_rejected = true; return -1; }
+        }
     }
     var cleanup = true;
     defer { if cleanup && sid.len > 0 { let _ = remove_sandbox(rt,sid[..]); } }
-    let crc = create_pod_container(rt,pod,cm,secret,bind,node_ip,false,sid,cid,sa_dir);
+    let crc = create_pod_container(rt,pod,cm,secret,bind,node_ip,false,sid,cid,sa_dir,batch_locked);
     if crc <= -1000 {
         let raw_if = -(crc + 1000);
         let f_idx = raw_if / 1000;
@@ -1093,7 +1101,7 @@ fn finish_pod_launch(rt: const RuntimeClient&, pod: const workload_ctx::PodAggre
                      st: runtime_ctx::ContainerState&, sa_dir: const u8[:] = "") -> bool {
     var cleanup = true;
     defer { if cleanup && sid.len > 0 { let _ = remove_sandbox(rt,sid); } }
-    if launch_container(rt,pod,sid,cid,st,cleanup) != 0 {
+    if launch_container(rt,pod,sid[..],cid[..],st,cleanup) != 0 {
         print("k3s cri: launch_container failed for ", pod.ns[..], "/", pod.name[..], "\n");
         return false;
     }

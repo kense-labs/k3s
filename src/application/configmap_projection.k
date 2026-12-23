@@ -1097,7 +1097,7 @@ fn sa_private_dir(data_dir: const u8[:], pod: const workload_ctx::PodAggregate&,
 }
 
 fn project_sa(data_dir: const u8[:], ca_cert_path: const u8[:], jwt_secret: const u8[:],
-              pod: const workload_ctx::PodAggregate&, sa_dir_out: u8[>..]&) -> bool {
+              pod: const workload_ctx::PodAggregate&, sa_dir_out: u8[>..]&, cached_ca: const u8[:] = "") -> bool {
     sa_dir_out.clear();
     if data_dir.len == 0 || ca_cert_path.len == 0 || jwt_secret.len == 0 { return true; }
     var sa_name: u8[..63] = "default";
@@ -1143,9 +1143,11 @@ fn project_sa(data_dir: const u8[:], ca_cert_path: const u8[:], jwt_secret: cons
         let stage = str(parent[..], "/", tag[..]);
         if stat_kind(stage[..], false) != 0 || !make_dir(stage[..]) { return false; }
         var ca_pem: u8[>..] = [];
-        let ok = read_file(ca_cert_path, ca_pem) && ca_pem.len > 0 &&
+        let have_ca = if cached_ca.len > 0 { true } else { read_file(ca_cert_path, ca_pem) && ca_pem.len > 0 };
+        let ca_bytes: const u8[:] = if cached_ca.len > 0 { cached_ca } else { ca_pem[..] };
+        let ok = have_ca &&
                  write_file(str(stage[..], "/token")[..], tok[..]) && chmod(str(stage[..], "/token")[..], 420) &&
-                 write_file(str(stage[..], "/ca.crt")[..], ca_pem[..]) && chmod(str(stage[..], "/ca.crt")[..], 420) &&
+                 write_file(str(stage[..], "/ca.crt")[..], ca_bytes) && chmod(str(stage[..], "/ca.crt")[..], 420) &&
                  write_file(str(stage[..], "/namespace")[..], pod.ns[..]) && chmod(str(stage[..], "/namespace")[..], 420) &&
                  chmod(stage[..], 493) && rename_file(stage[..], root[..]);
         if !ok {
