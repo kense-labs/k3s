@@ -1,0 +1,56 @@
+k v0.9.3-3-g3b7fb1f-dirty (runtime 2cc3ef25422c)
+PASS cluster_ctx::namespace_snapshot_valid builtin frozen=positive,consistent,accepted cached=0
+PASS enterprise_ctx::policy_flow_allowed builtin frozen=destination,source,permitted cached=0
+PASS enterprise_ctx::policy_port_protocol builtin frozen=default_tcp,match_transport cached=0
+PASS enterprise_ctx::policy_scan_allows builtin frozen=decision cached=0
+PASS cluster_ctx::audited_access_code builtin frozen=unavailable,preserved cached=0
+PASS cluster_ctx::valid_audit_path builtin frozen=bounded cached=0
+PASS cluster_ctx::status_protocol_allowed builtin frozen=guarded cached=0
+PASS workload_ctx::host_port_conflict builtin frozen=overlaps cached=0
+PASS workload_ctx::deletion_generation builtin frozen=rejected,successor cached=0
+PASS workload_ctx::allow_host_ports builtin frozen=authorized cached=0
+PASS cluster_ctx::worker_trim_due builtin frozen=eligible cached=0
+PASS enterprise_ctx::quota_fits builtin frozen=bounded cached=0
+PASS cluster_ctx::proxy_thread_started builtin frozen=valid cached=0
+PASS cluster_ctx::initial_tls_workers builtin frozen=bounded,fixed,idle cached=0
+PASS cluster_ctx::tls_activation_fd builtin frozen=owner,exact cached=0
+PASS proto_layout::row_offset builtin frozen=valid,bounded,exact cached=0
+PASS cluster_ctx::tls_workers_ready builtin frozen=complete cached=0
+PASS cluster_ctx::overlay_growth_slot builtin frozen=eligible cached=0
+PASS cluster_ctx::proxy_should_forward builtin frozen=live cached=0
+PASS config_ctx::configmap_value_fits builtin frozen=bounded cached=0
+PASS cluster_ctx::admitted_extra_fits builtin frozen=complete cached=0
+PASS workload_ctx::pull_volume_image builtin frozen=forbidden,needed cached=0
+PASS workload_ctx::can_place_daemon builtin frozen=current,available cached=0
+PASS workload_ctx::certificate_lifetime builtin frozen=defaulted,exact,rejected cached=0
+PASS cluster_ctx::dns_proxy_ready builtin frozen=paired cached=0
+PASS workload_ctx::projection_lifetime builtin frozen=bounded,valid,exact,capped cached=0
+PASS workload_ctx::allow_pod_identity builtin frozen=bound cached=0
+PASS raft_ctx::expire_turn builtin frozen=held,advanced,ordered cached=0
+PASS raft_ctx::covered_by_round builtin frozen=covered cached=0
+PASS raft_ctx::can_capture_catchup builtin frozen=unbound cached=0
+PASS ieee_crc::table_index builtin frozen=bounded,low cached=0
+PASS raft_ctx::campaign_current builtin frozen=current cached=0
+PASS cluster_ctx::defer_snapshot builtin frozen=bounded cached=0
+PASS workload_ctx::valid_trust_projection builtin frozen=permitted cached=0
+PASS workload_ctx::may_project_volume builtin frozen=authorized cached=0
+PASS raft_ctx::can_publish_join builtin frozen=stable cached=0
+PASS cluster_ctx::valid_policy_reference builtin frozen=bounded cached=0
+PASS cluster_ctx::may_read_pod_source builtin frozen=live cached=0
+PASS cluster_ctx::checkpoint_retry_window builtin frozen=bounded cached=0
+PASS cluster_ctx::retry_secret_checkpoint builtin frozen=contention cached=0
+PASS cluster_ctx::secret_wal_cleared builtin frozen=truncated cached=0
+PASS cluster_ctx::checkpoint_due builtin frozen=elapsed cached=0
+PASS workload_ctx::compensate_start builtin frozen=authorized cached=0
+PASS raft_ctx::has_write_quorum builtin frozen=majority cached=0
+PASS workload_ctx::deployment_reconcile_delta builtin frozen=delta,bounded_cleanup cached=0
+PASS state_space::bucket builtin frozen=in_range cached=0
+PASS workload_ctx::watch_history_expired builtin frozen=expired cached=0
+PASS workload_ctx::hpa_sample_target builtin frozen=stable cached=0
+PASS Raft quorum equivalence and intersection safety for all N>=1, 4 counterexamples
+PASS Raft 4 KiB page delta bounds and exact framing, 2 counterexamples
+PASS source dependency direction and direct domain I/O in 38 modules
+PASS six invalid dependency and I/O mutations rejected
+PASS mTLS audit failure 503, retained denials, worker rollback, rotation and 80 concurrent reads
+PASS indexed source lookup denies ambiguous Pod IP and recovers after termination
+PASS policy scan denies partial reads and missing tables, restores access and enforces isolation

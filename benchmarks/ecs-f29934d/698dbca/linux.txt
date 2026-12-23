@@ -1,0 +1,44 @@
+f64311c8963246ce0fab30b725f4b8e7a192ebd0c100518205e8c4b5752f867a  ../release89/k3s/build/k3s
+50c67f79bc798d8402cdda7272b5f6aae3a6b2f9ab0a144881ba4f64453abc05  k3s/build/k3s
+286898e87734733680ae3a8e6fb1f636137bc8492f7c97a078d527879ac99f16  k3s/build/db-fault
+68878bc97c6cce89ddf44112a99d8cd80d1043505aee05dba150a138b61ac6f4  k3s/k.lock
+28e6c6c58e10aae4c7e99a1b3d0e15c85163dfc106e1f37ab6910143a9501c7c  k3s/build/runtime/knix
+d5174e7b0af298ae33f8ad9dcbbda8293ea13b7655f5b92b30cd2571f9647fb4  k3s/build/runtime/krun
+67aed8797c3e5f9e1fe192591d572d6235ef9bf39322440e42fea99c6459ff45  k3s/tests/sqlite_failures.py
+b7cb1d7eb1a5c8306cc7a6bf53d56f187b7f181bfe1dfe05947358f39af956bd  k3s/tests/bench_read_tail.py
+ad6b0a993104a25431e33689048daa021c446e0dbe084da22ab3efe4cea65107  ../release13/diag/go-amd64
+  [OK] NamespaceList refuses partial scans and pins rows and revision across a WAL commit
+  [OK] SQLite open, bind and cursor failures preserve cluster state and allow retry
+Finished with result: success
+Service runtime: 5.751s
+Running as unit: k3s-read-abba90.service
+1 89 1 thread 3472.1 0.863
+1 89 1 process 3953.2 0.611
+1 89 8 thread 3905.3 6.708
+1 89 8 process 12707.9 2.084
+1 89 32 thread 3982.5 27.919
+1 89 32 process 15577.7 6.802
+2 90 1 thread 3878.7 0.49
+2 90 1 process 3685.9 1.272
+2 90 8 thread 3863.4 6.875
+2 90 8 process 14190.1 1.682
+2 90 32 thread 3915.6 27.14
+2 90 32 process 15346.3 6.855
+3 90 1 thread 3534.8 1.073
+3 90 1 process 3274.7 0.957
+3 90 8 thread 3565.0 7.709
+3 90 8 process 11839.4 2.403
+3 90 32 thread 3688.5 30.682
+3 90 32 process 13548.2 8.338
+4 89 1 thread 3536.8 1.148
+4 89 1 process 3517.3 0.989
+4 89 8 thread 3704.6 7.285
+4 89 8 process 12696.2 2.244
+4 89 32 thread 3885.3 28.477
+4 89 32 process 16390.0 6.323
+Finished with result: success
+Main processes terminated with: code=exited/status=0
+Service runtime: 2min 12.070s
+CPU time consumed: 5min 33.702s
+Memory peak: 595.4M
+Memory swap peak: 0B
