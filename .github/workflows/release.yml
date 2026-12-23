@@ -75,6 +75,9 @@ jobs:
       - name: Verify worker access, node writes, gateway ownership, CRI cleanup, namespace cleanup, Secret rotation and metadata writes
         working-directory: k3s
         run: TLA2TOOLS_JAR=.tools/tla2tools.jar bash tests/verify_cri.sh
+      - name: Check Pod start ownership and host port publication proofs
+        working-directory: k3s
+        run: TLA2TOOLS_JAR=.tools/tla2tools.jar python3 -B specs/ownership/verify.py
       - name: Verify all ten K3s TLA+ models with TLC
         working-directory: k3s
         run: |

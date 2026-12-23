@@ -73,6 +73,9 @@ jobs:
       - name: Check Raft admission, response safety and mutations
         working-directory: k3s
         run: TLA2TOOLS_JAR=.tools/tla2tools.jar python3 -B tests/verify_raft_admission.py
+      - name: Check Pod start ownership and host port publication proofs
+        working-directory: k3s
+        run: TLA2TOOLS_JAR=.tools/tla2tools.jar python3 -B specs/ownership/verify.py
       - name: Verify all ten K3s TLA+ models with TLC
         working-directory: k3s
         run: |
