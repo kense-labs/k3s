@@ -38,8 +38,12 @@ def exercise(api, root, port):
     api.create(base+"secrets","credential",stringData={"value":"scoped","private":"not-mounted"})
     with process(agent) as node:
         until(lambda: doctor(worker),"worker gateway",node)
-        until(lambda: any(n["metadata"]["name"]=="managed-worker"
-                          for n in api.call("/api/v1/nodes")["items"]),"worker registration",node)
+        # Registration precedes the first healthy runtime heartbeat. A bound
+        # Pod requires a live lease, even when the gateway already answers.
+        until(lambda: any(n["metadata"]["name"]=="managed-worker" and
+                          any(c["type"]=="Ready" and c["status"]=="True"
+                              for c in n["status"]["conditions"])
+                          for n in api.call("/api/v1/nodes")["items"]),"worker Ready",node)
         items = [{"key":"value","path":"path/to/value"}]
         config_items = items + [{"key":"core","path":"Corefile"},{"key":"host","path":"NodeHosts"}]
         volumes = [{"name":"settings","configMap":{"name":"setting","items":config_items}},
