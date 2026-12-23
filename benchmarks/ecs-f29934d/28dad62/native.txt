@@ -38,3 +38,29 @@ TLC PodStartOwnership leak 36 26 0 states left on queue Invariant RetireAborted 
 TLC PodStartOwnership unfair 36 26 0 states left on queue Temporal property Settles was violated.
 PASS managed and standalone TLS initial capacity, 2 counterexamples
 PASS TLS growth request capacity and monotonic worker targets, 3 counterexamples
+PASS: dualstart Running V3; original CID; one start; one event; CRI empty
+PASS: dualburst Running V3; original CID; one start; one event; CRI empty
+PASS dualburst-2 cid=210df23b0be2d176dbf720522b2263fd rpc=2 accepted=1 fork=1 child=92897 main=1
+PASS: dualburst Running V3; original CID; one start; one event; CRI empty
+PASS dualburst-4 cid=7aedb65bcc2b642be6253db4e1858d78 rpc=4 accepted=1 fork=1 child=93012 main=1
+PASS: dualburst Running V3; original CID; one start; one event; CRI empty
+PASS dualburst-8 cid=f00acab7c4c74d24761215314a83eaa3 rpc=8 accepted=1 fork=1 child=93109 main=1
+PASS: dualburst Running V3; original CID; one start; one event; CRI empty
+PASS: dualwrite Running V3; original CID; one start; one event; CRI empty
+PASS: dualstart Running V3; original CID; one start; one event; CRI empty
+PASS: dualbind Running V3; original CID; one start; one event; CRI empty
+PASS: dualexit Failed V3; original CID; one start; one event; CRI empty
+PASS: two stale recovery writes after deletion; no resurrection
+PASS: reexit Failed V3; original CID; one start; one event; CRI empty
+PASS: recreate Running V3; original CID; one start; one event; CRI empty
+PASS: rerun Running V3; original CID; one start; one event; CRI empty
+PASS: committed Running V3; original CID; one start; one event; CRI empty
+PASS: retry Running V3; original CID; one start; one event; CRI empty
+PASS: inventory Running V3; original CID; one start; one event; CRI empty
+PASS: created Running V3; original CID; one start; one event; CRI empty
+PASS: ambiguous inventory deferred; original CID rebound once; one start; CRI empty
+PASS: exit-0 Succeeded V3; original CID; one start; one event; CRI empty
+PASS: exit-7 Failed V3; original CID; one start; one event; CRI empty
+PASS: exit-137 Failed V3; original CID; one start; one event; CRI empty
+k3s-node-1 two attempts seconds 0.887 stop+remove ms [41.75, 43.935]
+managed-worker two attempts seconds 0.835 stop+remove ms [41.108, 40.757]
