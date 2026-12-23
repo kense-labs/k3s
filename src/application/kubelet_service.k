@@ -515,47 +515,172 @@ fn fail_host_port_conflict(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHu
     return true;
 }
 
-struct PodStartJob {
-    idx: i64 = -1,
-    pod: workload_ctx::PodAggregate = workload_ctx::PodAggregate { .. },
-    cm_env: u8[..4095] = "",
-    sec_env: u8[..4095] = "",
-    bind_host_path: u8[..511] = "",
-    node_ip: u8[..63] = "",
-    sa_dir: u8[..511] = "",
-    pull_auth: u8[..1023] = "",
+fn pack_i64(buf: u8[>..]&, v: i64) {
+    let u = v as u64;
+    for i in 8 { buf.push(((u >> (i * 8)) & 255) as! u8); }
 }
 
-struct PodStartDone {
-    idx: i64 = -1,
-    started: bool = false,
-    cid: u8[..127] = "",
-    state: runtime_ctx::ContainerState = runtime_ctx::ContainerState { .. },
+fn unpack_i64(raw: const u8[:], pos: i64&, out: i64&) -> bool {
+    if pos + 8 > raw.len { return false; }
+    var u: u64 = 0;
+    for i in 8 { u |= (raw[pos + i] as u64) << (i * 8); }
+    pos += 8;
+    out = u as i64;
+    return true;
 }
 
-thread_fn pod_start_worker_thread(work_ch: channel::Channel<PodStartJob>, done_ch: channel::Channel<PodStartDone>,
+fn pack_bytes(buf: u8[>..]&, s: const u8[:]) {
+    pack_i64(buf, s.len);
+    if s.len > 0 { buf.append(s); }
+}
+
+fn unpack_bytes(raw: const u8[:], pos: i64&, out: u8[>..]&) -> bool {
+    out.clear();
+    var n: i64 = 0;
+    if !unpack_i64(raw, pos, n) || n < 0 || pos + n > raw.len { return false; }
+    if n > 0 { out.append(raw[pos..pos + n]); pos += n; }
+    return true;
+}
+
+fn pack_pod_start_job(idx: i64, pod: const workload_ctx::PodAggregate&,
+                      cm_env: const u8[:], sec_env: const u8[:], bind_host_path: const u8[:],
+                      node_ip: const u8[:], sa_dir: const u8[:], pull_auth: const u8[:], out: u8[>..]&) {
+    out.clear();
+    pack_i64(out, idx);
+    pack_bytes(out, pod.meta.id[..]);
+    pack_bytes(out, pod.container_name[..]);
+    let flags: i64 = (if pod.security.privileged { 1 } else { 0 }) |
+                     (if pod.security.run_as_non_root { 2 } else { 0 }) |
+                     (if pod.security.deny_escalation { 4 } else { 0 }) |
+                     (if pod.security.read_only_root_fs { 8 } else { 0 }) |
+                     (if pod.security.host_network { 16 } else { 0 });
+    pack_i64(out, flags);
+    pack_i64(out, pod.security.uid);
+    pack_i64(out, pod.security.gid);
+    pack_bytes(out, pod.annotations_json[..]);
+    pack_bytes(out, pod.ns[..]);
+    pack_bytes(out, pod.name[..]);
+    pack_bytes(out, pod.image[..]);
+    pack_bytes(out, pod.command[..]);
+    pack_bytes(out, pod.args[..]);
+    pack_bytes(out, pod.env_json[..]);
+    pack_bytes(out, pod.labels_json[..]);
+    pack_i64(out, pod.container_port);
+    pack_i64(out, pod.host_port);
+    pack_bytes(out, pod.restart_policy[..]);
+    pack_bytes(out, pod.node_name[..]);
+    pack_bytes(out, pod.node_uid[..]);
+    pack_bytes(out, pod.pod_ip[..]);
+    pack_bytes(out, pod.owner_uid[..]);
+    pack_bytes(out, pod.pvc_name[..]);
+    pack_bytes(out, pod.mount_path[..]);
+    pack_bytes(out, pod.extra[..]);
+    pack_bytes(out, cm_env);
+    pack_bytes(out, sec_env);
+    pack_bytes(out, bind_host_path);
+    pack_bytes(out, node_ip);
+    pack_bytes(out, sa_dir);
+    pack_bytes(out, pull_auth);
+}
+
+fn unpack_pod_start_job(raw: const u8[:], idx: i64&, pod: workload_ctx::PodAggregate&,
+                        cm_env: u8[>..]&, sec_env: u8[>..]&, bind_host_path: u8[>..]&,
+                        node_ip: u8[>..]&, sa_dir: u8[>..]&, pull_auth: u8[>..]&) -> bool {
+    var pos: i64 = 0;
+    var tmp: u8[>..] = [];
+    var flags: i64 = 0;
+    if !unpack_i64(raw, pos, idx) { return false; }
+    if !unpack_bytes(raw, pos, tmp) { return false; } pod.meta.id = kboot_ddd::clip(tmp[..], 63);
+    if !unpack_bytes(raw, pos, tmp) { return false; } pod.container_name = kboot_ddd::clip(tmp[..], 63);
+    if !unpack_i64(raw, pos, flags) || !unpack_i64(raw, pos, pod.security.uid) || !unpack_i64(raw, pos, pod.security.gid) { return false; }
+    pod.security.privileged = (flags & 1) != 0;
+    pod.security.run_as_non_root = (flags & 2) != 0;
+    pod.security.deny_escalation = (flags & 4) != 0;
+    pod.security.read_only_root_fs = (flags & 8) != 0;
+    pod.security.host_network = (flags & 16) != 0;
+    if !unpack_bytes(raw, pos, tmp) { return false; } pod.annotations_json = kboot_ddd::clip(tmp[..], 4095);
+    if !unpack_bytes(raw, pos, tmp) { return false; } pod.ns = kboot_ddd::clip(tmp[..], 63);
+    if !unpack_bytes(raw, pos, tmp) { return false; } pod.name = kboot_ddd::clip(tmp[..], 253);
+    if !unpack_bytes(raw, pos, tmp) { return false; } pod.image = kboot_ddd::clip(tmp[..], 255);
+    if !unpack_bytes(raw, pos, tmp) { return false; } pod.command = kboot_ddd::clip(tmp[..], 4095);
+    if !unpack_bytes(raw, pos, tmp) { return false; } pod.args = kboot_ddd::clip(tmp[..], 8191);
+    if !unpack_bytes(raw, pos, tmp) { return false; } pod.env_json = kboot_ddd::clip(tmp[..], 1023);
+    if !unpack_bytes(raw, pos, tmp) { return false; } pod.labels_json = kboot_ddd::clip(tmp[..], 511);
+    if !unpack_i64(raw, pos, pod.container_port) || !unpack_i64(raw, pos, pod.host_port) { return false; }
+    if !unpack_bytes(raw, pos, tmp) { return false; } pod.restart_policy = kboot_ddd::clip(tmp[..], 15);
+    if !unpack_bytes(raw, pos, tmp) { return false; } pod.node_name = kboot_ddd::clip(tmp[..], 63);
+    if !unpack_bytes(raw, pos, tmp) { return false; } pod.node_uid = kboot_ddd::clip(tmp[..], 63);
+    if !unpack_bytes(raw, pos, tmp) { return false; } pod.pod_ip = kboot_ddd::clip(tmp[..], 63);
+    if !unpack_bytes(raw, pos, tmp) { return false; } pod.owner_uid = kboot_ddd::clip(tmp[..], 63);
+    if !unpack_bytes(raw, pos, tmp) { return false; } pod.pvc_name = kboot_ddd::clip(tmp[..], 63);
+    if !unpack_bytes(raw, pos, tmp) { return false; } pod.mount_path = kboot_ddd::clip(tmp[..], 127);
+    if !unpack_bytes(raw, pos, tmp) { return false; } pod.extra = kboot_ddd::clip(tmp[..], 65535);
+    if !unpack_bytes(raw, pos, cm_env) || !unpack_bytes(raw, pos, sec_env) ||
+       !unpack_bytes(raw, pos, bind_host_path) || !unpack_bytes(raw, pos, node_ip) ||
+       !unpack_bytes(raw, pos, sa_dir) || !unpack_bytes(raw, pos, pull_auth) { return false; }
+    return pos == raw.len;
+}
+
+fn pack_pod_start_done(idx: i64, started: bool, cid: const u8[:], st: const runtime_ctx::ContainerState&, out: u8[>..]&) {
+    out.clear();
+    pack_i64(out, idx);
+    let flags: i64 = (if started { 1 } else { 0 }) |
+                     (if st.image_rejected { 2 } else { 0 }) |
+                     (if st.running { 4 } else { 0 });
+    pack_i64(out, flags);
+    pack_i64(out, st.exit_code);
+    pack_bytes(out, cid);
+    pack_bytes(out, st.image_ref[..]);
+    pack_bytes(out, st.image_id[..]);
+    pack_bytes(out, st.id[..]);
+    pack_bytes(out, st.uid[..]);
+    pack_bytes(out, st.sandbox_id[..]);
+    pack_bytes(out, st.log_path[..]);
+    pack_bytes(out, st.status[..]);
+    pack_bytes(out, st.ip_address[..]);
+}
+
+fn unpack_pod_start_done(raw: const u8[:], idx: i64&, started: bool&, cid: u8[>..]&, st: runtime_ctx::ContainerState&) -> bool {
+    var pos: i64 = 0;
+    var flags: i64 = 0;
+    var tmp: u8[>..] = [];
+    if !unpack_i64(raw, pos, idx) || !unpack_i64(raw, pos, flags) || !unpack_i64(raw, pos, st.exit_code) { return false; }
+    started = (flags & 1) != 0;
+    st.image_rejected = (flags & 2) != 0;
+    st.running = (flags & 4) != 0;
+    if !unpack_bytes(raw, pos, cid) { return false; }
+    if !unpack_bytes(raw, pos, tmp) { return false; } st.image_ref = kboot_ddd::clip(tmp[..], 255);
+    if !unpack_bytes(raw, pos, tmp) { return false; } st.image_id = kboot_ddd::clip(tmp[..], 255);
+    if !unpack_bytes(raw, pos, tmp) { return false; } st.id = kboot_ddd::clip(tmp[..], 127);
+    if !unpack_bytes(raw, pos, tmp) { return false; } st.uid = kboot_ddd::clip(tmp[..], 127);
+    if !unpack_bytes(raw, pos, tmp) { return false; } st.sandbox_id = kboot_ddd::clip(tmp[..], 127);
+    if !unpack_bytes(raw, pos, tmp) { return false; } st.log_path = kboot_ddd::clip(tmp[..], 1023);
+    if !unpack_bytes(raw, pos, tmp) { return false; } st.status = kboot_ddd::clip(tmp[..], 31);
+    if !unpack_bytes(raw, pos, tmp) { return false; } st.ip_address = kboot_ddd::clip(tmp[..], 63);
+    return pos == raw.len;
+}
+
+thread_fn pod_start_worker_thread(work_ch: channel::ByteChannel, done_ch: channel::ByteChannel,
                                   rt: cri_runtime::RuntimeClient) {
+    var cm_env: u8[>..] = []; var sec_env: u8[>..] = []; var bind_host_path: u8[>..] = [];
+    var node_ip: u8[>..] = []; var sa_dir: u8[>..] = []; var pull_auth: u8[>..] = [];
+    var cid: u8[>..] = []; var resp: u8[>..] = [];
     loop {
-        let job, status = channel::try_recv<PodStartJob>(work_ch);
-        if status == 1 {
-            var cid: u8[>..] = [];
-            var st = runtime_ctx::ContainerState { .. };
-            let started = cri_runtime::start_pod(
-                rt, job.pod, job.cm_env[..], job.sec_env[..], job.bind_host_path[..],
-                job.node_ip[..], cid, st, job.sa_dir[..], job.pull_auth[..],
+        let raw, ok = channel::recv_async(work_ch).join();
+        if !ok { break; }
+        var idx: i64 = -1;
+        var pod = workload_ctx::PodAggregate { .. };
+        var st = runtime_ctx::ContainerState { .. };
+        cid.clear();
+        var started = false;
+        if unpack_pod_start_job(raw[..], idx, pod, cm_env, sec_env, bind_host_path, node_ip, sa_dir, pull_auth) {
+            started = cri_runtime::start_pod(
+                rt, pod, cm_env[..], sec_env[..], bind_host_path[..],
+                node_ip[..], cid, st, sa_dir[..], pull_auth[..],
             );
-            let res = PodStartDone {
-                idx: job.idx,
-                started: started,
-                cid: kboot_ddd::clip(cid[..], 127),
-                state: st,
-            };
-            while channel::try_send<PodStartDone>(done_ch, res) == 0 { sleep_ms(1); }
-        } else if status < 0 {
-            break;
-        } else {
-            sleep_ms(1);
         }
+        pack_pod_start_done(idx, started, cid[..], st, resp);
+        let _ = channel::send_async(done_ch, resp[..]).join();
     }
 }
 
@@ -1097,7 +1222,10 @@ fn sync_observed(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClient&
     var inventory: cri_runtime::WorkerContainer[>..] = [];
     var listed = false;
     var available = false;
-    var batch_jobs: PodStartJob[>..] = [];
+    var batch_idx: i64[>..] = [];
+    var batch_blob: u8[>..] = [];
+    var batch_off: i64[>..] = [];
+    var batch_len: i64[>..] = [];
     var deferred_starts: i64[>..] = [];
 
     for i in pods.len {
@@ -1179,9 +1307,10 @@ fn sync_observed(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClient&
                 }
                 var batch_hp_conflict = false;
                 if pod.host_port > 0 || find(pod.extra[..], "\"hostPort\"") >= 0 {
-                    for bi in batch_jobs.len {
-                        if (batch_jobs[bi].pod.host_port > 0 || find(batch_jobs[bi].pod.extra[..], "\"hostPort\"") >= 0) &&
-                           hostport_entries_conflict(pod.extra[..], pod.host_port, batch_jobs[bi].pod.extra[..], batch_jobs[bi].pod.host_port) {
+                    for bi in batch_idx.len {
+                        let prev = pods[batch_idx[bi]];
+                        if (prev.host_port > 0 || find(prev.extra[..], "\"hostPort\"") >= 0) &&
+                           hostport_entries_conflict(pod.extra[..], pod.host_port, prev.extra[..], prev.host_port) {
                             batch_hp_conflict = true;
                             break;
                         }
@@ -1209,87 +1338,72 @@ fn sync_observed(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClient&
                 }
                 var pull_auth: u8[>..] = [];
                 resolve_pull_auth(db, pod, pull_auth);
-                if cm_env.len > 4095 || sec_env.len > 4095 || bind_host_path.len > 511 || sa_dir.len > 511 || pull_auth.len > 1023 {
+                var packed: u8[>..] = [];
+                pack_pod_start_job(i, pod, cm_env[..], sec_env[..], bind_host_path[..], node.internal_ip[..], sa_dir[..], pull_auth[..], packed);
+                if packed.len > 262144 {
                     deferred_starts.push(i);
                     continue;
                 }
-                batch_jobs.push(PodStartJob {
-                    idx: batch_jobs.len,
-                    pod: pod,
-                    cm_env: kboot_ddd::clip(cm_env[..], 4095),
-                    sec_env: kboot_ddd::clip(sec_env[..], 4095),
-                    bind_host_path: kboot_ddd::clip(bind_host_path[..], 511),
-                    node_ip: node.internal_ip,
-                    sa_dir: kboot_ddd::clip(sa_dir[..], 511),
-                    pull_auth: kboot_ddd::clip(pull_auth[..], 1023),
-                });
+                batch_idx.push(i);
+                batch_off.push(batch_blob.len);
+                batch_len.push(packed.len);
+                batch_blob.append(packed[..]);
             }
         } else if pod.node_uid.len > 0 && pod.phase[..] == "Running" {
             if rt.socket_path.len > 0 && inspect_running_pod(db,rt,hub,pod,corr,observations) { ops += 1; }
         }
     }
-    if batch_jobs.len > 0 {
-        let workers = workload_ctx::pod_start_worker_count(batch_jobs.len, 8);
+    if batch_idx.len > 0 {
+        let workers = workload_ctx::pod_start_worker_count(batch_idx.len, 8);
         var ran_parallel = false;
         if workers >= 2 {
-            let work_ch = channel::open<PodStartJob>(workers, 262144);
-            let done_ch = channel::open<PodStartDone>(workers + 4, 8192);
+            let work_ch = channel::open_bytes(batch_idx.len + 2, 262144);
+            let done_ch = channel::open_bytes(batch_idx.len + 2, 8192);
             if work_ch.id != 0 && done_ch.id != 0 {
-                var tids: i64[8] = [-1; 8];
-                var spawned: i64 = 0;
-                for w in workers {
-                    let tid = thread_spawn(pod_start_worker_thread, work_ch, done_ch, rt);
-                    if tid >= 0 { tids[spawned] = tid; spawned += 1; }
+                var pushed: i64 = 0;
+                for bi in batch_idx.len {
+                    let o = batch_off[bi];
+                    let l = batch_len[bi];
+                    if channel::try_send(work_ch, batch_blob[o..o + l]) == 1 { pushed += 1; } else { break; }
                 }
-                if spawned > 0 {
-                    ran_parallel = true;
-                    var sent: i64 = 0;
-                    var received: i64 = 0;
-                    while received < batch_jobs.len {
-                        while sent < batch_jobs.len && sent - received < spawned {
-                            let sr = channel::try_send<PodStartJob>(work_ch, batch_jobs[sent]);
-                            if sr == 1 { sent += 1; } else { break; }
-                        }
-                        if sent == batch_jobs.len && !channel::is_closed(work_ch) {
-                            channel::close(work_ch);
-                        }
-                        let res, status = channel::try_recv<PodStartDone>(done_ch);
-                        if status == 1 {
-                            received += 1;
-                            if res.idx >= 0 && res.idx < batch_jobs.len {
-                                var bpod = batch_jobs[res.idx].pod;
-                                if !res.started {
-                                    if res.state.image_rejected { set_pod_image_backoff(db, bpod.meta.id[..]); }
-                                } else if commit_pod_start(db, rt, hub, bpod, res.cid[..], res.state, corr, false, cluster_cidr6, node_name, relay_secret) {
+                if pushed == batch_idx.len {
+                    channel::close(work_ch);
+                    var tids: i64[8] = [-1; 8];
+                    var spawned: i64 = 0;
+                    for w in workers {
+                        let tid = thread_spawn(pod_start_worker_thread, work_ch, done_ch, rt);
+                        if tid >= 0 { tids[spawned] = tid; spawned += 1; }
+                    }
+                    if spawned > 0 {
+                        ran_parallel = true;
+                        var cid: u8[>..] = [];
+                        for _ in batch_idx.len {
+                            let res_raw, ok = channel::recv_async(done_ch).join();
+                            if !ok { break; }
+                            var r_idx: i64 = -1;
+                            var started = false;
+                            var st = runtime_ctx::ContainerState { .. };
+                            cid.clear();
+                            if unpack_pod_start_done(res_raw[..], r_idx, started, cid, st) && r_idx >= 0 && r_idx < pods.len {
+                                var bpod = pods[r_idx];
+                                if !started {
+                                    if st.image_rejected { set_pod_image_backoff(db, bpod.meta.id[..]); }
+                                } else if commit_pod_start(db, rt, hub, bpod, cid[..], st, corr, false, cluster_cidr6, node_name, relay_secret) {
                                     ops += 1;
                                 }
                             }
-                        } else {
-                            sleep_ms(1);
                         }
+                        for w in spawned { let _ = thread_wait(tids[w]); }
                     }
-                    channel::close(work_ch);
-                    for w in spawned { let _ = thread_wait(tids[w]); }
                 }
             }
             if work_ch.id != 0 { channel::close(work_ch); channel::release(work_ch); }
             if done_ch.id != 0 { channel::close(done_ch); channel::release(done_ch); }
         }
         if !ran_parallel {
-            for bi in batch_jobs.len {
-                var bpod = batch_jobs[bi].pod;
-                var cid: u8[>..] = [];
-                var st = runtime_ctx::ContainerState { .. };
-                let started = cri_runtime::start_pod(
-                    rt, bpod, batch_jobs[bi].cm_env[..], batch_jobs[bi].sec_env[..],
-                    batch_jobs[bi].bind_host_path[..], batch_jobs[bi].node_ip[..],
-                    cid, st, batch_jobs[bi].sa_dir[..], batch_jobs[bi].pull_auth[..],
-                );
-                if !started {
-                    if st.image_rejected { set_pod_image_backoff(db, bpod.meta.id[..]); }
-                } else if commit_pod_start(db, rt, hub, bpod, cid[..], st, corr, false, cluster_cidr6, node_name, relay_secret) {
-                    ops += 1;
-                }
+            for bi in batch_idx.len {
+                var bpod = pods[batch_idx[bi]];
+                if start_scheduled_pod(db, rt, hub, bpod, corr, cluster_cidr6, node_name, relay_secret) { ops += 1; }
             }
         }
     }
