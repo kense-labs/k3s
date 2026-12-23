@@ -1,14 +1,26 @@
 """Do not let one strong dimension or a missed service target earn a pass."""
 import copy
+import json
 import unittest
 
-from bench_efficiency import compare, timeline
+from bench_efficiency import BASE, NAME, audit_counts, compare, timeline
 from check_efficiency import check, check_series
 from inspect_latency import inspect
 from inspect_sync import intervals, overlap
 
 
 class EfficiencyTest(unittest.TestCase):
+    def test_audit_counts(self):
+        def record(method, path):
+            return json.dumps(dict(resource="configmaps", verb=method, requestURI=path,
+                                   kind="Event", stage="ResponseComplete", authMethod="mtls")).encode()+b"\n"
+        get, post = record("GET",BASE+"/"+NAME), record("POST",BASE)
+        self.assertEqual(audit_counts([post,get],1,1),{"GET":1,"POST":1})
+        for bad in ([post],[get,get],[post,get,get],[get,post[:-1]],
+                    [record("GET",BASE),post],[get,b"{"]):
+            with self.assertRaises(ValueError):
+                audit_counts(bad,1,1)
+
     def test_sync_intervals(self):
         entry = " 7 10.010000000: syscalls:sys_enter_fdatasync: fd: 0x3"
         leave = " 7 10.013000000: syscalls:sys_exit_fdatasync: 0x0"

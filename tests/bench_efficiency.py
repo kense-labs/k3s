@@ -95,6 +95,25 @@ def accounting_group():
         group.rmdir()
 
 
+def audit_counts(lines, reads, creates):
+    """Validate sample-only audit totals outside the timed interval."""
+    counts = {"GET": 0, "POST": 0}
+    paths = {"GET": BASE + "/" + NAME, "POST": BASE}
+    for line in lines:
+        event = json.loads(line)
+        if event["resource"] != "configmaps":
+            continue
+        method = event["verb"]
+        if (method not in paths or event["requestURI"] != paths[method]
+                or event["kind"] != "Event" or event["stage"] != "ResponseComplete"
+                or event["authMethod"] != "mtls" or not line.endswith(b"\n")):
+            raise ValueError("unexpected ConfigMap audit record")
+        counts[method] += 1
+    if counts != {"GET": reads, "POST": creates}:
+        raise ValueError(f"ConfigMap audit counts differ from responses: {counts}")
+    return counts
+
+
 def measure(kind, binary, args):
     port = 26443
     with tempfile.TemporaryDirectory() as tmp, accounting_group() as group:
@@ -126,6 +145,9 @@ def measure(kind, binary, args):
                         for i in range(args.clients)]
                 for job in jobs:
                     job.result()
+            audit = Path(tmp) / "audit.jsonl"
+            if kind == "k":
+                offset = audit.stat().st_size
             samples = []
             with concurrent.futures.ThreadPoolExecutor(args.clients) as pool:
                 start = time.monotonic() + .2
@@ -151,6 +173,10 @@ def measure(kind, binary, args):
                         requests_per_cpu_s=len(lat)/cpu, pss_mib=mean, peak_pss_mib=max(samples),
                         qps_per_mib=qps/mean, p99_ms=bench.pct(lat,99),
                         p999_ms=bench.pct(lat,99.9), max_ms=max(lat))
+            if kind == "k":
+                with audit.open("rb") as stream:
+                    stream.seek(offset)
+                    row["audit_counts"] = audit_counts(stream, len(lat)-len(writes), len(writes))
             if args.trace_latency:
                 row["sample_start_mono_ns"] = round(start * 1e9)
                 row["dispatch_and_total_ms"] = timeline(
