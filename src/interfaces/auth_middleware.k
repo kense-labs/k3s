@@ -196,8 +196,8 @@ fn authorize_full(db: const kboot_orm::Db&, id: const AuthIdentity&,
 
 fn write_audit_event(audit_path: const u8[:], id: const AuthIdentity&,
                      method: const u8[:], path: const u8[:], resource: const u8[:],
-                     code: i32) {
-    if audit_path.len == 0 { return; }
+                     code: i32) -> bool {
+    if audit_path.len == 0 { return true; }
     var line: u8[>..] = [];
     format(line, "{\"kind\":\"Event\",\"apiVersion\":\"audit.k8s.io/v1\",\"stage\":\"ResponseComplete\",\"timestampMs\":", kboot_ddd::now_ms(), ",\"user\":");
     json::format_string(line, if id.authenticated { id.subject[..] } else { "system:anonymous" });
@@ -210,7 +210,9 @@ fn write_audit_event(audit_path: const u8[:], id: const AuthIdentity&,
     line.append(",\"requestURI\":");
     json::format_string(line, path);
     format(line, ",\"responseStatus\":{\"code\":", code, "}}\n");
-    let _ = tls_pki::append_file_text(audit_path, line[..]);
+    if tls_pki::append_file_text(audit_path,line[..]) { return true; }
+    write_stderr("k3s: audit append failed\n");
+    return false;
 }
 
 fn render_kubeconfig(server_url: const u8[:], token: const u8[:], ca_data: const u8[:], out: u8[>..]&) {

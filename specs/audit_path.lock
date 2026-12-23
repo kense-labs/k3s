@@ -1,0 +1,3 @@
+K_VERIFY_LOCK_V1
+FN	cluster_ctx::valid_audit_path	none	ffa06ed58353c4866898b60899e57d0c26de992f43d5be80f4110a4494de525a	flags=none|ens:bounded=(cluster_ctx::result == (((cluster_ctx::size >= 0) && (cluster_ctx::size <= 255)) && (!cluster_ctx::explicit || (cluster_ctx::size > 0))))
+BUNDLE_SHA256	837cf91155fba40256f101ed1af41324808028ae5876eff0e61c10970a193380

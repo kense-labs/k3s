@@ -3277,11 +3277,10 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         if perr.len > 0 { reply_err(resp, kboot_ddd::err_validation("body", perr)); return; }
         var nm = jstr(json::member(root, "metadata"), "name");
         if nm.len == 0 { nm = jstr(root, "name"); }
+        let worker_code = enterprise_router::check_worker(id,if nm == ctx.node_name[..] { "" } else { nm },req,"nodes",ctx.audit_log_path[..]);
+        if worker_code != 200 { enterprise_router::reply_worker_error(resp,worker_code); return; }
         let ip_raw = jstr(root, "ip");
         let ip: const u8[:] = if ip_raw.len > 0 { ip_raw } else { "127.0.0.1" };
-        if !enterprise_router::check_worker(id,if nm == ctx.node_name[..] { "" } else { nm },req,"nodes",ctx.audit_log_path[..]) {
-            reply_auth_err(resp,403,"wrong node identity"); return;
-        }
         let rtver_raw = jstr(root, "runtimeVersion");
         // A Kubernetes Node manifest can omit runtime metadata. The agent
         // registration protocol must supply its actual runtime identity.
@@ -7128,8 +7127,8 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
             !json::member(root,"signerName") && !json::member(root,"maxExpirationSeconds") &&
             !json::member(root,"serviceAccountName") && !json::member(root,"serviceAccountUID") &&
             pod_identity::pod_certificate(db,kboot_http::req_param(req,"ns"),kboot_http::req_param(req,"name"),root,out);
-        auth_middleware::write_audit_event(ctx.audit_log_path[..],id,req.method[..],req.path[..],
-            "pods/certificate",if allowed { 200 } else { 403 });
+        if !enterprise_router::record_access(resp,ctx.audit_log_path[..],id,req,
+            "pods/certificate",if allowed { 200 } else { 403 }) { return; }
         if !allowed { reply_auth_err(resp,403,"pod certificate unavailable"); return; }
         kboot_http::resp_json(resp,200,out[..]);
         kboot_http::resp_set_header(resp,"Cache-Control","no-store");
@@ -7152,8 +7151,8 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
             pod_identity::issue(db,ctx.jwt_secret[..],kboot_http::req_param(req,"ns"),
                 kboot_http::req_param(req,"name"),jstr(root,"uid"),node,node_uid,
                 jint(root,"expectedVersion",0),jstr(root,"volume"),jstr(root,"path"),out);
-        auth_middleware::write_audit_event(ctx.audit_log_path[..],id,req.method[..],req.path[..],
-            "pods/identity",if allowed { 200 } else { 403 });
+        if !enterprise_router::record_access(resp,ctx.audit_log_path[..],id,req,
+            "pods/identity",if allowed { 200 } else { 403 }) { return; }
         if !allowed { reply_auth_err(resp,403,"pod identity unavailable"); return; }
         kboot_http::resp_json(resp,200,out[..]);
         kboot_http::resp_set_header(resp,"Cache-Control","no-store");
@@ -7172,8 +7171,8 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                 jint(root,"expectedVersion",0),jstr(root,"volume"),jstr(root,"sourceKind"),
                 jstr(root,"sourceName"),out,missing);
         let status: i32 = if allowed { 200 } else if missing { 404 } else { 403 };
-        auth_middleware::write_audit_event(ctx.audit_log_path[..],id,req.method[..],req.path[..],
-            "pods/volume-source",status);
+        if !enterprise_router::record_access(resp,ctx.audit_log_path[..],id,req,
+            "pods/volume-source",status) { return; }
         if missing { reply_err(resp,kboot_ddd::err_not_found("volume","source")); return; }
         if !allowed { reply_auth_err(resp,status,"volume unavailable"); return; }
         kboot_http::resp_json(resp,200,out[..]);
@@ -7194,8 +7193,8 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
             apiserver_service::qry_pod_environment(db,kboot_http::req_param(req,"ns"),
                 kboot_http::req_param(req,"name"),jstr(root,"uid"),eff_node,
                 jint(root,"expectedVersion",0),cm,sec,eff_nuid);
-        auth_middleware::write_audit_event(ctx.audit_log_path[..],id,req.method[..],req.path[..],
-            "pods/environment",if allowed { 200 } else { 403 });
+        if !enterprise_router::record_access(resp,ctx.audit_log_path[..],id,req,
+            "pods/environment",if allowed { 200 } else { 403 }) { return; }
         if !allowed { reply_auth_err(resp,403,"environment unavailable"); return; }
         var out: u8[>..] = [];
         format(out,"{\"configMap\":",cm[..],",\"secret\":",sec[..],"}");

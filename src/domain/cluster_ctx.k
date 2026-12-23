@@ -268,6 +268,29 @@ fn spec_node_schedulable(node: const NodeAggregate&, active_pods: i64, now_ms: i
 // RBAC Policy Gate
 // ---------------------------------------------------------------------------
 
+fn audited_access_code(code: i32, written: bool) -> i32
+    ensures unavailable: (written || code == 401 || code == 403) || result == 503
+    ensures preserved: (!written && code != 401 && code != 403) || result == code
+{
+    if written || code == 401 || code == 403 { return code; }
+    return 503;
+}
+
+fn valid_audit_path(explicit: bool, size: i64) -> bool
+    ensures bounded: result == (size >= 0 && size <= 255 && (!explicit || size > 0))
+{
+    if size < 0 || size > 255 { return false; }
+    return !explicit || size > 0;
+}
+
+// A worker credential may use only the assignment-checked status protocol.
+fn status_protocol_allowed(worker: bool, patch: bool, standard: bool) -> bool
+    ensures guarded: result == (!worker || (!patch && !standard))
+{
+    if !worker { return true; }
+    return !patch && !standard;
+}
+
 @kboot_ddd::Policy("k8s_resource", "access")
 fn policy_can_access(role: const u8[:], method: const u8[:], resource: const u8[:]) -> bool {
     if role == "system:masters" || role == "admin" { return true; }

@@ -1,0 +1,3 @@
+K_VERIFY_LOCK_V1
+FN	cluster_ctx::status_protocol_allowed	none	72e522a84091cab64b41696a46d4d7071bc628e10c0c290429595a4cda73385c	flags=none|ens:guarded=(cluster_ctx::result == (!cluster_ctx::worker || (!cluster_ctx::patch && !cluster_ctx::standard)))
+BUNDLE_SHA256	5896be944463e1d2408f45e9005b3d1311c422b186277a53b4c1617aaa87ed3d

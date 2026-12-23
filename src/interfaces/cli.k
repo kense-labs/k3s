@@ -3736,6 +3736,10 @@ fn detect_node_ip6(ip: const u8[:], address: u8[>..]&) -> bool {
 }
 
 fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocation&) -> i64 {
+    let audit_log = cli_get(app, inv, F_AUDIT_LOG);
+    if !cluster_ctx::valid_audit_path(kcli::resolved_count(inv,F_AUDIT_LOG) > 0,audit_log.len) {
+        write_stderr("fatal: invalid audit log path\n"); return 1;
+    }
     // An explicit endpoint never spawns a gateway. Apply the policy before
     // allocating configuration and PKI buffers in this case.
     let runtime_sock = cli_get(app, inv, F_RUNTIME_ENDPOINT);
@@ -4224,7 +4228,6 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
     let extra_san = eff_san_buf[..];
     var ing_p, _ = cli_get_int(app, inv, F_INGRESS_PORT);
     if kcli::resolved_count(inv, F_INGRESS_PORT) == 0 && sys_node_mode { ing_p = 80; }
-    let audit_log = cli_get(app, inv, F_AUDIT_LOG);
     let tick_i64, _ = cli_get_int(app, inv, F_TICK_MS);
     let tick_ms = if tick_i64 >= 100 { tick_i64 as! i32 } else { 500 };
 

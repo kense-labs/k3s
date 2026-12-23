@@ -133,13 +133,29 @@ fn extract_api_group_from_path(path: const u8[:]) -> const u8[:] {
     return "";
 }
 
+// Never expose a protected result or enter a write handler after a failed
+// access audit. Keep authentication and authorization denials unchanged.
+fn record_access(resp: kboot_http::ResponseSync&, audit: const u8[:], id: const auth_middleware::AuthIdentity&,
+                 req: const kboot_http::RequestSync&, resource: const u8[:], code: i32) -> bool {
+    let written = auth_middleware::write_audit_event(audit,id,req.method[..],req.path[..],resource,code);
+    if cluster_ctx::audited_access_code(code,written) != 503 { return true; }
+    audit_unavailable(resp);
+    return false;
+}
+
+fn audit_unavailable(resp: kboot_http::ResponseSync&) {
+    var out: u8[>..] = [];
+    k8s_format::format_k8s_status(503,"ServiceUnavailable","audit log unavailable",out);
+    kboot_http::resp_json(resp,503,out[..]);
+}
+
 fn check_auth(db: const kboot_orm::Db&, req: const kboot_http::RequestSync&, resp: kboot_http::ResponseSync&,
               admin_tok: const u8[:], jwt_sec: const u8[:], tls_sec: const u8[:],
               audit_log: const u8[:], resource: const u8[:], req_ns: const u8[:],
               id_out: auth_middleware::AuthIdentity&) -> bool {
     let id = auth_middleware::authenticate_full(db, req, admin_tok, jwt_sec, tls_sec, kboot_ddd::now_sec());
     if !id.authenticated {
-        auth_middleware::write_audit_event(audit_log, id, req.method[..], req.path[..], resource, 401);
+        let _ = record_access(resp,audit_log,id,req,resource,401);
         reply_auth(resp, 401, "missing or invalid credentials");
         return false;
     }
@@ -147,7 +163,7 @@ fn check_auth(db: const kboot_orm::Db&, req: const kboot_http::RequestSync&, res
     let api_grp = extract_api_group_from_path(req.path[..]);
     if !auth_middleware::authorize_full(db, id, req.method[..], resource, req_ns, req_name, api_grp, req.path[..]) ||
        (id.role[..] == "system:nodes" && resource == "pods" && req.path[..] != "/api/v1/pods" && req.path[..] != "/internal/agent/http-hook" && req.path[..] != "/_k3s/overlay/topology" && req.path[..] != "/_k3s/overlay/allow") {
-        auth_middleware::write_audit_event(audit_log, id, req.method[..], req.path[..], resource, 403);
+        let _ = record_access(resp,audit_log,id,req,resource,403);
         reply_auth(resp, 403, "RBAC policy denied access to resource");
         return false;
     }
@@ -158,24 +174,30 @@ fn check_auth(db: const kboot_orm::Db&, req: const kboot_http::RequestSync&, res
         if kboot_ddd::is_err(err) { reply_err(resp,err); return false; }
         if !found { reply_err(resp,kboot_ddd::err_not_found("namespace",req_ns)); return false; }
         if ns.phase[..] != "Active" {
-            auth_middleware::write_audit_event(audit_log,id,req.method[..],req.path[..],resource,403);
+            let _ = record_access(resp,audit_log,id,req,resource,403);
             reply_auth(resp,403,"namespace is terminating");
             return false;
         }
     }
     if id.role[..] != "system:nodes" || req.method[..] == "GET" {
-        auth_middleware::write_audit_event(audit_log, id, req.method[..], req.path[..], resource, 200);
+        if !record_access(resp,audit_log,id,req,resource,200) { return false; }
     }
     id_out = id;
     return true;
 }
 
 fn check_worker(id: const auth_middleware::AuthIdentity&, node: const u8[:],
-                req: const kboot_http::RequestSync&, resource: const u8[:], audit: const u8[:]) -> bool {
-    if id.role[..] != "system:nodes" { return true; }
+                req: const kboot_http::RequestSync&, resource: const u8[:], audit: const u8[:]) -> i32 {
+    if id.role[..] != "system:nodes" { return 200; }
     let allowed = node.len > 0 && (node == id.node_name[..] || (id.node_name.len == 0 && id.node_uid.len == 0 && resource == "nodes" && req.method[..] == "POST"));
-    auth_middleware::write_audit_event(audit,id,req.method[..],req.path[..],resource,if allowed { 200 } else { 403 });
-    return allowed;
+    let code: i32 = if allowed { 200 } else { 403 };
+    let written = auth_middleware::write_audit_event(audit,id,req.method[..],req.path[..],resource,code);
+    return cluster_ctx::audited_access_code(code,written);
+}
+
+fn reply_worker_error(resp: kboot_http::ResponseSync&, code: i32) {
+    if code == 503 { audit_unavailable(resp); }
+    else { reply_auth(resp,403,"wrong node identity"); }
 }
 
 fn webhook_matches_rules(wh: json::Node?, resource: const u8[:], operation: const u8[:]) -> bool {
@@ -2108,7 +2130,13 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         let root, perr = json::parse(req.body[..], nodes, buf);
         if perr.len > 0 { reply_err(resp, kboot_ddd::err_validation("body", perr)); return true; }
         // Standard Kubernetes PodStatus PATCH/PUT (`{"status":{...}}` or PATCH verb)
-        if req.method[..] == "PATCH" || json::member(root, "status") {
+        let patch_status = req.method[..] == "PATCH";
+        let standard_status = if json::member(root,"status") { true } else { false };
+        if !cluster_ctx::status_protocol_allowed(id.role[..] == "system:nodes",patch_status,standard_status) {
+            let _ = record_access(resp,audit_log,id,req,"pods/status",403);
+            reply_auth(resp,403,"worker status requires assignment"); return true;
+        }
+        if patch_status || standard_status {
             var pod = workload_ctx::PodAggregate { .. };
             let found, gerr = apiserver_service::qry_get_pod(db, ns, name, pod);
             if kboot_ddd::is_err(gerr) { reply_err(resp, gerr); return true; }
@@ -2214,9 +2242,8 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
             kboot_http::resp_json(resp, 200, out[..]);
             return true;
         }
-        if !check_worker(id,jstr(root,"nodeName"),req,"pods/status",audit_log) {
-            reply_auth(resp,403,"wrong node identity"); return true;
-        }
+        let worker_code = check_worker(id,jstr(root,"nodeName"),req,"pods/status",audit_log);
+        if worker_code != 200 { reply_worker_error(resp,worker_code); return true; }
         let ph = jstr(root, "phase");
         let cid = jstr(root, "containerID");
         let ip_field = json::member(root,"podIP");
@@ -2259,10 +2286,9 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
         let root, perr = json::parse(req.body[..], nodes, buf);
         if perr.len > 0 { reply_err(resp, kboot_ddd::err_validation("body", perr)); return true; }
+        let worker_code = check_worker(id,jstr(root,"nodeName"),req,"pods/finalize",audit_log);
+        if worker_code != 200 { reply_worker_error(resp,worker_code); return true; }
         let node = jstr(root,"nodeName");
-        if !check_worker(id,node,req,"pods/finalize",audit_log) {
-            reply_auth(resp,403,"wrong node identity"); return true;
-        }
         if node.len == 0 { reply_err(resp,kboot_ddd::err_validation("nodeName","required")); return true; }
         let err = apiserver_service::cmd_finalize_pod(db, hub, ns, name, jstr(root,"uid"),
             node, jint(root,"expectedVersion",0), corr,
