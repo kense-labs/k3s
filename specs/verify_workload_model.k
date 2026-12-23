@@ -9,6 +9,10 @@ import src.domain.raft_ctx;
 import src.domain.cluster_ctx;
 
 fn check_model() {
+    assert(!cluster_ctx::admitted_extra_fits(1));
+    assert(cluster_ctx::admitted_extra_fits(2));
+    assert(cluster_ctx::admitted_extra_fits(65535));
+    assert(!cluster_ctx::admitted_extra_fits(65536));
     assert(!cluster_ctx::valid_policy_reference(0));
     assert(cluster_ctx::valid_policy_reference(1));
     assert(cluster_ctx::valid_policy_reference(253));

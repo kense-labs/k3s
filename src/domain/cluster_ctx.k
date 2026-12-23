@@ -329,3 +329,10 @@ fn valid_policy_reference(length: i64) -> bool
 {
     return length > 0 && length <= 253;
 }
+
+// Container admission must never publish a clipped set of resource defaults.
+fn admitted_extra_fits(length: i64) -> bool
+    ensures complete: result == (length >= 2 && length <= 65535)
+{
+    return length > 1 && length < 65536;
+}

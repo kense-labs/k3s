@@ -116,6 +116,16 @@ def check(root):
                         with fault(op+"|"+sql,second=second):
                             api.call(ns+"pods","POST",dict(template,metadata={"name":"admission-fault"}),(500,))
                         api.call(ns+"pods/admission-fault",status=(404,))
+            limits = ns+"limitranges"
+            api.call(limits,"POST",dict(apiVersion="v1",kind="LimitRange",metadata={"name":"memory"},
+                     spec={"limits":[{"type":"Container","default":{"memory":"64Mi"}}]}),(201,))
+            scan = "SELECT body_json FROM k3s_generic_docs WHERE gvk_key='v1/limitranges' AND namespace=?"
+            for op, second in (("text",False),("step",False),("step",True)):
+                with fault(op+"|"+scan,second=second):
+                    api.call(ns+"pods","POST",dict(template,metadata={"name":"limit-fault"}),(500,))
+                api.call(ns+"pods/limit-fault",status=(404,))
+            api.call(limits+"/memory","DELETE")
+            print("  [OK] incomplete LimitRange reads reject Pod creation")
             # Return a real row, then fail the cursor instead of returning DONE.
             webhooks = "/apis/admissionregistration.k8s.io/v1/mutatingwebhookconfigurations"
             api.call(webhooks,"POST",dict(apiVersion="admissionregistration.k8s.io/v1",

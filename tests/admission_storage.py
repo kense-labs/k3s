@@ -12,8 +12,8 @@ PODS = "/api/v1/namespaces/default/pods"
 
 
 @contextmanager
-def corrupt(root,resource,invalid="{"):
-    key = VERSION+"/"+resource
+def corrupt(root,resource,invalid="{",version=VERSION):
+    key = version+"/"+resource
     query = "UPDATE k3s_generic_docs SET body_json=? WHERE gvk_key=?"
     with closing(sqlite3.connect(root/"state.db",isolation_level=None)) as db:
         original, = db.execute("SELECT body_json FROM k3s_generic_docs WHERE gvk_key=?",(key,)).fetchall()
@@ -82,6 +82,34 @@ def exercise(api, root):
             submit("corrupt","approved:v1",500)
         api.call(BASE+resource+"/empty-webhooks","DELETE")
     submit("recovered","approved:v1",201)
+    limits = "/api/v1/namespaces/default/limitranges"
+    item = dict(type="Container", default={"cpu":"500m","memory":"128Mi"},
+                defaultRequest={"cpu":"100m","memory":"64Mi"}, min={"cpu":"50m"}, max={"cpu":"1"})
+    api.call(limits,"POST",dict(apiVersion="v1",kind="LimitRange",metadata={"name":"compute"},
+                               spec=dict(limits=[item])),(201,))
+    def resources(name):
+        return submit(name,"approved:v1",201)["spec"]["containers"][0]["resources"]
+    expected = {"limits":item["default"], "requests":item["defaultRequest"]}
+    assert resources("defaults") == expected
+    for invalid in ("{", "{}", '{"spec":{"limits":{}}}', '{"spec":{"limits":[]}}',
+                    '{"spec":{"limits":[{}]}}', '{"spec":{"limits":[{"type":"Container","min":false}]}}'):
+        with corrupt(root,"limitranges",invalid,"v1"):
+            submit("corrupt-limits","approved:v1",500)
+    assert resources("restored-limits") == expected
+    for value, status in (("49m",403),("1001m",403),("50m",201),("1",201)):
+        name = "explicit-"+value
+        container = dict(name="main",image="approved:v1",resources={"limits":{"cpu":value}})
+        result = api.call(PODS,"POST",dict(metadata={"name":name},spec=dict(
+            nodeSelector={"test":"offline"},containers=[container])),(status,))
+        if status == 201:
+            merged = result["spec"]["containers"][0]["resources"]
+            assert merged == {"limits":{"cpu":value,"memory":"128Mi"},
+                              "requests":{"cpu":value,"memory":"64Mi"}}
+        else:
+            api.call(PODS+"/"+name,status=(404,))
+    api.call(limits+"/compute","DELETE")
+    submit("after-limits","approved:v1",201)
+    print("PASS LimitRange defaults, explicit bounds, corrupt storage and recovery")
     print("PASS image validation, JSON patch, corrupt admission records, restore and unbind")
 
 
