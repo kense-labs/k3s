@@ -1,0 +1,24 @@
+BEGIN { printf("ready\n"); }
+tracepoint:syscalls:sys_enter_fdatasync,tracepoint:syscalls:sys_enter_fsync,tracepoint:syscalls:sys_enter_pwrite64
+/comm == "k3s-wal-338"/
+{ @io[tid]=nsecs; @fd[tid]=args->fd; }
+tracepoint:syscalls:sys_exit_fdatasync,tracepoint:syscalls:sys_exit_fsync,tracepoint:syscalls:sys_exit_pwrite64
+/@io[tid]/
+{
+ $ns=nsecs; $dt=$ns-@io[tid];
+ if ($dt>10000) {
+   printf("%llu %llu %d %s %d\n",$ns,$dt,tid,probe,@fd[tid]);
+ }
+ delete(@io[tid]); delete(@fd[tid]);
+}
+tracepoint:sched:sched_switch
+/args->prev_comm == "k3s-wal-338" && args->prev_state == 0/
+{ @waiting[args->prev_pid]=nsecs; }
+tracepoint:sched:sched_switch
+/args->next_comm == "k3s-wal-338" && @waiting[args->next_pid]/
+{
+ $ns=nsecs; $dt=$ns-@waiting[args->next_pid];
+ if ($dt>500000) { printf("%llu %llu %d preempt 0\n",$ns,$dt,args->next_pid); }
+ delete(@waiting[args->next_pid]);
+}
+END {clear(@waiting);clear(@io);clear(@fd);}
