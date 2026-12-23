@@ -510,19 +510,24 @@ fn qry_watch_events_tracked(db: const kboot_orm::Db&, gvk_key: const u8[:], ns: 
 }
 
 // Invalid creates never reach INSERT's namespace guard. Recheck the same
-// condition here so concurrent termination still takes precedence over 422.
-fn reject_limit_range_create(db: const kboot_orm::Db&, ns: const u8[:]) -> kboot_ddd::DomainError {
-    let st, err = kboot_orm::db_prepare(db, "SELECT 1 FROM k3s_namespaces WHERE name=? AND phase='Active'");
+// condition and name uniqueness in one snapshot before reporting 422.
+fn reject_limit_range_create(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:]) -> kboot_ddd::DomainError {
+    let st, err = kboot_orm::db_prepare(db, "SELECT EXISTS(SELECT 1 FROM k3s_generic_docs d WHERE d.gvk_key='v1/limitranges' AND d.namespace=n.name AND d.name=?) FROM k3s_namespaces n WHERE n.name=? AND n.phase='Active'");
     if kboot_ddd::is_err(err) { return err; }
     defer kboot_orm::sqlite_finalize(st);
-    if kboot_orm::sqlite_bind_text(st,1,ns) != 0 {
+    if kboot_orm::sqlite_bind_text(st,1,name) != 0 || kboot_orm::sqlite_bind_text(st,2,ns) != 0 {
         return kboot_ddd::err_infra("namespace_bind","cannot bind LimitRange namespace");
     }
     let rc = kboot_orm::sqlite_step(st);
     if rc == kboot_orm::SQLITE_DONE { return kboot_ddd::err_not_found("namespace",ns); }
-    if rc != kboot_orm::SQLITE_ROW || kboot_orm::sqlite_step(st) != kboot_orm::SQLITE_DONE {
+    if rc != kboot_orm::SQLITE_ROW {
         return kboot_ddd::err_infra("namespace_read","cannot check LimitRange namespace");
     }
+    let exists = kboot_orm::sqlite_col_int(st,0);
+    if kboot_orm::sqlite_step(st) != kboot_orm::SQLITE_DONE || (exists != 0 && exists != 1) {
+        return kboot_ddd::err_infra("namespace_read","incomplete LimitRange identity check");
+    }
+    if exists == 1 { return kboot_ddd::err_conflict("resource_exists",name); }
     return kboot_ddd::err_validation("spec.limits","invalid LimitRange specification");
 }
 
@@ -537,7 +542,7 @@ fn cmd_create(db: const kboot_orm::Db&, gvk_key: const u8[:], api_ver: const u8[
         return kboot_ddd::err_validation("metadata.name", "name or generateName is required");
     }
     if gvk_key == "v1/limitranges" && !pod_wire::valid_limit_range(root) {
-        return reject_limit_range_create(db,ns);
+        return reject_limit_range_create(db,ns,nm[..]);
     }
     var meta = kboot_ddd::aggregate_create("doc");
     let in_uid = jstr(json::member(root, "metadata"), "uid");

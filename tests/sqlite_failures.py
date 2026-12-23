@@ -118,8 +118,8 @@ def check(root):
                         api.call(ns+"pods/admission-fault",status=(404,))
             limits = ns+"limitranges"
             invalid = dict(metadata={"name":"invalid"},spec={"limits":[]})
-            namespace_sql = "SELECT 1 FROM k3s_namespaces WHERE name=? AND phase='Active'"
-            for op, second in (("text",False),("step",False),("step",True)):
+            namespace_sql = "SELECT EXISTS(SELECT 1 FROM k3s_generic_docs d WHERE d.gvk_key='v1/limitranges' AND d.namespace=n.name AND d.name=?) FROM k3s_namespaces n WHERE n.name=? AND n.phase='Active'"
+            for op, second in (("text",False),("text",True),("step",False),("step",True)):
                 with fault(op+"|"+namespace_sql,second=second):
                     api.call(limits,"POST",invalid,(500,))
                 api.call(limits+"/invalid",status=(404,))

@@ -92,6 +92,9 @@ def exercise(api, root):
     api.call(limits,"POST",dict(apiVersion="v1",kind="LimitRange",metadata={"name":"compute"},
                                spec=dict(limits=[item])),(201,))
     saved = api.call(limits+"/compute")
+    duplicate = dict(metadata={"name":"compute"},spec={"limits":[]})
+    api.call(limits,"POST",duplicate,(409,))
+    assert api.call(limits+"/compute") == saved
     for method, invalid in (("PATCH",{"spec":{"limits":[]}}),
                             ("PUT",dict(saved,spec=bad["spec"]))):
         api.call(limits+"/compute",method,invalid,(422,))
