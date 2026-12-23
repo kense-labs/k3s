@@ -1,0 +1,27 @@
+PASS: dualstart Running V3; original CID; one start; one event; CRI empty
+PASS dualstart-2 cid=894e6d9817e2c94e9e84a593c9664e4c rpc=2 accepted=1 fork=1 child=54038 main=1
+PASS: dualburst Running V3; original CID; one start; one event; CRI empty
+PASS dualburst-2 cid=94b1c0fb602f9345707df59c4f389c16 rpc=2 accepted=1 fork=1 child=54366 main=1
+PASS: dualburst Running V3; original CID; one start; one event; CRI empty
+PASS dualburst-4 cid=7f4d795780c7305c76a4dc35a10a54e2 rpc=4 accepted=1 fork=1 child=54739 main=1
+PASS: dualburst Running V3; original CID; one start; one event; CRI empty
+PASS dualburst-8 cid=4077fe90fcabb4489fa7be20c9100e99 rpc=8 accepted=1 fork=1 child=55102 main=1
+PASS: dualburst Running V3; original CID; one start; one event; CRI empty
+PASS: dualwrite Running V3; original CID; one start; one event; CRI empty
+PASS: dualstart Running V3; original CID; one start; one event; CRI empty
+PASS: dualbind Running V3; original CID; one start; one event; CRI empty
+PASS: dualexit Failed V3; original CID; one start; one event; CRI empty
+PASS: two stale recovery writes after deletion; no resurrection
+PASS: reexit Failed V3; original CID; one start; one event; CRI empty
+PASS: recreate Running V3; original CID; one start; one event; CRI empty
+PASS: rerun Running V3; original CID; one start; one event; CRI empty
+PASS: committed Running V3; original CID; one start; one event; CRI empty
+PASS: retry Running V3; original CID; one start; one event; CRI empty
+PASS: inventory Running V3; original CID; one start; one event; CRI empty
+PASS: created Running V3; original CID; one start; one event; CRI empty
+PASS: ambiguous inventory deferred; original CID rebound once; one start; CRI empty
+PASS: exit-0 Succeeded V3; original CID; one start; one event; CRI empty
+PASS: exit-7 Failed V3; original CID; one start; one event; CRI empty
+PASS: exit-137 Failed V3; original CID; one start; one event; CRI empty
+k3s-node-1 two attempts seconds 0.914 stop+remove ms [43.49, 38.471]
+managed-worker two attempts seconds 1.072 stop+remove ms [46.109, 50.203]

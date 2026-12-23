@@ -1,0 +1,1 @@
+PASS cross-VM TLS registration, remote hostPort echo, lease expiry, endpoint withdrawal, pending admission, same UID/CID recovery, zero CRI objects

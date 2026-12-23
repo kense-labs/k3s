@@ -1,0 +1,6 @@
+k3s-q-3c1218b30771 78ca03128d9d94f2d91a8f77d130d2e893b26199dd141e4d9c62193fc7421c3a
+leader k3s-node2 term 1
+PASS write read on all three
+PASS failed join kept three voters
+PASS two of three remain writable
+minority write HTTP 503, read HTTP 404

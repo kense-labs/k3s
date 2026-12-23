@@ -1,0 +1,126 @@
+=== K3s Enterprise GA Live E2E Suite (runs=3, 100% Pure-K TLS 1.3 + mTLS, Multi-Node, krun) ===
+  [OK] incompatible Service schema rejected without partial initialization
+  [OK] active WAL, uncommitted row excluded and closed WAL reopened
+  [OK] mismatched key ID and plaintext downgrade rejected atomically
+  [OK] 8 malformed Secret envelopes preserve all records and rotation state
+  [OK] large Secret survives online rotation, staged promotion and disable/enable
+  [OK] CLI validation, loopback API, independent credentials, restart, PKI integrity and read-only snapshot restore
+PASS offline legacy rebuild, original preserved and old data key absent
+PASS external KEK, isolated DB and snapshot, wrong key, online rotation and restore
+PASS watch lifecycle, scope, timeout, bookmark, stale cursor and kubectl wait 1
+PASS retained Deployment cursor after 20000 writes, selector isolation and stale rejection
+  [OK] delegated authentication requires binding and only reads the named ConfigMap
+PASS rollback on missing revision and 12 watchers converged in 0.054s
+PASS krun-only server, agent, duplicate identity, live endpoint change and recovery
+PASS THP policy=default server=0 gateway=1 parent=1
+PASS THP policy=inherit server=1 gateway=1 parent=1
+  [OK] failed replica replaced once and old sandbox reclaimed
+  [OK] damaged environment and missing PVC defer start until repaired
+  [OK] ownership mismatch preserves workload state and ExecSync failure reaches kubectl
+  [OK] local guest exit 7, lost sandbox, late IP, status rollback and terminal replay
+  [OK] agent retries refused, plaintext and incomplete registration replies before authenticated denial
+PASS first managed join with explicit CA and missing data directory
+  [OK] worker address and missing container preserve one event per version
+  [OK] missing knix, foreign CRI identity, interrupted Status and gateway recovery
+PASS managed server, independent agent gateway, node UID binding, replacement and revocation, cordon, local and worker envFrom, lost and truncated start receipts, exclusive ownership, external endpoint and crash recovery
+  [OK] overlapping reconciliation preserved the published sandbox
+  [OK] lost sandbox and inventory replies defer execution until cleanup
+  [OK] RunPodSandbox lost reply, one execution, no leaked sandbox
+  [OK] CreateContainer lost reply, one execution, no leaked sandbox
+  [OK] StartContainer lost reply, one execution, no leaked sandbox
+  [OK] ContainerStatus lost reply, one execution, no leaked sandbox
+  [OK] sandbox restart after lost ['RunPodSandbox', 'ListPodSandbox'] one start and no extra sandbox
+  [OK] kill-sandbox restart after lost ['RunPodSandbox'] one start and no extra sandbox
+  [OK] kill-created restart after lost ['CreateContainer'] one start and no extra sandbox
+  [OK] concurrent restart after lost ['RunPodSandbox', 'ListPodSandbox'] one start and no extra sandbox
+  [OK] start restart after lost ['StartContainer', 'ContainerStatus'] one start and no extra sandbox
+  [OK] agent killed before RunPodSandbox reply, one start, zero residual objects
+  [OK] agent killed before CreateContainer reply, one start, zero residual objects
+PASS static IP and mixed TCP/UDP Service, Endpoints and restart persistence
+PASS StorageClass projection failure rolls back document, event and revision before retry
+  [OK] node lease expiry, rollback, one durable transition and same-UID renewal
+  [OK] ResourceQuota for four resources, controller refusal and failed binding rollback
+PASS atomic revision, outbox, rollout, scale, cascade, finalizers and UID reuse
+PASS WAL snapshot isolation, passive checkpoint, crash restart and integrity
+  [OK] restricted identity admission and four controller templates through child Pods
+  [OK] named and numeric TCP proxy selection, no UDP-to-TCP fallback
+  [OK] WebSocket exec, binary stdout and stderr across frames, exit 7 over loopback and mTLS
+  [OK] 128 Service proxy and NodePort pairs without retries
+  [OK] NodePort rebound after atomic Service UID replacement
+  [OK] queued NodePort connection denied across Service UID reuse
+  [OK] guest exit 7 reaches terminal Job with no replacement at backoffLimit 0
+  [OK] Ingress framing, 128 KiB fixed/chunked bodies, NodePort half-close and failed endpoints
+PASS 128 concurrent DNS queries in 8 batches, TCP/UDP IDs, questions, addresses and NXDOMAIN
+  [OK] PVC delete preconditions reject stale revisions and same-name replacement
+PASS 64 PVCs with nested files, root symlink deferred and retried
+PASS PVC listing, in-use conflict, rollback, restart, replacement, nested reclaim and namespace cleanup
+PASS guest root listing
+PASS Deployment readiness follows Pod start and termination without another tick
+PASS Deployment resources, protocol-specific container ports, read-only ConfigMap in krun guest
+  [OK] Block 1: Enterprise APIs, YAML auto-deploy, Gateway HTTPRoute, DNS, RFC 6902 Patch, Taints/Affinity, Init/Sidecar/Probes, SPDY+v4 port-forward
+  [OK] Block 2: S3 SigV4 + Pure-K RFC 1952 Gzip Snapshot save/ls/restore/prune/delete + corrupt-gzip rejection
+  [OK] Block 3: 3-Server Raft HA, Follower forwarding, Dual-Stack Agent, Cross-Node Relay/Overlay, Live Leader Failover + Catch-Up
+  [OK] Block 4: Split-role flags, CLI validations, schema migration & YAML supervisor-port
+  [OK] Block 5: M20-M29 full parity (Raft delta/PreVote/remove, UDP relay, NetPol, SSA, Webhooks CREATE/UPDATE/DELETE, agg ClusterRole, imagePullSecrets, datastore-endpoint, preemption, rollout undo, HPA CPU, HelmChart)
+PASS enterprise + multi-node Raft HA + cross-node relay + S3/gzip + YAML auto-deploy + M20-M25 contracts
+  [OK]   krun runtime: krun://2.2.0-k
+  [OK]   sqlite3 WAL + KBoot DDD schema migrated
+  [OK]   pure-K TLS 1.3 + ECDSA P-256 PKI + SHA-256/HMAC-SHA256 ready
+  [OK] Native TLS 1.3 Bearer + mTLS client-cert auth & Server-Side Table verified (zero external proxy)
+  [OK] Multi-node cluster formed (k3s-srv-1 + k3s-worker-1 Ready via verified HTTPS)
+  [OK] PSA restricted, ServiceAccount TokenRequest + Dynamic RBAC (403->200/403), ResourceQuota (403)
+  [OK] Secret encrypted-at-rest & Audit Log JSONL verified (0 plaintext/b64 leaks)
+  [OK] kubectl exec verified mounted data, stdout, stderr and exit code 7
+  [OK] Local-Path PVC persistence verified across containers (PERSIST_GA_R1)
+  [OK] Multi-node DaemonSet Running on BOTH k3s-srv-1 & k3s-worker-1
+  [OK] Batch Job reached Complete (succeeded=1) & CronJob spawned Job
+  [OK] IPv4 pod DNS via sendmsg, family probe and invalid datagrams
+  [OK] Live DNS, Ingress, Service proxy and NodePort responses
+  [OK] Built-in UDP and TCP DNS (10.43.0.10), Live L7 Ingress (HELLO_FROM_K3S_INGRESS), Rolling Update, CAS 409 and 2-to-1 scale-down verified
+  [OK] CRD + Dynamic Custom Resource & Kubernetes Events verified
+  [OK] Protobuf rejects partial writes and ambiguous fields, Secret stringData overrides data
+  [OK] PVC byte quantities round up to MiB and invalid or overflowing requests leave no claim
+  [OK] API discovery, JSON lists, tables, NetworkPolicy persistence, hostPort reuse, Downward API and stale deletion guards
+  [OK] Online Snapshot/Restore, X.509 Cert Rotate & Secret Key Rotation verified
+  [OK] Zero pods, containers and sandboxes
+  [OK]   krun runtime: krun://2.2.0-k
+  [OK]   sqlite3 WAL + KBoot DDD schema migrated
+  [OK]   pure-K TLS 1.3 + ECDSA P-256 PKI + SHA-256/HMAC-SHA256 ready
+  [OK] Native TLS 1.3 Bearer + mTLS client-cert auth & Server-Side Table verified (zero external proxy)
+  [OK] Multi-node cluster formed (k3s-srv-2 + k3s-worker-2 Ready via verified HTTPS)
+  [OK] PSA restricted, ServiceAccount TokenRequest + Dynamic RBAC (403->200/403), ResourceQuota (403)
+  [OK] Secret encrypted-at-rest & Audit Log JSONL verified (0 plaintext/b64 leaks)
+  [OK] kubectl exec verified mounted data, stdout, stderr and exit code 7
+  [OK] Local-Path PVC persistence verified across containers (PERSIST_GA_R2)
+  [OK] Multi-node DaemonSet Running on BOTH k3s-srv-2 & k3s-worker-2
+  [OK] Batch Job reached Complete (succeeded=1) & CronJob spawned Job
+  [OK] IPv4 pod DNS via sendmsg, family probe and invalid datagrams
+  [OK] Live DNS, Ingress, Service proxy and NodePort responses
+  [OK] Built-in UDP and TCP DNS (10.43.0.10), Live L7 Ingress (HELLO_FROM_K3S_INGRESS), Rolling Update, CAS 409 and 2-to-1 scale-down verified
+  [OK] CRD + Dynamic Custom Resource & Kubernetes Events verified
+  [OK] Protobuf rejects partial writes and ambiguous fields, Secret stringData overrides data
+  [OK] PVC byte quantities round up to MiB and invalid or overflowing requests leave no claim
+  [OK] API discovery, JSON lists, tables, NetworkPolicy persistence, hostPort reuse, Downward API and stale deletion guards
+  [OK] Online Snapshot/Restore, X.509 Cert Rotate & Secret Key Rotation verified
+  [OK] Zero pods, containers and sandboxes
+  [OK]   krun runtime: krun://2.2.0-k
+  [OK]   sqlite3 WAL + KBoot DDD schema migrated
+  [OK]   pure-K TLS 1.3 + ECDSA P-256 PKI + SHA-256/HMAC-SHA256 ready
+  [OK] Native TLS 1.3 Bearer + mTLS client-cert auth & Server-Side Table verified (zero external proxy)
+  [OK] Multi-node cluster formed (k3s-srv-3 + k3s-worker-3 Ready via verified HTTPS)
+  [OK] PSA restricted, ServiceAccount TokenRequest + Dynamic RBAC (403->200/403), ResourceQuota (403)
+  [OK] Secret encrypted-at-rest & Audit Log JSONL verified (0 plaintext/b64 leaks)
+  [OK] kubectl exec verified mounted data, stdout, stderr and exit code 7
+  [OK] Local-Path PVC persistence verified across containers (PERSIST_GA_R3)
+  [OK] Multi-node DaemonSet Running on BOTH k3s-srv-3 & k3s-worker-3
+  [OK] Batch Job reached Complete (succeeded=1) & CronJob spawned Job
+  [OK] IPv4 pod DNS via sendmsg, family probe and invalid datagrams
+  [OK] Live DNS, Ingress, Service proxy and NodePort responses
+  [OK] Built-in UDP and TCP DNS (10.43.0.10), Live L7 Ingress (HELLO_FROM_K3S_INGRESS), Rolling Update, CAS 409 and 2-to-1 scale-down verified
+  [OK] CRD + Dynamic Custom Resource & Kubernetes Events verified
+  [OK] Protobuf rejects partial writes and ambiguous fields, Secret stringData overrides data
+  [OK] PVC byte quantities round up to MiB and invalid or overflowing requests leave no claim
+  [OK] API discovery, JSON lists, tables, NetworkPolicy persistence, hostPort reuse, Downward API and stale deletion guards
+  [OK] Online Snapshot/Restore, X.509 Cert Rotate & Secret Key Rotation verified
+  [OK] Zero pods, containers and sandboxes
+=== ALL 3 ENTERPRISE GA K3S + KRUN + KUBECTL E2E RUNS PASSED ===

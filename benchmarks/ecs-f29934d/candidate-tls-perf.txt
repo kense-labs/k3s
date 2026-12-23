@@ -1,0 +1,22 @@
+# To display the perf.data header info, please use --header/--header-only options.
+#
+#
+# Total Lost Samples: 0
+#
+# Samples: 4K of event 'cpu-clock:u'
+# Event count (approx.): 4393179420
+#
+# Overhead  Symbol                                                    IPC   [IPC Coverage]
+# ........  ........................................................  ....................
+#
+    61.78%  [.] modular_mul_g7                                        -      -
+     8.54%  [.] crypto_ecdsa_plus_g12                                 -      -
+     8.01%  [.] crypto_ecdsa_double_point_g12                         -      -
+     7.65%  [.] crypto_ecdsa_twice_g12                                -      -
+     5.32%  [.] crypto_tls_x25519_g10.constprop.0                     -      -
+     1.62%  [.] modular_enter_g7                                      -      -
+
+
+#
+# (Cannot load tips.txt file, please install perf!)
+#
