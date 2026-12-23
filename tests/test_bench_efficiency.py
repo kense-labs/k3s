@@ -1,8 +1,9 @@
 """Do not let one strong dimension or a missed service target earn a pass."""
+import copy
 import unittest
 
 from bench_efficiency import compare
-from check_efficiency import check
+from check_efficiency import check, check_series
 
 
 class EfficiencyTest(unittest.TestCase):
@@ -37,7 +38,13 @@ class EfficiencyTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 compare(self.rows, 1000, 3.5)
 
-    def test_five_pairs(self):
+    def test_missed_slo_still_validates_other_server(self):
+        self.rows["k"]["p99_ms"] = 4
+        self.rows["go"]["p99_ms"] = float("nan")
+        with self.assertRaises(ValueError):
+            compare(self.rows, 1000, 3.5)
+
+    def pairs(self):
         runs = []
         for i in range(5):
             rows = {}
@@ -46,15 +53,41 @@ class EfficiencyTest(unittest.TestCase):
                 rows[kind] = dict(cpu_s=scale * (1 + i / 10), seconds=60, pss_mib=scale * 10,
                                   requests_per_cpu_s=15000 / (scale * (1 + i / 10)),
                                   qps_per_mib=250 / (10 * scale), qps=250, n=15000,
-                                  writes=0, p99_ms=2, sha256=str(scale) * 64)
+                                  writes=0, write_p99_ms=0, p99_ms=2, p999_ms=5, max_ms=9,
+                                  peak_pss_mib=scale * 11, sha256=str(scale) * 64)
             runs.append(dict(arch="x86_64", kernel="test", cpus=8, rate=250, clients=8,
                              write_every=0, seconds=60, warmup=30, p99_limit_ms=3.5,
                              rows=rows, **compare(rows, 250, 3.5)))
+        return runs
+
+    def test_series(self):
+        read = self.pairs()
+        mixed = copy.deepcopy(read)
+        for run in mixed:
+            run["write_every"] = 10
+            for row in run["rows"].values():
+                row.update(writes=1500, write_p99_ms=3)
+        self.assertEqual(check_series(read, mixed), (True, True))
+        for run in mixed:
+            run["rows"]["k"]["sha256"] = "a" * 64
+        with self.assertRaisesRegex(ValueError, "same environment"):
+            check_series(read, mixed)
+
+    def test_invalid_peaks(self):
+        for key, bad in (("peak_pss_mib", 9), ("p999_ms", 1), ("max_ms", 4), ("write_p99_ms", 1)):
+            runs = self.pairs()
+            runs[0]["rows"]["k"][key] = bad
+            with self.assertRaises(ValueError):
+                check(runs, 0)
+
+    def test_five_pairs(self):
+        runs = self.pairs()
         self.assertTrue(check(runs, 0))
         for invalid in (runs[:4], runs[:4] + runs[:1]):
             with self.assertRaises(ValueError):
                 check(invalid, 0)
         runs[-1]["rows"]["go"]["p99_ms"] = 4
+        runs[-1].pop("ratios")
         runs[-1].update(compare(runs[-1]["rows"], 250, 3.5))
         self.assertFalse(check(runs, 0))
         runs[-1]["rows"]["go"]["cpu_s"] *= 2

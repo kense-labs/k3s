@@ -144,13 +144,16 @@ def measure(kind, binary, args):
 
 def compare(rows, rate, limit):
     metrics = ("requests_per_cpu_s", "qps_per_mib")
+    met = True
     for row in (rows["k"], rows["go"]):
         if any(not math.isfinite(row[key]) or row[key] <= 0 for key in (*metrics, "p99_ms", "qps")):
             raise ValueError("invalid measurement")
         if row.get("writes", 0) and (not math.isfinite(row["write_p99_ms"]) or row["write_p99_ms"] <= 0):
             raise ValueError("invalid write measurement")
         if max(row["p99_ms"], row.get("write_p99_ms", 0)) > limit or row["qps"] < rate * .99:
-            return {"slo_met": False, "both_5x": False}
+            met = False
+    if not met:
+        return {"slo_met": False, "both_5x": False}
     ratios = {key: rows["k"][key]/rows["go"][key] for key in metrics}
     return dict(slo_met=True, ratios=ratios, both_5x=min(ratios.values()) >= 5)
 

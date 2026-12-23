@@ -8,6 +8,11 @@ import re
 from bench_efficiency import compare
 
 
+def identity(run):
+    return (run["arch"], run["kernel"], run["cpus"],
+            run["rows"]["k"]["sha256"], run["rows"]["go"]["sha256"])
+
+
 def check(runs, write_every, rate=250):
     if len(runs) != 5:
         raise ValueError("need five independent pairs")
@@ -21,8 +26,7 @@ def check(runs, write_every, rate=250):
         if (run["rate"], run["clients"], run["write_every"], run["seconds"],
             run["warmup"], run["p99_limit_ms"]) != (rate, 8, write_every, 60, 30, 3.5):
             raise ValueError("different workload or service objective")
-        identities.add((run["arch"], run["kernel"], run["cpus"],
-                        rows["k"]["sha256"], rows["go"]["sha256"]))
+        identities.add(identity(run))
         for kind, row in rows.items():
             if not re.fullmatch("[a-f0-9]{64}", row["sha256"]):
                 raise ValueError("invalid binary hash")
@@ -35,13 +39,19 @@ def check(runs, write_every, rate=250):
             observations.add(sample)
             if not all(math.isfinite(v) and v > 0 for v in sample[1:]):
                 raise ValueError("invalid resource measurement")
+            if not (row["pss_mib"] <= row["peak_pss_mib"] < math.inf and
+                    0 < row["p99_ms"] <= row["p999_ms"] <= row["max_ms"] < math.inf and
+                    0 <= row["write_p99_ms"] <= row["max_ms"] and
+                    bool(row["write_p99_ms"]) == bool(write_every)):
+                raise ValueError("inconsistent peak or latency measurement")
             for key, value in (("qps", n / row["seconds"]),
                                ("requests_per_cpu_s", n / row["cpu_s"]),
                                ("qps_per_mib", n / row["seconds"] / row["pss_mib"])):
                 if not math.isclose(row[key], value, rel_tol=1e-12):
                     raise ValueError("inconsistent " + key)
         result = compare(rows, rate, 3.5)
-        if any(run[key] != value for key, value in result.items()):
+        if (any(run[key] != value for key, value in result.items()) or
+                ("ratios" in run) != result["slo_met"]):
             raise ValueError("inconsistent gate")
         results.append(result)
     if len(identities) != 1 or rows["k"]["sha256"] == rows["go"]["sha256"]:
@@ -49,15 +59,23 @@ def check(runs, write_every, rate=250):
     return all(r["both_5x"] for r in results)
 
 
+def check_series(read, mixed):
+    results = (check(read, 0), check(mixed, 10))
+    if identity(read[0]) != identity(mixed[0]):
+        raise ValueError("read and mixed must use the same environment and binaries")
+    return results
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
     parser.add_argument("--prefix", default="candidate")
     args = parser.parse_args()
-    passed = True
-    for label, interval in (("read", 0), ("mixed", 10)):
+    series = []
+    for label in ("read", "mixed"):
         files = [args.folder / f"{args.prefix}-{label}-{i}.json" for i in range(1, 6)]
-        ok = check([json.loads(p.read_text()) for p in files], interval)
+        series.append([json.loads(p.read_text()) for p in files])
+    results = check_series(*series)
+    for label, ok in zip(("read", "mixed"), results):
         print(label, "PASS" if ok else "FAIL")
-        passed &= ok
-    raise SystemExit(0 if passed else 1)
+    raise SystemExit(0 if all(results) else 1)
