@@ -28,3 +28,5 @@ node1 Server 和 node2 Agent 均使用 Linux 二进制 9c84727a08919c6fef795c2b2
 - [ga71-f816ff9b4d](ga71-f816ff9b4d) 使用回环测试镜像源，16.714 秒，3/3，跳过 3203 项。以 KRUN_REGISTRIES_CONFIG 为本次服务单独配置 registry.k8s.io 镜像端点。tests/fixture_registry.py 只为固定 kitten:1.8 归档提供清单与原始配置和 13 层压缩数据。按内容散列重建 Registry v2 清单，未声称与上游清单的字节完全一致。两个节点各预检一次清单，实际拉取另有一次清单和 14 个 blob 请求。未改动官方用例或 Always 策略。
 
 两组测试均已停止。结果支持上游可达性影响本例，不能证明公网拉取可靠或全量通过。
+
+本机 make verify 和 make check-start-recovery 复验退出 0，包含 4 路及 8 路并发启动、退出码与跨进程恢复。首次 Z3 源码约束拒绝新的初值，复验已绑定两种初值与原有扩容检查。
