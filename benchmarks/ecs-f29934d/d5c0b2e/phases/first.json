@@ -1,0 +1,37 @@
+{
+  "sha256": "732422cbd206f0164d25f6260f14b7a17487424f835c322f4e4111eaaf9a8179",
+  "writes": 1500,
+  "slow": 64,
+  "p99Ms": {
+    "dispatch": 1.2396611273288727,
+    "before": 6.269776,
+    "lookup": 0.051861,
+    "begin": 0.050561,
+    "beforeRevision": 0.133772,
+    "revision": 0.132222,
+    "update": 0.148442,
+    "outbox": 0.127602,
+    "commit": 2.095345,
+    "notify": 0.074361,
+    "finish": 0.02838,
+    "after": 1.474549,
+    "command": 2.39556,
+    "total": 11.796940118074417
+  },
+  "slowMajority": {
+    "dispatch": 11,
+    "before": 31,
+    "lookup": 0,
+    "begin": 0,
+    "beforeRevision": 0,
+    "revision": 0,
+    "update": 0,
+    "outbox": 0,
+    "commit": 13,
+    "notify": 1,
+    "finish": 0,
+    "after": 5,
+    "command": 14,
+    "total": 64
+  }
+}

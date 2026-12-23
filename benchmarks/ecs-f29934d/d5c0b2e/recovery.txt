@@ -1,0 +1,41 @@
+TLC PodStartOwnership base 36 26 0 states left on queue PASS
+TLC PodStartOwnership adopted 36 26 0 states left on queue Invariant KeepAdopted is violated.
+TLC PodStartOwnership none 36 26 0 states left on queue Invariant RequireEvidence is violated.
+TLC PodStartOwnership leak 36 26 0 states left on queue Invariant RetireAborted is violated.
+TLC PodStartOwnership unfair 36 26 0 states left on queue Temporal property Settles was violated.
+TLC HostPortPublication base 46 23 0 states left on queue PASS
+TLC HostPortPublication early 97 36 0 states left on queue Invariant Committed is violated.
+TLC HostPortPublication stale 62 27 0 states left on queue Invariant Current is violated.
+TLC HostPortPublication retained 54 29 0 states left on queue Invariant Committed is violated.
+TLC HostPortPublication unfair 46 23 0 states left on queue Temporal property Recovers was violated.
+PASS explicit node hostPort conflict rollback and incumbent service continuity
+PASS hostPort rollback, replay, single Running event and cleanup
+PASS: dualstart Running V3; original CID; one start; one event; CRI empty
+PASS dualstart-2 cid=4ca7e82dc175ce74db8ea05383f0ede2 rpc=2 accepted=1 fork=1 child=74322 main=1
+PASS: dualburst Running V3; original CID; one start; one event; CRI empty
+PASS dualburst-2 cid=4122d2099f317e94691ba76a4ed9c60f rpc=2 accepted=1 fork=1 child=74367 main=1
+PASS: dualburst Running V3; original CID; one start; one event; CRI empty
+PASS dualburst-4 cid=a7c499a26e6f538132b4f5f096792f8b rpc=4 accepted=1 fork=1 child=74409 main=1
+PASS: dualburst Running V3; original CID; one start; one event; CRI empty
+PASS dualburst-8 cid=3296d82ccb162bb26cd93761700dd88a rpc=8 accepted=1 fork=1 child=74471 main=1
+PASS: dualburst Running V3; original CID; one start; one event; CRI empty
+PASS: dualwrite Running V3; original CID; one start; one event; CRI empty
+PASS: dualstart Running V3; original CID; one start; one event; CRI empty
+PASS: dualbind Running V3; original CID; one start; one event; CRI empty
+PASS: dualexit Failed V3; original CID; one start; one event; CRI empty
+PASS: two stale recovery writes after deletion; no resurrection
+PASS: reexit Failed V3; original CID; one start; one event; CRI empty
+PASS: recreate Running V3; original CID; one start; one event; CRI empty
+PASS: rerun Running V3; original CID; one start; one event; CRI empty
+PASS: committed Running V3; original CID; one start; one event; CRI empty
+PASS: retry Running V3; original CID; one start; one event; CRI empty
+PASS: inventory Running V3; original CID; one start; one event; CRI empty
+PASS: created Running V3; original CID; one start; one event; CRI empty
+PASS: ambiguous inventory deferred; original CID rebound once; one start; CRI empty
+PASS: exit-0 Succeeded V3; original CID; one start; one event; CRI empty
+PASS: exit-7 Failed V3; original CID; one start; one event; CRI empty
+PASS: exit-137 Failed V3; original CID; one start; one event; CRI empty
+k3s-node-1 GET seconds 0.088 removals [['a83da9a6c5f2b7f56cc7488cda6e04f9', '79136000']]
+k3s-node-1 two attempts seconds 1.691 stop+remove ms [79.136, 180.114]
+managed-worker GET seconds 0.101 removals [['57f391253374abef16eb08f0e0a5b11e', '64870000']]
+managed-worker two attempts seconds 1.195 stop+remove ms [64.87, 53.264]
