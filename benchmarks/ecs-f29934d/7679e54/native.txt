@@ -33,3 +33,37 @@ PASS workload_ctx::deployment_reconcile_delta builtin frozen=delta,bounded_clean
 PASS state_space::bucket builtin frozen=in_range cached=0
 PASS workload_ctx::watch_history_expired builtin frozen=expired cached=0
 PASS workload_ctx::hpa_sample_target builtin frozen=stable cached=0
+test result: ok. 6 passed; 0 failed; 0 skipped; 0 filtered out (122864 ms)
+=== ALL 10 TLA+ SPECS (38/38 INVARIANTS) VERIFIED WITH 0 ESCAPE HATCHES ===
+PASS 10 native and TLC state counts matched
+TLC PodStartOwnership base 36 26 0 states left on queue PASS
+TLC PodStartOwnership adopted 36 26 0 states left on queue Invariant KeepAdopted is violated.
+TLC PodStartOwnership none 36 26 0 states left on queue Invariant RequireEvidence is violated.
+TLC PodStartOwnership leak 36 26 0 states left on queue Invariant RetireAborted is violated.
+TLC PodStartOwnership unfair 36 26 0 states left on queue Temporal property Settles was violated.
+PASS: dualstart Running V3; original CID; one start; one event; CRI empty
+PASS: dualburst Running V3; original CID; one start; one event; CRI empty
+PASS dualburst-2 cid=b92e80bbab1a45629935262012d96a31 rpc=2 accepted=1 fork=1 child=37652 main=1
+PASS: dualburst Running V3; original CID; one start; one event; CRI empty
+PASS dualburst-4 cid=54b2d92a469861bd0ddc47b3c5f4e1dc rpc=4 accepted=1 fork=1 child=37683 main=1
+PASS: dualburst Running V3; original CID; one start; one event; CRI empty
+PASS dualburst-8 cid=08273a6a6aa181055220e454e456d744 rpc=8 accepted=1 fork=1 child=37747 main=1
+PASS: dualburst Running V3; original CID; one start; one event; CRI empty
+PASS: dualwrite Running V3; original CID; one start; one event; CRI empty
+PASS: dualstart Running V3; original CID; one start; one event; CRI empty
+PASS: dualbind Running V3; original CID; one start; one event; CRI empty
+PASS: dualexit Failed V3; original CID; one start; one event; CRI empty
+PASS: two stale recovery writes after deletion; no resurrection
+PASS: reexit Failed V3; original CID; one start; one event; CRI empty
+PASS: recreate Running V3; original CID; one start; one event; CRI empty
+PASS: rerun Running V3; original CID; one start; one event; CRI empty
+PASS: committed Running V3; original CID; one start; one event; CRI empty
+PASS: retry Running V3; original CID; one start; one event; CRI empty
+PASS: inventory Running V3; original CID; one start; one event; CRI empty
+PASS: created Running V3; original CID; one start; one event; CRI empty
+PASS: ambiguous inventory deferred; original CID rebound once; one start; CRI empty
+PASS: exit-0 Succeeded V3; original CID; one start; one event; CRI empty
+PASS: exit-7 Failed V3; original CID; one start; one event; CRI empty
+PASS: exit-137 Failed V3; original CID; one start; one event; CRI empty
+k3s-node-1 two attempts seconds 0.832 stop+remove ms [40.711, 43.785]
+managed-worker two attempts seconds 0.829 stop+remove ms [37.359, 40.422]
