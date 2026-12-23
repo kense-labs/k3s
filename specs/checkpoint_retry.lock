@@ -1,0 +1,3 @@
+K_VERIFY_LOCK_V1
+FN	cluster_ctx::retry_secret_checkpoint	none	d062ff4a2ec89c399d7dfa4921d01c71f4743faa8e8138a97976b0b77c7c8273	flags=none|ens:contention=(cluster_ctx::result == (((((cluster_ctx::busy == 1) && (cluster_ctx::frames == -1)) && (cluster_ctx::copied == -1)) && (cluster_ctx::retries >= 0)) && (cluster_ctx::retries < 20)))
+BUNDLE_SHA256	f566b7b44b673db7264d8ef80d640a817b0fd742c385073c7ee530350780e9e3

@@ -948,14 +948,29 @@ fn secure_secret_rewrite(db: const kboot_orm::Db&) -> bool {
         kboot_orm::sqlite_col_int(stmt,0) == 1 && kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_DONE;
 }
 
-fn truncate_secret_wal(db: const kboot_orm::Db&) -> bool {
+fn secret_checkpoint_attempt(db: const kboot_orm::Db&, retries: i64, retry_busy: bool&) -> bool {
+    retry_busy = false;
     let stmt, err = kboot_orm::db_prepare(db,"PRAGMA wal_checkpoint(TRUNCATE)");
     if kboot_ddd::is_err(err) { return false; }
     defer kboot_orm::sqlite_finalize(stmt);
     if kboot_orm::sqlite_step(stmt) != kboot_orm::SQLITE_ROW { return false; }
-    return cluster_ctx::secret_wal_cleared(kboot_orm::sqlite_col_int(stmt,0),
-        kboot_orm::sqlite_col_int(stmt,1),kboot_orm::sqlite_col_int(stmt,2)) &&
-        kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_DONE;
+    let busy = kboot_orm::sqlite_col_int(stmt,0);
+    let frames = kboot_orm::sqlite_col_int(stmt,1);
+    let copied = kboot_orm::sqlite_col_int(stmt,2);
+    if kboot_orm::sqlite_step(stmt) != kboot_orm::SQLITE_DONE { return false; }
+    retry_busy = cluster_ctx::retry_secret_checkpoint(busy,frames,copied,retries);
+    return cluster_ctx::secret_wal_cleared(busy,frames,copied);
+}
+
+fn truncate_secret_wal(db: const kboot_orm::Db&) -> bool {
+    var retries: i64 = 0;
+    loop {
+        var retry_busy = false;
+        if secret_checkpoint_attempt(db,retries,retry_busy) { return true; }
+        if !retry_busy { return false; }
+        sleep_ms(10);
+        retries += 1;
+    }
 }
 
 // Opportunistically move WAL sync work off API writers. PASSIVE never

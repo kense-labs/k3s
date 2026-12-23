@@ -280,6 +280,15 @@ fn policy_can_access(role: const u8[:], method: const u8[:], resource: const u8[
     return false;
 }
 
+// Another checkpoint owns the WAL checkpoint lock. A pinned reader with
+// reported frame counts has already had its SQLite busy timeout.
+fn retry_secret_checkpoint(busy: i64, frames: i64, copied: i64, retries: i64) -> bool
+    ensures contention: result == (busy == 1 && frames == -1 && copied == -1 && retries >= 0 && retries < 20)
+{
+    if busy != 1 || frames != -1 || copied != -1 { return false; }
+    return retries >= 0 && retries < 20;
+}
+
 // A completed SQLite TRUNCATE returns three zeros. Busy and non-WAL
 // databases cannot establish that the old plaintext frames are gone.
 fn secret_wal_cleared(busy: i64, frames: i64, copied: i64) -> bool

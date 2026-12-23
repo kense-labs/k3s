@@ -38,6 +38,7 @@ SCOPES = {
     "raft_ctx::can_publish_join": ("join", ("stable",)),
     "cluster_ctx::valid_policy_reference": ("policy_reference", ("bounded",)),
     "cluster_ctx::may_read_pod_source": ("source_reader", ("live",)),
+    "cluster_ctx::retry_secret_checkpoint": ("checkpoint_retry", ("contention",)),
     "cluster_ctx::secret_wal_cleared": ("secret_wal", ("truncated",)),
     "cluster_ctx::checkpoint_due": ("checkpoint", ("elapsed",)),
     "workload_ctx::compensate_start": ("start_rollback", ("authorized",)),
