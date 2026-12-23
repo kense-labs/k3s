@@ -1885,14 +1885,18 @@ fn cmd_write_secret(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     var events = kboot_ddd::EventCollector { .. };
     var sec = config_ctx::SecretAggregate { .. };
     if update { sec = out; }
+    if !config_ctx::secret_labels_valid(out.labels_json[..]) {
+        return kboot_ddd::err_validation("labels","invalid Secret labels");
+    }
+    sec.labels_json = out.labels_json;
     let se = config_ctx::secret_write(ns,name,secret_type,blob[..],kid[..],encrypt,events,corr,sec,immutable,data_changed);
     if kboot_ddd::is_err(se) { return se; }
     let rv, re = schema::next_rv(db);
     if kboot_ddd::is_err(re) { return re; }
     let sql: const u8[:] = if update {
-        "UPDATE k3s_secrets SET encrypted_blob=?5,key_id=?6,rv=?7,version=?8,updated_at_ms=?10,immutable=?11 WHERE id=?1 AND namespace=?2 AND name=?3 AND secret_type=?4 AND version=?9"
+        "UPDATE k3s_secrets SET encrypted_blob=?5,key_id=?6,rv=?7,version=?8,updated_at_ms=?10,immutable=?11,labels_json=?12 WHERE id=?1 AND namespace=?2 AND name=?3 AND secret_type=?4 AND version=?9"
     } else {
-        "INSERT INTO k3s_secrets (id,namespace,name,secret_type,encrypted_blob,key_id,rv,version,created_at_ms,updated_at_ms,immutable) VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(namespace,name) DO NOTHING"
+        "INSERT INTO k3s_secrets (id,namespace,name,secret_type,encrypted_blob,key_id,rv,version,created_at_ms,updated_at_ms,immutable,labels_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(namespace,name) DO NOTHING"
     };
     let stmt, pe = kboot_orm::db_prepare(db,sql);
     if kboot_ddd::is_err(pe) { return pe; }
@@ -1907,6 +1911,7 @@ fn cmd_write_secret(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                 kboot_orm::sqlite_bind_int(stmt,9,if update { out.meta.version } else { sec.meta.created_at_ms }) == 0 &&
                 kboot_orm::sqlite_bind_int(stmt,10,sec.meta.updated_at_ms) == 0 &&
                 kboot_orm::sqlite_bind_int(stmt,11,if sec.immutable { 1 } else { 0 }) == 0 &&
+                kboot_orm::sqlite_bind_text(stmt,12,sec.labels_json[..]) == 0 &&
                 kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_DONE;
     kboot_orm::sqlite_finalize(stmt);
     if !saved { return kboot_ddd::err_infra("secret_write","failed saving Secret"); }
@@ -1920,7 +1925,7 @@ fn cmd_write_secret(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
 }
 
 // Read each envelope and both active keys from the same SQLite snapshot.
-let SECRET_SELECT: const u8[:] = "SELECT s.id,s.namespace,s.name,s.secret_type,s.encrypted_blob,s.key_id,s.version,s.created_at_ms,s.updated_at_ms,k.enabled,k.primary_key_id,k.primary_key,k.prev_key_id,k.prev_key,s.immutable FROM k3s_secrets s LEFT JOIN k3s_enc_state k ON k.id=1 ";
+let SECRET_SELECT: const u8[:] = "SELECT s.id,s.namespace,s.name,s.secret_type,s.encrypted_blob,s.key_id,s.version,s.created_at_ms,s.updated_at_ms,k.enabled,k.primary_key_id,k.primary_key,k.prev_key_id,k.prev_key,s.immutable,s.labels_json FROM k3s_secrets s LEFT JOIN k3s_enc_state k ON k.id=1 ";
 
 fn secret_row(stmt: u64, meta_out: config_ctx::SecretAggregate&, plaintext_out: u8[>..]&) -> kboot_ddd::DomainError {
     var id: u8[>..] = []; col_str(stmt, 0, id);
@@ -1943,7 +1948,12 @@ fn secret_row(stmt: u64, meta_out: config_ctx::SecretAggregate&, plaintext_out: 
     }
     let derr = secret_cipher::decrypt_secret_with_fallback(primary[..],pkid[..],previous[..],prev_id[..],blob[..],plaintext_out);
     if kboot_ddd::is_err(derr) { return derr; }
+    var labels: u8[>..] = []; col_str(stmt,15,labels);
+    if !config_ctx::secret_labels_valid(labels[..]) {
+        return kboot_ddd::err_infra("secret_labels","invalid stored Secret labels");
+    }
     meta_out = config_ctx::SecretAggregate {
+        labels_json: kboot_ddd::clip(labels[..],511),
         meta: kboot_ddd::aggregate_reconstitute(id[..], ver, c_at, u_at, 0),
         ns: kboot_ddd::clip(nss[..], 63),
         name: kboot_ddd::clip(nm[..], 253),
@@ -2613,6 +2623,18 @@ fn cmd_delete_core(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     if kboot_ddd::is_err(begin) { return begin; }
     var committing = false;
     defer { if !committing { let _ = kboot_orm::db_rollback(db); } }
+    var events = kboot_ddd::EventCollector { .. };
+    let failure = stage_core_delete(db,resource,kind,ns,name,uid,version,corr,events);
+    if kboot_ddd::is_err(failure) { return failure; }
+    committing = true;
+    return commit_uow(db,events,hub,resource);
+}
+
+// Caller owns the transaction. Publish only after every selected row and
+// its outbox event have committed together.
+fn stage_core_delete(db: const kboot_orm::Db&, resource: const u8[:], kind: const u8[:],
+                     ns: const u8[:], name: const u8[:], uid: const u8[:], version: const u8[:],
+                     corr: const kboot_ddd::CorrelationContext&, events: kboot_ddd::EventCollector&) -> kboot_ddd::DomainError {
     let sql = str("SELECT id,version,rv FROM k3s_",resource," WHERE namespace=? AND name=?");
     let stmt, pe = kboot_orm::db_prepare(db,sql[..]);
     if kboot_ddd::is_err(pe) { return pe; }
@@ -2643,11 +2665,39 @@ fn cmd_delete_core(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     }
     var meta = kboot_ddd::aggregate_reconstitute(id[..],ver,0,0,0);
     kboot_ddd::aggregate_touch(meta);
-    var events = kboot_ddd::EventCollector { .. };
     let event = str("config.",resource[..resource.len-1],".deleted");
     let _ = kboot_ddd::collector_record(events,event[..],kind,meta,corr,"{}");
+    return kboot_ddd::ok_err();
+}
+
+fn cmd_delete_secret_collection(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
+                                ns: const u8[:], labels: const u8[:], fields: const u8[:],
+                                uid: const u8[:], version: const u8[:], dry_run: bool,
+                                corr: const kboot_ddd::CorrelationContext&) -> kboot_ddd::DomainError {
+    if ns.len == 0 { return kboot_ddd::err_validation("namespace","required"); }
+    let begin = kboot_orm::db_begin(db);
+    if kboot_ddd::is_err(begin) { return begin; }
+    var committing = false;
+    defer { if !committing { let _ = kboot_orm::db_rollback(db); } }
+    var items: SecretView[>..] = [];
+    let err = qry_list_secrets(db,ns,items);
+    if kboot_ddd::is_err(err) { return err; }
+    var events = kboot_ddd::EventCollector { .. };
+    for i in items.len {
+        let sec = items[i].secret;
+        let lok, lm = config_ctx::secret_selector(labels,false,sec);
+        let fok, fm = config_ctx::secret_selector(fields,true,sec);
+        if !lok || !fok { return kboot_ddd::err_validation("selector","invalid Secret selector"); }
+        let identity = sec.ns[..] == ns && sec.meta.id.len > 0 && sec.meta.version > 0 &&
+                       (uid.len == 0 || uid == sec.meta.id[..]) && (version.len == 0 || version == str(sec.meta.version)[..]);
+        if lm && fm && !identity { return kboot_ddd::err_conflict("preconditions","resource changed"); }
+        if !config_ctx::secret_delete_allowed(lm && fm,identity,dry_run) { continue; }
+        let failure = stage_core_delete(db,"secrets","Secret",ns,sec.name[..],sec.meta.id[..],str(sec.meta.version)[..],corr,events);
+        if kboot_ddd::is_err(failure) { return failure; }
+    }
+    if events.records.len == 0 { return kboot_ddd::ok_err(); }
     committing = true;
-    return commit_uow(db,events,hub,resource);
+    return commit_uow(db,events,hub,"secrets");
 }
 
 // The candidate is derived from one node snapshot. A heartbeat, deletion or

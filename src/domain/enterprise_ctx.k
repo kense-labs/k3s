@@ -98,8 +98,10 @@ fn rbac_role_allows(role: const RbacRoleAggregate&, method: const u8[:],
             return false;
         }
     }
-    let v_get = http_method_to_verb(method, false);
-    let v_list = http_method_to_verb(method, true);
+    let collection = resource == "secrets" && req_name.len == 0 && req_path.len > 0;
+    let v_get = if collection && method == "DELETE" { "deletecollection" }
+                else if collection && method == "GET" { "list" } else { http_method_to_verb(method, false) };
+    let v_list = if resource == "secrets" { v_get } else { http_method_to_verb(method, true) };
     if role.rules_json.len > 0 {
         var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
         let rules, err = json::parse(role.rules_json[..], nodes, buf);
@@ -109,7 +111,7 @@ fn rbac_role_allows(role: const RbacRoleAggregate&, method: const u8[:],
                 let verb_arr = json::member(cur, "verbs");
                 let verb_ok = json_array_matches_or_star(verb_arr, v_get) ||
                               json_array_matches_or_star(verb_arr, v_list) ||
-                              (method == "GET" && json_array_matches_or_star(verb_arr, "watch"));
+                              (resource != "secrets" && method == "GET" && json_array_matches_or_star(verb_arr, "watch"));
                 let nru_arr = json::member(cur, "nonResourceURLs");
                 if verb_ok && req_path.len > 0 && nru_arr && json_array_matches_or_star(nru_arr, req_path) {
                     return true;

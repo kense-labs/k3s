@@ -813,6 +813,11 @@ CREATE TABLE IF NOT EXISTS k3s_deployment_revisions (
         let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_secrets ADD COLUMN immutable INTEGER NOT NULL DEFAULT 0");
         if kboot_ddd::is_err(added) { return added; }
     }
+    let sec_labels = kboot_orm::db_exec(db, "SELECT labels_json FROM k3s_secrets WHERE 0");
+    if kboot_ddd::is_err(sec_labels) {
+        let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_secrets ADD COLUMN labels_json TEXT NOT NULL DEFAULT '{}'");
+        if kboot_ddd::is_err(added) { return added; }
+    }
     let svc_itp = kboot_orm::db_exec(db, "SELECT internal_traffic_policy FROM k3s_services WHERE 0");
     if kboot_ddd::is_err(svc_itp) {
         let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_services ADD COLUMN internal_traffic_policy TEXT NOT NULL DEFAULT 'Cluster'");

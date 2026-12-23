@@ -42,6 +42,13 @@ fn check_model() {
     assert(!cluster_ctx::proxy_should_forward(-1,false,false));
     assert(!cluster_ctx::proxy_should_forward(1,true,false));
     assert(!cluster_ctx::proxy_should_forward(1,false,true));
+    assert(config_ctx::secret_term_matches(true,true,false));
+    assert(!config_ctx::secret_term_matches(false,true,false));
+    assert(config_ctx::secret_term_matches(false,true,true));
+    assert(config_ctx::secret_delete_allowed(true,true,false));
+    assert(!config_ctx::secret_delete_allowed(false,true,false));
+    assert(!config_ctx::secret_delete_allowed(true,false,false));
+    assert(!config_ctx::secret_delete_allowed(true,true,true));
     assert(config_ctx::configmap_value_fits(0,1048576));
     assert(config_ctx::configmap_value_fits(1048576,0));
     assert(!config_ctx::configmap_value_fits(1048576,1));

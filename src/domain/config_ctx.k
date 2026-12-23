@@ -126,6 +126,7 @@ fn configmap_update(cm: ConfigMapAggregate&, data_json: const u8[:], immutable: 
 
 @kboot_ddd::Aggregate("Secret", "configuration")
 struct SecretAggregate {
+    labels_json: u8[..511] = "{}",
     meta: kboot_ddd::AggregateMeta = kboot_ddd::AggregateMeta { .. },
     ns: u8[..63] = "default",
     name: u8[..253] = "",
@@ -353,4 +354,140 @@ fn service_create(ns: const cluster_ctx::NamespaceAggregate&, name: const u8[:],
     payload.push('}');
     let _ = kboot_ddd::collector_record(events, "config.service.created", "Service", svc.meta, corr, payload[..]);
     return svc, kboot_ddd::ok_err();
+}
+
+// A missing label is distinct from one whose value is the empty string.
+fn secret_term_matches(present: bool, equal: bool, negative: bool) -> bool
+    ensures positive: negative || result == (present && equal)
+    ensures inverted: !negative || result == (!present || !equal)
+{
+    return (present && equal) != negative;
+}
+
+fn secret_delete_allowed(selected: bool, identity: bool, dry_run: bool) -> bool
+    ensures scoped: !result || (selected && identity)
+    ensures preview: !result || !dry_run
+    ensures eligible: result || !selected || !identity || dry_run
+{
+    return selected && identity && !dry_run;
+}
+
+fn label_component(value: const u8[:]) -> bool {
+    if value.len > 63 { return false; }
+    for i in value.len {
+        let c = value[i];
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') { continue; }
+        if i == 0 || i == value.len-1 || (c != '-' && c != '_' && c != '.') { return false; }
+    }
+    return true;
+}
+
+fn secret_label_key(key: const u8[:]) -> bool {
+    let slash = find(key,"/");
+    if slash < 0 { return key.len > 0 && label_component(key); }
+    if slash == 0 || slash > 253 || slash+1 >= key.len || !label_component(key[slash+1..]) { return false; }
+    var start: i64 = 0;
+    for i in slash {
+        if key[i] != '.' { continue; }
+        if !cluster_ctx::dns_label_valid(key[start..i]) { return false; }
+        start = i+1;
+    }
+    return cluster_ctx::dns_label_valid(key[start..slash]);
+}
+
+fn secret_labels_valid(raw: const u8[:]) -> bool {
+    if raw.len < 2 || raw.len > 511 { return false; }
+    var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
+    let root, err = json::parse(raw,nodes,buf);
+    if err.len > 0 { return false; }
+    guard root else { return false; }
+    match root.val { Obj => {}, _ => { return false; }, }
+    var field .= root.first;
+    while field {
+        let v, ok = json::as_string(field);
+        if !ok || !secret_label_key(field.key) || !label_component(v) { return false; }
+        var other .= field.next;
+        while other {
+            if other.key == field.key { return false; }
+            other .= other.next;
+        }
+        field .= field.next;
+    }
+    return true;
+}
+
+// Return validity separately from selection. Always validate every term,
+// including terms following a mismatch and queries against an empty list.
+fn secret_selector(sel: const u8[:], fields: bool, sec: const SecretAggregate&) -> bool, bool {
+    if sel.len == 0 { return true,true; }
+    var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
+    let labels, err = json::parse(sec.labels_json[..],nodes,buf);
+    if err.len != 0 || !labels { return false,false; }
+    var start: i64 = 0;
+    var selected = true;
+    while start < sel.len {
+        var end = start;
+        var in_set = false;
+        while end < sel.len {
+            let c = sel[end];
+            if c == '(' {
+                if fields || in_set { return false,false; }
+                in_set = true;
+            } else if c == ')' {
+                if !in_set { return false,false; }
+                in_set = false;
+            } else if c == ',' && !in_set { break; }
+            end += 1;
+        }
+        if in_set || end == sel.len-1 { return false,false; }
+        let part = trim(sel[start..end]);
+        start = end+1;
+        if part.len == 0 { return false,false; }
+        let absence = part[0] == '!';
+        let expr = if absence { trim(part[1..]) } else { part };
+        var n: i64 = 0;
+        while n < expr.len && expr[n] != '!' && expr[n] != '=' && expr[n] != ' ' && expr[n] != 9 { n += 1; }
+        let key = expr[..n];
+        let op = trim(expr[n..]);
+        if fields {
+            if absence || (key != "metadata.name" && key != "metadata.namespace" && key != "type") { return false,false; }
+        } else if !secret_label_key(key) { return false,false; }
+        let value, found = json::as_string(json::member(labels,key));
+        let actual: const u8[:] = if !fields { value } else if key == "type" { sec.secret_type[..] }
+            else if key == "metadata.name" { sec.name[..] } else { sec.ns[..] };
+        if op.len == 0 {
+            if fields { return false,false; }
+            if found == absence { selected = false; }
+            continue;
+        }
+        if absence { return false,false; }
+        var negative = false;
+        var matched = false;
+        if starts_with(op,"!=") || op[0] == '=' {
+            negative = op[0] == '!';
+            let off: i64 = if negative || starts_with(op,"==") { 2 } else { 1 };
+            let rhs = trim(op[off..]);
+            if fields {
+                if rhs.len == 0 || find(rhs,"=") >= 0 || find(rhs,"!") >= 0 { return false,false; }
+            } else if !label_component(rhs) { return false,false; }
+            matched = actual == rhs;
+        } else {
+            let left = find(op,"(");
+            if fields || left < 1 || op[op.len-1] != ')' { return false,false; }
+            let kind = trim(op[..left]);
+            if kind != "in" && kind != "notin" { return false,false; }
+            negative = kind == "notin";
+            var i = left+1;
+            while i < op.len {
+                var j = i;
+                while j < op.len-1 && op[j] != ',' { j += 1; }
+                let candidate = trim(op[i..j]);
+                if !label_component(candidate) { return false,false; }
+                if candidate == actual { matched = true; }
+                i = j+1;
+            }
+        }
+        if !secret_term_matches(fields || found,matched,negative) { selected = false; }
+    }
+    return true,selected;
 }

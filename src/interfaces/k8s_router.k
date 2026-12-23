@@ -157,6 +157,61 @@ fn query_param(query: const u8[:], key: const u8[:], out: u8[>..]&) -> bool {
     return false;
 }
 
+// Parse query keys as well as values. A repeated or unsupported filter
+// must never turn a scoped delete into a namespace-wide operation.
+fn secret_filters(req: const kboot_http::RequestSync&, labels: u8[>..]&, fields: u8[>..]&, dry: bool&) -> bool {
+    let q = req.query[..];
+    var pos: i64 = 0;
+    var seen_labels = false; var seen_fields = false;
+    while pos < q.len {
+        var end = pos;
+        while end < q.len && q[end] != '&' { end += 1; }
+        let part = q[pos..end]; pos = end+1;
+        if part.len == 0 { continue; }
+        let eq = find(part,"=");
+        if eq <= 0 { return false; }
+        var key: u8[>..] = []; var value: u8[>..] = [];
+        url_decode_into(part[..eq],key); url_decode_into(part[eq+1..],value);
+        if key[..] == "labelSelector" {
+            if seen_labels { return false; }
+            labels.append(value[..]); seen_labels = true;
+        } else if key[..] == "fieldSelector" {
+            if seen_fields { return false; }
+            fields.append(value[..]); seen_fields = true;
+        } else if req.method[..] == "DELETE" {
+            if key[..] == "dryRun" && value[..] == "All" && !dry { dry = true; }
+            else if key[..] != "pretty" && key[..] != "timeout" { return false; }
+        }
+    }
+    var empty = config_ctx::SecretAggregate { .. };
+    let lok, _ = config_ctx::secret_selector(labels[..],false,empty);
+    let fok, _ = config_ctx::secret_selector(fields[..],true,empty);
+    return lok && fok;
+}
+
+fn secret_dry_run(body: const u8[:], dry: bool&) -> bool {
+    if body.len == 0 { return true; }
+    if body.len >= 4 && body[..3] == "k8s" && body[3] == 0 {
+        var payload: u8[>..] = []; var preview: u8[>..] = [];
+        if !api_write::pb_part(body[4..],2,payload) || !api_write::pb_part(payload[..],5,preview) { return false; }
+        if preview.len == 0 { return true; }
+        if preview[..] != "All" { return false; }
+    } else {
+        var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
+        let root, err = json::parse(body,nodes,buf);
+        if err.len > 0 { return false; }
+        let opt = json::member(root,"dryRun");
+        guard opt else { return true; }
+        match opt.val { Arr => {}, _ => { return false; }, }
+        let first = opt.first;
+        guard first else { return true; }
+        let name, ok = json::as_string(first);
+        if !ok || first.next || name != "All" { return false; }
+    }
+    dry = true;
+    return true;
+}
+
 fn selector_set_contains(list: const u8[:], val: const u8[:]) -> bool {
     var p: i64 = 0;
     while p < list.len {
@@ -6231,13 +6286,23 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         var id = auth_middleware::AuthIdentity { .. };
         if !require_access(ctx, db, req, resp, "secrets", id) { return; }
         let ns: const u8[:] = if req.path[..] == "/api/v1/secrets" { "" } else { kboot_http::req_param(req,"ns") };
+        var labels: u8[>..] = []; var fields: u8[>..] = []; var dry = false;
+        if !secret_filters(req,labels,fields,dry) {
+            reply_err(resp,kboot_ddd::err_validation("selector","invalid Secret query")); return;
+        }
         var items: apiserver_service::SecretView[>..] = [];
         let err = apiserver_service::qry_list_secrets(db, ns, items);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
         var out: u8[>..] = [];
         format(out, "{\"apiVersion\":\"v1\",\"kind\":\"SecretList\",\"metadata\":{\"resourceVersion\":\"", schema::current_rv(db), "\"},\"items\":[");
+        var emitted = false;
         for i in items.len {
-            if i > 0 { out.push(','); }
+            let lok, lm = config_ctx::secret_selector(labels[..],false,items[i].secret);
+            let fok, fm = config_ctx::secret_selector(fields[..],true,items[i].secret);
+            if !lok || !fok { reply_err(resp,kboot_ddd::err_validation("selector","invalid Secret selector")); return; }
+            if !lm || !fm { continue; }
+            if emitted { out.push(','); }
+            emitted = true;
             k8s_format::format_secret(items[i].secret,items[i].data[..],out);
         }
         out.append("]}");
@@ -6270,6 +6335,12 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         let is_imm = imm_ok && imm_v;
         let corr = kboot_ddd::correlation_new("user", id.subject[..], ns);
         var sec = config_ctx::SecretAggregate { .. };
+        var lbl: u8[>..] = [];
+        if !api_write::metadata_map(json::member(json::member(root,"metadata"),"labels"),false,"{}",lbl) ||
+           !config_ctx::secret_labels_valid(lbl[..]) {
+            reply_err(resp,kboot_ddd::err_validation("labels","invalid Secret labels")); return;
+        }
+        sec.labels_json = kboot_ddd::clip(lbl[..],511);
         let err = apiserver_service::cmd_write_secret(db, hub, ns, nm, stype, data_s[..], corr, sec, false, is_imm, true);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
         var out: u8[>..] = [];
@@ -6315,6 +6386,12 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                 if !iok { reply_err(resp, kboot_ddd::err_validation("immutable", "boolean required")); return; }
                 want_imm = iv;
             }
+            var lbl: u8[>..] = [];
+            if !api_write::metadata_map(json::member(json::member(root,"metadata"),"labels"),req.method[..]=="PATCH" && !is_jp,sec.labels_json[..],lbl) ||
+               !config_ctx::secret_labels_valid(lbl[..]) {
+                reply_err(resp,kboot_ddd::err_validation("labels","invalid Secret labels")); return;
+            }
+            sec.labels_json = kboot_ddd::clip(lbl[..],511);
             let data_chg = data[..] != pt[..];
             let corr = kboot_ddd::correlation_new("user",id.subject[..],ns);
             let we = apiserver_service::cmd_write_secret(db,hub,ns,name,if kind.len > 0 { kind } else { sec.secret_type[..] },data[..],corr,sec,true,want_imm,data_chg);
@@ -6330,12 +6407,17 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         var id = auth_middleware::AuthIdentity { .. };
         if !require_access(ctx, db, req, resp, "secrets", id) { return; }
         let ns = kboot_http::req_param(req, "ns");
-        var items: apiserver_service::SecretView[>..] = [];
-        let _ = apiserver_service::qry_list_secrets(db, ns, items);
-        let corr = kboot_ddd::correlation_new("user", id.subject[..], ns);
-        for i in items.len {
-            let _ = apiserver_service::cmd_delete_core(db, hub, apiserver_service::CoreResource.Secrets, ns, items[i].secret.name[..], "", "", corr);
+        var labels: u8[>..] = []; var fields: u8[>..] = []; var dry = false;
+        if !secret_filters(req,labels,fields,dry) {
+            reply_err(resp,kboot_ddd::err_validation("selector","invalid Secret query")); return;
         }
+        var uid: u8[>..] = []; var version: u8[>..] = [];
+        if !api_write::delete_options(req.body[..],uid,version) || !secret_dry_run(req.body[..],dry) {
+            reply_err(resp,kboot_ddd::err_validation("body","invalid DeleteOptions")); return;
+        }
+        let corr = kboot_ddd::correlation_new("user",id.subject[..],ns);
+        let failure = apiserver_service::cmd_delete_secret_collection(db,hub,ns,labels[..],fields[..],uid[..],version[..],dry,corr);
+        if kboot_ddd::is_err(failure) { reply_err(resp,failure); return; }
         kboot_http::resp_json(resp, 200, "{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"status\":\"Success\"}");
         return;
     }

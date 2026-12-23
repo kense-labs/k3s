@@ -1270,6 +1270,7 @@ fn format_secret(s: const config_ctx::SecretAggregate&, data_json: const u8[:], 
     json::format_string(out, s.ns[..]);
     out.append(",\"uid\":");
     json::format_string(out, s.meta.id[..]);
+    if s.labels_json.len > 2 { format(out,",\"labels\":",s.labels_json[..]); }
     format(out, ",\"resourceVersion\":\"", s.meta.version, "\",\"creationTimestamp\":\"", timestamp(s.meta.created_at_ms), "\"}");
     if s.immutable { out.append(",\"immutable\":true"); }
     out.append(",\"type\":");

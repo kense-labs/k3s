@@ -26,6 +26,8 @@ SCOPES = {
     "cluster_ctx::tls_workers_ready": ("tls_ready", ("complete",)),
     "cluster_ctx::overlay_growth_slot": ("overlay_growth", ("eligible",)),
     "cluster_ctx::proxy_should_forward": ("agent_proxy", ("live",)),
+    "config_ctx::secret_term_matches": ("secret_term", ("positive","inverted")),
+    "config_ctx::secret_delete_allowed": ("secret_delete", ("scoped","preview","eligible")),
     "config_ctx::configmap_value_fits": ("configmap_value", ("bounded",)),
     "cluster_ctx::admitted_extra_fits": ("admitted_extra", ("complete",)),
     "workload_ctx::pull_volume_image": ("volume_pull", ("forbidden","needed")),
