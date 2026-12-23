@@ -1,0 +1,18 @@
+18da8303a6ab1c71d2957534178a68b4a69eff72e0a98140c6d4da9c14491da2  k3s/build/k3s
+68878bc97c6cce89ddf44112a99d8cd80d1043505aee05dba150a138b61ac6f4  k3s/k.lock
+d5174e7b0af298ae33f8ad9dcbbda8293ea13b7655f5b92b30cd2571f9647fb4  k3s/build/runtime/krun
+28e6c6c58e10aae4c7e99a1b3d0e15c85163dfc106e1f37ab6910143a9501c7c  k3s/build/runtime/knix
+PASS checkpoint held
+PASS checkpoint transient
+PASS checkpoint held
+PASS checkpoint transient
+PASS checkpoint held
+PASS checkpoint transient
+PASS offline legacy rebuild, original preserved and old data key absent
+PASS external KEK, isolated DB and snapshot, wrong key, online rotation and restore
+  [OK] incompatible Service schema rejected without partial initialization
+  [OK] active WAL, uncommitted row excluded and closed WAL reopened
+  [OK] mismatched key ID and plaintext downgrade rejected atomically
+  [OK] 8 malformed Secret envelopes preserve all records and rotation state
+  [OK] large Secret survives online rotation, staged promotion and disable/enable
+  [OK] CLI validation, loopback API, independent credentials, restart, PKI integrity and read-only snapshot restore

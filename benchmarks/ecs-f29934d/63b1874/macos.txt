@@ -1,0 +1,10 @@
+PASS checkpoint held
+PASS checkpoint transient
+PASS offline legacy rebuild, original preserved and old data key absent
+PASS external KEK, isolated DB and snapshot, wrong key, online rotation and restore
+  [OK] incompatible Service schema rejected without partial initialization
+  [OK] active WAL, uncommitted row excluded and closed WAL reopened
+  [OK] mismatched key ID and plaintext downgrade rejected atomically
+  [OK] 8 malformed Secret envelopes preserve all records and rotation state
+  [OK] large Secret survives online rotation, staged promotion and disable/enable
+  [OK] CLI validation, loopback API, independent credentials, restart, PKI integrity and read-only snapshot restore

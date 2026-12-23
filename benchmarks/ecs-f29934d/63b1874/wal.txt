@@ -1,0 +1,42 @@
+SecretWalCleanup readers=2
+Model checking completed. No error has been found.
+Progress(8) at 2026-12-23 21:15:12: 91 states generated, 35 distinct states found, 0 states left on queue.
+91 states generated, 35 distinct states found, 0 states left on queue.
+SecretWalCleanup readers=3
+Model checking completed. No error has been found.
+Progress(9) at 2026-12-23 21:15:13: 123 states generated, 45 distinct states found, 0 states left on queue.
+123 states generated, 45 distinct states found, 0 states left on queue.
+CAUGHT SecretWalCleanup early
+CAUGHT SecretWalCleanup pinned
+CAUGHT SecretWalCleanup stale
+CAUGHT SecretWalCleanup untruncated
+CAUGHT SecretWalCleanup uncommitted
+CAUGHT SecretWalCleanup stalled
+PASS SecretCheckpointRetry limit=0
+PASS SecretCheckpointRetry limit=1
+PASS SecretCheckpointRetry limit=2
+PASS SecretCheckpointRetry limit=3
+PASS SecretCheckpointRetry limit=4
+PASS SecretCheckpointRetry limit=5
+PASS SecretCheckpointRetry limit=6
+PASS SecretCheckpointRetry limit=7
+PASS SecretCheckpointRetry limit=8
+PASS SecretCheckpointRetry limit=9
+PASS SecretCheckpointRetry limit=10
+PASS SecretCheckpointRetry limit=11
+PASS SecretCheckpointRetry limit=12
+PASS SecretCheckpointRetry limit=13
+PASS SecretCheckpointRetry limit=14
+PASS SecretCheckpointRetry limit=15
+PASS SecretCheckpointRetry limit=16
+PASS SecretCheckpointRetry limit=17
+PASS SecretCheckpointRetry limit=18
+PASS SecretCheckpointRetry limit=19
+SecretCheckpointRetry limit=20
+Model checking completed. No error has been found.
+Progress(23) at 2026-12-23 21:15:35: 174 states generated, 128 distinct states found, 0 states left on queue.
+174 states generated, 128 distinct states found, 0 states left on queue.
+CAUGHT SecretCheckpointRetry overrun
+CAUGHT SecretCheckpointRetry premature
+CAUGHT SecretCheckpointRetry dirty
+CAUGHT SecretCheckpointRetry stalled
