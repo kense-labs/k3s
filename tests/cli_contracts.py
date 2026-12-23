@@ -21,6 +21,14 @@ def run(root, *args, error=None, env=None):
     r = subprocess.run([BIN, *args], cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                        timeout=10, text=True)
     if error is None:
+        # Classify failures without printing CLI arguments, keys or output.
+        if r.returncode and args[0] == "secrets-encrypt":
+            labels = ("plaintext cleanup incomplete", "schema migration failed",
+                      "missing encryption state", "database is locked", "database is busy")
+            reason = next((label for label in labels if label in r.stdout), "unclassified")
+            action = args[1] if len(args) > 1 and args[1] in ("enable","disable","prepare","rotate",
+                                           "reencrypt","rotate-keys","status") else "other"
+            raise AssertionError((args[0],action,r.returncode,reason))
         assert r.returncode == 0, args[0]
     else:
         assert r.returncode != 0 and error in r.stdout, (args[0], error, r.returncode)
