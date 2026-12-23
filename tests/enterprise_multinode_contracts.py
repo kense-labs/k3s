@@ -1801,7 +1801,14 @@ def run_block3_raft_ha_and_crossnode_relay(tmp: Path, demo_tar: Path, tag: str):
 
         # Wait for 3 members in /db/info and 3 Ready nodes
         wait_until(lambda: len(api_json(p1, "GET", "/db/info", tok, ca_path=ca1)[1].get("members", [])) == 3, "3 Raft members")
-        wait_until(lambda: len(api_json(p1, "GET", "/api/v1/nodes", tok, ca_path=ca1)[1]["items"]) == 3, "3 server nodes")
+        def ready_servers():
+            nodes = api_json(p1, "GET", "/api/v1/nodes", tok, ca_path=ca1)[1]["items"]
+            ready = {node["metadata"]["name"] for node in nodes
+                     if any(c.get("type") == "Ready" and c.get("status") == "True"
+                            for c in node["status"]["conditions"])}
+            return len(nodes) == 3 and ready == {"raft-n1", "raft-n2", "raft-n3"}
+
+        wait_until(ready_servers, "all 3 Raft servers Ready")
 
         # Follower -> Leader write forwarding on s2, replicated to s1, s2, s3
         api_json(p2, "POST", "/api/v1/namespaces/default/configmaps", tok,
