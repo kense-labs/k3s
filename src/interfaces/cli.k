@@ -7,6 +7,7 @@
 namespace cli;
 
 import std;
+import sync;
 import os;
 import net;
 import json;
@@ -4449,7 +4450,12 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
     defer node_relay::stop_relay_pool(relay_pool);
 
     let ca_cert_file = if !disable_tls { str(tls_dir[..], "/server-ca.crt") } else { str("") };
+    // Outlive the listener, the worker scope and the background thread.
+    var manual_passes = sync::atomic_i64_new(0);
+    if manual_passes.h == 0 { write_stderr("cannot allocate watch coordinator\n"); return 1; }
+    defer sync::atomic_i64_free(manual_passes);
     let sctx = k8s_router::ServerCtx {
+        manual_passes: manual_passes,
         port: if http_port > 0 { http_port } else { https_port },
         https_port: https_port,
         node_name: kboot_ddd::clip(node_name, 63),

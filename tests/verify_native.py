@@ -7,6 +7,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SCOPES = {
+    "cluster_ctx::defer_snapshot": ("snapshot_barrier", ("bounded",)),
     "workload_ctx::may_project_volume": ("volume_assignment", ("authorized",)),
     "raft_ctx::can_publish_join": ("join", ("stable",)),
     "cluster_ctx::checkpoint_due": ("checkpoint", ("elapsed",)),

@@ -8,6 +8,10 @@ import src.domain.raft_ctx;
 import src.domain.cluster_ctx;
 
 fn check_model() {
+    assert(cluster_ctx::defer_snapshot(2,1,2));
+    assert(!cluster_ctx::defer_snapshot(0,1,2));
+    assert(!cluster_ctx::defer_snapshot(1,2,2));
+    assert(!cluster_ctx::defer_snapshot(1,3,2));
     assert(workload_ctx::may_project_volume(true,true,true,false,false,true));
     assert(workload_ctx::may_project_volume(true,true,false,true,false,true));
     assert(!workload_ctx::may_project_volume(false,true,true,false,false,true));

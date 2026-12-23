@@ -11,7 +11,7 @@ import time
 from watch_contracts import Api, DEPS, SPEC, command, process, serving, until
 
 
-def check(root):
+def check(root, *, slow_heartbeat=False):
     args = command(root,"--container-runtime-endpoint",root/"absent.sock")
     args[args.index("--tick-ms")+1] = "120000"
     port = int(args[args.index("--https-listen-port")+1])
@@ -41,6 +41,23 @@ def check(root):
                 finally:
                     db.rollback()
                     db.execute("DROP TRIGGER block_rv")
+                if slow_heartbeat:
+                    # Hold a later write in the same explicit reconciliation
+                    # open across several 50 ms polls. Readers can still see
+                    # the already committed Deployment in WAL mode.
+                    db.executescript("""
+                        CREATE TABLE heartbeat_probe(total INTEGER);
+                        CREATE TRIGGER slow_node BEFORE UPDATE OF rv ON k3s_nodes
+                        WHEN NEW.rv > (SELECT rv FROM k3s_deployments WHERE name='observed')
+                        BEGIN
+                            INSERT INTO heartbeat_probe
+                            SELECT sum(i) FROM (
+                                WITH RECURSIVE delay(i) AS (
+                                    VALUES(1) UNION ALL SELECT i+1 FROM delay WHERE i<800000
+                                ) SELECT i FROM delay
+                            );
+                        END;
+                    """)
             assert writer.call(DEPS)["metadata"]["resourceVersion"] == cursor
 
             # Instrumented TLS handshakes may outlive the writer's idle
@@ -84,9 +101,17 @@ def check(root):
             assert revisions == {current}, dict(cursor=cursor, watches=sorted(revisions),
                                                 collection=current, elapsed_s=elapsed)
             assert int(next(iter(revisions))) > int(cursor)
+            if slow_heartbeat:
+                with closing(sqlite3.connect(root/"state.db")) as db:
+                    assert db.execute("SELECT total FROM heartbeat_probe").fetchall() == [(320000400000,)]
+                    dep_rv, = db.execute("SELECT rv FROM k3s_deployments WHERE id=?", (uid,)).fetchone()
+                    assert int(cursor) < dep_rv < int(current)
+                print(f"PASS delayed heartbeat after Deployment {dep_rv}, collection {current}")
             print(f"PASS rollback on missing revision and {count} watchers converged in {elapsed:.3f}s")
 
 
 if __name__=="__main__":
     with tempfile.TemporaryDirectory(dir="/tmp",prefix="k3-watch-load-") as tmp:
         check(Path(tmp))
+    with tempfile.TemporaryDirectory(dir="/tmp",prefix="k3-watch-delay-") as tmp:
+        check(Path(tmp),slow_heartbeat=True)

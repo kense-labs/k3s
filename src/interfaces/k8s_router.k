@@ -3,6 +3,7 @@
 namespace k8s_router;
 
 import std;
+import sync;
 import src.application.endpoint_view;
 import net;
 import json;
@@ -42,6 +43,7 @@ import src.interfaces.auth_middleware;
 import src.interfaces.enterprise_router;
 
 struct ServerCtx {
+    manual_passes: sync::AtomicI64 = sync::AtomicI64 { .. },
     port: i32 = 6443,
     https_port: i32 = 6443,
     node_name: u8[..63] = "k3s-node-1",
@@ -938,10 +940,15 @@ fn poll_watch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     let rv = schema::current_rv(db);
     var events: u8[>..] = [];
     if rv != first.rv {
-        first.rv = rv;
+        // Check after reading the cursor. A pass that starts later cannot
+        // have produced that cursor. Streaming watches retain their own log.
+        if ctx.manual_passes.h != 0 && cluster_ctx::defer_snapshot(
+            sync::atomic_i64_load(ctx.manual_passes),clock_ns(),first.deadline) { return true; }
         var current = WatchFrame { .. };
         route(ctx,db,hub,metrics,req,resp,tls,true,current);
         if resp.status != 200 { return false; }
+        if clock_ns() < first.deadline && schema::current_rv(db) != rv { return true; }
+        first.rv = rv;
         if first.generic_list && current.kind.len == 0 {
             var dummy: u8[>..] = [];
             let _ = populate_watch_from_list(resp.body[..], first.api_version[..], first.kind[..], current, false, dummy);
@@ -2656,6 +2663,12 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     if kboot_http::match_route("POST", "/k3s/reconcile", req) {
         var id = auth_middleware::AuthIdentity { .. };
         if !require_access(ctx, db, req, resp, "pods", id) { return; }
+        // One explicit reconciliation can commit multiple revisions. Never
+        // hold a SQLite transaction or a mutex across the runtime calls.
+        if ctx.manual_passes.h != 0 { let _ = sync::atomic_i64_fetch_add(ctx.manual_passes,1); }
+        defer {
+            if ctx.manual_passes.h != 0 { let _ = sync::atomic_i64_fetch_add(ctx.manual_passes,-1); }
+        };
         let force_cp = find(req.query[..], "force=1") >= 0;
         var out: u8[>..] = [];
         run_reconcile_pass(ctx, db, hub, kboot_ddd::now_ms(), out, force_cp);
