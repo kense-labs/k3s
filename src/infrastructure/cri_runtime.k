@@ -1027,10 +1027,15 @@ fn encode_dockerconfig_auth(docker_json: const u8[:], image_ref: const u8[:], au
     return true;
 }
 
-fn start_pod(rt: const RuntimeClient&, pod: const workload_ctx::PodAggregate&, cm: const u8[:],
-             secret: const u8[:], bind: const u8[:], node_ip: const u8[:], cid: u8[>..]&, st: runtime_ctx::ContainerState&,
-             sa_dir: const u8[:] = "", pull_auth: const u8[:] = "") -> bool {
-    if pod.meta.id.len == 0 || pod.node_name.len == 0 { return false; }
+// Phase 1 of Pod start: ensure image and create PodSandbox + primary container under start_lock.
+// Returns 0 when (sid, cid) are created and ready for finish_pod_launch, 1 when initContainer exited non-zero
+// (state populated), or -1 on failure (any orphan sandbox cleaned up).
+fn prepare_pod_container(rt: const RuntimeClient&, pod: const workload_ctx::PodAggregate&, cm: const u8[:],
+                         secret: const u8[:], bind: const u8[:], node_ip: const u8[:],
+                         sid: u8[>..]&, cid: u8[>..]&, st: runtime_ctx::ContainerState&,
+                         sa_dir: const u8[:] = "", pull_auth: const u8[:] = "") -> i64 {
+    sid.clear(); cid.clear();
+    if pod.meta.id.len == 0 || pod.node_name.len == 0 { return -1; }
     var pull_policy: u8[..15] = "IfNotPresent";
     if pod.extra.len > 2 && find(pod.extra[..], "\"imagePullPolicy\"") >= 0 {
         var pn: json::Node[>..] = []; var pb: u8[>..] = [];
@@ -1049,17 +1054,16 @@ fn start_pod(rt: const RuntimeClient&, pod: const workload_ctx::PodAggregate&, c
         let _ = rpc(rt,"PullImage",pull_req[..],resp,err);
     }
     resp.clear(); err.clear();
-    if rpc(rt,"ImageStatus",req[..],resp,err) != 0 { return false; }
+    if rpc(rt,"ImageStatus",req[..],resp,err) != 0 { return -1; }
     if !value(resp[..],1,image) {
-        if pull_policy[..] == "Never" { st.image_rejected = true; return false; }
+        if pull_policy[..] == "Never" { st.image_rejected = true; return -1; }
         if rt.background_pull {
             let _, available = qpoll<PullSlot>();
             if available { qput(PullRequest { image: pod.image }); }
-            return false;
+            return -1;
         }
-        if rpc(rt,"PullImage",pull_req[..],resp,err) != 0 { st.image_rejected = true; return false; }
+        if rpc(rt,"PullImage",pull_req[..],resp,err) != 0 { st.image_rejected = true; return -1; }
     }
-    var sid: u8[>..] = [];
     var cleanup = true;
     defer { if cleanup && sid.len > 0 { let _ = remove_sandbox(rt,sid[..]); } }
     let crc = create_pod_container(rt,pod,cm,secret,bind,node_ip,false,sid,cid,sa_dir);
@@ -1072,13 +1076,24 @@ fn start_pod(rt: const RuntimeClient&, pod: const workload_ctx::PodAggregate&, c
         st.status = "exited";
         st.running = false;
         st.exit_code = f_ec;
-        return true;
+        return 1;
     }
     if crc != 0 {
         print("k3s cri: create_pod_container failed for ", pod.ns[..], "/", pod.name[..], "\n");
-        return false;
+        return -1;
     }
-    if launch_container(rt,pod,sid[..],cid[..],st,cleanup) != 0 {
+    cleanup = false;
+    return 0;
+}
+
+// Phase 2 of Pod start (lock-free, safe for parallel workers): StartContainer, inspect, and launch sidecars.
+fn finish_pod_launch(rt: const RuntimeClient&, pod: const workload_ctx::PodAggregate&,
+                     sid: const u8[:], cid: const u8[:], cm: const u8[:],
+                     secret: const u8[:], bind: const u8[:], node_ip: const u8[:],
+                     st: runtime_ctx::ContainerState&, sa_dir: const u8[:] = "") -> bool {
+    var cleanup = true;
+    defer { if cleanup && sid.len > 0 { let _ = remove_sandbox(rt,sid); } }
+    if launch_container(rt,pod,sid,cid,st,cleanup) != 0 {
         print("k3s cri: launch_container failed for ", pod.ns[..], "/", pod.name[..], "\n");
         return false;
     }
@@ -1096,7 +1111,7 @@ fn start_pod(rt: const RuntimeClient&, pod: const workload_ctx::PodAggregate&, c
                 var sc .= sidecars.first;
                 while sc {
                     var sc_ec: i64 = 0;
-                    if !run_sub_container(rt, sid[..], sbox[..], sc_pod, sc, cm, secret, bind, node_ip, false, sa_dir, false, sc_ec) {
+                    if !run_sub_container(rt, sid, sbox[..], sc_pod, sc, cm, secret, bind, node_ip, false, sa_dir, false, sc_ec) {
                         print("k3s cri: sidecar failed for ", pod.ns[..], "/", pod.name[..], "\n");
                         cleanup = true;
                         return false;
@@ -1107,6 +1122,16 @@ fn start_pod(rt: const RuntimeClient&, pod: const workload_ctx::PodAggregate&, c
         }
     }
     return true;
+}
+
+fn start_pod(rt: const RuntimeClient&, pod: const workload_ctx::PodAggregate&, cm: const u8[:],
+             secret: const u8[:], bind: const u8[:], node_ip: const u8[:], cid: u8[>..]&, st: runtime_ctx::ContainerState&,
+             sa_dir: const u8[:] = "", pull_auth: const u8[:] = "") -> bool {
+    var sid: u8[>..] = [];
+    let rc = prepare_pod_container(rt, pod, cm, secret, bind, node_ip, sid, cid, st, sa_dir, pull_auth);
+    if rc == 1 { return true; }
+    if rc != 0 { return false; }
+    return finish_pod_launch(rt, pod, sid[..], cid[..], cm, secret, bind, node_ip, st, sa_dir);
 }
 
 fn start_ephemeral_container(rt: const RuntimeClient&, pod: const workload_ctx::PodAggregate&,
