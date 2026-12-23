@@ -1,0 +1,2 @@
+[ perf record: Woken up 1 times to write data ]
+[ perf record: Captured and wrote 0.140 MB /work/k3s-ga-f29934d/sync36/pair2/sync.data (760 samples) ]
