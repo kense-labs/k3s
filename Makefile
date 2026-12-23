@@ -31,6 +31,7 @@ test: build
 	"$(TLS_PYTHON)" -B tests/test_coredns_stability.py -v
 	KRUN_BIN="$(CURDIR)/build/runtime/krun" KRUN_KNIX_BIN="$(CURDIR)/build/runtime/knix" python3 -B tests/run_cri_e2e.py "$(K)" test --build --locked --offline
 	KRUN_BIN="$(CURDIR)/build/runtime/krun" KRUN_KNIX_BIN="$(CURDIR)/build/runtime/knix" "$(TLS_PYTHON)" -B tests/write_transactions.py
+	KRUN_BIN="$(CURDIR)/build/runtime/krun" KRUN_KNIX_BIN="$(CURDIR)/build/runtime/knix" "$(TLS_PYTHON)" -B tests/wal_recovery.py
 	KRUN_BIN="$(CURDIR)/build/runtime/krun" KRUN_KNIX_BIN="$(CURDIR)/build/runtime/knix" "$(TLS_PYTHON)" -B tests/deployment_projection.py
 
 .PHONY: probe-clusterip probe-coredns

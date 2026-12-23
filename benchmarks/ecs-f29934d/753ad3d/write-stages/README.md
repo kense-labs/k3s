@@ -27,3 +27,9 @@ python3 tests/inspect_configmap_stages.py "$d/commit" --commit-waits | diff "$d/
 python3 tests/inspect_configmap_stages.py "$d/header" --header | diff "$d/header/stages.json" -
 python3 tests/inspect_configmap_stages.py "$d/frames" --frames | diff "$d/frames/stages.json" -
 ```
+
+## 固定读快照时的进程崩溃恢复
+
+在 node2 隔离网络命名空间用同一 SHA-256 的 753ad3d 二进制运行 tests/wal_recovery.py，本机也使用对应版本运行。SQLite 读事务在写入前固定快照。通过 HTTPS 创建 128 个 ConfigMap 后，旧事务仍看到 0 条，新连接看到 128 条，WAL 达到 6,793,912 字节。只对测试服务进程发送 SIGKILL，在读事务保持期间重启。旧快照不变，结束读事务后 integrity_check 为 ok，所有数据、UID、resourceVersion 一致，后续创建成功。该结果只覆盖进程退出，断电耐久性尚未验证。
+
+首次用 4 KiB 单值触发 HTTP 422。config_ctx.k 的 ConfigMapAggregate 限制序列化数据至 2,047 字节。恢复测试选用约 1 KiB 单值，未覆盖 4 KiB 对象的兼容性问题。
