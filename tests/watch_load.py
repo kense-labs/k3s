@@ -80,7 +80,9 @@ def check(root):
             writer.call("/k3s/reconcile","POST")
             revisions = {f.result(timeout=4) for f in futures}
             elapsed = time.monotonic()-start
-            assert revisions == {writer.call(DEPS)["metadata"]["resourceVersion"]}
+            current = writer.call(DEPS)["metadata"]["resourceVersion"]
+            assert revisions == {current}, dict(cursor=cursor, watches=sorted(revisions),
+                                                collection=current, elapsed_s=elapsed)
             assert int(next(iter(revisions))) > int(cursor)
             print(f"PASS rollback on missing revision and {count} watchers converged in {elapsed:.3f}s")
 
