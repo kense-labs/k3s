@@ -1,0 +1,16 @@
+288c63694bc315b61f9acac1bb77cce2940705983afe86d82d81fded3b8538fe  release50/k3s/build/k3s
+08442776cb86ca34d668770e53fce2459f01ade3fec303f4037bc0b2dc6fbfbd  release50/k3s/tests/configmap_capacity.py
+d3cdf8676e01ed50508d4fcb50ba764146f924fe159de499f2d7eb41ed74da44  release50/k3s/tests/worker_volume.py
+5500365dbf5ec4b81b07de671761cdd04c9147fb7b132729b97e1ba4ac252f83  release50/k3s/tests/wal_recovery.py
+2332d4fc73d9381024f1ccdcd8cd2bd6f7331cbc725250fb31d2740d1fe6a1d2  coverage-0271a27/suite50.log
+Result=success
+ExecMainStatus=0
+PASS large ConfigMap name, values, PATCH, filtered and paginated list
+PASS exactly 1 MiB, excessive CREATE and merged PATCH rejected atomically
+PASS restart and corrupt rows fail closed on GET and LIST
+PASS pinned reader, WAL bytes 6793912 SIGKILL, 128 ConfigMaps, revisions and post-restart write
+PASS live ConfigMap refresh beside immutable image without another pull
+PASS stale worker denied Secret and ConfigMap until recovery
+PASS large ConfigMap refresh on assigned worker
+PASS enterprise + multi-node Raft HA + cross-node relay + S3/gzip + YAML auto-deploy + M20-M25 contracts
+PASS both TLS listeners after idle and 128 concurrent mTLS requests in two bursts
