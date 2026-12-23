@@ -1757,7 +1757,14 @@ fn cmd_agent(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocation
     else if env("K3S_DATA_DIR", dd_env) && dd_env.len > 0 { agent_dd_buf.append(dd_env[..]); }
     else if file_exists("/etc/rancher/k3s/config.yaml") { agent_dd_buf.append("/var/lib/rancher/k3s"); }
     else { agent_dd_buf.append(dd_cli); }
-    let agent_dd = agent_dd_buf[..];
+    // CRI bind sources must be absolute even with the default ./k3s-data.
+    var canonical_dir: u8[>..] = [];
+    if agent_dd_buf.len == 0 || !make_dir_all(agent_dd_buf[..]) ||
+       !realpath(agent_dd_buf[..],canonical_dir) || canonical_dir.len == 0 || canonical_dir.len > 1023 {
+        write_stderr("k3s agent: invalid data directory\n");
+        return 1;
+    }
+    let agent_dd = canonical_dir[..];
 
     var ca_buf: u8[>..] = [];
     let ca_cli = cli_get(app, inv, F_CA_CERT);

@@ -1,5 +1,6 @@
 """Real worker assignment, mounted-key authorization and live projection refresh."""
 import base64
+import json
 import os
 from contextlib import closing
 from pathlib import Path
@@ -165,6 +166,46 @@ def exercise(api, root, port):
             api.call(accounts+"/"+account,"DELETE")
         assert not leaf.exists()
         print("PASS renewal without user volumes and account replacement revocation")
+        # Explicit projections still apply when automatic mounting is disabled.
+        projected_path = pods+"/tokens"
+        sources = [{"serviceAccountToken":{"path":"nested/api","expirationSeconds":600}},
+                   {"serviceAccountToken":{"path":"external","audience":"external.test","expirationSeconds":1200}}]
+        api.create(pods,"tokens",spec={"nodeName":"managed-worker","automountServiceAccountToken":False,
+            "volumes":[{"name":name,"projected":{"sources":sources}} for name in ("tokens","unused")],
+            "containers":[{"name":"guest","image":tag,"command":["/bin/hello","web","tokens"],
+                           "volumeMounts":[{"name":"tokens","mountPath":"/tokens","readOnly":True}]}]})
+        try:
+            current = wait_for(api,projected_path,"Running")
+            current_uid = current["metadata"]["uid"]
+            assert not list(worker.rglob(".k3s-agent-sa-"+current_uid))
+            directory, = worker.rglob(".k3s-agent-vol-"+current_uid)
+            assert directory.parent.stat().st_mode & 0o777 == 0o700
+            internal = directory/"m_0/nested/api"
+            external = directory/"m_0/external"
+            def claims(value):
+                return json.loads(base64.urlsafe_b64decode(value.split(".")[1]+"==="))
+            signed = internal.read_text()
+            assert authenticate(signed)["authenticated"]
+            assert claims(signed)["exp"]-claims(signed)["iat"] == 600
+            outside = external.read_text()
+            assert not authenticate(outside)["authenticated"]
+            detail = claims(outside)
+            assert detail["aud"] == ["external.test"] and detail["exp"]-detail["iat"] == 1200
+            assert detail["kubernetes.io"]["pod"]["uid"] == current_uid
+            target = dict(request,uid=current_uid,expectedVersion=int(current["metadata"]["resourceVersion"]),
+                          volume="tokens",path="nested/api")
+            url = projected_path+"/identity"
+            assert worker_call(root,port,token,url,"POST",target)["mounted"]
+            for invalid in (dict(volume="unused"),dict(path="unknown"),dict(path="../api"),
+                            dict(expirationSeconds=86400),dict(audiences=["other"])):
+                worker_call(root,port,token,url,"POST",dict(target,**invalid),403)
+            os.utime(internal,(1,1))
+            until(lambda: internal.stat().st_mtime>1,"explicit token refresh",node)
+        finally:
+            api.call(projected_path,"DELETE")
+            wait_for(api,projected_path,None)
+        assert not directory.exists() and not authenticate(signed)["authenticated"]
+        print("PASS explicit API and OIDC projections, audience isolation, renewal and revocation")
         assert count(str(worker/"krun/cri.sock"))==0
     if Path("/proc/self/exe").exists():
         until(lambda: runtime_drained(worker/"krun"),"private runtime descendants")

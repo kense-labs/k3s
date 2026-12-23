@@ -1,0 +1,3 @@
+K_VERIFY_LOCK_V1
+FN	workload_ctx::projection_lifetime	none	f9e1647067c2d12e7821d0e5c10c24abfaf09ef748d9975561577ccba1dd8047	flags=none|ens:bounded=((workload_ctx::result == 0) || ((workload_ctx::result >= 600) && (workload_ctx::result <= 86400)))|ens:valid=((workload_ctx::result != 0) == (workload_ctx::seconds >= 600))|ens:exact=(((workload_ctx::seconds < 600) || (workload_ctx::seconds > 86400)) || (workload_ctx::result == workload_ctx::seconds))|ens:capped=((workload_ctx::seconds <= 86400) || (workload_ctx::result == 86400))
+BUNDLE_SHA256	0bc80492eb8ac9f977aca8c26d3e1ef189f260e1e5597c167cd859764c189a65

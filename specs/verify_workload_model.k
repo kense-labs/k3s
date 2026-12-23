@@ -9,6 +9,8 @@ import src.domain.raft_ctx;
 import src.domain.cluster_ctx;
 
 fn check_model() {
+    assert(workload_ctx::projection_lifetime(599) == 0);
+    assert(workload_ctx::projection_lifetime(86401) == 86400);
     assert(workload_ctx::allow_pod_identity(true,true,true,true,false,false,true));
     assert(!workload_ctx::allow_pod_identity(true,true,true,true,false,true,true));
     assert(!workload_ctx::allow_pod_identity(true,true,true,true,false,false,false));

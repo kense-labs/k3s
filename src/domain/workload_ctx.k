@@ -535,3 +535,15 @@ fn allow_pod_identity(assigned: bool, namespace_active: bool, live_node: bool,
     if !assigned || !namespace_active || !live_node || deleting { return false; }
     return automount && (scheduled || running);
 }
+
+// TokenRequest projections have a ten minute minimum and a one day local cap.
+fn projection_lifetime(seconds: i64) -> i64
+    ensures bounded: result == 0 || (result >= 600 && result <= 86400)
+    ensures valid: (result != 0) == (seconds >= 600)
+    ensures exact: seconds < 600 || seconds > 86400 || result == seconds
+    ensures capped: seconds <= 86400 || result == 86400
+{
+    if seconds < 600 { return 0; }
+    if seconds > 86400 { return 86400; }
+    return seconds;
+}

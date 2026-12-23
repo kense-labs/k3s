@@ -7154,7 +7154,7 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
             !json::member(root,"expirationSeconds") &&
             pod_identity::issue(db,ctx.jwt_secret[..],kboot_http::req_param(req,"ns"),
                 kboot_http::req_param(req,"name"),jstr(root,"uid"),node,node_uid,
-                jint(root,"expectedVersion",0),out);
+                jint(root,"expectedVersion",0),jstr(root,"volume"),jstr(root,"path"),out);
         auth_middleware::write_audit_event(ctx.audit_log_path[..],id,req.method[..],req.path[..],
             "pods/identity",if allowed { 200 } else { 403 });
         if !allowed { reply_auth_err(resp,403,"pod identity unavailable"); return; }

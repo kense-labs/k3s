@@ -20,6 +20,7 @@ import src.infrastructure.tls_pki;
 import src.infrastructure.node_relay;
 import src.infrastructure.net_services;
 import src.application.generic_store;
+import src.application.controller_service;
 
 struct AgentConfig {
     server_host: u8[..127] = "127.0.0.1",
@@ -178,6 +179,7 @@ fn write_rel_file(base_dir: const u8[:], rel: const u8[:], val: const u8[:], mod
             if !safe_leaf(seg) { return false; }
             cur.push('/'); cur.append(seg);
             if stat_kind(cur[..], false) == 0 { let _ = make_dir(cur[..]); }
+            if stat_kind(cur[..],false) != 2 { return false; }
             start = i + 1;
         }
     }
@@ -682,26 +684,15 @@ fn project_remote_mount_list(cfg: const AgentConfig&, rt: const cri_runtime::Run
                             }
                         } else if psat {
                             let spath = jstr(psat, "path");
-                            if spath.len > 0 {
-                                let aud_s = jstr(psat, "audience");
-                                let exp_v, exp_ok = json::as_i64(json::member(psat, "expirationSeconds"));
-                                let exp_s: i64 = if exp_ok && exp_v > 0 { exp_v } else { 3600 };
-                                var tbody: u8[>..] = [];
-                                format(tbody, "{\"spec\":{\"expirationSeconds\":", exp_s);
-                                if aud_s.len > 0 {
-                                    tbody.append(",\"audiences\":["); json::format_string(tbody, aud_s); tbody.push(']');
-                                }
-                                tbody.append("}}");
-                                var tst: i32 = 0; var tresp: u8[>..] = [];
-                                let tpath = str("/api/v1/namespaces/", pod.ns[..], "/serviceaccounts/default/token");
-                                let terr = tls_pki::https_request(cfg.server_host[..], cfg.server_port, cfg.ca_cert_path[..],
-                                    "POST", tpath[..], cfg.token[..], tbody[..], tst, tresp, "X-Agent-Relay: 1\r\n");
-                                if !kboot_ddd::is_err(terr) && (tst == 200 || tst == 201) {
-                                    var tn: json::Node[>..] = []; var tb: u8[>..] = [];
-                                    let tr, tpe = json::parse(tresp[..], tn, tb);
-                                    let tok = if tpe.len == 0 && tr { jstr(json::member(tr, "status"), "token") } else { "" };
-                                    if tok.len > 0 { let _ = write_rel_file(target[..], spath, tok, pmode); }
-                                }
+                            if spath.len == 0 || spath[0] == '/' || find(spath,"..") >= 0 { return false; }
+                            let seconds, ok = json::as_i64(json::member(psat,"expirationSeconds"));
+                            let ttl = workload_ctx::projection_lifetime(if ok { seconds } else { 3600 });
+                            let now = kboot_ddd::now_ms()/1000;
+                            let written = stat_mtime(str(target[..],"/",spath)[..],false);
+                            if !prune_stale || written <= 0 || written > now || now-written >= ttl*2/3 {
+                                var token: u8[>..] = []; var mounted = false;
+                                if !request_identity(cfg,pod,mname,spath,token,mounted) || !mounted ||
+                                   !write_rel_file(target[..],spath,token[..],pmode) { return false; }
                             }
                         } else if pcert {
                             let signer_nm = jstr(pcert, "signerName");
@@ -869,7 +860,11 @@ fn project_remote_volumes(cfg: const AgentConfig&, rt: const cri_runtime::Runtim
     let inits = json::member(spec, "initContainers");
     let sctls = json::member(spec, "sysctls");
     if !volumes && !sctls { return true; }
-    let root = str(base_dir, "/.k3s-agent-vol-", pod.meta.id[..]);
+    if pod.meta.id.len == 0 || contains(pod.meta.id[..],47) { return false; }
+    let parent = str(base_dir,"/.k3s-identities");
+    if stat_kind(parent[..],false) == 0 && (!make_dir(parent[..]) || !chmod(parent[..],448)) { return false; }
+    if stat_kind(parent[..],false) != 2 || stat_mode(parent[..],false) != 448 { return false; }
+    let root = str(parent[..], "/.k3s-agent-vol-", pod.meta.id[..]);
     if stat_kind(root[..], false) == 0 {
         let _ = make_dir(root[..]);
     }
@@ -934,7 +929,45 @@ fn project_remote_volumes(cfg: const AgentConfig&, rt: const cri_runtime::Runtim
     return true;
 }
 
+fn request_identity(cfg: const AgentConfig&, pod: const workload_ctx::PodAggregate&,
+                    volume: const u8[:], source_path: const u8[:], token: u8[>..]&, mounted: bool&) -> bool {
+    mounted = false;
+    token.clear();
+    var st: i32 = 0; var resp: u8[>..] = [];
+    let path = str("/api/v1/namespaces/",pod.ns[..],"/pods/",pod.name[..],"/identity");
+    var body: u8[>..] = [];
+    body.append("{\"uid\":"); json::format_string(body,pod.meta.id[..]);
+    body.append(",\"nodeName\":"); json::format_string(body,pod.node_name[..]);
+    body.append(",\"nodeUID\":"); json::format_string(body,pod.node_uid[..]);
+    if volume.len > 0 {
+        body.append(",\"volume\":"); json::format_string(body,volume);
+        body.append(",\"path\":"); json::format_string(body,source_path);
+    }
+    format(body,",\"expectedVersion\":",pod.meta.loaded_version,"}");
+    let terr = tls_pki::https_request(cfg.server_host[..],cfg.server_port,cfg.ca_cert_path[..],
+        "POST",path[..],cfg.token[..],body[..],st,resp,"X-Agent-Relay: 1\r\n");
+    if kboot_ddd::is_err(terr) || st != 200 { return false; }
+    var tn: json::Node[>..] = []; var tb: u8[>..] = [];
+    let tr, tpe = json::parse(resp[..],tn,tb);
+    if tpe.len > 0 || !tr { return false; }
+    let enabled, valid = json::as_bool(json::member(tr,"mounted"));
+    if !valid { return false; }
+    mounted = enabled;
+    if !enabled { return true; }
+    let tok = jstr(tr,"token");
+    if tok.len == 0 { return false; }
+    token.append(tok);
+    return true;
+}
+
 fn retire_identity(base: const u8[:], uid: const u8[:]) -> bool {
+    if !retire_automatic_identity(base,uid) { return false; }
+    let path = str(base,"/.k3s-identities/.k3s-agent-vol-",uid);
+    if stat_kind(path[..],false) == 0 { return true; }
+    return stat_kind(path[..],false) == 2 && controller_service::remove_volume_tree(path[..]);
+}
+
+fn retire_automatic_identity(base: const u8[:], uid: const u8[:]) -> bool {
     if base.len == 0 || uid.len == 0 || contains(uid,47) { return false; }
     let parent = str(base,"/.k3s-identities");
     if stat_kind(parent[..],false) == 0 { return true; }
@@ -972,24 +1005,10 @@ fn project_remote_sa(cfg: const AgentConfig&, base_dir: const u8[:],
     if base_dir.len == 0 || cfg.ca_cert_path.len == 0 || pod.meta.id.len == 0 || contains(pod.meta.id[..],47) { return false; }
     let parent = str(base_dir,"/.k3s-identities");
     let root = str(parent[..], "/.k3s-agent-sa-", pod.meta.id[..]);
-    var st: i32 = 0; var resp: u8[>..] = [];
-    let path = str("/api/v1/namespaces/",pod.ns[..],"/pods/",pod.name[..],"/identity");
-    var body: u8[>..] = [];
-    body.append("{\"uid\":"); json::format_string(body,pod.meta.id[..]);
-    body.append(",\"nodeName\":"); json::format_string(body,pod.node_name[..]);
-    body.append(",\"nodeUID\":"); json::format_string(body,pod.node_uid[..]);
-    format(body,",\"expectedVersion\":",pod.meta.loaded_version,"}");
-    let terr = tls_pki::https_request(cfg.server_host[..],cfg.server_port,cfg.ca_cert_path[..],
-        "POST",path[..],cfg.token[..],body[..],st,resp,"X-Agent-Relay: 1\r\n");
-    if kboot_ddd::is_err(terr) || st != 200 { return false; }
-    var tn: json::Node[>..] = []; var tb: u8[>..] = [];
-    let tr, tpe = json::parse(resp[..],tn,tb);
-    if tpe.len > 0 || !tr { return false; }
-    let mounted, valid = json::as_bool(json::member(tr,"mounted"));
-    if !valid { return false; }
-    if !mounted { return retire_identity(base_dir,pod.meta.id[..]); }
-    let tok = jstr(tr,"token");
-    if tok.len == 0 { return false; }
+    var token: u8[>..] = []; var mounted = false;
+    if !request_identity(cfg,pod,"","",token,mounted) { return false; }
+    if !mounted { return retire_automatic_identity(base_dir,pod.meta.id[..]); }
+    let tok = token[..];
     var ca_pem: u8[>..] = [];
     if !read_file(cfg.ca_cert_path[..], ca_pem) || ca_pem.len == 0 { return false; }
     // Only the leaf directory is bind-mounted into the guest.
@@ -1003,7 +1022,7 @@ fn project_remote_sa(cfg: const AgentConfig&, base_dir: const u8[:],
              write_file_atomic(str(root[..], "/namespace")[..], pod.ns[..]) && chmod(str(root[..], "/namespace")[..], 420) &&
              write_file_atomic(str(root[..], "/token")[..], tok) && chmod(str(root[..], "/token")[..], 420);
     if !ok {
-        if !refresh { let _ = retire_identity(base_dir,pod.meta.id[..]); }
+        if !refresh { let _ = retire_automatic_identity(base_dir,pod.meta.id[..]); }
         return false;
     }
     sa_dir_out.append(root[..]);
