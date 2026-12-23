@@ -1,0 +1,8 @@
+aa2e15cc90a30dffad6801aa753c565620cab9a72c629a0ddd2bd3887f23e3cd  /work/k3s-ga-f29934d/release91/k3s/build/k3s
+3f6dc5f9db4791c9f6f3cb5d8ca5760c2efd698f8f28476a642ed8e274fd88e3  /work/k3s-ga-f29934d/release91/k3s/build/runtime/krun
+28e6c6c58e10aae4c7e99a1b3d0e15c85163dfc106e1f37ab6910143a9501c7c  /work/k3s-ga-f29934d/release91/k3s/build/runtime/knix
+PASS mTLS audit failure 503, retained denials, worker rollback, rotation and 80 concurrent reads
+PASS indexed source lookup denies ambiguous Pod IP and recovers after termination
+PASS overlay TCP and UDP isolation, default protocol, egress, invalid port and stale Pod
+PASS policy scan denies partial reads and missing tables, restores access and enforces isolation
+PASS TCP-only Service source selection, denied sends, live UDP replacement and removal

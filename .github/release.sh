@@ -23,6 +23,11 @@ tar xzf "$work/k.tar.gz" -C "$work"
 mkdir -p build dist
 K="$work/$compiler/k"
 python=${PYTHON:-python3}
+bash scripts/prepare_runtime_sources.sh
+"$python" -B tests/runtime_pins.py
+"$python" -B tests/architecture.py
+"$python" -B ../krun/tests/architecture.py
+"$python" -B ../knix/tests/architecture.py
 "$python" -B scripts/runtime.py --compiler "$K" --target "$PLATFORM"
 "$K" fetch main.k
 "$K" build --locked --offline -O2 main.k -o build/k3s
@@ -39,6 +44,11 @@ done
 export KRUN_BIN="$PWD/build/runtime/krun" KRUN_KNIX_BIN="$PWD/build/runtime/knix" K3S_BIN="$PWD/build/k3s"
 "$python" -B tests/run_cri_e2e.py "$python" -B tests/krun_only.py
 "$python" -B tests/cli_contracts.py
+"$python" -B tests/audit_delivery.py
+"$python" -B tests/network_policy_store.py
+if [[ "$PLATFORM" == linux-* ]]; then
+  "$python" -B ../krun/tests/service_source_peer.py "$KRUN_BIN"
+fi
 if [[ "$PLATFORM" == macos-arm64 ]]; then
   zig cc -target aarch64-linux-musl -static -fPIE -pie -O2 tests/volume_guest.c -o "$work/volume.elf"
   K3S_GUEST_ELF="$work/volume.elf" "$python" -B tests/darwin_elf.py
