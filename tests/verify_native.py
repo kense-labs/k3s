@@ -7,6 +7,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SCOPES = {
+    "workload_ctx::allow_host_ports": ("host_ports", ("authorized",)),
     "cluster_ctx::worker_trim_due": ("worker_trim", ("eligible",)),
     "enterprise_ctx::quota_fits": ("quota_fits", ("bounded",)),
     "cluster_ctx::proxy_thread_started": ("agent_proxy_thread", ("valid",)),

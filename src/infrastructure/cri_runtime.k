@@ -690,6 +690,23 @@ fn sandbox_config(pod: const workload_ctx::PodAggregate&, msg: u8[>..]&, cluster
     labels(msg,6,pod);
 }
 
+// Only a managed krun has the private publication extension. The same
+// acknowledgement can be replayed if the caller lost the response.
+fn publish_host_ports(rt: const RuntimeClient&, pod: const workload_ctx::PodAggregate&,
+                      st: const runtime_ctx::ContainerState&) -> bool {
+    let assigned = pod.meta.id.len > 0 && pod.meta.id[..] == st.uid[..] &&
+        pod.runtime_container_id.len > 0 && pod.runtime_container_id[..] == st.id[..] &&
+        pod.node_uid.len > 0 && pod.pod_ip.len > 0 && pod.pod_ip[..] == st.ip_address[..];
+    if !workload_ctx::allow_host_ports(rt.private_kubelet,assigned,
+        pod.phase[..] == "Running" && st.running,pod.deletion_timestamp_ms,st.sandbox_id.len) { return false; }
+    var req: u8[>..] = []; var resp: u8[>..] = []; var err: u8[>..] = [];
+    krun_cri::pb_write_string_field(req,1,st.sandbox_id[..]);
+    krun_cri::pb_write_string_field(req,2,st.id[..]);
+    krun_cri::pb_write_string_field(req,3,pod.meta.id[..]);
+    return krun_client::call(rt.socket_path[..],"/krun.v1.PortService/Publish",req[..],
+                             resp,err,rt.timeout_ms,true) == 0;
+}
+
 fn remove_sandbox(rt: const RuntimeClient&, sid: const u8[:]) -> bool {
     if sid.len == 0 { return false; }
     var req: u8[>..] = []; var resp: u8[>..] = []; var err: u8[>..] = [];
@@ -867,6 +884,9 @@ fn create_pod_container(rt: const RuntimeClient&, pod: const workload_ctx::PodAg
            current.len != 0 || !recover_sandbox(rt,pod,receipt[..]) { return -1; }
     }
     sandbox_config(pod,sandbox,rt.cluster_dns[..]);
+    if rt.private_kubelet && pod.host_port > 0 {
+        krun_cri::pb_write_kv_entry(sandbox,7,"krun.io/host-port-mode","after-commit");
+    }
     // A transport failure may hide a committed sandbox. Scope recovery to
     // this attempt, even if a different worker is starting the same Pod.
     var attempt: u8[>..] = [];

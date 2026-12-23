@@ -585,3 +585,12 @@ fn valid_trust_projection(named: bool, signer: bool, selector: bool) -> bool
     if named { return !signer && !selector; }
     return signer;
 }
+
+// Approval is scoped to an observed and committed Running assignment.
+// Termination, ownership loss and invalid sandbox identities close the route.
+fn allow_host_ports(exclusive: bool, assigned: bool, running: bool, deleting_ms: i64, sid_len: i64) -> bool
+    ensures authorized: result == (exclusive && assigned && running && deleting_ms == 0 && sid_len == 32)
+{
+    if !exclusive || !assigned || deleting_ms != 0 { return false; }
+    return running && sid_len == 32;
+}

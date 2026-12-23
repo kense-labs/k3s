@@ -337,6 +337,9 @@ fn commit_pod_start(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClie
     }
     pod = saved;
     if phase == "Running" {
+        if rt.private_kubelet && pod.host_port > 0 && !cri_runtime::publish_host_ports(rt,pod,state) {
+            write_stderr("k3s: host port publication pending reconciliation\n");
+        }
         enterprise_service::emit_k8s_event(db, pod.ns[..], "Pod", pod.name[..], "Started", str("Started container ", cid, " in krun")[..], "Normal");
     }
     return true;
@@ -799,7 +802,13 @@ fn inspect_running_pod(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeC
         pod.node_name[..],st,pod.node_uid[..]);
     if kboot_ddd::is_err(err) { return false; }
     var record=runtime_ctx::RuntimeIdentity { .. };
-    if exists && runtime_ctx::live_identity(pod,st,record) {observations.push(record);}
+    if exists && runtime_ctx::live_identity(pod,st,record) {
+        // A crash may have interrupted publication after the transaction.
+        if rt.private_kubelet && pod.host_port > 0 {
+            let _ = cri_runtime::publish_host_ports(rt,pod,st);
+        }
+        observations.push(record);
+    }
     let phase,code,msg = runtime_ctx::observation(exists,st,pod.pod_ip[..]);
     if phase.len == 0 {
         // Launch any newly-added ephemeralContainers inside this running Pod's sandbox.
