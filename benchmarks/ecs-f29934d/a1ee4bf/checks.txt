@@ -1,0 +1,67 @@
+PASS 4 timed out admissions left no objects, next write committed
+PASS 8 queued writes and fresh refusal after quorum loss, append RPCs 3
+PASS rejected delta and full catch-up carry identical bytes despite a later commit
+PASS heartbeat supersedes delayed prevote
+PASS heartbeat supersedes delayed vote
+  [OK] Block 3: 3-Server Raft HA, Follower forwarding, Dual-Stack Agent, Cross-Node Relay/Overlay, Live Leader Failover + Catch-Up
+PASS assigned worker projected keys, refresh, wrong node/UID/version/source, deletion and CRI drain
+PASS rollback on missing revision and 12 watchers converged in 0.057s
+PASS delayed heartbeat after Deployment 11, collection 14
+PASS rollback on missing revision and 12 watchers converged in 0.307s
+PASS WAL snapshot isolation, passive checkpoint, crash restart and integrity
+PASS 8 queued writes and fresh refusal after quorum loss, append RPCs 18
+PASS rejected delta and full catch-up carry identical bytes despite a later commit
+PASS 8 queued writes and fresh refusal after quorum loss, append RPCs 10
+PASS rejected delta and full catch-up carry identical bytes despite a later commit
+PASS 8 queued writes and fresh refusal after quorum loss, append RPCs 8
+PASS rejected delta and full catch-up carry identical bytes despite a later commit
+PASS 8 queued writes and fresh refusal after quorum loss, append RPCs 8
+PASS rejected delta and full catch-up carry identical bytes despite a later commit
+PASS 4 timed out admissions left no objects, next write committed
+PASS 8 queued writes and fresh refusal after quorum loss, append RPCs 3
+PASS rejected delta and full catch-up carry identical bytes despite a later commit
+PASS 8 queued writes and fresh refusal after quorum loss, append RPCs 10
+PASS rejected delta and full catch-up carry identical bytes despite a later commit
+PASS 4 timed out admissions left no objects, next write committed
+PASS 8 queued writes and fresh refusal after quorum loss, append RPCs 5
+PASS rejected delta and full catch-up carry identical bytes despite a later commit
+  [OK] Block 3: 3-Server Raft HA, Follower forwarding, Dual-Stack Agent, Cross-Node Relay/Overlay, Live Leader Failover + Catch-Up
+  [OK] Block 3: 3-Server Raft HA, Follower forwarding, Dual-Stack Agent, Cross-Node Relay/Overlay, Live Leader Failover + Catch-Up
+PASS raft_ctx::expire_turn builtin frozen=held,advanced,ordered cached=0
+PASS raft_ctx::covered_by_round builtin frozen=covered cached=0
+PASS raft_ctx::can_capture_catchup builtin frozen=unbound cached=0
+PASS ieee_crc::table_index builtin frozen=bounded,low cached=0
+PASS raft_ctx::campaign_current builtin frozen=current cached=0
+PASS cluster_ctx::defer_snapshot builtin frozen=bounded cached=0
+PASS workload_ctx::may_project_volume builtin frozen=authorized cached=0
+PASS raft_ctx::can_publish_join builtin frozen=stable cached=0
+PASS cluster_ctx::checkpoint_due builtin frozen=elapsed cached=0
+PASS workload_ctx::compensate_start builtin frozen=authorized cached=0
+PASS raft_ctx::has_write_quorum builtin frozen=majority cached=0
+PASS workload_ctx::deployment_reconcile_delta builtin frozen=delta,bounded_cleanup cached=0
+PASS state_space::bucket builtin frozen=in_range cached=0
+PASS workload_ctx::watch_history_expired builtin frozen=expired cached=0
+PASS workload_ctx::hpa_sample_target builtin frozen=stable cached=0
+PASS queued majority and image coverage, 4 counterexamples
+CAUGHT RaftRound late
+CAUGHT RaftRound missed
+CAUGHT RaftRound changed
+CAUGHT RaftRound heartbeat
+CAUGHT RaftTurn release_owner
+CAUGHT RaftTurn overtake
+CAUGHT RaftTurn skip
+fdbabab288c599a4c0f386fa2e8a533c3888a55435483c4d060b3dba6fe7f9da  gates19.log
+59ac5a7c5d1f65a044f7f255d2825cbb62490b5eea5d6ab90c2b9553e617530d  owner19.log
+eaedc8641cf8d614a522233d6f0ce65cf456469dfdeb264f157e365d9b78bbdd  prod19.log
+e288308c9ff305bf2d23c388952c6eecadc3f0191226ee4fc1bfd31b6485acdc  model17.log
+720c5b3e6e71ede01722b379d6e05186dae92809da4e910f6523667ab35512c3  model19b.log
+b650fddc68c51d0b47bf86966ad98662a5d6a6ec35bfe006538a0832ba5bf611  queue16.log
+87f34cb39f900f62048c6a298309f39e1003bcd7c1b97369e88312dc330824f1  queue18.log
+d20744918cc37645ad6fc317f086abb05b7dec9a7e7910d5edb33f4d4f9cf2a1  queue19.log
+784f365428c52bc96a601dc3bc45397645b924b7cee9d15c58d170d8d0778c85  raft-runs/coverage-0c6c47c/ha14b.log
+f71df2622de31cd6d138bb38ebeb346c8568d6bdb3b8cccf0cdca7e95f565496  raft-runs/coverage-0c6c47c/ha15.log
+2da4f9f8ff4a06f73c2dcd5b304f7b6c5c63dcbd922a1b5113e867096c4fdda3  raft-runs/coverage-0c6c47c/ha16.log
+857d4b88c07b5164742847ff63f6f63d57998617cd6fa8e399c617763115ff6e  raft-runs/coverage-0c6c47c/ha17.log
+0171f5c0ba5a07383b0b957ea97d831a295c76c1644f8b47eefbb7374bebb5c3  raft-runs/coverage-0c6c47c/ha18.log
+8db4ebd678a74e2d77a4382aaafe4c5275be23783472a55086e705406722db82  raft-runs/coverage-0c6c47c/ha19.log
+a199ee657660191782e76c22629f8590629ba9e9894ca54476eaaedbcc07a6d5  raft-runs/coverage-0c6c47c/ha19b.log

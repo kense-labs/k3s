@@ -1,0 +1,15 @@
+BEGIN { printf("ready\n"); }
+uprobe:/work/k3s-ga-f29934d/release19/gcov-19:raft_cluster_replicate_to_quorum_* { @t[tid]=nsecs; @rpc[tid]=0; @first[tid]=0; }
+uprobe:/work/k3s-ga-f29934d/release19/gcov-19:tls_pki_https_request_*
+/@t[tid]/
+{
+ if (@rpc[tid]==0) { @first[tid]=nsecs-(uint64)@t[tid]; }
+ @rpc[tid]=@rpc[tid]+1;
+}
+uretprobe:/work/k3s-ga-f29934d/release19/gcov-19:raft_cluster_replicate_to_quorum_*
+/@t[tid]/
+{
+ printf("%llu %d %d %llu %lld %llu %d\n",nsecs/1000000,pid,tid,(nsecs-(uint64)@t[tid])/1000000,@rpc[tid],(uint64)@first[tid]/1000000,retval & 1);
+ delete(@rpc[tid]);delete(@first[tid]);delete(@t[tid]);
+}
+END { clear(@t);clear(@rpc);clear(@first); }
