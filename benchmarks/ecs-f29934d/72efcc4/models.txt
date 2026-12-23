@@ -1,0 +1,16 @@
+Z3 PodStartOwnership guard unsat
+Z3 PodStartOwnership found sat ((present false)  (ok true)  (replacement true)  (bound false)  (different false)  (cleanup true)  (evidence false)  (violation true))
+Z3 PodStartOwnership current.runtime_container_id.len > 0 sat ((present true)  (ok true)  (replacement false)  (bound false)  (different true)  (cleanup true)  (evidence false)  (violation true))
+Z3 PodStartOwnership current.runtime_container_id[..] != eff_cid sat ((present true)  (ok true)  (replacement false)  (bound true)  (different false)  (cleanup true)  (evidence false)  (violation true))
+TLC PodStartOwnership base 36 26 0 states left on queue PASS
+TLC PodStartOwnership adopted 36 26 0 states left on queue Invariant KeepAdopted is violated.
+TLC PodStartOwnership none 36 26 0 states left on queue Invariant RequireEvidence is violated.
+TLC PodStartOwnership leak 36 26 0 states left on queue Invariant RetireAborted is violated.
+TLC PodStartOwnership unfair 36 26 0 states left on queue Temporal property Settles was violated.
+TLC HostPortPublication base 46 23 0 states left on queue PASS
+TLC HostPortPublication early 97 36 0 states left on queue Invariant Committed is violated.
+TLC HostPortPublication stale 62 27 0 states left on queue Invariant Current is violated.
+Temporal property Recovers was violated.
+TLC HostPortPublication retained 54 29 0 states left on queue Invariant Committed is violated.
+Invariant Current is violated.
+TLC HostPortPublication unfair 46 23 0 states left on queue Temporal property Recovers was violated.

@@ -1,0 +1,41 @@
+03f6267d9b9ac539c1a32328b630df19accb9020c2cf928d82391bf440d76f64  k3s/build/k3s
+68878bc97c6cce89ddf44112a99d8cd80d1043505aee05dba150a138b61ac6f4  k3s/k.lock
+krun architecture contracts passed
+PASS deferred TCP/UDP hostPort, stale UID refusal, idempotent publish and retirement
+PASS cross-Pod IP TCP/UDP, generation reuse, private loopback, same-port isolation, host denial, TCP/UDP hostPort and PortForward
+OCI_E2E_SUMMARY:{"platform": "local", "passed": 6, "total": 6}
+PASS independent agent API proxies, mTLS requests and listener shutdown
+PASS two independent agents resolve the API Service over UDP and TCP
+PASS ResourceQuota malformed POST/PATCH/PUT preserve state and numeric zero denies creation
+PASS ResourceQuota exact capacity, independent resource overflows and unchanged usage
+PASS static IP and mixed TCP/UDP Service, Endpoints and restart persistence
+PASS StorageClass projection failure rolls back document, event and revision before retry
+PASS atomic revision, outbox, rollout, scale, cascade, finalizers and UID reuse
+PASS pinned reader, WAL bytes 6756832 SIGKILL, 128 ConfigMaps, revisions and post-restart write
+PASS large ConfigMap name, values, PATCH, filtered and paginated list
+PASS exactly 1 MiB, excessive CREATE and merged PATCH rejected atomically
+PASS blocked partial CA publication, retry and new namespace
+PASS restart and corrupt rows fail closed on GET and LIST
+PASS LimitRange defaults, explicit bounds, corrupt storage and recovery
+PASS image validation, JSON patch, corrupt admission records, restore and unbind
+PASS offline legacy rebuild, original preserved and old data key absent
+PASS external KEK, isolated DB and snapshot, wrong key, online rotation and restore
+PASS CRD discovery, v2 JSON and protobuf, v3 group paths, served versions and deletion
+PASS client validity on API and supervisor
+PASS disconnected Always and absent Never image volumes
+PASS live ConfigMap refresh beside immutable image without another pull
+PASS assigned trust bundle selection, denied listing and revoked projection
+PASS node denied direct certificate creation and listing
+PASS stale worker denied Secret and ConfigMap until recovery
+PASS large ConfigMap refresh on assigned worker
+PASS assigned identity, denied substitution, token revocation and credential cleanup
+PASS automatic token renewal and explicit mount opt-out
+PASS renewal without user volumes and account replacement revocation
+PASS explicit API and OIDC projections, audience isolation, renewal and revocation
+PASS worker certificate request, matching key, scoped retrieval and deletion
+PASS assigned worker projected keys, refresh, wrong node/UID/version/source, deletion and CRI drain
+PASS first managed join with explicit CA and missing data directory
+PASS managed server, independent agent gateway, node UID binding, replacement and revocation, cordon, local and worker envFrom, lost an
+PASS enterprise + multi-node Raft HA + cross-node relay + S3/gzip + YAML auto-deploy + M20-M25 contracts
+PASS 128 simultaneous authenticated streams and subsequent listener reuse
+PASS both TLS listeners after idle and 128 concurrent mTLS requests in two bursts

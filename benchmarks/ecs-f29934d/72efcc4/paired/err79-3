@@ -1,0 +1,2 @@
+krun cri serve listening on cri=/tmp/burst-w7z7kz0b/krun/cri.sock stream=http://127.0.0.1:45535 cidr=10.88.0.0/16 state=/tmp/burst-w7z7kz0b/krun
+k3s server (100% pure-K TLS 1.3+mTLS) listening on https://127.0.0.1:51989 node=k3s-node-1 krun=/tmp/burst-w7z7kz0b/krun/cri.sock
