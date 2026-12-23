@@ -1,6 +1,8 @@
 """Exercise both TLS listeners after idle periods and concurrent handoffs."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+from http.client import HTTPResponse
+import json
 import os
 from pathlib import Path
 import socket
@@ -69,6 +71,26 @@ def main():
                     time.sleep(0.25)
                     read(first)
                     list(workers.map(read, [api, supervisor] * 32))
+                # All 128 handshakes must complete before any connection
+                # sends a request. This also exercises each first descriptor.
+                with ExitStack() as active:
+                    streams = []
+                    for conn in workers.map(hold, [api, supervisor] * 64):
+                        streams.append(active.enter_context(conn))
+
+                    def exchange(conn):
+                        conn.sendall(b"GET /api/v1/namespaces/default HTTP/1.1\r\n"
+                                     b"Host: 127.0.0.1\r\nConnection: close\r\n\r\n")
+                        with HTTPResponse(conn) as response:
+                            response.begin()
+                            obj = json.loads(response.read())
+                            if response.status != 200 or obj["metadata"]["name"] != "default":
+                                raise RuntimeError("invalid TLS lane response")
+
+                    list(workers.map(exchange, streams))
+                read(api)
+                read(supervisor)
+                print("PASS 128 simultaneous authenticated streams and subsequent listener reuse")
             print("PASS both TLS listeners after idle and 128 concurrent mTLS requests in two bursts")
         finally:
             stop_proc(proc)
