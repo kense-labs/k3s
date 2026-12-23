@@ -7,8 +7,16 @@ import specs.deployment_reconcile;
 import src.domain.workload_ctx;
 import src.domain.raft_ctx;
 import src.domain.cluster_ctx;
+import src.domain.config_ctx;
 
 fn check_model() {
+    assert(config_ctx::configmap_value_fits(0,1048576));
+    assert(config_ctx::configmap_value_fits(1048576,0));
+    assert(!config_ctx::configmap_value_fits(1048576,1));
+    assert(!config_ctx::configmap_value_fits(-1,1));
+    assert(!config_ctx::configmap_value_fits(1,-1));
+    assert(!config_ctx::configmap_value_fits(1,9223372036854775807));
+    assert(!config_ctx::configmap_value_fits(9223372036854775807,0));
     assert(!cluster_ctx::admitted_extra_fits(1));
     assert(cluster_ctx::admitted_extra_fits(2));
     assert(cluster_ctx::admitted_extra_fits(65535));

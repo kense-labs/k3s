@@ -176,6 +176,10 @@ def exercise(api, root, port):
             api.create(base+"configmaps","later",data={"key":"arrived"})
             late = folder/"m_2/key"
             until(lambda: late.exists() and late.read_text()=="arrived","optional source added",node)
+            large = "projected-" + "v"*8192
+            api.call(base+"configmaps/later","PATCH",{"data":{"key":large}})
+            until(lambda: late.exists() and late.read_text()==large,"large ConfigMap projection",node)
+            print("PASS large ConfigMap refresh on assigned worker")
         finally:
             api.call(path,"DELETE")
             wait_for(api,path,None)

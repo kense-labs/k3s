@@ -1229,29 +1229,38 @@ fn format_deployment_list(items: const workload_ctx::DeploymentAggregate[:], rv:
 }
 
 fn format_configmap(cm: const config_ctx::ConfigMapAggregate&, out: u8[>..]&) {
+    format_configmap_fields(cm.meta,cm.ns[..],cm.name[..],cm.immutable,cm.rv,cm.data_json[..],out);
+}
+
+fn format_configmap_fields(meta: const kboot_ddd::AggregateMeta&, ns: const u8[:], name: const u8[:],
+                           immutable: bool, rv: i64, data: const u8[:], out: u8[>..]&) {
     out.append("{\"apiVersion\":\"v1\",\"kind\":\"ConfigMap\",\"metadata\":{\"name\":");
-    json::format_string(out, cm.name[..]);
+    json::format_string(out, name[..]);
     out.append(",\"namespace\":");
-    json::format_string(out, cm.ns[..]);
+    json::format_string(out, ns[..]);
     out.append(",\"uid\":");
-    json::format_string(out, cm.meta.id[..]);
-    let cm_rv: i64 = if cm.rv > 0 { cm.rv } else { cm.meta.version };
-    format(out, ",\"resourceVersion\":\"", cm_rv, "\",\"creationTimestamp\":\"", timestamp(cm.meta.created_at_ms), "\"},\"immutable\":");
-    out.append(if cm.immutable { "true" } else { "false" });
+    json::format_string(out, meta.id[..]);
+    let cm_rv: i64 = if rv > 0 { rv } else { meta.version };
+    format(out, ",\"resourceVersion\":\"", cm_rv, "\",\"creationTimestamp\":\"", timestamp(meta.created_at_ms), "\"},\"immutable\":");
+    out.append(if immutable { "true" } else { "false" });
     out.append(",\"data\":");
-    out.append(cm.data_json[..]);
+    out.append(data);
     out.push('}');
 }
 
-fn format_configmap_list(items: const config_ctx::ConfigMapAggregate[:], rv: i64, out: u8[>..]&, cont: const u8[:] = "") {
+fn format_configmap_list(items: const apiserver_service::ConfigMapRow[:], payload: const u8[:], rv: i64, out: u8[>..]&, cont: const u8[:] = "") {
     format(out, "{\"apiVersion\":\"v1\",\"kind\":\"ConfigMapList\",\"metadata\":{\"resourceVersion\":\"", rv, "\"");
     if cont.len > 0 { out.append(",\"continue\":"); json::format_string(out, cont); }
     out.append("},\"items\":[");
     for i in items.len {
         if i > 0 { out.push(','); }
-        format_configmap(items[i], out);
+        format_configmap_row(items[i],payload,out);
     }
     out.append("]}");
+}
+
+fn format_configmap_row(row: const apiserver_service::ConfigMapRow&, payload: const u8[:], out: u8[>..]&) {
+    format_configmap_fields(row.meta,row.ns[..],row.name[..],row.immutable,row.rv,payload[row.start..row.end],out);
 }
 
 fn format_secret(s: const config_ctx::SecretAggregate&, data_json: const u8[:], out: u8[>..]&) {

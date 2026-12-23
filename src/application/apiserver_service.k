@@ -1601,21 +1601,36 @@ fn qry_get_configmap(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:
     if rc != kboot_orm::SQLITE_ROW { return false,kboot_ddd::err_infra("configmap_read","cannot read ConfigMap"); }
     var id: u8[>..] = []; col_str(stmt,0,id);
     var dj: u8[>..] = []; col_str(stmt,1,dj);
-    out = config_ctx::ConfigMapAggregate {
+    if !config_ctx::valid_configmap_data(dj[..]) {
+        return false,kboot_ddd::err_infra("configmap_data","invalid stored ConfigMap");
+    }
+    let stored = config_ctx::ConfigMapAggregate {
         meta: kboot_ddd::aggregate_reconstitute(id[..], kboot_orm::sqlite_col_int(stmt,3),
             kboot_orm::sqlite_col_int(stmt,4), kboot_orm::sqlite_col_int(stmt,5), 0),
         ns: kboot_ddd::clip(ns,63),
-        name: kboot_ddd::clip(name,63),
-        data_json: kboot_ddd::clip(dj[..],2047),
+        name: kboot_ddd::clip(name,253),
         immutable: kboot_orm::sqlite_col_int(stmt,2) != 0,
         rv: kboot_orm::sqlite_col_int(stmt,6),
     };
+    out = copy(stored);
+    out.data_json.append(dj[..]);
     return true,kboot_ddd::ok_err();
+}
+
+// Rows in a list share one payload buffer. Filtering moves offsets with metadata.
+struct ConfigMapRow {
+    meta: kboot_ddd::AggregateMeta = kboot_ddd::AggregateMeta { .. },
+    ns: u8[..63] = "",
+    name: u8[..253] = "",
+    immutable: bool = false,
+    rv: i64 = 0,
+    start: i64 = 0,
+    end: i64 = 0,
 }
 
 @kboot_ddd::QueryHandlerSync("ListConfigMaps")
 fn qry_list_configmaps(db: const kboot_orm::Db&, ns: const u8[:],
-                       out: config_ctx::ConfigMapAggregate[>..]&) -> kboot_ddd::DomainError {
+                       out: ConfigMapRow[>..]&, payload: u8[>..]&) -> kboot_ddd::DomainError {
     let sql = if ns.len > 0 {
         "SELECT id, namespace, name, data_json, immutable, version, created_at_ms, updated_at_ms, rv FROM k3s_configmaps WHERE namespace = ? ORDER BY name ASC"
     } else {
@@ -1634,18 +1649,23 @@ fn qry_list_configmaps(db: const kboot_orm::Db&, ns: const u8[:],
         if rc == kboot_orm::SQLITE_DONE { break; }
         if rc != kboot_orm::SQLITE_ROW { return kboot_ddd::err_infra("configmap_list","cannot list ConfigMaps"); }
         col_str(stmt,0,id); col_str(stmt,1,nss); col_str(stmt,2,nm); col_str(stmt,3,dj);
+        if !config_ctx::valid_configmap_data(dj[..]) {
+            return kboot_ddd::err_infra("configmap_data","invalid stored ConfigMap");
+        }
         let imm = kboot_orm::sqlite_col_int(stmt, 4) != 0;
         let ver = kboot_orm::sqlite_col_int(stmt, 5);
         let c_at = kboot_orm::sqlite_col_int(stmt, 6);
         let u_at = kboot_orm::sqlite_col_int(stmt, 7);
         let cm_rv = kboot_orm::sqlite_col_int(stmt, 8);
-        out.push(config_ctx::ConfigMapAggregate {
+        let start = payload.len;
+        payload.append(dj[..]);
+        out.push(ConfigMapRow {
             meta: kboot_ddd::aggregate_reconstitute(id[..], ver, c_at, u_at, 0),
             ns: kboot_ddd::clip(nss[..], 63),
             name: kboot_ddd::clip(nm[..], 253),
-            data_json: kboot_ddd::clip(dj[..], 2047),
             immutable: imm,
             rv: cm_rv,
+            start: start, end: payload.len,
         });
     }
     return kboot_ddd::ok_err();
@@ -1695,7 +1715,7 @@ fn cmd_write_configmap(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         existing.rv = rv;
         let ec = commit_uow(db, events, hub, "configmaps");
         if kboot_ddd::is_err(ec) { return ec; }
-        out = existing;
+        out = copy(existing);
         return kboot_ddd::ok_err();
     }
 
@@ -1726,7 +1746,7 @@ fn cmd_write_configmap(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     }
     let ec = commit_uow(db, events, hub, "configmaps");
     if kboot_ddd::is_err(ec) { return ec; }
-    out = cm;
+    out = copy(cm);
     out.rv = rv;
     return kboot_ddd::ok_err();
 }
