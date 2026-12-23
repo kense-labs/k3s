@@ -193,6 +193,19 @@ def child_of(parent):
     return children[0]
 
 
+@contextmanager
+def stale_worker(root, uid, column):
+    assert column in ("ready","lease_expires_at_ms")
+    with closing(sqlite3.connect(root/"state.db",isolation_level=None)) as db:
+        previous, = db.execute(f"SELECT {column} FROM k3s_nodes WHERE id=?",(uid,)).fetchone()
+        assert previous > 0
+        try:
+            assert db.execute(f"UPDATE k3s_nodes SET {column}=0 WHERE id=?",(uid,)).rowcount==1
+            yield
+        finally:
+            db.execute(f"UPDATE k3s_nodes SET {column}=? WHERE id=?",(previous,uid))
+
+
 def worker_call(root, port, token, path, method="GET", body=None, status=200):
     ctx = ssl.create_default_context(cafile=root/"tls/server-ca.crt")
     conn = http.client.HTTPSConnection("127.0.0.1", port, context=ctx, timeout=5)
@@ -775,6 +788,9 @@ def main(root):
                     for bad in ({"nodeName":"other"},{"uid":"old"},{"expectedVersion":binding["expectedVersion"]-1},{}):
                         worker_call(root,port,token,endpoint,"POST",dict(binding,**bad) if bad else {},403)
                     api.call(endpoint,"POST",binding,status=(403,))
+                    for column in ("lease_expires_at_ms","ready"):
+                        with stale_worker(root,uid,column):
+                            worker_call(root,port,token,endpoint,"POST",binding,403)
                     data = worker_call(root,port,token,endpoint,"POST",dict(binding,secretRef="input"))
                     assert data=={"configMap":{"GREET":"remote","TOKEN":"shadowed"},"secret":{"TOKEN":"worker-value"}}
                     for invalid_status in ({"containerID":"xyz"},{"podIP":"999.0.0.1"},{"phase":"Succeeded"}):

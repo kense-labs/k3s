@@ -312,3 +312,12 @@ fn dns_proxy_ready(tcp_port: i64, udp_port: i64) -> bool
     if tcp_port < 1 || tcp_port > 65535 { return false; }
     return udp_port == tcp_port;
 }
+
+// Reading a mounted source requires a current, live registration even when
+// the scheduler has not yet reconciled the expired lease.
+fn may_read_pod_source(registered: bool, same_uid: bool, ready: bool, expires_ms: i64, now_ms: i64) -> bool
+    ensures live: result == (registered && same_uid && ready && now_ms > 0 && now_ms < expires_ms)
+{
+    if !registered || !same_uid || !ready || now_ms <= 0 { return false; }
+    return expires_ms > now_ms;
+}

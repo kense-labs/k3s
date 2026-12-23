@@ -2,13 +2,14 @@
 import base64
 import json
 import os
+import signal
 from contextlib import closing
 from pathlib import Path
 import subprocess
 import tempfile
 
 from managed_runtime import (Api, BIN, ENV, RUN, command, count, doctor, free_port, issue,
-                             prepare_image, process, registration, until, wait_for, worker_call)
+                             prepare_image, process, registration, stale_worker, until, wait_for, worker_call)
 
 
 def runtime_drained(state):
@@ -155,6 +156,18 @@ def exercise(api, root, port):
             secret = dict(binding,volume="password",sourceName="credential",sourceKind="secret")
             assert worker_call(root,port,token,endpoint,"POST",secret)=={
                 "data":{"value":base64.b64encode(b"scoped").decode()}}
+            node.send_signal(signal.SIGSTOP)
+            try:
+                assert os.WIFSTOPPED(os.waitpid(node.pid,os.WUNTRACED)[1])
+                for column in ("lease_expires_at_ms","ready"):
+                    with stale_worker(root,node_uid,column):
+                        worker_call(root,port,token,endpoint,"POST",secret,403)
+                        worker_call(root,port,token,endpoint,"POST",binding,403)
+            finally:
+                node.send_signal(signal.SIGCONT)
+            assert worker_call(root,port,token,endpoint,"POST",secret)=={
+                "data":{"value":base64.b64encode(b"scoped").decode()}}
+            print("PASS stale worker denied Secret and ConfigMap until recovery")
             folder, = worker.rglob(".k3s-agent-vol-"+uid)
             assert (folder/"m_0/path/to/value").read_text()=="before"
             assert (folder/"m_1/path/to/value").read_text()=="scoped"

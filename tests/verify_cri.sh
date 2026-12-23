@@ -155,10 +155,10 @@ for size in 2 3; do
     check_worker "worker$size" || { cat "worker$size.log"; exit 1; }
     grep -E 'No error has been found|distinct states found' "worker$size.log"
 done
-for fault in read revoked identity node uid rev scheduled deleting activeNS ref source; do
+for fault in read revoked identity node uid rev scheduled deleting activeNS ref source readerOK; do
     invariant=CurrentAssignment
     case "$fault" in
-        scheduled|deleting|activeNS|ref) sed "/(~env .*$fault/d" worker >WorkerScope.tla
+        scheduled|deleting|activeNS|ref|readerOK) sed "/(~env .*$fault/d" worker >WorkerScope.tla
               invariant=PrivateEnvironment ;;
         source) sed 's/source == ref/source == requested/' worker >WorkerScope.tla
               invariant=PrivateEnvironment ;;
@@ -174,7 +174,7 @@ for fault in read revoked identity node uid rev scheduled deleting activeNS ref 
     grep "Invariant $invariant is violated" "worker-$fault.log" || { cat "worker-$fault.log"; exit 1; }
 done
 
-for guard in mounted live activeNS sameSource selected 'request = pod' 'n = request.node'; do
+for guard in readerOK mounted live activeNS sameSource selected 'request = pod' 'n = request.node'; do
     invariant=PrivateEnvironment
     if [[ $guard == 'request = pod' ]]; then invariant=CurrentAssignment; fi
     if [[ $guard == 'n = request.node' ]]; then invariant=BoundWriter; fi

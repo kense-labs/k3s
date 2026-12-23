@@ -1950,6 +1950,14 @@ fn projected_key(items: json::Node?, key: const u8[:]) -> bool {
     return false;
 }
 
+fn live_source_reader(db: const kboot_orm::Db&, node: const u8[:], node_uid: const u8[:]) -> bool {
+    var worker = cluster_ctx::NodeAggregate { .. };
+    let found, err = qry_get_node(db,node,worker);
+    if kboot_ddd::is_err(err) { return false; }
+    return cluster_ctx::may_read_pod_source(found,worker.meta.id[..] == node_uid,worker.ready,
+        worker.lease_expires_at_ms,kboot_ddd::now_ms());
+}
+
 // Resolve the persisted volume and its keys in the same read transaction as
 // the assignment. Never use a caller-supplied key list or expose the object metadata.
 fn qry_volume_source(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:],
@@ -1959,6 +1967,7 @@ fn qry_volume_source(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:
     missing = false;
     if node_uid.len == 0 || node.len == 0 || kboot_ddd::is_err(kboot_orm::db_exec(db,"BEGIN;")) { return false; }
     defer { let _ = kboot_orm::db_rollback(db); }
+    if !live_source_reader(db,node,node_uid) { return false; }
     var pod = workload_ctx::PodAggregate { .. };
     let found, err = qry_get_pod(db,ns,name,pod);
     if !found || kboot_ddd::is_err(err) { return false; }
@@ -2025,6 +2034,7 @@ fn qry_pod_environment(db: const kboot_orm::Db&, ns: const u8[:], name: const u8
                        cm_env: u8[>..]&, sec_env: u8[>..]&, node_uid: const u8[:]) -> bool {
     if node_uid.len == 0 || node.len == 0 || kboot_ddd::is_err(kboot_orm::db_exec(db,"BEGIN;")) { return false; }
     defer { let _ = kboot_orm::db_rollback(db); }
+    if !live_source_reader(db,node,node_uid) { return false; }
     var pod = workload_ctx::PodAggregate { .. };
     let found, err = qry_get_pod(db,ns,name,pod);
     let has_keyref = find(pod.env_json[..], "KeyRef") >= 0;

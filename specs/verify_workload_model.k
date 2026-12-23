@@ -9,6 +9,12 @@ import src.domain.raft_ctx;
 import src.domain.cluster_ctx;
 
 fn check_model() {
+    assert(cluster_ctx::may_read_pod_source(true,true,true,11,10));
+    assert(!cluster_ctx::may_read_pod_source(true,true,true,10,10));
+    assert(!cluster_ctx::may_read_pod_source(true,true,true,11,0));
+    assert(!cluster_ctx::may_read_pod_source(true,true,false,11,10));
+    assert(!cluster_ctx::may_read_pod_source(true,false,true,11,10));
+    assert(!cluster_ctx::may_read_pod_source(false,true,true,11,10));
     assert(workload_ctx::valid_trust_projection(true,false,false));
     assert(workload_ctx::valid_trust_projection(false,true,true));
     assert(!workload_ctx::valid_trust_projection(true,false,true));
