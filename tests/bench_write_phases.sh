@@ -12,9 +12,35 @@ cp "$1" "$bin"
 cmp "$1" "$bin"
 sha256sum "$bin" >"$out/binary.sha256"
 cat >"$out/timing.bt" <<BPF
-BEGIN { printf("ready\\n"); }
+BEGIN { printf("ready-v2\\n"); }
+uprobe:$bin:k8s_router_dispatch_g* {
+  @route[tid] = nsecs;
+}
+uretprobe:$bin:k8s_router_dispatch_g* {
+  delete(@route[tid]);
+}
+BPF
+for pair in access:k8s_router_require_access_g* quota:enterprise_service_check_namespace_quota_g* admission:enterprise_router_evaluate_admission_webhooks_g*; do
+    phase=${pair%:*}
+    symbol=${pair#*:}
+    cat >>"$out/timing.bt" <<BPF
+uprobe:$bin:$symbol /@route[tid]/ {
+  @${phase}_in[tid] = nsecs;
+}
+uretprobe:$bin:$symbol /@route[tid]/ {
+  @${phase}_out[tid] = nsecs;
+}
+BPF
+done
+cat >>"$out/timing.bt" <<BPF
 uprobe:$bin:apiserver_service_cmd_write_configmap_* {
   @start[tid] = nsecs;
+  if (@route[tid]) {
+    printf("%d routing %llu %llu\\n",tid,@route[tid],@access_in[tid]);
+    printf("%d access %llu %llu\\n",tid,@access_in[tid],@access_out[tid]);
+    printf("%d quota %llu %llu\\n",tid,@quota_in[tid],@quota_out[tid]);
+    printf("%d admission %llu %llu\\n",tid,@admission_in[tid],@admission_out[tid]);
+  }
 }
 uretprobe:$bin:apiserver_service_cmd_write_configmap_* /@start[tid]/ {
   printf("%d command %llu %llu\\n",tid,@start[tid],nsecs);
@@ -34,6 +60,13 @@ uretprobe:$bin:$symbol /@$phase[tid]/ {
 }
 BPF
 done
+cat >>"$out/timing.bt" <<BPF
+END {
+  clear(@access_in); clear(@access_out);
+  clear(@quota_in); clear(@quota_out);
+  clear(@admission_in); clear(@admission_out);
+}
+BPF
 bpftrace -q -B line "$out/timing.bt" >"$out/events" 2>"$out/probe.log" &
 tracer=$!
 stop_probe() {
@@ -42,11 +75,11 @@ stop_probe() {
 }
 trap stop_probe EXIT
 for i in {1..150};do
-    if grep -qx ready "$out/events";then break;fi
+    if grep -qx ready-v2 "$out/events";then break;fi
     kill -0 "$tracer"
     sleep .1
 done
-grep -qx ready "$out/events"
+grep -qx ready-v2 "$out/events"
 unshare --net bash -ec '
     ip link set lo up
     ip link add bench0 type dummy

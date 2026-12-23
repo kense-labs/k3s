@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from bench_efficiency import bench, measure
 
 PARAMS = dict(rate=250, clients=8, seconds=60, warmup=30, write_every=10, trace_latency=True)
+FRONT = ("routing", "access", "quota", "admission")
 PHASES = ("begin", "revision", "publish", "commit", "command")
 
 
@@ -29,7 +30,8 @@ def unique_assignment(options, count):
     return assigned
 
 
-def summarize(row, events, params=PARAMS):
+def summarize(row, events, params=PARAMS, *, front=False):
+    expected = PHASES + FRONT if front else PHASES
     points = row["dispatch_and_total_ms"]
     rate, every = params["rate"], params["write_every"]
     start = row["sample_start_mono_ns"]
@@ -51,7 +53,7 @@ def summarize(row, events, params=PARAMS):
             continue
         tid, kind, left, right = line.split()
         a,b = int(left),int(right)
-        if kind not in PHASES or not 0 < a < b or int(tid)<=0:
+        if kind not in expected or not 0 < a < b or int(tid)<=0:
             raise ValueError("invalid probe span")
         if b >= start:
             by_tid.setdefault(int(tid),[]).append((a,b,kind))
@@ -65,19 +67,24 @@ def summarize(row, events, params=PARAMS):
             nested[kind] = a,b
             if kind != "command":
                 continue
-            if set(nested) != set(PHASES):
+            if set(nested) != set(expected):
                 raise ValueError("missing phase")
             begin,rev,publish,commit = [nested[k] for k in PHASES[:4]]
             times = [a,*begin,*rev,publish[0],*commit,publish[1],b]
+            prefix = [nested[k] for k in FRONT] if front else []
+            if front:
+                if prefix[0][1] != prefix[1][0]:
+                    raise ValueError("disconnected route")
+                times = [t for pair in prefix for t in pair] + times
             if sorted(times) != times:
                 raise ValueError("invalid phase order")
-            matches = [i for i,(left,right,_,_) in enumerate(requests) if left <= a and b <= right]
-            commands.append((matches,a,b,begin,rev,publish,commit))
+            matches = [i for i,(left,right,_,_) in enumerate(requests) if left <= times[0] and b <= right]
+            commands.append((matches,a,b,begin,rev,publish,commit,prefix))
             nested = {}
         if nested:
             raise ValueError("orphan phases")
     assignment = unique_assignment([c[0] for c in commands],len(requests))
-    for j,(_,a,b,begin,rev,publish,commit) in enumerate(commands):
+    for j,(_,a,b,begin,rev,publish,commit,prefix) in enumerate(commands):
         idx = assignment[j]
         left,right,lag,total = requests[idx]
         samples.append(dict(dispatch=lag, before=(a-left)/1e6,
@@ -88,6 +95,17 @@ def summarize(row, events, params=PARAMS):
             notify=(publish[1]-commit[1])/1e6, finish=(b-publish[1])/1e6,
             after=(right-b)/1e6,
             command=(b-a)/1e6,total=total))
+        if front:
+            routing,access,quota,admission = prefix
+            samples[-1].update(
+                toRouter=(routing[0]-left)/1e6,
+                routing=(routing[1]-routing[0])/1e6,
+                access=(access[1]-access[0])/1e6,
+                toQuota=(quota[0]-access[1])/1e6,
+                quota=(quota[1]-quota[0])/1e6,
+                toAdmission=(admission[0]-quota[1])/1e6,
+                admission=(admission[1]-admission[0])/1e6,
+                toCommand=(a-admission[1])/1e6)
     slow = [s for s in samples if s["total"] > 3.5]
     return dict(sha256=row["sha256"],writes=len(samples),slow=len(slow),
                 p99Ms={k:bench.pct([s[k] for s in samples],99) for k in samples[0]},
@@ -104,7 +122,7 @@ if __name__=="__main__":
     else:
         row=json.loads((args.path/"trace.json").read_text())
         lines=(args.path/"events").read_text().splitlines()
-        if lines[0]!="ready" or (args.path/"probe.log").stat().st_size:
+        if not lines or lines[0] not in ("ready","ready-v2") or (args.path/"probe.log").stat().st_size:
             raise ValueError("probe setup or loss")
-        data=summarize(row,lines[1:])
+        data=summarize(row,lines[1:],front=lines[0]=="ready-v2")
     print(json.dumps(data,indent=2))

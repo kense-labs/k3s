@@ -27,6 +27,23 @@ class PhaseTest(unittest.TestCase):
         parts = report["p99Ms"]
         self.assertAlmostEqual(sum(x for k,x in parts.items() if k not in ("command","total")),5)
 
+    def test_router_phases(self):
+        front = ["4 routing 1500110000 1500120000",
+                 "4 access 1500120000 1500130000",
+                 "4 quota 1500140000 1500150000",
+                 "4 admission 1500160000 1500170000"]
+        parts = summarize(self.row,self.spans+front,self.params,front=True)["p99Ms"]
+        self.assertAlmostEqual(sum(parts[k] for k in (
+            "toRouter","routing","access","toQuota","quota","toAdmission",
+            "admission","toCommand")),parts["before"])
+        for bad in ([],front[1:],front*2,
+                    ["4 routing 1500090000 1500120000"]+front[1:],
+                    ["4 routing 1500110000 1500115000"]+front[1:],
+                    front[:-1]+["4 admission 1500130000 1500170000"],
+                    front[:-1]+["8 admission 1500160000 1500170000"]):
+            with self.subTest(bad=bad),self.assertRaises(ValueError):
+                summarize(self.row,self.spans+bad,self.params,front=True)
+
     def test_rejects_bad_spans(self):
         for spans in [[],self.spans[1:],self.spans[:-1],self.spans*2,
                       self.spans+["garbage"],self.spans[:-1]+["4 commit 1503400000 1503800000"],
