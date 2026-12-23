@@ -1,10 +1,11 @@
 """Two managed agents must retain independent TCP and UDP resolver endpoints."""
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from pathlib import Path
 import socket
 import struct
 import tempfile
 
+from api_contracts import Api
 from dns_parallel import read_exact
 from orb_preflight import agent_port
 from managed_runtime import BIN, command, doctor, issue, process, until
@@ -29,6 +30,17 @@ def query(host, port, stream):
     return answer[-4:]
 
 
+def api_port(process):
+    children = {pid for task in (process/"task").iterdir()
+                for pid in (task/"children").read_text().split()}
+    prefix = b"KRUN_API_PROXY=10.43.0.1:"
+    ports = [int(entry[len(prefix):]) for child in children
+             for entry in (process.parent/child/"environ").read_bytes().split(b"\0")
+             if entry.startswith(prefix)]
+    assert len(ports) == 1 and 0 < ports[0] <= 65535
+    return ports[0]
+
+
 def check(root):
     host, upstream = "127.0.0.2", dns_port()
     args = command(root,"--bind-address",host,"--node-ip",host,"--tls-san","IP:"+host,
@@ -40,6 +52,7 @@ def check(root):
         expected = query(host,upstream,False)
         assert expected == socket.inet_aton("10.43.0.1")
         ports = set()
+        proxies = set()
         for name in ("east","west"):
             state = root/name
             agent = stack.enter_context(process([BIN,"agent","--data-dir",state,
@@ -50,9 +63,22 @@ def check(root):
             port = agent_port(Path("/proc")/str(agent.pid))
             assert 0 < port <= 65535 and port not in ports
             ports.add(port)
+            proxy = api_port(Path("/proc")/str(agent.pid))
+            assert proxy not in proxies and proxy != port
+            proxies.add(proxy)
+            for _ in range(3):
+                api = Api(proxy,root/"tls")
+                with closing(api.conn):
+                    assert api.call("/api/v1/namespaces/default")["metadata"]["name"] == "default"
         for port in ports:
             for stream in (False,True):
                 assert query("127.0.0.1",port,stream) == expected
+        assert ports.isdisjoint(proxies)
+    for proxy in proxies:
+        with socket.socket() as sock:
+            sock.settimeout(2)
+            assert sock.connect_ex(("127.0.0.1",proxy)) != 0, "API listener survived agent"
+    print("PASS independent agent API proxies, mTLS requests and listener shutdown")
     print("PASS two independent agents resolve the API Service over UDP and TCP")
 
 
