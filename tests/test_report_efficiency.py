@@ -23,7 +23,7 @@ class Report(unittest.TestCase):
             for path in (ROOT/"84ce7bc").glob("candidate-*.json"):
                 shutil.copy(path,dest)
             file = "read-tail.json.gz"
-            for kind in ("hash","missing","bad_window","count","duplicate"):
+            for kind in ("hash","missing","bad_window","count","duplicate","unsorted","per_second","steady","nonfinite"):
                 with gzip.open(ROOT/"84ce7bc"/file) as fp:
                     data = json.load(fp)
                 rows = data["k"]["runs"]
@@ -35,6 +35,14 @@ class Report(unittest.TestCase):
                     rows[0]["per_second"][0]["second"] += 1
                 if kind=="count":
                     rows[0]["per_second"][0]["histogram_us"][0][1] += 1
+                if kind=="unsorted":
+                    rows[0]["per_second"][0]["histogram_us"].reverse()
+                if kind=="per_second":
+                    rows[0]["per_second"][0]["p99_ms"] += .002
+                if kind=="steady":
+                    rows[0]["steady"]["p999_ms"] += .002
+                if kind=="nonfinite":
+                    data["go"]["runs"][1]["steady"]["max_ms"] = float("nan")
                 if kind=="duplicate":
                     rows[-1] = rows[0]
                 with gzip.open(dest/file,"wt") as fp:

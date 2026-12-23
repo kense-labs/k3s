@@ -1,11 +1,29 @@
 """Render node4 evidence only after checking workload, executable hashes and sample counts."""
 import argparse
+from collections import Counter
 import gzip
 import json
 import math
 from pathlib import Path
 
 from check_efficiency import check_series
+
+
+def check_quantiles(stats, histogram, count):
+    """Replay bench.pct ranks at the microsecond resolution retained on disk."""
+    previous = 0
+    seen = 0
+    entries = iter(histogram)
+    for key, percentile in (("p50_ms",50), ("p99_ms",99), ("p999_ms",99.9), ("max_ms",100)):
+        rank = round((percentile / 100.0) * (count - 1))
+        while seen <= rank:
+            micros, weight = next(entries)
+            seen += weight
+        value = stats.get(key)
+        if (type(value) not in (int,float) or not math.isfinite(value) or value < previous
+                or not micros / 1000 <= value < (micros + 1) / 1000):
+            raise ValueError(f"{key} inconsistent with latency histogram")
+        previous = value
 
 
 def report(folder):
@@ -84,11 +102,16 @@ def report(folder):
                 raise ValueError("missing completion window")
             if sum(b["n"] for b in row["per_second"])!=row["n"]:
                 raise ValueError("sample count mismatch")
+            combined = Counter()
             for b in row["per_second"]:
                 hist = b["histogram_us"]
                 if (not hist or any(type(n)!=int or n<=0 or type(t)!=int or t<0 for t,n in hist)
+                    or any(x[0] >= y[0] for x,y in zip(hist, hist[1:]))
                     or sum(n for _,n in hist)!=b["n"]):
                     raise ValueError("histogram mismatch")
+                check_quantiles(b,hist,b["n"])
+                combined.update(dict(hist))
+            check_quantiles(row["steady"],sorted(combined.items()),row["n"])
         cells = [*map(str,pair),str(round(k["qps"])),str(round(g["qps"]))]
         cells.extend(f'{r["steady"][v]:.3f}' for v in ("p99_ms","p999_ms","max_ms") for r in (k,g))
         lines.append("| "+" | ".join(cells)+" |")
