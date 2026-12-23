@@ -13,9 +13,11 @@ ALL = ROOT+"/networkpolicies"
 BASE = ROOT+"/namespaces/default/networkpolicies"
 
 
-def overlay(api, expected):
+def overlay(api, expected, **fields):
+    body = dict(dstUid="policy-destination",port=8080,srcIp="192.0.2.2")
+    body.update(fields)
     api.conn.request("POST","/_k3s/overlay/allow",
-                     b'{"dstUid":"policy-destination","port":8080,"srcIp":"192.0.2.2"}',
+                     json.dumps(body),
                      {"Content-Type":"application/json"})
     response = api.conn.getresponse()
     result = json.loads(response.read())
@@ -37,6 +39,11 @@ def exercise(root):
                        "read_only_root,created_at_ms,updated_at_ms,phase,pod_ip) VALUES "
                        "('policy-destination','default','policy-target','test',1,1,1,1,1,1,1,'Running','192.0.2.3')")
             overlay(api,True)
+            overlay(api,False,dstUid="not-found")
+            overlay(api,False,port=65536)
+            overlay(api,False,protocol="unknown")
+            overlay(api,False,protocol=None)
+            assert api.call("/_k3s/overlay/topology")["hasNetPol"] is False
             for name in ("a-valid","z-deny"):
                 api.create(BASE,name,spec={"podSelector":{},"ingress":[{}] if name=="a-valid" else []})
             overlay(api,True)
@@ -55,6 +62,7 @@ def exercise(root):
             db.execute("ALTER TABLE k3s_network_policies RENAME TO offline_policies")
             try:
                 overlay(api,False)
+                assert api.call("/_k3s/overlay/topology")["hasNetPol"] is True
                 for route in (ALL,BASE):
                     api.call(route,status=(500,))
             finally:
@@ -63,6 +71,27 @@ def exercise(root):
             overlay(api,True)
             api.call(BASE+"/a-valid","DELETE")
             overlay(api,False)
+            for proto in (None,"TCP","UDP"):
+                port_rule = {"port":8080}
+                if proto:
+                    port_rule["protocol"] = proto
+                api.create(BASE,"allow-port",spec={"podSelector":{},"ingress":[{"ports":[port_rule]}]})
+                overlay(api,proto != "UDP",protocol="TCP")
+                overlay(api,proto == "UDP",protocol="UDP")
+                overlay(api,proto != "UDP")
+                overlay(api,False,protocol=proto or "TCP",port=8081)
+                api.call(BASE+"/allow-port","DELETE")
+            db.execute("INSERT INTO k3s_pods(id,namespace,name,image,run_uid,run_gid,non_root,deny_escalation,"
+                       "read_only_root,created_at_ms,updated_at_ms,phase,pod_ip) VALUES "
+                       "('policy-source','default','policy-source','test',1,1,1,1,1,1,1,'Running','192.0.2.2')")
+            api.create(BASE,"egress",spec={"podSelector":{},"policyTypes":["Egress"],
+                       "egress":[{"ports":[{"port":8080,"protocol":"UDP"}]}]})
+            api.call(BASE+"/z-deny","DELETE")
+            overlay(api,False,protocol="TCP")
+            overlay(api,True,protocol="UDP")
+            db.execute("UPDATE k3s_pods SET phase='Failed' WHERE id='policy-destination'")
+            overlay(api,False,protocol="UDP")
+    print("PASS overlay TCP and UDP isolation, default protocol, egress, invalid port and stale Pod")
     print("PASS policy scan denies partial reads and missing tables, restores access and enforces isolation")
 
 
