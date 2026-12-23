@@ -1,0 +1,198 @@
+{
+  "builds": {
+    "76": [
+      "ca7826b71ed0a4d1bb4c1ee13c053277346588dc8ecdacaca9cbdcda75e94ae7",
+      "affc3c017b3d45365e43f14c37d96dfbb57d04246e50c780db181bbd9f8b85e4",
+      "28e6c6c58e10aae4c7e99a1b3d0e15c85163dfc106e1f37ab6910143a9501c7c"
+    ],
+    "78": [
+      "981c7811babe10f7bb6c6e4294d0be5570fbbc5ccd683168a81b329a796f016f",
+      "02be739deb92485353ee1952dbfd2ef8c47a3b68c370a9165fe1c2b008de2623",
+      "28e6c6c58e10aae4c7e99a1b3d0e15c85163dfc106e1f37ab6910143a9501c7c"
+    ]
+  },
+  "runs": {
+    "76-1": {
+      "passed": true,
+      "lastReplySeconds": 12.206283237785101,
+      "reply_before_audit_over_3ms": 27,
+      "max_reply_lead_ns": 20057335,
+      "round": 1,
+      "accepted_s": 0.29678720980882645,
+      "ready_s": 12.206283237785101,
+      "sandbox_to_create_sum_s": 4.635903214,
+      "create_to_launch_sum_s": 4.192181816,
+      "overlapping_neighbors": 0,
+      "drain_s": 6.8085708394646645,
+      "pss_mib_per_pod": 2.460029296875,
+      "fd_delta": {
+        "server": 0,
+        "gateway": 0
+      }
+    },
+    "78-1": {
+      "passed": true,
+      "lastReplySeconds": 12.223716296255589,
+      "reply_before_audit_over_3ms": 30,
+      "max_reply_lead_ns": 21406760,
+      "round": 1,
+      "accepted_s": 0.32414283975958824,
+      "ready_s": 12.223716296255589,
+      "sandbox_to_create_sum_s": 3.971269655,
+      "create_to_launch_sum_s": 4.485579445,
+      "overlapping_neighbors": 0,
+      "drain_s": 6.423961762338877,
+      "pss_mib_per_pod": 2.460537109375,
+      "fd_delta": {
+        "server": 0,
+        "gateway": 0
+      }
+    },
+    "78-2": {
+      "passed": true,
+      "lastReplySeconds": 12.723528329282999,
+      "reply_before_audit_over_3ms": 31,
+      "max_reply_lead_ns": 32566040,
+      "round": 1,
+      "accepted_s": 0.26468247175216675,
+      "ready_s": 12.723528329282999,
+      "sandbox_to_create_sum_s": 4.142795887,
+      "create_to_launch_sum_s": 4.652390394,
+      "overlapping_neighbors": 0,
+      "drain_s": 6.608757957816124,
+      "pss_mib_per_pod": 2.460400390625,
+      "fd_delta": {
+        "server": 0,
+        "gateway": 0
+      }
+    },
+    "76-2": {
+      "passed": true,
+      "lastReplySeconds": 13.10023432224989,
+      "reply_before_audit_over_3ms": 25,
+      "max_reply_lead_ns": 19988450,
+      "round": 1,
+      "accepted_s": 0.27928054705262184,
+      "ready_s": 13.10023432224989,
+      "sandbox_to_create_sum_s": 4.981231476,
+      "create_to_launch_sum_s": 4.423914019,
+      "overlapping_neighbors": 0,
+      "drain_s": 7.048813387751579,
+      "pss_mib_per_pod": 2.459638671875,
+      "fd_delta": {
+        "server": 0,
+        "gateway": 0
+      }
+    },
+    "76-3": {
+      "passed": true,
+      "lastReplySeconds": 12.494963232427835,
+      "reply_before_audit_over_3ms": 27,
+      "max_reply_lead_ns": 17460686,
+      "round": 1,
+      "accepted_s": 0.28615526482462883,
+      "ready_s": 12.494963232427835,
+      "sandbox_to_create_sum_s": 4.721169356,
+      "create_to_launch_sum_s": 4.305834519,
+      "overlapping_neighbors": 0,
+      "drain_s": 6.145560868084431,
+      "pss_mib_per_pod": 2.459697265625,
+      "fd_delta": {
+        "server": 0,
+        "gateway": 0
+      }
+    },
+    "78-3": {
+      "passed": true,
+      "lastReplySeconds": 12.332734234631062,
+      "reply_before_audit_over_3ms": 26,
+      "max_reply_lead_ns": 27182372,
+      "round": 1,
+      "accepted_s": 0.27761242166161537,
+      "ready_s": 12.332734234631062,
+      "sandbox_to_create_sum_s": 4.051438008,
+      "create_to_launch_sum_s": 4.57598363,
+      "overlapping_neighbors": 0,
+      "drain_s": 6.22422956302762,
+      "pss_mib_per_pod": 2.46060546875,
+      "fd_delta": {
+        "server": 0,
+        "gateway": 0
+      }
+    },
+    "78-4": {
+      "passed": true,
+      "lastReplySeconds": 13.128983836621046,
+      "reply_before_audit_over_3ms": 24,
+      "max_reply_lead_ns": 75730357,
+      "round": 1,
+      "accepted_s": 0.27658761292696,
+      "ready_s": 13.128983836621046,
+      "sandbox_to_create_sum_s": 4.267179773,
+      "create_to_launch_sum_s": 4.849481374,
+      "overlapping_neighbors": 0,
+      "drain_s": 6.41712785884738,
+      "pss_mib_per_pod": 2.459697265625,
+      "fd_delta": {
+        "server": 0,
+        "gateway": 0
+      }
+    },
+    "76-4": {
+      "passed": true,
+      "lastReplySeconds": 12.957511957734823,
+      "reply_before_audit_over_3ms": 21,
+      "max_reply_lead_ns": 24104553,
+      "round": 1,
+      "accepted_s": 0.2982790358364582,
+      "ready_s": 12.957511957734823,
+      "sandbox_to_create_sum_s": 4.905999368,
+      "create_to_launch_sum_s": 4.415393954,
+      "overlapping_neighbors": 0,
+      "drain_s": 6.379941910505295,
+      "pss_mib_per_pod": 2.45984375,
+      "fd_delta": {
+        "server": 0,
+        "gateway": 0
+      }
+    },
+    "76-5": {
+      "passed": true,
+      "lastReplySeconds": 12.905497062951326,
+      "reply_before_audit_over_3ms": 25,
+      "max_reply_lead_ns": 21155447,
+      "round": 1,
+      "accepted_s": 0.30503080785274506,
+      "ready_s": 12.905497062951326,
+      "sandbox_to_create_sum_s": 4.909575273,
+      "create_to_launch_sum_s": 4.425468159,
+      "overlapping_neighbors": 0,
+      "drain_s": 7.051480282098055,
+      "pss_mib_per_pod": 2.45994140625,
+      "fd_delta": {
+        "server": 0,
+        "gateway": 0
+      }
+    },
+    "78-5": {
+      "passed": true,
+      "lastReplySeconds": 12.768190830945969,
+      "reply_before_audit_over_3ms": 30,
+      "max_reply_lead_ns": 23549246,
+      "round": 1,
+      "accepted_s": 0.3570210002362728,
+      "ready_s": 12.768190830945969,
+      "sandbox_to_create_sum_s": 4.301557123,
+      "create_to_launch_sum_s": 4.67505519,
+      "overlapping_neighbors": 0,
+      "drain_s": 6.356873586773872,
+      "pss_mib_per_pod": 2.460419921875,
+      "fd_delta": {
+        "server": 0,
+        "gateway": 0
+      }
+    }
+  },
+  "passed": true,
+  "medianPairedDeltaSeconds": -0.13730623200535774
+}

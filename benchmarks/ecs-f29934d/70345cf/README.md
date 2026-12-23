@@ -12,3 +12,18 @@ Linux x86_64 K3s at 70345cf pins the published krun package through k.kcl and k.
 Both immediate LISTs reported all 100 Pods Running. The server and gateway returned to their original FD counts in both rounds. Server PSS grew from 30,475 KiB before the first round. The retained memory requires investigation. The last two audit intervals of adjacent Pods did not overlap. HTTP replies preceded the runtime StartContainer audit event by over 3 ms for 24 and 30 guests. This test does not establish publication order for every Pod.
 
 Recompute with tests/report_pod_burst.py using pods-100.jsonl and the SHA-256 of the Linux executable, 981c7811babe10f7bb6c6e4294d0be5570fbbc5ccd683168a81b329a796f016f. Do not compare this Pod-only test with the upstream agent-sandbox controller benchmark.
+
+## Alternating fresh-server comparison
+
+On node1, tests/bench_pod_burst.py ran once per dedicated unit with 100 guests, CPUQuota 400%, private networking, one image and a new server and state directory. Five pairs alternate control first and candidate first. Both binaries passed all five immediate Running, identity and cleanup checks. FD deltas were zero for both server and gateway in all ten runs.
+
+| Build | Mean wall s | Worst wall s | Mean sandbox to create sum s | Mean create to launch sum s | Mean workload MiB / Pod |
+|---|---:|---:|---:|---:|---:|
+| 6dd0860 | 12.7329 | 13.1002 | 4.8308 | 4.3526 | 2.4598 |
+| 70345cf | 12.6354 | 13.1290 | 4.1468 | 4.6477 | 2.4603 |
+
+Candidate minus control wall time in milliseconds was +17.43, −376.71, −162.23, +171.47 and −137.31. The median paired difference was −137.31 ms. The isolated CreateContainer improvement translated into a small, inconsistent change in total wall time. No adjacent sandbox-to-launch intervals overlapped in either build. These are diagnostics on a shared ECS, with conformance also running.
+
+Recompute with `python3 -B tests/report_runtime_pairs.py benchmarks/ecs-f29934d/70345cf/paired`. It checks trial order, digests, guest identities, exit statuses and resource data. A failed trial makes the comparison fail and suppresses the paired timing statistic.
+
+A separate instrumented run following the ten trials failed its immediate Running assertion after 11.615 s. See memory-failure.txt. The observer ran before the burst. No post-deletion snapshot exists for this failed run. This failure prevents promotion.
