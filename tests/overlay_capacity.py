@@ -1,0 +1,99 @@
+"""Live Linux overlay regression. Use a dedicated PrivateNetwork systemd unit."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from http.client import HTTPResponse
+import os
+from pathlib import Path
+import socket
+import subprocess
+import tempfile
+import threading
+
+from bench_pod_burst import group_path, members
+from cluster_soak import NS, PODS
+from managed_runtime import Api, ENV, RUN, command, count, free_port, prepare_image, process, serving, until
+
+
+def route(path, vip):
+    if path.exists():
+        for line in path.read_text().splitlines():
+            fields = line.split()
+            if fields[:3] == [vip, "80", "127.0.0.1"] and fields[4:] == ["src"]:
+                return int(fields[3])
+    return None
+
+
+def exercise(root, tag, child, port):
+    group = group_path()
+    baseline = members(group)
+    assert len(baseline) == 3 and {child.pid, os.getpid()} <= baseline
+    api = Api(port, root / "tls")
+    services = NS + "services"
+    routes = root / "krun/overlay-routes.txt"
+    destinations = []
+    with closing(api.conn):
+        for name in ("blue", "green"):
+            labels = {"app": name}
+            api.create(PODS, name, metadata=dict(name=name, labels=labels),
+                       spec=dict(restartPolicy="Never", containers=[dict(
+                           name="main", image=tag, command=["/bin/hello", "web", name],
+                           securityContext=dict(runAsUser=405, runAsGroup=100),
+                           ports=[dict(containerPort=8080)])]))
+            service = api.create(services, name, spec=dict(selector=labels, ports=[
+                dict(name="http", port=80, targetPort=8080)]))
+            vip = service["spec"]["clusterIP"]
+            until(lambda: api.call(NS+"endpoints/"+name, status=(200, 404)).get("subsets", [])
+                  and route(routes, vip), "live "+name+" endpoint and src route", child)
+            destinations.append((name, route(routes, vip)))
+
+        def fd_count():
+            return len(os.listdir(f"/proc/{child.pid}/fd"))
+
+        before = fd_count()
+        barrier = threading.Barrier(32, timeout=15)
+
+        def request(index):
+            name, listener = destinations[index % 2]
+            with socket.create_connection(("127.0.0.1", listener), timeout=15) as client:
+                barrier.wait()
+                client.sendall((f"SRC 10.42.0.{index+1}\nGET / HTTP/1.1\r\n"
+                                "Host: test\r\nConnection: close\r\n\r\n").encode())
+                with HTTPResponse(client) as response:
+                    response.begin()
+                    body = response.read()
+                    assert response.status == 200 and body == (name+"\n").encode(), (index, body)
+
+        with ThreadPoolExecutor(32) as workers:
+            for _ in range(2):
+                list(workers.map(request, range(32)))
+                until(lambda: fd_count() <= before, "overlay descriptors drained", child)
+        print("PASS 64 Service replies across 2 backends, 32 clients, server FDs", before, fd_count())
+        for name, _ in destinations:
+            api.call(services+"/"+name, "DELETE")
+            api.call(PODS+"/"+name, "DELETE")
+        until(lambda: not api.call(PODS)["items"] and not count(str(root/"krun/cri.sock")),
+              "empty CRI", child)
+        until(lambda: members(group) == baseline, "guest processes drained", child)
+
+
+def main():
+    group = group_path()
+    if not __debug__ or members(group) != {os.getpid()}:
+        raise RuntimeError("requires assertions and a dedicated unit")
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="overlay-") as tmp:
+        root = Path(tmp)
+        tag = prepare_image(root)
+        subprocess.run([RUN, "cri", "load", root/"demo.tar", "--tag", tag, "--state-dir", root/"krun"],
+                       env=ENV, check=True, timeout=15)
+        args = command(root, "--node-ip", "127.0.0.1", "--dns-port", str(free_port()), "--ingress-port", "0")
+        port = int(args[args.index("--https-listen-port")+1])
+        with process(args) as child:
+            until(lambda: (root/"kubeconfig.yaml").exists() and serving(root, port), "startup", child)
+            exercise(root, tag, child, port)
+        survivors = members(group) - {os.getpid()}
+        assert not survivors, ("surviving processes after stop", survivors)
+        print("PASS CRI empty and no surviving process")
+
+
+if __name__ == "__main__":
+    main()
