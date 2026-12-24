@@ -2885,16 +2885,28 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         var tlbls_s: u8[>..] = [];
         let tml = json::member(json::member(tpl_m, "metadata"), "labels");
         if tml && tml.first { generic_store::write_json(tml, tlbls_s, 0); }
+        let tma = json::member(json::member(tpl_m, "metadata"), "annotations");
+        if tma && tma.first { tlbls_s.append("|ann="); generic_store::write_json(tma, tlbls_s, 0); }
+        let tgp_s = json::member(tpl_spec, "terminationGracePeriodSeconds");
+        if tgp_s { tlbls_s.append("|tgp="); generic_store::write_json(tgp_s, tlbls_s, 0); }
+        var tlbls_raw: u8[>..] = [];
+        if tml && tml.first { generic_store::write_json(tml, tlbls_raw, 0); }
         var slbls_s: u8[>..] = [];
         let sml = json::member(json::member(spec_m, "selector"), "matchLabels");
         if sml && sml.first { generic_store::write_json(sml, slbls_s, 0); }
         let eff_img: const u8[:] = if new_img.len > 0 { new_img[..] } else { items[0].image[..] };
         var new_hash: u8[>..] = [];
         ds_template_hash(eff_img, new_cmd[..], new_args[..], new_env[..], new_extra[..], tlbls_s[..], new_hash);
+        var cur_cr_name: u8[>..] = [];
+        format(cur_cr_name, name, "-", new_hash[..]);
+        if cur_cr_name.len > 63 { cur_cr_name.resize(63, 0); }
+        var existing_cr: u8[>..] = [];
+        let cr_exists, _ = generic_store::qry_get(db, "apps/v1/controllerrevisions", ns, cur_cr_name[..], existing_cr);
+        let need_cr_sync = new_hash[..] != prev_hash[..] || !cr_exists;
         let max_cr_rev = ds_max_existing_revision(db, ns, name, items[0].meta.id[..]);
         let base_rev = if max_cr_rev > prev_rev { max_cr_rev } else { prev_rev };
         var next_rev = base_rev;
-        if new_hash[..] != prev_hash[..] { next_rev = base_rev + 1; }
+        if need_cr_sync { next_rev = base_rev + 1; }
         var tpl_j: u8[>..] = [];
         if tpl_m { generic_store::write_json(tpl_m, tpl_j, 0); }
         var dx_doc: u8[>..] = [];
@@ -2903,7 +2915,7 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         dx_doc.append("},\"templateHash\":"); json::format_string(dx_doc, new_hash[..]);
         format(dx_doc, ",\"revision\":", next_rev);
         if new_extra.len > 2 { dx_doc.append(",\"extra\":"); dx_doc.append(new_extra[..]); }
-        if tlbls_s.len > 2 { dx_doc.append(",\"templateLabels\":"); dx_doc.append(tlbls_s[..]); }
+        if tlbls_raw.len > 2 { dx_doc.append(",\"templateLabels\":"); dx_doc.append(tlbls_raw[..]); }
         if slbls_s.len > 2 { dx_doc.append(",\"selectorLabels\":"); dx_doc.append(slbls_s[..]); }
         if tpl_j.len > 2 { dx_doc.append(",\"template\":"); dx_doc.append(tpl_j[..]); }
         let us_m = json::member(spec_m, "updateStrategy");
@@ -2912,8 +2924,8 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         var upd_ds = enterprise_ctx::DaemonSetAggregate { .. };
         let uerr = enterprise_service::cmd_update_daemonset(db, hub, ns, name, new_img[..], new_cmd[..], new_args[..], new_env[..], new_lbls[..], new_anns[..], upd_ds, dx_doc[..]);
         if kboot_ddd::is_err(uerr) { reply_err(resp, uerr); return true; }
-        if new_hash[..] != prev_hash[..] {
-            ds_sync_controller_revision(db, upd_ds, new_hash[..], next_rev, tpl_j[..], slbls_s[..], tlbls_s[..]);
+        if need_cr_sync {
+            ds_sync_controller_revision(db, upd_ds, new_hash[..], next_rev, tpl_j[..], slbls_s[..], tlbls_raw[..]);
         }
         var out: u8[>..] = [];
         format_daemonset_full(db, upd_ds, out);
@@ -2956,11 +2968,17 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         var tlbls_p: u8[>..] = [];
         let tml_p = json::member(json::member(tpl_p, "metadata"), "labels");
         if tml_p && tml_p.first { generic_store::write_json(tml_p, tlbls_p, 0); }
+        var tlbls_p_hash: u8[>..] = [];
+        tlbls_p_hash.append(tlbls_p[..]);
+        let tma_p = json::member(json::member(tpl_p, "metadata"), "annotations");
+        if tma_p && tma_p.first { tlbls_p_hash.append("|ann="); generic_store::write_json(tma_p, tlbls_p_hash, 0); }
+        let tgp_p = json::member(json::member(tpl_p, "spec"), "terminationGracePeriodSeconds");
+        if tgp_p { tlbls_p_hash.append("|tgp="); generic_store::write_json(tgp_p, tlbls_p_hash, 0); }
         var slbls_p: u8[>..] = [];
         if ml && ml.first { generic_store::write_json(ml, slbls_p, 0); }
         let extra_h: const u8[:] = if c.extra.len > 2 { c.extra[..] } else { "" };
         var ds_h: u8[>..] = [];
-        ds_template_hash(c.image[..], c.command[..], c.args[..], c.env[..], extra_h, tlbls_p[..], ds_h);
+        ds_template_hash(c.image[..], c.command[..], c.args[..], c.env[..], extra_h, tlbls_p_hash[..], ds_h);
         var tpl_j: u8[>..] = [];
         if tpl_p { generic_store::write_json(tpl_p, tpl_j, 0); }
         var dx_doc: u8[>..] = [];

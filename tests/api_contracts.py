@@ -1038,6 +1038,11 @@ def enterprise_api_contracts(api):
         }
         assert ds_revs.get(2) and ds_revs[2] != h1_ds, ds_revs
         assert ds_revs.get(3) == h1_ds, (h1_ds, ds_revs)
+        # Deleting the current ControllerRevision and patching the DaemonSet recreates it (controller_revision.go:234)
+        api.call(f"{crs_ep}/ds-st-{h1_ds}", "DELETE")
+        api.call(ds_path, "PATCH", {"spec": {"template": {"spec": {"terminationGracePeriodSeconds": 15}}}})
+        ds_revs2 = [c for c in api.call(crs_ep)["items"] if c["metadata"]["name"].startswith("ds-st-")]
+        assert len(ds_revs2) >= 2, ds_revs2
         api.call(ds_path, "DELETE")
 
         # 8. Deployment orphan RS adoption + /revisions + /rollback
