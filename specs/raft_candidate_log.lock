@@ -1,0 +1,3 @@
+K_VERIFY_LOCK_V1
+FN	raft_ctx::candidate_log_up_to_date	none	3eeb86ebe0143fc498bc5891065683ac2b6f89996ca9513953ca31f7a31db51c	flags=none|ens:term_wins=((raft_ctx::cand_term > raft_ctx::local_term) == ((raft_ctx::cand_term > raft_ctx::local_term) && raft_ctx::result))|ens:stale_term_rejected=!(((raft_ctx::cand_term < raft_ctx::local_term) && raft_ctx::result))|ens:exact_order=(raft_ctx::result == ((raft_ctx::cand_term > raft_ctx::local_term) || ((raft_ctx::cand_term == raft_ctx::local_term) && (raft_ctx::cand_index >= raft_ctx::local_index))))
+BUNDLE_SHA256	08589fb4c642da88a82b043071c828493e3e597f7ff8138bf89ba94d9c457175

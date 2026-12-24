@@ -147,8 +147,9 @@ fn main() {
     assert(!kboot_ddd::is_err(enterprise_service::cmd_create_crd(db, "apps.k3s.io", "v1", "widgets", "Widget", "Namespaced", crd)));
     var cr = enterprise_ctx::CustomObjectAggregate { .. };
     assert(!kboot_ddd::is_err(enterprise_service::cmd_create_custom_object(db, crd, "default", "w1", "{\"size\":\"large\"}", cr)));
-    var crs: enterprise_ctx::CustomObjectAggregate[>..] = [];
-    assert(!kboot_ddd::is_err(enterprise_service::qry_list_custom_objects(db, "apps.k3s.io", "v1", "widgets", "default", crs)));
+    var crs: enterprise_ctx::CustomObjectRow[>..] = [];
+    var cr_payload: u8[>..] = [];
+    assert(!kboot_ddd::is_err(enterprise_service::qry_list_custom_objects(db, "apps.k3s.io", "v1", "widgets", "default", crs, cr_payload)));
     assert(crs.len == 1 && crs[0].name[..] == "w1");
 
     // 8. Join Token creation & SHA-256 verification
@@ -219,7 +220,8 @@ fn main() {
     var cinfo: u8[>..] = [];
     assert(!kboot_ddd::is_err(tls_pki::cert_info(str(tmp_pki, "/serving.crt")[..], cinfo)));
     assert(find(cinfo[..], "issuer=CN=k3s-ca") >= 0);
-    assert(find(cinfo[..], "notBefore=250101000000Z") >= 0);
+    assert(find(cinfo[..], "notBefore=") >= 0 && find(cinfo[..], "notBefore=250101000000Z") < 0);
+    assert(find(cinfo[..], "notAfter=") >= 0 && find(cinfo[..], "Z") >= 0);
 
     // Atomic snapshot preserves destination when source fails
     let dst_snap = "/tmp/k3s-test-preserve-snap.db";

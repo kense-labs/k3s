@@ -8,6 +8,7 @@ import base64;
 import channel;
 import kboot_ddd;
 import kboot_auth;
+import crypto_tls;
 import src.infrastructure.cri_runtime;
 
 fn derive_relay_secret(jwt_secret: const u8[:]) -> u8[..63] {
@@ -102,18 +103,254 @@ fn pump_pair(a: i64, b: i64) {
     }
 }
 
+fn relay_all_zero32(b: const u8[:]) -> bool {
+    if b.len != 32 { return true; }
+    var acc: u8 = 0;
+    for i in 32 { acc |= b[i]; }
+    return acc == 0;
+}
+
+fn relay_install_keys(ch: crypto_tls::Channel&, secret: const u8[:], shared: const u8[:],
+                      c_nonce: const u8[:], s_nonce: const u8[:], is_server: bool) {
+    var k_c2s_in: u8[>..] = [];
+    k_c2s_in.append(secret);
+    k_c2s_in.append("|k3s-relay-c2s-key|");
+    k_c2s_in.append(shared);
+    k_c2s_in.append(c_nonce);
+    k_c2s_in.append(s_nonce);
+    let k_c2s = kboot_auth::sha256(k_c2s_in[..]);
+
+    var k_s2c_in: u8[>..] = [];
+    k_s2c_in.append(secret);
+    k_s2c_in.append("|k3s-relay-s2c-key|");
+    k_s2c_in.append(shared);
+    k_s2c_in.append(c_nonce);
+    k_s2c_in.append(s_nonce);
+    let k_s2c = kboot_auth::sha256(k_s2c_in[..]);
+
+    if is_server {
+        crypto_tls::install(ch.rx, k_c2s[..]);
+        crypto_tls::install(ch.tx, k_s2c[..]);
+    } else {
+        crypto_tls::install(ch.tx, k_c2s[..]);
+        crypto_tls::install(ch.rx, k_s2c[..]);
+    }
+}
+
+// Ephemeral X25519 + mutual HMAC-SHA256 authenticated handshake -> ChaCha20-Poly1305 AEAD channel.
+// Never sends `secret` on the wire; prevents passive sniffing, replay, and active MITM.
+fn relay_server_handshake(fd: i64, secret: const u8[:], ch: crypto_tls::Channel&) -> bool {
+    crypto_tls::reset(ch);
+    if secret.len == 0 { return false; }
+    var c_msg: u8[>..] = [];
+    if !read_exact(fd, 112, c_msg) { return false; }
+    let c_pub = c_msg[0..32];
+    let c_nonce = c_msg[32..48];
+    let c_mac = c_msg[48..112];
+    var c_in: u8[>..] = [];
+    c_in.append("k3s-relay-c2s-v2|");
+    c_in.append(c_pub);
+    c_in.append(c_nonce);
+    var exp_c: u8[>..] = [];
+    kboot_auth::hmac_sha256_hex(secret, c_in[..], exp_c);
+    if !ct_eq(c_mac, exp_c[..]) { return false; }
+
+    var s_priv: u8[32] = [0; 32];
+    var s_nonce: u8[16] = [0; 16];
+    if !random_bytes(s_priv[..]) || !random_bytes(s_nonce[..]) { return false; }
+    var base: u8[32] = [0; 32];
+    base[0] = 9;
+    var s_pub: u8[32] = [0; 32];
+    var shared: u8[32] = [0; 32];
+    if !crypto_tls::x25519(s_priv[..], base[..], s_pub[..]) ||
+       !crypto_tls::x25519(s_priv[..], c_pub, shared[..]) ||
+       relay_all_zero32(shared[..]) { return false; }
+
+    var s_in: u8[>..] = [];
+    s_in.append("k3s-relay-s2c-v2|");
+    s_in.append(c_pub);
+    s_in.append(c_nonce);
+    s_in.append(s_pub[..]);
+    s_in.append(s_nonce[..]);
+    var s_mac: u8[>..] = [];
+    kboot_auth::hmac_sha256_hex(secret, s_in[..], s_mac);
+    if s_mac.len != 64 { return false; }
+
+    var wire: u8[>..] = [];
+    wire.append(s_pub[..]);
+    wire.append(s_nonce[..]);
+    wire.append(s_mac[..]);
+    if !net::write_all(fd, wire[..]) { return false; }
+    relay_install_keys(ch, secret, shared[..], c_nonce, s_nonce[..], true);
+    return true;
+}
+
+fn relay_client_handshake(fd: i64, secret: const u8[:], ch: crypto_tls::Channel&) -> bool {
+    crypto_tls::reset(ch);
+    if secret.len == 0 { return false; }
+    var c_priv: u8[32] = [0; 32];
+    var c_nonce: u8[16] = [0; 16];
+    if !random_bytes(c_priv[..]) || !random_bytes(c_nonce[..]) { return false; }
+    var base: u8[32] = [0; 32];
+    base[0] = 9;
+    var c_pub: u8[32] = [0; 32];
+    if !crypto_tls::x25519(c_priv[..], base[..], c_pub[..]) { return false; }
+
+    var c_in: u8[>..] = [];
+    c_in.append("k3s-relay-c2s-v2|");
+    c_in.append(c_pub[..]);
+    c_in.append(c_nonce[..]);
+    var c_mac: u8[>..] = [];
+    kboot_auth::hmac_sha256_hex(secret, c_in[..], c_mac);
+    if c_mac.len != 64 { return false; }
+
+    var wire: u8[>..] = [];
+    wire.append(c_pub[..]);
+    wire.append(c_nonce[..]);
+    wire.append(c_mac[..]);
+    if !net::write_all(fd, wire[..]) { return false; }
+
+    var s_msg: u8[>..] = [];
+    if !read_exact(fd, 112, s_msg) { return false; }
+    let s_pub = s_msg[0..32];
+    let s_nonce = s_msg[32..48];
+    let s_mac = s_msg[48..112];
+    var s_in: u8[>..] = [];
+    s_in.append("k3s-relay-s2c-v2|");
+    s_in.append(c_pub[..]);
+    s_in.append(c_nonce[..]);
+    s_in.append(s_pub);
+    s_in.append(s_nonce);
+    var exp_s: u8[>..] = [];
+    kboot_auth::hmac_sha256_hex(secret, s_in[..], exp_s);
+    if !ct_eq(s_mac, exp_s[..]) { return false; }
+
+    var shared: u8[32] = [0; 32];
+    if !crypto_tls::x25519(c_priv[..], s_pub, shared[..]) || relay_all_zero32(shared[..]) { return false; }
+    relay_install_keys(ch, secret, shared[..], c_nonce[..], s_nonce, false);
+    return true;
+}
+
+fn enc_write_all(fd: i64, ch: crypto_tls::Channel&, data: const u8[:]) -> bool {
+    var off: i64 = 0;
+    while off < data.len {
+        let take = if data.len - off > 16384 { 16384 } else { data.len - off };
+        if !crypto_tls::send(fd, ch, data[off..off + take]) { return false; }
+        off += take;
+    }
+    return true;
+}
+
+fn enc_shift_prefix(rbuf: u8[>..]&, n: i64) {
+    if n >= rbuf.len {
+        rbuf.clear();
+    } else if n > 0 {
+        var rem: u8[>..] = [];
+        rem.append(rbuf[n..]);
+        rbuf.clear();
+        rbuf.append(rem[..]);
+    }
+}
+
+fn enc_read_line(fd: i64, ch: crypto_tls::Channel&, rbuf: u8[>..]&, out: u8[>..]&, max_bytes: i64) -> bool {
+    out.clear();
+    loop {
+        let nl = find(rbuf[..], "\n");
+        if nl >= 0 {
+            if nl > max_bytes { return false; }
+            let end = if nl > 0 && rbuf[nl - 1] == '\r' { nl - 1 } else { nl };
+            out.append(rbuf[..end]);
+            enc_shift_prefix(rbuf, nl + 1);
+            return true;
+        }
+        if rbuf.len > max_bytes { return false; }
+        if !crypto_tls::receive(fd, ch, rbuf) { return false; }
+    }
+}
+
+fn enc_read_exact(fd: i64, ch: crypto_tls::Channel&, rbuf: u8[>..]&, n_want: i64, out: u8[>..]&) -> bool {
+    out.clear();
+    if n_want <= 0 { return true; }
+    while rbuf.len < n_want {
+        if !crypto_tls::receive(fd, ch, rbuf) { return false; }
+    }
+    out.append(rbuf[..n_want]);
+    enc_shift_prefix(rbuf, n_want);
+    return true;
+}
+
+// Relay raw TCP stream (`plain_fd`) bidirectionally over an encrypted ChaCha20-Poly1305 channel (`tls_fd`, `ch`).
+fn pump_pair_encrypted(tls_fd: i64, ch: crypto_tls::Channel&, rbuf: u8[>..]&, plain_fd: i64) {
+    let _ = net::set_timeout(tls_fd, 5000, 5000);
+    let _ = net::set_timeout(plain_fd, 50, 5000);
+    var pbuf: u8[>..] = [];
+    var tls_eof = false;
+    var plain_eof = false;
+    var last_active = clock_ns();
+    if rbuf.len > 0 {
+        if !net::write_all(plain_fd, rbuf[..]) { return; }
+        rbuf.clear();
+        last_active = clock_ns();
+    }
+    while !(tls_eof && plain_eof) && (clock_ns() - last_active) < 600000000000 {
+        var moved = false;
+        if !tls_eof {
+            let pr = net::poll_read(tls_fd, 0);
+            if pr > 0 {
+                rbuf.clear();
+                if crypto_tls::receive(tls_fd, ch, rbuf) {
+                    if rbuf.len > 0 {
+                        if !net::write_all(plain_fd, rbuf[..]) { break; }
+                        rbuf.clear();
+                        moved = true;
+                    }
+                } else {
+                    tls_eof = true;
+                    let _ = net::shutdown_write(plain_fd);
+                }
+            } else if pr < 0 {
+                tls_eof = true;
+                let _ = net::shutdown_write(plain_fd);
+            }
+        }
+        if !plain_eof {
+            pbuf.clear();
+            let n = net::read_some(plain_fd, pbuf, 16384);
+            if n > 0 {
+                if !enc_write_all(tls_fd, ch, pbuf[..]) { break; }
+                moved = true;
+            } else if n == 0 {
+                plain_eof = true;
+                let _ = crypto_tls::shutdown(tls_fd, ch);
+                let _ = net::shutdown_write(tls_fd);
+            } else if n != -2 {
+                break;
+            }
+        }
+        if moved { last_active = clock_ns(); }
+        else { sleep_ms(2); }
+    }
+}
+
+thread_fn relay_dial_bridge_thread(plain_fd: i64, tls_fd: i64, ch_in: crypto_tls::Channel, rbuf_in: u8[]) {
+    defer net::close(plain_fd);
+    defer net::close(tls_fd);
+    var ch = ch_in;
+    var rbuf: u8[>..] = [];
+    rbuf.append(rbuf_in);
+    pump_pair_encrypted(tls_fd, ch, rbuf, plain_fd);
+}
+
 fn handle_relay_conn(cfd: i64, rt: const cri_runtime::RuntimeClient&, secret: const u8[:]) {
     defer net::close(cfd);
     let _ = net::set_timeout(cfd, 10000, 10000);
+    var ch = crypto_tls::Channel { .. };
+    if !relay_server_handshake(cfd, secret, ch) { return; }
+    var rbuf: u8[>..] = [];
     var line: u8[>..] = [];
-    if !read_line(cfd, line, 65536) { return; }
+    if !enc_read_line(cfd, ch, rbuf, line, 65536) { return; }
     var pos: i64 = 0;
     let op = next_tok(line[..], pos);
-    let tok = next_tok(line[..], pos);
-    if !ct_eq(tok, secret) {
-        let _ = net::write_all(cfd, "ERR unauthorized\n");
-        return;
-    }
     if op == "DIAL" {
         let cid = next_tok(line[..], pos);
         let pod_uid = next_tok(line[..], pos);
@@ -124,17 +361,17 @@ fn handle_relay_conn(cfd: i64, rt: const cri_runtime::RuntimeClient&, secret: co
         let src_ip = next_tok(line[..], pos);
         let port_i, ok = parse_int(port_s);
         if !ok || port_i <= 0 || port_i > 65535 {
-            let _ = net::write_all(cfd, "ERR bad_port\n");
+            let _ = enc_write_all(cfd, ch, "ERR bad_port\n");
             return;
         }
         let ufd = cri_runtime::dial_pod_tcp(rt, cid, pod_uid, node, pod_ip, port_i as! i32, node_uid, src_ip);
         if ufd <= 0 {
-            let _ = net::write_all(cfd, "ERR dial_failed\n");
+            let _ = enc_write_all(cfd, ch, "ERR dial_failed\n");
             return;
         }
         defer net::close(ufd);
-        if !net::write_all(cfd, "OK\n") { return; }
-        pump_pair(cfd, ufd);
+        if !enc_write_all(cfd, ch, "OK\n") { return; }
+        pump_pair_encrypted(cfd, ch, rbuf, ufd);
         return;
     }
     if op == "LOGS" {
@@ -154,7 +391,7 @@ fn handle_relay_conn(cfd: i64, rt: const cri_runtime::RuntimeClient&, secret: co
                 sleep_ms(250);
             }
             if !found_c {
-                let _ = net::write_all(cfd, "ERR container_not_found\n");
+                let _ = enc_write_all(cfd, ch, "ERR container_not_found\n");
                 return;
             }
         } else {
@@ -163,11 +400,11 @@ fn handle_relay_conn(cfd: i64, rt: const cri_runtime::RuntimeClient&, secret: co
         var logs: u8[>..] = [];
         let err = cri_runtime::container_logs(rt, eff_cid[..], pod_uid, node, logs, node_uid);
         if kboot_ddd::is_err(err) {
-            let _ = net::write_all(cfd, str("ERR ", err.message[..], "\n")[..]);
+            let _ = enc_write_all(cfd, ch, str("ERR ", err.message[..], "\n")[..]);
             return;
         }
-        let _ = net::write_all(cfd, str("OK ", logs.len, "\n")[..]);
-        if logs.len > 0 { let _ = net::write_all(cfd, logs[..]); }
+        let _ = enc_write_all(cfd, ch, str("OK ", logs.len, "\n")[..]);
+        if logs.len > 0 { let _ = enc_write_all(cfd, ch, logs[..]); }
         return;
     }
     if op == "POD_RESIZE" {
@@ -187,14 +424,14 @@ fn handle_relay_conn(cfd: i64, rt: const cri_runtime::RuntimeClient&, secret: co
         var eff_cid: u8[>..] = [];
         if cname.len > 0 && pod_uid.len > 0 {
             if !cri_runtime::find_pod_container_id(rt, pod_uid, node, node_uid, cname, eff_cid) {
-                let _ = net::write_all(cfd, "ERR container_not_found\n");
+                let _ = enc_write_all(cfd, ch, "ERR container_not_found\n");
                 return;
             }
         } else {
             eff_cid.append(cid);
         }
         let ok = cri_runtime::update_container_resources(rt, eff_cid[..], mv, qv, pv, sv);
-        let _ = net::write_all(cfd, if ok { "OK\n" } else { "ERR resize_failed\n" });
+        let _ = enc_write_all(cfd, ch, if ok { "OK\n" } else { "ERR resize_failed\n" });
         return;
     }
     if op == "EXEC" {
@@ -215,7 +452,7 @@ fn handle_relay_conn(cfd: i64, rt: const cri_runtime::RuntimeClient&, secret: co
                 sleep_ms(250);
             }
             if !found_c {
-                let _ = net::write_all(cfd, "ERR container_not_found\n");
+                let _ = enc_write_all(cfd, ch, "ERR container_not_found\n");
                 return;
             }
         } else {
@@ -223,7 +460,7 @@ fn handle_relay_conn(cfd: i64, rt: const cri_runtime::RuntimeClient&, secret: co
         }
         var cmd_json: u8[>..] = [];
         if !base64::decode(cmd_json, cmd_b64) || cmd_json.len == 0 {
-            let _ = net::write_all(cfd, "ERR bad_cmd\n");
+            let _ = enc_write_all(cfd, ch, "ERR bad_cmd\n");
             return;
         }
         var ob: u8[>..] = [];
@@ -240,9 +477,9 @@ fn handle_relay_conn(cfd: i64, rt: const cri_runtime::RuntimeClient&, secret: co
         base64::encode(ob64, ob[..]);
         base64::encode(eb64, eb[..]);
         let hdr = str("OK ", code, " ", ob64.len, " ", eb64.len, "\n");
-        let _ = net::write_all(cfd, hdr[..]);
-        if ob64.len > 0 { let _ = net::write_all(cfd, ob64[..]); }
-        if eb64.len > 0 { let _ = net::write_all(cfd, eb64[..]); }
+        let _ = enc_write_all(cfd, ch, hdr[..]);
+        if ob64.len > 0 { let _ = enc_write_all(cfd, ch, ob64[..]); }
+        if eb64.len > 0 { let _ = enc_write_all(cfd, ch, eb64[..]); }
         return;
     }
     if op == "POD_UDP" {
@@ -256,38 +493,18 @@ fn handle_relay_conn(cfd: i64, rt: const cri_runtime::RuntimeClient&, secret: co
         let port_i, ok = parse_int(port_s);
         var payload: u8[>..] = [];
         if !ok || port_i <= 0 || port_i > 65535 || pod_ip.len == 0 || !base64::decode(payload, pl_b64) {
-            let _ = net::write_all(cfd, "ERR bad_pod_udp\n"); return;
+            let _ = enc_write_all(cfd, ch, "ERR bad_pod_udp\n"); return;
         }
         var reply: u8[>..] = [];
         if !cri_runtime::udp_pod_roundtrip(rt, cid, pod_uid, node, pod_ip, port_i as! i32, payload[..], reply, node_uid) {
-            let _ = net::write_all(cfd, "ERR udp_failed\n"); return;
+            let _ = enc_write_all(cfd, ch, "ERR udp_failed\n"); return;
         }
         var rb64: u8[>..] = [];
         base64::encode(rb64, reply[..]);
-        let _ = net::write_all(cfd, str("OK ", rb64[..], "\n")[..]);
+        let _ = enc_write_all(cfd, ch, str("OK ", rb64[..], "\n")[..]);
         return;
     }
-    if op == "UDP" {
-        let dst_ip = next_tok(line[..], pos);
-        let port_s = next_tok(line[..], pos);
-        let pl_b64 = next_tok(line[..], pos);
-        let port_i, ok = parse_int(port_s);
-        var payload: u8[>..] = [];
-        if !ok || port_i <= 0 || port_i > 65535 || dst_ip.len == 0 || !base64::decode(payload, pl_b64) {
-            let _ = net::write_all(cfd, "ERR bad_udp\n"); return;
-        }
-        let ufd = net::bind_udp("0.0.0.0", 0);
-        if ufd <= 0 { let _ = net::write_all(cfd, "ERR udp_bind\n"); return; }
-        defer net::close(ufd);
-        if net::sendto_some(ufd, payload[..], dst_ip, port_i as! i32) <= 0 { let _ = net::write_all(cfd, "ERR udp_send\n"); return; }
-        var reply: u8[>..] = []; var rpeer: u8[>..] = []; var rport: i32 = 0;
-        if net::recvfrom(ufd, reply, 4096, rpeer, rport, 400) <= 0 { let _ = net::write_all(cfd, "ERR udp_timeout\n"); return; }
-        var rb64: u8[>..] = [];
-        base64::encode(rb64, reply[..]);
-        let _ = net::write_all(cfd, str("OK ", rb64[..], "\n")[..]);
-        return;
-    }
-    let _ = net::write_all(cfd, "ERR unknown_op\n");
+    let _ = enc_write_all(cfd, ch, "ERR unknown_op\n");
 }
 
 struct RelayStop { stop: bool }
@@ -349,8 +566,8 @@ fn stop_relay_pool(pool: RelayPool&) {
     pool.active = false;
 }
 
-// Client: open a raw relayed TCP connection to a Pod on a remote node.
-// Returns a live connected fd (>0) or -1 on error.
+// Client: open an encrypted relayed TCP connection to a Pod on a remote node.
+// Returns a local loopback fd bridged over the ChaCha20-Poly1305 AEAD relay channel, or -1 on error.
 fn remote_dial_pod(node_ip: const u8[:], relay_port: i32, secret: const u8[:],
                    cid: const u8[:], pod_uid: const u8[:], node: const u8[:],
                    pod_ip: const u8[:], port: i32, node_uid: const u8[:],
@@ -359,19 +576,36 @@ fn remote_dial_pod(node_ip: const u8[:], relay_port: i32, secret: const u8[:],
     let fd = net::connect_tcp(node_ip, relay_port, 5000);
     if fd <= 0 { return -1; }
     let _ = net::set_timeout(fd, 5000, 5000);
+    var ch = crypto_tls::Channel { .. };
+    if !relay_client_handshake(fd, secret, ch) { net::close(fd); return -1; }
     var req: u8[>..] = [];
     if src_ip.len > 0 {
-        format(req, "DIAL ", secret, " ", cid, " ", pod_uid, " ", node, " ", pod_ip, " ", port, " ", node_uid, " ", src_ip, "\n");
+        format(req, "DIAL ", cid, " ", pod_uid, " ", node, " ", pod_ip, " ", port, " ", node_uid, " ", src_ip, "\n");
     } else {
-        format(req, "DIAL ", secret, " ", cid, " ", pod_uid, " ", node, " ", pod_ip, " ", port, " ", node_uid, "\n");
+        format(req, "DIAL ", cid, " ", pod_uid, " ", node, " ", pod_ip, " ", port, " ", node_uid, "\n");
     }
-    if !net::write_all(fd, req[..]) { net::close(fd); return -1; }
+    if !enc_write_all(fd, ch, req[..]) { net::close(fd); return -1; }
+    var rbuf: u8[>..] = [];
     var resp: u8[>..] = [];
-    if !read_line(fd, resp, 512) || resp[..] != "OK" {
+    if !enc_read_line(fd, ch, rbuf, resp, 512) || resp[..] != "OK" {
         net::close(fd);
         return -1;
     }
-    return fd;
+    // Bridge encrypted remote stream onto a local loopback fd so callers keep standard socket I/O.
+    let lfd = net::listen_tcp("127.0.0.1", 0);
+    if lfd <= 0 { net::close(fd); return -1; }
+    let lport = net::local_port(lfd);
+    let caller_fd = net::connect_tcp("127.0.0.1", lport, 2000);
+    let bridge_fd = if caller_fd > 0 { net::accept(lfd, 2000) } else { -1 };
+    net::close(lfd);
+    if caller_fd <= 0 || bridge_fd <= 0 {
+        if caller_fd > 0 { net::close(caller_fd); }
+        if bridge_fd > 0 { net::close(bridge_fd); }
+        net::close(fd);
+        return -1;
+    }
+    let _ = thread_spawn(relay_dial_bridge_thread, bridge_fd, fd, ch, rbuf[..]);
+    return caller_fd;
 }
 
 fn remote_udp_pod_roundtrip(node_ip: const u8[:], relay_port: i32, secret: const u8[:],
@@ -384,17 +618,20 @@ fn remote_udp_pod_roundtrip(node_ip: const u8[:], relay_port: i32, secret: const
     if fd <= 0 { return false; }
     defer net::close(fd);
     let _ = net::set_timeout(fd, 3000, 3000);
+    var ch = crypto_tls::Channel { .. };
+    if !relay_client_handshake(fd, secret, ch) { return false; }
     var pb64: u8[>..] = [];
     base64::encode(pb64, payload);
     var req: u8[>..] = [];
-    format(req, "POD_UDP ", secret, " ", cid, " ", pod_uid, " ", node, " ", node_uid, " ", pod_ip, " ", port, " ", pb64[..], "\n");
-    if !net::write_all(fd, req[..]) { return false; }
+    format(req, "POD_UDP ", cid, " ", pod_uid, " ", node, " ", node_uid, " ", pod_ip, " ", port, " ", pb64[..], "\n");
+    if !enc_write_all(fd, ch, req[..]) { return false; }
+    var rbuf: u8[>..] = [];
     var resp: u8[>..] = [];
-    if !read_line(fd, resp, 8192) || !starts_with(resp[..], "OK ") { return false; }
+    if !enc_read_line(fd, ch, rbuf, resp, 8192) || !starts_with(resp[..], "OK ") { return false; }
     return base64::decode(reply_out, resp[3..]);
 }
 
-// Client: fetch container logs from a remote node's relay.
+// Client: fetch container logs from a remote node's encrypted relay.
 fn remote_container_logs(node_ip: const u8[:], relay_port: i32, secret: const u8[:],
                          cid: const u8[:], pod_uid: const u8[:], node: const u8[:],
                          node_uid: const u8[:], logs_out: u8[>..]&, cname: const u8[:] = "") -> kboot_ddd::DomainError {
@@ -406,28 +643,31 @@ fn remote_container_logs(node_ip: const u8[:], relay_port: i32, secret: const u8
     if fd <= 0 { return kboot_ddd::err_infra("remote_logs", "failed connecting to remote node relay"); }
     defer net::close(fd);
     let _ = net::set_timeout(fd, 10000, 10000);
+    var ch = crypto_tls::Channel { .. };
+    if !relay_client_handshake(fd, secret, ch) { return kboot_ddd::err_infra("remote_logs", "relay handshake failed"); }
     var req: u8[>..] = [];
     if cname.len > 0 {
-        format(req, "LOGS ", secret, " ", cid, " ", pod_uid, " ", node, " ", node_uid, " ", cname, "\n");
+        format(req, "LOGS ", cid, " ", pod_uid, " ", node, " ", node_uid, " ", cname, "\n");
     } else {
-        format(req, "LOGS ", secret, " ", cid, " ", pod_uid, " ", node, " ", node_uid, "\n");
+        format(req, "LOGS ", cid, " ", pod_uid, " ", node, " ", node_uid, "\n");
     }
-    if !net::write_all(fd, req[..]) { return kboot_ddd::err_infra("remote_logs", "write failed"); }
+    if !enc_write_all(fd, ch, req[..]) { return kboot_ddd::err_infra("remote_logs", "write failed"); }
+    var rbuf: u8[>..] = [];
     var hdr: u8[>..] = [];
-    if !read_line(fd, hdr, 1024) { return kboot_ddd::err_infra("remote_logs", "read header failed"); }
+    if !enc_read_line(fd, ch, rbuf, hdr, 1024) { return kboot_ddd::err_infra("remote_logs", "read header failed"); }
     var pos: i64 = 0;
     let status = next_tok(hdr[..], pos);
     if status != "OK" { return kboot_ddd::err_infra("remote_logs", hdr[..]); }
     let len_s = next_tok(hdr[..], pos);
     let n_bytes, ok = parse_int(len_s);
     if !ok || n_bytes < 0 || n_bytes > 16777216 { return kboot_ddd::err_infra("remote_logs", "invalid log length"); }
-    if n_bytes > 0 && !read_exact(fd, n_bytes, logs_out) {
+    if n_bytes > 0 && !enc_read_exact(fd, ch, rbuf, n_bytes, logs_out) {
         return kboot_ddd::err_infra("remote_logs", "truncated log payload");
     }
     return kboot_ddd::ok_err();
 }
 
-// Client: update container resources (live cgroup resize) on a remote node's relay.
+// Client: update container resources (live cgroup resize) on a remote node's encrypted relay.
 fn remote_update_resources(node_ip: const u8[:], relay_port: i32, secret: const u8[:],
                            cid: const u8[:], mem_bytes: i64, cpu_quota: i64, cpu_period: i64, cpu_shares: i64,
                            pod_uid: const u8[:] = "", node: const u8[:] = "", node_uid: const u8[:] = "", cname: const u8[:] = "") -> bool {
@@ -436,18 +676,21 @@ fn remote_update_resources(node_ip: const u8[:], relay_port: i32, secret: const 
     if fd <= 0 { return false; }
     defer net::close(fd);
     let _ = net::set_timeout(fd, 5000, 5000);
+    var ch = crypto_tls::Channel { .. };
+    if !relay_client_handshake(fd, secret, ch) { return false; }
     var req: u8[>..] = [];
     if cname.len > 0 && pod_uid.len > 0 {
-        format(req, "POD_RESIZE ", secret, " ", if cid.len > 0 { cid } else { "-" }, " ", mem_bytes, " ", cpu_quota, " ", cpu_period, " ", cpu_shares, " ", pod_uid, " ", node, " ", node_uid, " ", cname, "\n");
+        format(req, "POD_RESIZE ", if cid.len > 0 { cid } else { "-" }, " ", mem_bytes, " ", cpu_quota, " ", cpu_period, " ", cpu_shares, " ", pod_uid, " ", node, " ", node_uid, " ", cname, "\n");
     } else {
-        format(req, "POD_RESIZE ", secret, " ", cid, " ", mem_bytes, " ", cpu_quota, " ", cpu_period, " ", cpu_shares, "\n");
+        format(req, "POD_RESIZE ", cid, " ", mem_bytes, " ", cpu_quota, " ", cpu_period, " ", cpu_shares, "\n");
     }
-    if !net::write_all(fd, req[..]) { return false; }
+    if !enc_write_all(fd, ch, req[..]) { return false; }
+    var rbuf: u8[>..] = [];
     var resp: u8[>..] = [];
-    return read_line(fd, resp, 256) && starts_with(resp[..], "OK");
+    return enc_read_line(fd, ch, rbuf, resp, 256) && starts_with(resp[..], "OK");
 }
 
-// Client: execute a command inside a container running on a remote node.
+// Client: execute a command inside a container running on a remote node over encrypted relay.
 fn remote_exec_container(node_ip: const u8[:], relay_port: i32, secret: const u8[:],
                          cid: const u8[:], pod_uid: const u8[:], node: const u8[:],
                          node_uid: const u8[:], cmd_json: const u8[:],
@@ -460,17 +703,20 @@ fn remote_exec_container(node_ip: const u8[:], relay_port: i32, secret: const u8
     if fd <= 0 { return kboot_ddd::err_infra("remote_exec", "failed connecting to remote node relay"); }
     defer net::close(fd);
     let _ = net::set_timeout(fd, 30000, 30000);
+    var ch = crypto_tls::Channel { .. };
+    if !relay_client_handshake(fd, secret, ch) { return kboot_ddd::err_infra("remote_exec", "relay handshake failed"); }
     var cb64: u8[>..] = [];
     base64::encode(cb64, cmd_json);
     var req: u8[>..] = [];
     if cname.len > 0 {
-        format(req, "EXEC ", secret, " ", cid, " ", pod_uid, " ", node, " ", node_uid, " ", cb64[..], " ", cname, "\n");
+        format(req, "EXEC ", cid, " ", pod_uid, " ", node, " ", node_uid, " ", cb64[..], " ", cname, "\n");
     } else {
-        format(req, "EXEC ", secret, " ", cid, " ", pod_uid, " ", node, " ", node_uid, " ", cb64[..], "\n");
+        format(req, "EXEC ", cid, " ", pod_uid, " ", node, " ", node_uid, " ", cb64[..], "\n");
     }
-    if !net::write_all(fd, req[..]) { return kboot_ddd::err_infra("remote_exec", "write failed"); }
+    if !enc_write_all(fd, ch, req[..]) { return kboot_ddd::err_infra("remote_exec", "write failed"); }
+    var rbuf: u8[>..] = [];
     var hdr: u8[>..] = [];
-    if !read_line(fd, hdr, 1024) { return kboot_ddd::err_infra("remote_exec", "read header failed"); }
+    if !enc_read_line(fd, ch, rbuf, hdr, 1024) { return kboot_ddd::err_infra("remote_exec", "read header failed"); }
     var pos: i64 = 0;
     let status = next_tok(hdr[..], pos);
     if status != "OK" { return kboot_ddd::err_infra("remote_exec", hdr[..]); }
@@ -485,8 +731,8 @@ fn remote_exec_container(node_ip: const u8[:], relay_port: i32, secret: const u8
     }
     var ob64: u8[>..] = [];
     var eb64: u8[>..] = [];
-    if olen > 0 && !read_exact(fd, olen, ob64) { return kboot_ddd::err_infra("remote_exec", "truncated stdout"); }
-    if elen > 0 && !read_exact(fd, elen, eb64) { return kboot_ddd::err_infra("remote_exec", "truncated stderr"); }
+    if olen > 0 && !enc_read_exact(fd, ch, rbuf, olen, ob64) { return kboot_ddd::err_infra("remote_exec", "truncated stdout"); }
+    if elen > 0 && !enc_read_exact(fd, ch, rbuf, elen, eb64) { return kboot_ddd::err_infra("remote_exec", "truncated stderr"); }
     if ob64.len > 0 { let _ = base64::decode(out_buf, ob64[..]); }
     if eb64.len > 0 { let _ = base64::decode(err_buf, eb64[..]); }
     exit_code = ec;

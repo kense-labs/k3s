@@ -3,6 +3,7 @@
 namespace schema;
 
 import std;
+import sync;
 import kboot_ddd;
 import kboot_orm;
 import src.domain.cluster_ctx;
@@ -692,6 +693,8 @@ CREATE TABLE IF NOT EXISTS k3s_api_services (
     service_port INTEGER NOT NULL DEFAULT 443,
     group_priority INTEGER NOT NULL DEFAULT 100,
     version_priority INTEGER NOT NULL DEFAULT 100,
+    ca_bundle_b64 TEXT NOT NULL DEFAULT '',
+    insecure_skip_tls_verify INTEGER NOT NULL DEFAULT 0,
     rv INTEGER NOT NULL DEFAULT 1,
     version INTEGER NOT NULL DEFAULT 1,
     created_at_ms INTEGER NOT NULL,
@@ -853,6 +856,16 @@ CREATE TABLE IF NOT EXISTS k3s_deployment_revisions (
         let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_services ADD COLUMN cluster_ip6 TEXT NOT NULL DEFAULT ''");
         if kboot_ddd::is_err(added) { return added; }
     }
+    let as_cab = kboot_orm::db_exec(db, "SELECT ca_bundle_b64 FROM k3s_api_services WHERE 0");
+    if kboot_ddd::is_err(as_cab) {
+        let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_api_services ADD COLUMN ca_bundle_b64 TEXT NOT NULL DEFAULT ''");
+        if kboot_ddd::is_err(added) { return added; }
+    }
+    let as_ins = kboot_orm::db_exec(db, "SELECT insecure_skip_tls_verify FROM k3s_api_services WHERE 0");
+    if kboot_ddd::is_err(as_ins) {
+        let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_api_services ADD COLUMN insecure_skip_tls_verify INTEGER NOT NULL DEFAULT 0");
+        if kboot_ddd::is_err(added) { return added; }
+    }
 
     // One transaction publishes the complete schema and all bootstrap records.
     let seed = kboot_orm::db_exec(db, """
@@ -920,6 +933,32 @@ ON CONFLICT(name) DO NOTHING;
     return finish;
 }
 
+var g_write_epoch: sync::AtomicI64 = sync::AtomicI64 { .. };
+
+fn init_write_epoch() {
+    if g_write_epoch.h == 0 {
+        g_write_epoch = sync::atomic_i64_new(1);
+    }
+}
+
+fn bump_write_epoch() {
+    if g_write_epoch.h != 0 {
+        let _ = sync::atomic_i64_fetch_add(g_write_epoch, 1);
+    }
+}
+
+fn write_epoch() -> i64 {
+    if g_write_epoch.h == 0 { return 0; }
+    return sync::atomic_i64_load(g_write_epoch);
+}
+
+// Enable strict WAL fsync durability (`PRAGMA synchronous=FULL`) for Raft HA servers so power loss
+// cannot roll back SQLite commits behind persisted `raft-meta.json`.
+fn enable_raft_durability(db: const kboot_orm::Db&) -> bool {
+    if db.driver[..] == "postgres" { return true; }
+    return !kboot_ddd::is_err(kboot_orm::db_exec(db, "PRAGMA synchronous=FULL;"));
+}
+
 // Atomically bump and return the monotonic cluster-wide resourceVersion.
 fn next_rv(db: const kboot_orm::Db&) -> i64, kboot_ddd::DomainError {
     let stmt, err = kboot_orm::db_prepare(db,
@@ -933,6 +972,7 @@ fn next_rv(db: const kboot_orm::Db&) -> i64, kboot_ddd::DomainError {
     if kboot_orm::sqlite_step(stmt) != kboot_orm::SQLITE_DONE {
         return 0,kboot_ddd::err_infra("resource_version","cannot commit the cluster revision");
     }
+    bump_write_epoch();
     return rv,kboot_ddd::ok_err();
 }
 
@@ -982,10 +1022,18 @@ fn truncate_secret_wal(db: const kboot_orm::Db&) -> bool {
     }
 }
 
-// Opportunistically move WAL sync work off API writers. PASSIVE never
-// waits for readers. SQLite's normal auto-checkpoint remains the fallback.
+// Opportunistically move WAL sync work off API writers. Escalates to TRUNCATE when WAL exceeds 4096 frames (~16 MiB).
 fn checkpoint_idle(db: const kboot_orm::Db&) {
     if db.driver[..] != "postgres" && kboot_orm::orm_in_autocommit(db.handle) {
-        let _ = kboot_orm::db_exec(db,"PRAGMA wal_checkpoint(PASSIVE)");
+        let stmt, err = kboot_orm::db_prepare(db, "PRAGMA wal_checkpoint(PASSIVE)");
+        if kboot_ddd::is_err(err) { return; }
+        var frames: i64 = 0;
+        if kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_ROW {
+            frames = kboot_orm::sqlite_col_int(stmt, 1);
+        }
+        kboot_orm::sqlite_finalize(stmt);
+        if frames > 4096 {
+            let _ = kboot_orm::db_exec(db, "PRAGMA wal_checkpoint(TRUNCATE)");
+        }
     }
 }

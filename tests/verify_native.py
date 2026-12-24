@@ -58,6 +58,13 @@ SCOPES = {
     "state_space::bucket": ("state_space", ("in_range",)),
     "workload_ctx::watch_history_expired": ("watch_history", ("expired",)),
     "workload_ctx::hpa_sample_target": ("hpa_sample", ("stable",)),
+    "enterprise_ctx::rbac_group_allowed": ("rbac_group_allowed", ("explicit_group", "closed_unmatched")),
+    "enterprise_ctx::impersonation_allowed": ("impersonation_allowed", ("requires_user", "requires_user_auth", "requires_group_auth", "exact_decision")),
+    "workload_ctx::host_path_policy_ok": ("host_path_policy_ok", ("safe_only",)),
+    "raft_ctx::candidate_log_up_to_date": ("raft_candidate_log", ("term_wins", "stale_term_rejected", "exact_order")),
+    "raft_ctx::commit_advance_allowed": ("raft_commit_advance", ("requires_quorum", "monotonic")),
+    "cluster_ctx::daemonset_node_eligible": ("daemonset_node_eligible", ("tolerates_cordon", "cordon_invariant")),
+    "enterprise_ctx::pdb_desired_from_scaled": ("pdb_desired_healthy", ("non_negative", "min_exact", "max_bounded", "unset_zero")),
 }
 
 

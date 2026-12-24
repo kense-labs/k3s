@@ -1006,21 +1006,40 @@ thread_fn pull_worker(path: u8[]) {
     }
 }
 
+fn normalize_registry_host(raw: const u8[:]) -> const u8[:] {
+    var s = raw;
+    if starts_with(s, "https://") { s = s[8..]; }
+    else if starts_with(s, "http://") { s = s[7..]; }
+    let sl = find(s, "/");
+    if sl >= 0 { s = s[..sl]; }
+    return s;
+}
+
+fn is_dockerhub_host(h: const u8[:]) -> bool {
+    return h == "docker.io" || h == "index.docker.io" || h == "registry-1.docker.io";
+}
+
 // Parse `.dockerconfigjson` ("auths": {"<reg>": {"username","password","auth"}}) into CRI AuthConfig protobuf.
+// Exact registry host match only — never leaks credentials across registries.
 fn encode_dockerconfig_auth(docker_json: const u8[:], image_ref: const u8[:], auth_pb: u8[>..]&) -> bool {
     var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
     let root, perr = json::parse(docker_json, nodes, buf);
     let auths = json::member(root, "auths");
     if perr.len > 0 || !auths || !auths.first { return false; }
     let slash = find(image_ref, "/");
-    let has_reg = slash > 0 && (find(image_ref[..slash], ".") >= 0 || find(image_ref[..slash], ":") >= 0);
-    let want_reg: const u8[:] = if has_reg { image_ref[..slash] } else { "" };
-    var chosen .= auths.first;
+    let has_reg = slash > 0 && (find(image_ref[..slash], ".") >= 0 || find(image_ref[..slash], ":") >= 0 || image_ref[..slash] == "localhost");
+    let want_reg: const u8[:] = if has_reg { image_ref[..slash] } else { "index.docker.io" };
+    var chosen: json::Node? = null;
     var cur .= auths.first;
     while cur {
-        if want_reg.len > 0 && (cur.key == want_reg || find(cur.key, want_reg) >= 0) { chosen .= cur; break; }
+        let host = normalize_registry_host(cur.key);
+        if host.len > 0 && (host == want_reg || (is_dockerhub_host(want_reg) && is_dockerhub_host(host))) {
+            chosen .= cur;
+            break;
+        }
         cur .= cur.next;
     }
+    if !chosen { return false; }
     let user = pod_wire::field(chosen, "username");
     let pass = pod_wire::field(chosen, "password");
     let auth_tok = pod_wire::field(chosen, "auth");

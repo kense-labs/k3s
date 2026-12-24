@@ -554,6 +554,8 @@ root struct WatchFrame {
     field_sel: u8[..255] = "",
     generic_list: bool = false,
     streaming: bool = false,
+    last_epoch: i64 = -1,
+    last_db_poll_ns: i64 = 0,
     rows: WatchRow[>..<] = [],
     data: u8[>..] = [],
 }
@@ -933,6 +935,15 @@ fn poll_watch_stream(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                      req: kboot_http::RequestSync&, tls: bool, first: WatchFrame&,
                      events_out: u8[>..]&) -> bool {
     events_out.clear();
+    let now_ns = clock_ns();
+    let cur_epoch = schema::write_epoch();
+    // Skip SQLite polling completely while no in-process write occurred (periodic 250ms fallback for out-of-band DB writes).
+    if cur_epoch > 0 && cur_epoch == first.last_epoch &&
+       now_ns - first.last_db_poll_ns < 250000000 && now_ns < first.deadline {
+        return true;
+    }
+    first.last_epoch = cur_epoch;
+    first.last_db_poll_ns = now_ns;
     let rv = schema::current_rv(db);
     if first.gvk_key.len > 0 {
         var next_rv = first.rv;
@@ -1423,9 +1434,9 @@ recursive fn encode_openapi_v2_schema_pb(sch: json::Node?, out: u8[>..]&, depth:
             if eok { ey.append(es); }
             else { generic_store::write_json(ef, ey, 0); }
             ey.push('\n');
-            let e_start = out.len;
-            krun_cri::pb_write_string_field(out, 2, ey[..]);
-            pb_wrap_submsg_inplace(out, 20, e_start);
+            var tmp_e: u8[>..] = [];
+            krun_cri::pb_write_string_field(tmp_e, 2, ey[..]);
+            krun_cri::pb_write_submsg_always(out, 20, tmp_e[..]);
             ef .= ef.next;
         }
     }
@@ -2103,7 +2114,7 @@ fn run_agent_http_hook(ctx: const ServerCtx&, db: const kboot_orm::Db&, host: co
         if cur_host.len > 0 && net_services::lookup_pod_uid_by_ip(db, cur_host[..], target_uid) && target_uid.len > 0 {
             fd = net_services::dial_backend(db, ctx.krun, cur_host[..], target_uid[..], cur_port, ctx.node_name[..], ctx.relay_secret[..]);
         }
-        if fd <= 0 && cur_host.len > 0 { fd = net::connect_tcp(cur_host[..], cur_port, 3000); }
+        // Fail closed: never dial arbitrary non-Pod host/LAN addresses from control-plane HTTP hooks (SSRF).
         if fd <= 0 { return false; }
         let _ = net::set_timeout(fd, 3000, 3000);
         if cur_tls {
@@ -2244,8 +2255,41 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
             follow: bool, frame: WatchFrame&) {
 
     // 1. Unauthenticated Health & Discovery endpoints (kubectl compatibility)
-    if kboot_http::match_route("GET", "/healthz", req) || kboot_http::match_route("GET", "/livez", req) || kboot_http::match_route("GET", "/readyz", req) {
+    if kboot_http::match_route("GET", "/healthz", req) || kboot_http::match_route("GET", "/livez", req) {
         kboot_http::resp_text(resp, 200, "ok\n");
+        return;
+    }
+    if kboot_http::match_route("GET", "/readyz", req) {
+        // Real readiness check: verify SQLite is queryable; report Raft leader status on ?verbose.
+        var db_ok = false;
+        let pst, perr = kboot_orm::db_prepare(db, "SELECT 1 FROM k3s_namespaces LIMIT 1");
+        if !kboot_ddd::is_err(perr) {
+            let rc = kboot_orm::sqlite_step(pst);
+            kboot_orm::sqlite_finalize(pst);
+            db_ok = (rc == kboot_orm::SQLITE_ROW || rc == kboot_orm::SQLITE_DONE);
+        }
+        let verbose = find(req.query[..], "verbose") >= 0;
+        if db_ok {
+            if verbose {
+                var raft_line: const u8[:] = "[+]raft ok\n";
+                if ctx.data_dir.len > 0 && raft_cluster::is_enabled(ctx.data_dir[..]) {
+                    var rm = raft_cluster::RaftMeta { .. };
+                    if raft_cluster::load_meta(ctx.data_dir[..], rm) &&
+                       rm.peers_csv.len > 0 && rm.role[..] != "leader" && rm.leader_url.len == 0 {
+                        raft_line = "[+]raft electing\n";
+                    }
+                }
+                var vbody: u8[>..] = [];
+                vbody.append("[+]sqlite ok\n");
+                vbody.append(raft_line);
+                vbody.append("readyz check passed\n");
+                kboot_http::resp_text(resp, 200, vbody[..]);
+            } else {
+                kboot_http::resp_text(resp, 200, "ok\n");
+            }
+        } else {
+            kboot_http::resp_text(resp, 503, "[-]sqlite failed\n");
+        }
         return;
     }
     if kboot_http::match_route("GET", "/version", req) {
@@ -2302,17 +2346,25 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                     var afd_d = net_services::connect_service(ctx.krun, db, asvcs[ai].service_ns[..], asvcs[ai].service_name[..], kboot_ddd::now_ms(), pip_d, dport_d, "", str(dport_d)[..], ctx.node_name[..], ctx.relay_secret[..]);
                     if afd_d <= 0 { afd_d = net_services::connect_service(ctx.krun, db, asvcs[ai].service_ns[..], asvcs[ai].service_name[..], kboot_ddd::now_ms(), pip_d, dport_d, "", "", ctx.node_name[..], ctx.relay_secret[..]); }
                     if afd_d > 0 {
-                        var sni_d: u8[>..] = [];
-                        format(sni_d, asvcs[ai].service_name[..], ".", asvcs[ai].service_ns[..], ".svc");
-                        var dpath: u8[>..] = [];
-                        format(dpath, "/apis/", asvcs[ai].group_name[..], "/", asvcs[ai].api_version[..]);
-                        var xhdrs_d: u8[>..] = [];
-                        xhdrs_d.append("X-Remote-User: system:admin\r\nX-Remote-Group: system:masters\r\nAccept: application/json\r\n");
-                        if ctx.admin_token.len > 0 { format(xhdrs_d, "Authorization: Bearer ", ctx.admin_token[..], "\r\n"); }
-                        var st_d: i32 = 0; var rbody_d: u8[>..] = []; var empty_ca_d: u8[>..] = [];
-                        let herr_d = tls_pki::https_request_on_fd(afd_d, sni_d[..], dport_d, empty_ca_d[..], "GET", dpath[..], "", st_d, rbody_d, 3000, xhdrs_d[..]);
+                        var as_ca_d: u8[>..] = [];
+                        let ca_valid_d = asvcs[ai].insecure_skip_tls_verify ||
+                            tls_pki::decode_ca_bundle_b64(asvcs[ai].ca_bundle_b64[..], as_ca_d);
+                        var st_d: i32 = 0; var rbody_d: u8[>..] = [];
+                        if ca_valid_d {
+                            var sni_d: u8[>..] = [];
+                            format(sni_d, asvcs[ai].service_name[..], ".", asvcs[ai].service_ns[..], ".svc");
+                            var dpath: u8[>..] = [];
+                            format(dpath, "/apis/", asvcs[ai].group_name[..], "/", asvcs[ai].api_version[..]);
+                            let disc_id = auth_middleware::authenticate_full(db, req, ctx.admin_token[..], ctx.jwt_secret[..], ctx.tls_internal_secret[..], kboot_ddd::now_sec());
+                            let du: const u8[:] = if disc_id.authenticated && !disc_id.impersonation_denied { disc_id.subject[..] } else { "system:anonymous" };
+                            let dg: const u8[:] = if disc_id.authenticated && !disc_id.impersonation_denied && disc_id.role.len > 0 { disc_id.role[..] } else { "system:unauthenticated" };
+                            var xhdrs_d: u8[>..] = [];
+                            format(xhdrs_d, "X-Remote-User: ", du, "\r\nX-Remote-Group: ", dg, "\r\nAccept: application/json\r\n");
+                            let herr_d = tls_pki::https_request_on_fd(afd_d, sni_d[..], dport_d, as_ca_d[..], "GET", dpath[..], "", st_d, rbody_d, 3000, xhdrs_d[..]);
+                            if kboot_ddd::is_err(herr_d) { st_d = 0; }
+                        }
                         net::close(afd_d);
-                        if !kboot_ddd::is_err(herr_d) && st_d == 200 && rbody_d.len > 2 {
+                        if st_d == 200 && rbody_d.len > 2 {
                             var rn_d: json::Node[>..] = []; var rb_d: u8[>..] = [];
                             let rr_d, re_d = json::parse(rbody_d[..], rn_d, rb_d);
                             let res_arr = if re_d.len == 0 && rr_d { json::member(rr_d, "resources") } else { null };
@@ -3183,6 +3235,10 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     if kboot_http::match_route("POST", "/internal/agent/http-hook", req) {
         var id = auth_middleware::AuthIdentity { .. };
         if !require_access(ctx, db, req, resp, "pods", id) { return; }
+        if id.role[..] != "system:nodes" && id.role[..] != "system:masters" && id.role[..] != "admin" {
+            reply_auth_err(resp, 403, "agent http-hook restricted to node/admin identities");
+            return;
+        }
         var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
         let root, perr = json::parse(req.body[..], nodes, buf);
         if perr.len > 0 || !root { kboot_http::resp_json(resp, 400, "{\"ok\":false}"); return; }
@@ -3607,6 +3663,7 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         }
         let id = auth_middleware::authenticate_full(db, req, ctx.admin_token[..], ctx.jwt_secret[..], ctx.tls_internal_secret[..], kboot_ddd::now_sec());
         if !id.authenticated { reply_auth_err(resp, 401, "missing or invalid credentials"); return; }
+        if id.impersonation_denied { reply_auth_err(resp, 403, "RBAC policy denied impersonation"); return; }
         var verb: u8[>..] = []; var resc: u8[>..] = []; var rns: u8[>..] = []; var sub: u8[>..] = [];
         let body = req.body[..];
         if body.len >= 4 && body[0..3] == "k8s" && body[3] == 0 {
@@ -3635,25 +3692,44 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         return;
     }
     if kboot_http::match_route("POST", "/apis/authorization.k8s.io/v1/subjectaccessreviews", req) {
-        let id = auth_middleware::authenticate_full(db, req, ctx.admin_token[..], ctx.jwt_secret[..], ctx.tls_internal_secret[..], kboot_ddd::now_sec());
-        if !id.authenticated { reply_auth_err(resp, 401, "missing or invalid credentials"); return; }
+        var id = auth_middleware::AuthIdentity { .. };
+        if !require_access(ctx, db, req, resp, "subjectaccessreviews", id) { return; }
         var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
         let root, perr = json::parse(req.body[..], nodes, buf);
         if perr.len > 0 { reply_err(resp, kboot_ddd::err_validation("body", perr)); return; }
         let sp = json::member(root, "spec");
         let ra = json::member(sp, "resourceAttributes");
+        let nra = json::member(sp, "nonResourceAttributes");
         let user = jstr(sp, "user");
-        let verb = jstr(ra, "verb");
-        let resc = jstr(ra, "resource");
+        let verb = if ra { jstr(ra, "verb") } else { jstr(nra, "verb") };
+        let resc_base = jstr(ra, "resource");
+        let sub_r = jstr(ra, "subresource");
+        var resc_full: u8[>..] = [];
+        resc_full.append(resc_base);
+        if sub_r.len > 0 && resc_base.len > 0 { resc_full.push('/'); resc_full.append(sub_r); }
         let rns = jstr(ra, "namespace");
-        let http_m: const u8[:] = if verb == "create" { "POST" } else if verb == "delete" { "DELETE" } else if verb == "update" || verb == "patch" { "PUT" } else { "GET" };
+        let rname = jstr(ra, "name");
+        let rgrp = jstr(ra, "group");
+        let nr_path = jstr(nra, "path");
+        var first_grp: u8[>..] = [];
+        let grps = json::member(sp, "groups");
+        if grps && grps.first {
+            let g0, gok = json::as_string(grps.first);
+            if gok { first_grp.append(g0); }
+        }
+        let http_m: const u8[:] = if verb == "create" { "POST" } else if verb == "delete" { "DELETE" } else if verb == "patch" { "PATCH" } else if verb == "update" { "PUT" } else if verb == "impersonate" { "IMPERSONATE" } else { "GET" };
+        let eff_role: const u8[:] = if first_grp.len > 0 { first_grp[..] } else if user == "system:admin" || starts_with(user, "system:masters") { "system:masters" } else { "" };
         var sub_id = auth_middleware::AuthIdentity {
             authenticated: true,
             subject: kboot_ddd::clip(if user.len > 0 { user } else { id.subject[..] }, 127),
-            role: if user == "system:admin" || starts_with(user, "system:masters") { "system:masters" } else { "" },
+            role: kboot_ddd::clip(eff_role, 63),
             method: "sar",
         };
-        let allowed = if resc.len == 0 { true } else { auth_middleware::authorize_full(db, sub_id, http_m, resc, rns) };
+        let allowed = if resc_full.len > 0 {
+            auth_middleware::authorize_full(db, sub_id, http_m, resc_full[..], rns, rname, rgrp)
+        } else if nr_path.len > 0 {
+            auth_middleware::authorize_full(db, sub_id, http_m, "", "", "", "", nr_path)
+        } else { false };
         var out: u8[>..] = [];
         out.append("{\"apiVersion\":\"authorization.k8s.io/v1\",\"kind\":\"SubjectAccessReview\",\"status\":{\"allowed\":");
         out.append(if allowed { "true" } else { "false" });
@@ -3662,8 +3738,8 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         return;
     }
     if kboot_http::match_route("POST", "/apis/authorization.k8s.io/v1/namespaces/{ns}/localsubjectaccessreviews", req) {
-        let id = auth_middleware::authenticate_full(db, req, ctx.admin_token[..], ctx.jwt_secret[..], ctx.tls_internal_secret[..], kboot_ddd::now_sec());
-        if !id.authenticated { reply_auth_err(resp, 401, "missing or invalid credentials"); return; }
+        var id = auth_middleware::AuthIdentity { .. };
+        if !require_access(ctx, db, req, resp, "localsubjectaccessreviews", id) { return; }
         let ns = kboot_http::req_param(req, "ns");
         var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
         let root, perr = json::parse(req.body[..], nodes, buf);
@@ -3672,20 +3748,33 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         let ra = json::member(sp, "resourceAttributes");
         let user = jstr(sp, "user");
         let verb = jstr(ra, "verb");
-        let resc = jstr(ra, "resource");
+        let resc_base = jstr(ra, "resource");
+        let sub_r = jstr(ra, "subresource");
+        var resc_full: u8[>..] = [];
+        resc_full.append(resc_base);
+        if sub_r.len > 0 && resc_base.len > 0 { resc_full.push('/'); resc_full.append(sub_r); }
         let rns_raw = jstr(ra, "namespace");
         let rns: const u8[:] = if rns_raw.len > 0 { rns_raw } else { ns };
         if rns_raw.len > 0 && rns_raw != ns {
             reply_err(resp, kboot_ddd::err_validation("spec.resourceAttributes.namespace", "namespace must match request namespace")); return;
         }
-        let http_m: const u8[:] = if verb == "create" { "POST" } else if verb == "delete" { "DELETE" } else if verb == "update" || verb == "patch" { "PUT" } else { "GET" };
+        let rname = jstr(ra, "name");
+        let rgrp = jstr(ra, "group");
+        var first_grp: u8[>..] = [];
+        let grps = json::member(sp, "groups");
+        if grps && grps.first {
+            let g0, gok = json::as_string(grps.first);
+            if gok { first_grp.append(g0); }
+        }
+        let http_m: const u8[:] = if verb == "create" { "POST" } else if verb == "delete" { "DELETE" } else if verb == "patch" { "PATCH" } else if verb == "update" { "PUT" } else if verb == "impersonate" { "IMPERSONATE" } else { "GET" };
+        let eff_role: const u8[:] = if first_grp.len > 0 { first_grp[..] } else if user == "system:admin" || starts_with(user, "system:masters") { "system:masters" } else { "" };
         var sub_id = auth_middleware::AuthIdentity {
             authenticated: true,
             subject: kboot_ddd::clip(if user.len > 0 { user } else { id.subject[..] }, 127),
-            role: if user == "system:admin" || starts_with(user, "system:masters") { "system:masters" } else { "" },
+            role: kboot_ddd::clip(eff_role, 63),
             method: "lsar",
         };
-        let allowed = if resc.len == 0 { true } else { auth_middleware::authorize_full(db, sub_id, http_m, resc, rns) };
+        let allowed = if resc_full.len > 0 { auth_middleware::authorize_full(db, sub_id, http_m, resc_full[..], rns, rname, rgrp) } else { false };
         var out: u8[>..] = [];
         out.append("{\"apiVersion\":\"authorization.k8s.io/v1\",\"kind\":\"LocalSubjectAccessReview\",\"metadata\":{\"namespace\":");
         json::format_string(out, ns);
@@ -3698,6 +3787,7 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     if kboot_http::match_route("POST", "/apis/authorization.k8s.io/v1/selfsubjectrulesreviews", req) {
         let id = auth_middleware::authenticate_full(db, req, ctx.admin_token[..], ctx.jwt_secret[..], ctx.tls_internal_secret[..], kboot_ddd::now_sec());
         if !id.authenticated { reply_auth_err(resp, 401, "missing or invalid credentials"); return; }
+        if id.impersonation_denied { reply_auth_err(resp, 403, "RBAC policy denied impersonation"); return; }
         var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
         let root, _ = json::parse(req.body[..], nodes, buf);
         let rns = jstr(json::member(root, "spec"), "namespace");
@@ -3721,6 +3811,7 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     if kboot_http::match_route("POST", "/apis/authentication.k8s.io/v1/selfsubjectreviews", req) {
         let id = auth_middleware::authenticate_full(db, req, ctx.admin_token[..], ctx.jwt_secret[..], ctx.tls_internal_secret[..], kboot_ddd::now_sec());
         if !id.authenticated { reply_auth_err(resp, 401, "missing or invalid credentials"); return; }
+        if id.impersonation_denied { reply_auth_err(resp, 403, "RBAC policy denied impersonation"); return; }
         var out: u8[>..] = [];
         out.append("{\"apiVersion\":\"authentication.k8s.io/v1\",\"kind\":\"SelfSubjectReview\",\"status\":{\"userInfo\":{\"username\":");
         json::format_string(out, id.subject[..]);
@@ -3733,17 +3824,17 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         return;
     }
     if kboot_http::match_route("POST", "/apis/authentication.k8s.io/v1/tokenreviews", req) {
-        let id = auth_middleware::authenticate_full(db, req, ctx.admin_token[..], ctx.jwt_secret[..], ctx.tls_internal_secret[..], kboot_ddd::now_sec());
-        if !id.authenticated { reply_auth_err(resp, 401, "missing or invalid credentials"); return; }
+        var id = auth_middleware::AuthIdentity { .. };
+        if !require_access(ctx, db, req, resp, "tokenreviews", id) { return; }
         var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
         let root, perr = json::parse(req.body[..], nodes, buf);
         if perr.len > 0 { reply_err(resp, kboot_ddd::err_validation("body", perr)); return; }
         let tok = jstr(json::member(root, "spec"), "token");
         var fake_req = kboot_http::RequestSync { .. };
         if tok.len > 0 {
-            var auth_v: u8[>..] = [];
-            format(auth_v, "Bearer ", tok);
-            fake_req.headers.push(kboot_http::HeaderKV { name: "Authorization", value: kboot_ddd::clip(auth_v[..], 511) });
+            fake_req.raw_hdrs.append("Authorization: Bearer ");
+            fake_req.raw_hdrs.append(tok);
+            fake_req.raw_hdrs.append("\r\n");
         }
         let tid = auth_middleware::authenticate_full(db, fake_req, ctx.admin_token[..], ctx.jwt_secret[..], "", kboot_ddd::now_sec());
         var out: u8[>..] = [];
@@ -4793,13 +4884,13 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         if req.method[..] != "GET" {
             var dry_q: u8[>..] = [];
             let is_dry = query_param(req.query[..], "dryRun", dry_q) && dry_q[..] == "All";
-            var adm_upd: u8[>..] = [];
-            let aerr = enterprise_router::evaluate_admission_webhooks(db, ctx.krun, ctx.node_name[..], ctx.relay_secret[..], "pods", ns, req.body[..], adm_upd, "UPDATE");
-            if kboot_ddd::is_err(aerr) { reply_err(resp, aerr); return; }
-            // Check mutable Pod spec fields (`spec.containers[0].image`, `spec.activeDeadlineSeconds`)
-            var eff_p: u8[>..] = []; var is_jp = false;
-            let pperr = api_write::prepare_patch_body(req, out[..], eff_p, is_jp);
+            // Merge PATCH/PUT first so admission evaluates the complete target object and preserves mutations.
+            var eff_pre: u8[>..] = []; var is_jp = false;
+            let pperr = api_write::prepare_patch_body(req, out[..], eff_pre, is_jp);
             if kboot_ddd::is_err(pperr) { reply_err(resp, pperr); return; }
+            var eff_p: u8[>..] = [];
+            let aerr = enterprise_router::evaluate_admission_webhooks(db, ctx.krun, ctx.node_name[..], ctx.relay_secret[..], "pods", ns, eff_pre[..], eff_p, "UPDATE");
+            if kboot_ddd::is_err(aerr) { reply_err(resp, aerr); return; }
             var pn: json::Node[>..] = []; var pb: u8[>..] = [];
             let proot, ppe = json::parse(eff_p[..], pn, pb);
             if ppe.len == 0 && proot {
@@ -6318,7 +6409,8 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
             reply_err(resp,kboot_ddd::err_validation("selector","invalid Secret query")); return;
         }
         var items: apiserver_service::SecretView[>..] = [];
-        let err = apiserver_service::qry_list_secrets(db, ns, items);
+        var sec_payload: u8[>..] = [];
+        let err = apiserver_service::qry_list_secrets(db, ns, items, sec_payload);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
         var out: u8[>..] = [];
         format(out, "{\"apiVersion\":\"v1\",\"kind\":\"SecretList\",\"metadata\":{\"resourceVersion\":\"", schema::current_rv(db), "\"},\"items\":[");
@@ -6330,7 +6422,7 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
             if !lm || !fm { continue; }
             if emitted { out.push(','); }
             emitted = true;
-            k8s_format::format_secret(items[i].secret,items[i].data[..],out);
+            k8s_format::format_secret(items[i].secret,sec_payload[items[i].start..items[i].end],out);
         }
         out.append("]}");
         kboot_http::resp_json(resp, 200, out[..]);
@@ -7322,15 +7414,22 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                     if req.query.len > 0 { apath.push('?'); apath.append(req.query[..]); }
                     var sni_a: u8[>..] = [];
                     format(sni_a, asvcs[ai].service_name[..], ".", asvcs[ai].service_ns[..], ".svc");
-                    var st_c: i32 = 0; var rbody_a: u8[>..] = []; var empty_ca: u8[>..] = [];
-                    var xhdrs: u8[>..] = [];
-                    xhdrs.append("X-Remote-User: system:admin\r\nX-Remote-Group: system:masters\r\nAccept: application/json\r\n");
-                    if ctx.admin_token.len > 0 {
-                        format(xhdrs, "Authorization: Bearer ", ctx.admin_token[..], "\r\n");
+                    var as_ca_der: u8[>..] = [];
+                    if !asvcs[ai].insecure_skip_tls_verify &&
+                       !tls_pki::decode_ca_bundle_b64(asvcs[ai].ca_bundle_b64[..], as_ca_der) {
+                        var st503c: u8[>..] = [];
+                        k8s_format::format_k8s_status(503, "ServiceUnavailable", "aggregated apiserver missing valid caBundle", st503c);
+                        kboot_http::resp_json(resp, 503, st503c[..]);
+                        return;
                     }
+                    var st_c: i32 = 0; var rbody_a: u8[>..] = [];
+                    var xhdrs: u8[>..] = [];
+                    let ru: const u8[:] = if id.subject.len > 0 { id.subject[..] } else { "system:anonymous" };
+                    let rg: const u8[:] = if id.role.len > 0 { id.role[..] } else { "system:authenticated" };
+                    format(xhdrs, "X-Remote-User: ", ru, "\r\nX-Remote-Group: ", rg, "\r\nAccept: application/json\r\n");
                     let req_ct_a = kboot_http::req_header(req, "Content-Type");
                     if req_ct_a.len > 0 { format(xhdrs, "Content-Type: ", req_ct_a, "\r\n"); }
-                    let herr = tls_pki::https_request_on_fd(afd, sni_a[..], dport, empty_ca[..], req.method[..], apath[..], req.body[..], st_c, rbody_a, 10000, xhdrs[..]);
+                    let herr = tls_pki::https_request_on_fd(afd, sni_a[..], dport, as_ca_der[..], req.method[..], apath[..], req.body[..], st_c, rbody_a, 10000, xhdrs[..]);
                     if kboot_ddd::is_err(herr) || st_c <= 0 {
                         var st503b: u8[>..] = [];
                         k8s_format::format_k8s_status(503, "ServiceUnavailable", "aggregated apiserver request failed", st503b);
@@ -7454,11 +7553,9 @@ fn apply_manifest_json(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     req.method = "POST";
     req.path = kboot_ddd::clip(col_path[..], 255);
     req.body.append(doc_json);
-    var auth_v: u8[>..] = [];
-    format(auth_v, "Bearer ", ctx.admin_token[..]);
-    req.headers.push(kboot_http::HeaderKV { name: "Authorization", value: kboot_ddd::clip(auth_v[..], 511) });
-    req.headers.push(kboot_http::HeaderKV { name: "Content-Type", value: "application/json" });
-    req.headers.push(kboot_http::HeaderKV { name: "X-Raft-Forwarded", value: "1" });
+    req.raw_hdrs.append("Authorization: Bearer ");
+    req.raw_hdrs.append(ctx.admin_token[..]);
+    req.raw_hdrs.append("\r\nContent-Type: application/json\r\nX-Raft-Forwarded: 1\r\n");
     var resp = kboot_http::ResponseSync { .. };
     var metrics = kboot_config::Metrics { .. };
     var frame = WatchFrame { .. };

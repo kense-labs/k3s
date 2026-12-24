@@ -90,10 +90,10 @@ def key_failures(api, db, ns):
     collection = ns+"/secrets"
     path = collection+"/credentials"
     create = {"metadata":{"name":"another"},"stringData":{"key":"value"}}
-    api.call(collection,"POST",{**create,"stringData":{"key":"a"*17000}},(422,))
+    api.call(collection,"POST",{**create,"stringData":{"key":"a"*1100000}},(422,))
     with db:
         db.execute("UPDATE k3s_enc_state SET enabled=0 WHERE id=1")
-    api.call(collection,"POST",{**create,"stringData":{"key":"a"*17000}},(422,))
+    api.call(collection,"POST",{**create,"stringData":{"key":"a"*1100000}},(422,))
     with db:
         db.execute("UPDATE k3s_enc_state SET enabled=1 WHERE id=1")
     original = api.call(path)

@@ -79,6 +79,7 @@ recursive fn serialize_json_node(node: json::Node?, out: u8[>..]&, depth: i32) {
     match node.val {
         Str s => { json::format_string(out, s.s); },
         Int n => { format(out, n.v); },
+        Num f => { format(out, f.v); },
         Bool b => { out.append(if b.v { "true" } else { "false" }); },
         Arr => {
             out.push('[');
@@ -478,6 +479,9 @@ recursive fn same_value(a: json::Node?, b: json::Node?, depth: i32) -> bool {
         Null => { return is_null(b); },
         Str val => { let s,ok = json::as_string(b); return ok && s == val.s; },
         Int val => { let n,ok = json::as_i64(b); return ok && n == val.v; },
+        Num val => {
+            match b.val { Num ob => { return ob.v == val.v; }, _ => { return false; }, }
+        },
         Bool val => { let v,ok = json::as_bool(b); return ok && v == val.v; },
         Obj obj => {
             match b.val { Obj other => { if obj.count != other.count { return false; } }, _ => { return false; }, }

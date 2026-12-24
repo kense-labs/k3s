@@ -70,6 +70,7 @@ fn csv_contains_or_star(csv: const u8[:], token: const u8[:]) -> bool {
 }
 
 fn http_method_to_verb(method: const u8[:], is_list: bool) -> const u8[:] {
+    if method == "IMPERSONATE" { return "impersonate"; }
     if method == "POST" { return "create"; }
     if method == "PUT" { return "update"; }
     if method == "PATCH" { return "patch"; }
@@ -86,6 +87,43 @@ fn json_array_matches_or_star(arr: json::Node?, token: const u8[:]) -> bool {
         item .= item.next;
     }
     return false;
+}
+
+// Match RBAC apiGroups including the core empty-string group "".
+fn json_array_matches_group(arr: json::Node?, api_group: const u8[:]) -> bool {
+    if !arr || !arr.first { return false; }
+    var item = arr.first;
+    while item {
+        let s, ok = json::as_string(item);
+        if ok && (s == "*" || s == api_group) { return true; }
+        item .= item.next;
+    }
+    return false;
+}
+
+// Non-empty apiGroups must explicitly match the target group (including core "").
+// Legacy rules that omit apiGroups entirely only match if explicitly absent.
+fn rbac_group_allowed(has_groups: bool, matched_group: bool) -> bool
+    ensures explicit_group: !has_groups || result == matched_group
+    ensures closed_unmatched: !has_groups || matched_group || !result
+{
+    if !has_groups { return true; }
+    return matched_group;
+}
+
+// Fail-closed impersonation decision: requires user header and authorization for both user and optional group.
+fn impersonation_allowed(is_admin: bool, has_user: bool, user_allowed: bool,
+                         has_group: bool, group_allowed: bool) -> bool
+    ensures requires_user: has_user || !result
+    ensures requires_user_auth: is_admin || user_allowed || !result
+    ensures requires_group_auth: is_admin || !has_group || group_allowed || !result
+    ensures exact_decision: result == (has_user && (is_admin || (user_allowed && (!has_group || group_allowed))))
+{
+    if !has_user { return false; }
+    if is_admin { return true; }
+    if !user_allowed { return false; }
+    if has_group && !group_allowed { return false; }
+    return true;
 }
 
 @kboot_ddd::Policy("rbac_dynamic_evaluation", "enterprise")
@@ -120,7 +158,8 @@ fn rbac_role_allows(role: const RbacRoleAggregate&, method: const u8[:],
                 let ag_arr = json::member(cur, "apiGroups");
                 let rn_arr = json::member(cur, "resourceNames");
                 let res_ok = json_array_matches_or_star(res_arr, resource);
-                let ag_ok = !ag_arr || !ag_arr.first || api_group.len == 0 || json_array_matches_or_star(ag_arr, api_group);
+                let has_ag = ag_arr != null && ag_arr.first != null;
+                let ag_ok = rbac_group_allowed(has_ag, json_array_matches_group(ag_arr, api_group));
                 let rn_ok = !rn_arr || !rn_arr.first || (req_name.len > 0 && json_array_matches_or_star(rn_arr, req_name));
                 if res_ok && ag_ok && rn_ok && verb_ok { return true; }
                 cur .= cur.next;
@@ -555,8 +594,98 @@ struct CustomObjectAggregate {
     kind: u8[..63] = "",
     ns: u8[..63] = "default",
     name: u8[..63] = "",
-    spec_json: u8[..2047] = "{}",
-    status_json: u8[..1023] = "",
+    spec_len: i64 = 0,
+    raw_json: u8[>..] = [],
+}
+
+struct CustomObjectRow {
+    meta: kboot_ddd::AggregateMeta = kboot_ddd::AggregateMeta { .. },
+    group_name: u8[..63] = "",
+    api_version: u8[..31] = "v1",
+    plural: u8[..63] = "",
+    kind: u8[..63] = "",
+    ns: u8[..63] = "default",
+    name: u8[..63] = "",
+    spec_start: i64 = 0,
+    spec_end: i64 = 0,
+    status_start: i64 = 0,
+    status_end: i64 = 0,
+}
+
+fn cr_from_row(r: const CustomObjectRow&, payload: const u8[:]) -> CustomObjectAggregate {
+    let spec_s = payload[r.spec_start..r.spec_end];
+    let stat_s = payload[r.status_start..r.status_end];
+    return CustomObjectAggregate {
+        meta: r.meta,
+        group_name: r.group_name,
+        api_version: r.api_version,
+        plural: r.plural,
+        kind: r.kind,
+        ns: r.ns,
+        name: r.name,
+        spec_len: spec_s.len,
+        raw_json: cr_pack_raw(spec_s, stat_s),
+    };
+}
+
+fn cr_pack_raw(spec_j: const u8[:], status_j: const u8[:]) -> u8[>..] {
+    var out: u8[>..] = [];
+    out.append(spec_j);
+    out.append(status_j);
+    return out;
+}
+
+fn cr_spec(o: const CustomObjectAggregate&) -> const u8[:] {
+    let n = if o.spec_len < 0 { 0 } else if o.spec_len > o.raw_json.len { o.raw_json.len } else { o.spec_len };
+    return o.raw_json[..n];
+}
+
+fn cr_status(o: const CustomObjectAggregate&) -> const u8[:] {
+    let n = if o.spec_len < 0 { 0 } else if o.spec_len > o.raw_json.len { o.raw_json.len } else { o.spec_len };
+    return o.raw_json[n..];
+}
+
+// PDB desiredHealthy decision from resolved counts (linear, builtin SMT-verified).
+fn pdb_desired_from_scaled(expected: i64, min_scaled: i64, has_min: bool,
+                           max_scaled: i64, has_max: bool) -> i64
+    requires valid_expected: expected >= 0 && expected <= 100000
+    requires valid_min: min_scaled >= 0 && min_scaled <= 100000
+    requires valid_max: max_scaled >= 0 && max_scaled <= 100000
+    ensures non_negative: result >= 0
+    ensures min_exact: !has_min || result == min_scaled
+    ensures max_bounded: has_min || !has_max || (result <= expected && result + max_scaled >= expected)
+    ensures unset_zero: has_min || has_max || result == 0
+{
+    if has_min { return min_scaled; }
+    if has_max { return if expected > max_scaled { expected - max_scaled } else { 0 }; }
+    return 0;
+}
+
+// PDB IntOrPercent encoding in SQLite:
+//   -1         : unset
+//   >= 0       : absolute pod count
+//   -200..-100 : percentage p = -(val + 100) in 0..100
+fn pdb_desired_healthy(expected: i64, min_val: i64, max_val: i64) -> i64 {
+    let e = if expected < 0 { 0 } else if expected > 100000 { 100000 } else { expected };
+    if min_val >= 0 {
+        let m = if min_val > 100000 { 100000 } else { min_val };
+        return pdb_desired_from_scaled(e, m, true, 0, false);
+    }
+    if min_val <= -100 && min_val >= -200 {
+        let pct = -(min_val + 100);
+        let scaled = (e * pct + 99) / 100;
+        return pdb_desired_from_scaled(e, scaled, true, 0, false);
+    }
+    if max_val >= 0 {
+        let u = if max_val > 100000 { 100000 } else { max_val };
+        return pdb_desired_from_scaled(e, 0, false, u, true);
+    }
+    if max_val <= -100 && max_val >= -200 {
+        let pct = -(max_val + 100);
+        let max_u = (e * pct + 99) / 100;
+        return pdb_desired_from_scaled(e, 0, false, max_u, true);
+    }
+    return pdb_desired_from_scaled(e, 0, false, 0, false);
 }
 
 struct K8sEventRecord {
@@ -619,21 +748,89 @@ fn ip_in_cidr(ip: const u8[:], cidr: const u8[:]) -> bool {
     return (ip_u & mask) == (net_u & mask);
 }
 
-fn netpol_labels_match(match_labels: json::Node?, pod_labels: json::Node?) -> bool {
+fn netpol_labels_match(match_labels: json::Node?, pod_labels: json::Node?, fallback_ns: const u8[:] = "") -> bool {
     if !match_labels { return true; }
     var cur .= match_labels.first;
     while cur {
         let want, ok_w = json::as_string(cur);
         if ok_w {
             let got, ok_g = json::as_string(json::member(pod_labels, cur.key));
-            if !ok_g || got != want { return false; }
+            if ok_g {
+                if got != want { return false; }
+            } else if fallback_ns.len > 0 && (cur.key == "name" || cur.key == "kubernetes.io/metadata.name") {
+                if fallback_ns != want { return false; }
+            } else {
+                return false;
+            }
         }
         cur .= cur.next;
     }
     return true;
 }
 
-fn netpol_peer_allows(peer: json::Node?, peer_ns: const u8[:], peer_ip: const u8[:], peer_labels: json::Node?) -> bool {
+fn netpol_exprs_match(match_exprs: json::Node?, labels: json::Node?, fallback_ns: const u8[:] = "") -> bool {
+    if !match_exprs { return true; }
+    var cur .= match_exprs.first;
+    while cur {
+        let key, ok_k = json::as_string(json::member(cur, "key"));
+        let op, ok_o = json::as_string(json::member(cur, "operator"));
+        if !ok_k || !ok_o || key.len == 0 { return false; }
+        var has_val = false;
+        var val: u8[>..] = [];
+        let got, ok_g = json::as_string(json::member(labels, key));
+        if ok_g {
+            has_val = true;
+            val.append(got);
+        } else if fallback_ns.len > 0 && (key == "name" || key == "kubernetes.io/metadata.name") {
+            has_val = true;
+            val.append(fallback_ns);
+        }
+        if op == "Exists" {
+            if !has_val { return false; }
+        } else if op == "DoesNotExist" {
+            if has_val { return false; }
+        } else if op == "In" {
+            if !has_val { return false; }
+            let vals = json::member(cur, "values");
+            var matched = false;
+            if vals {
+                var vi .= vals.first;
+                while vi {
+                    let vs, ok_v = json::as_string(vi);
+                    if ok_v && vs == val[..] { matched = true; break; }
+                    vi .= vi.next;
+                }
+            }
+            if !matched { return false; }
+        } else if op == "NotIn" {
+            if has_val {
+                let vals = json::member(cur, "values");
+                if vals {
+                    var vi .= vals.first;
+                    while vi {
+                        let vs, ok_v = json::as_string(vi);
+                        if ok_v && vs == val[..] { return false; }
+                        vi .= vi.next;
+                    }
+                }
+            }
+        } else {
+            // Fail closed on unknown selector operator.
+            return false;
+        }
+        cur .= cur.next;
+    }
+    return true;
+}
+
+fn netpol_selector_matches(sel: json::Node?, labels: json::Node?, fallback_ns: const u8[:] = "") -> bool {
+    if !sel { return true; }
+    return netpol_labels_match(json::member(sel, "matchLabels"), labels, fallback_ns) &&
+           netpol_exprs_match(json::member(sel, "matchExpressions"), labels, fallback_ns);
+}
+
+fn netpol_peer_allows(peer: json::Node?, peer_ns: const u8[:], peer_ip: const u8[:],
+                      peer_labels: json::Node?, peer_ns_labels: json::Node? = null) -> bool {
     let ipb = json::member(peer, "ipBlock");
     if ipb {
         let cidr, ok = json::as_string(json::member(ipb, "cidr"));
@@ -654,21 +851,13 @@ fn netpol_peer_allows(peer: json::Node?, peer_ns: const u8[:], peer_ip: const u8
     let ns_sel = json::member(peer, "namespaceSelector");
     let pod_sel = json::member(peer, "podSelector");
     if !ns_sel && !pod_sel { return false; }
+    // External (non-Pod) sources have empty peer_ns and never satisfy pod/namespace selectors.
+    if peer_ns.len == 0 { return false; }
     if ns_sel {
-        let ml = json::member(ns_sel, "matchLabels");
-        if ml && ml.first {
-            var cur .= ml.first;
-            while cur {
-                let v, ok = json::as_string(cur);
-                if ok && (cur.key == "name" || cur.key == "kubernetes.io/metadata.name") {
-                    if peer_ns.len == 0 || v != peer_ns { return false; }
-                }
-                cur .= cur.next;
-            }
-        }
+        if !netpol_selector_matches(ns_sel, peer_ns_labels, peer_ns) { return false; }
     }
     if pod_sel {
-        if !netpol_labels_match(json::member(pod_sel, "matchLabels"), peer_labels) { return false; }
+        if !netpol_selector_matches(pod_sel, peer_labels) { return false; }
     }
     return true;
 }
@@ -722,7 +911,8 @@ fn valid_policy_spec(spec: json::Node?) -> bool {
 fn netpol_eval_spec(spec_json: const u8[:], pod_labels_json: const u8[:],
                     dst_port: i32, peer_ns: const u8[:], selected_out: bool&, valid_out: bool&,
                     is_egress: bool = false, peer_ip: const u8[:] = "",
-                    peer_labels_json: const u8[:] = "{}", udp: bool = false) -> bool {
+                    peer_labels_json: const u8[:] = "{}", udp: bool = false,
+                    peer_ns_doc_json: const u8[:] = "{}") -> bool {
     selected_out = false;
     valid_out = false;
     if spec_json.len > 2047 { return false; }
@@ -750,7 +940,7 @@ fn netpol_eval_spec(spec_json: const u8[:], pod_labels_json: const u8[:],
     let plbls, label_err = json::parse(if pod_labels_json.len > 0 { pod_labels_json } else { "{}" }, pn, pb);
     if label_err.len > 0 || !plbls { valid_out = false; return false; }
     let psel = json::member(spec, "podSelector");
-    if psel && !netpol_labels_match(json::member(psel, "matchLabels"), plbls) {
+    if psel && !netpol_selector_matches(psel, plbls) {
         return false;
     }
     selected_out = true;
@@ -759,6 +949,10 @@ fn netpol_eval_spec(spec_json: const u8[:], pod_labels_json: const u8[:],
     let peer_lbls, peer_err = json::parse(if peer_labels_json.len > 0 { peer_labels_json } else { "{}" }, prn, prb);
 
     if peer_err.len > 0 || !peer_lbls { valid_out = false; return false; }
+    var nsn: json::Node[>..] = []; var nsb: u8[>..] = [];
+    let ns_parsed, ns_perr = json::parse(if peer_ns_doc_json.len > 0 { peer_ns_doc_json } else { "{}" }, nsn, nsb);
+    let ns_meta_lbls = if ns_perr.len == 0 && ns_parsed { json::member(json::member(ns_parsed, "metadata"), "labels") } else { null };
+    let peer_ns_lbls = if ns_meta_lbls { ns_meta_lbls } else if ns_perr.len == 0 { ns_parsed } else { null };
     let rules = json::member(spec, if is_egress { "egress" } else { "ingress" });
     if !rules || !rules.first { return false; }
     var rule .= rules.first;
@@ -791,7 +985,7 @@ fn netpol_eval_spec(spec_json: const u8[:], pod_labels_json: const u8[:],
         if !peers || !peers.first { return true; }
         var peer .= peers.first;
         while peer {
-            if netpol_peer_allows(peer, peer_ns, peer_ip, peer_lbls) { return true; }
+            if netpol_peer_allows(peer, peer_ns, peer_ip, peer_lbls, peer_ns_lbls) { return true; }
             peer .= peer.next;
         }
         rule .= rule.next;

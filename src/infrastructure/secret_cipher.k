@@ -9,7 +9,7 @@ import os;
 import kboot_ddd;
 import kboot_auth;
 
-let MAX_SECRET_BYTES: i64 = 8100;
+let MAX_SECRET_BYTES: i64 = 1048576;
 let ENVELOPE_PREFIX: const u8[:] = "k3s:enc:v1:";
 let PLAIN_PREFIX: const u8[:] = "k3s:plain:v1:";
 

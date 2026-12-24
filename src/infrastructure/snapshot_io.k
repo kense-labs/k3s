@@ -517,7 +517,7 @@ fn s3_request(cfg: const S3Config&, method: const u8[:], obj_key: const u8[:],
             }
             off += take;
         }
-        for _ in 4096 {
+        for _ in 65536 {
             if !crypto_tls::receive(fd, ch, raw) { break; }
         }
         let _ = crypto_tls::shutdown(fd, ch);
@@ -529,7 +529,7 @@ fn s3_request(cfg: const S3Config&, method: const u8[:], obj_key: const u8[:],
             off += w;
         }
         var chunk: u8[>..] = [];
-        for _ in 4096 {
+        for _ in 65536 {
             chunk.clear();
             let r = net::read(fd, chunk, 16384);
             if r <= 0 { break; }
@@ -545,7 +545,12 @@ fn s3_request(cfg: const S3Config&, method: const u8[:], obj_key: const u8[:],
     }
     let body_raw = raw[hend + 4..];
     let clen = tls_pki::parse_content_length(raw[..hend]);
-    if clen >= 0 && clen <= body_raw.len {
+    if find(raw[..hend], "chunked") >= 0 || find(raw[..hend], "Chunked") >= 0 {
+        tls_pki::decode_chunked_body(body_raw, resp_out);
+    } else if clen >= 0 {
+        if body_raw.len < clen {
+            return kboot_ddd::err_infra("s3_resp", "truncated S3 HTTP response body");
+        }
         resp_out.append(body_raw[..clen]);
     } else {
         resp_out.append(body_raw);

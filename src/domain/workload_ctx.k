@@ -622,3 +622,35 @@ fn pod_start_worker_count(pending: i64, limit: i64) -> i64
     if pending <= 1 || limit <= 1 { return 0; }
     return if pending < limit { pending } else { limit };
 }
+
+// Pure hostPath containment decision: fail-closed on non-absolute, traversal, root, or sensitive paths.
+fn host_path_policy_ok(is_absolute: bool, has_parent_ref: bool, is_root: bool, hits_sensitive: bool) -> bool
+    ensures safe_only: result == (is_absolute && !has_parent_ref && !is_root && !hits_sensitive)
+{
+    if !is_absolute || has_parent_ref || is_root || hits_sensitive { return false; }
+    return true;
+}
+
+fn host_path_matches_prefix(path: const u8[:], prefix: const u8[:]) -> bool {
+    if path.len < prefix.len { return false; }
+    if path[..prefix.len] != prefix { return false; }
+    return path.len == prefix.len || path[prefix.len] == '/';
+}
+
+fn host_path_allowed(path: const u8[:], blocked_root: const u8[:] = "") -> bool {
+    if path.len == 0 || contains(path, 0) { return false; }
+    let is_abs = path[0] == '/';
+    let has_dotdot = find(path, "/../") >= 0 || ends_with(path, "/..") || path == "..";
+    let is_root = path == "/";
+    let sens = host_path_matches_prefix(path, "/var/lib/rancher/k3s") ||
+               host_path_matches_prefix(path, "/etc/rancher/k3s") ||
+               host_path_matches_prefix(path, "/proc") ||
+               host_path_matches_prefix(path, "/sys") ||
+               host_path_matches_prefix(path, "/dev") ||
+               host_path_matches_prefix(path, "/root") ||
+               host_path_matches_prefix(path, "/etc/shadow") ||
+               host_path_matches_prefix(path, "/etc/gshadow") ||
+               host_path_matches_prefix(path, "/etc/sudoers") ||
+               (blocked_root.len > 0 && host_path_matches_prefix(path, blocked_root));
+    return host_path_policy_ok(is_abs, has_dotdot, is_root, sens);
+}

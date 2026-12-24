@@ -258,6 +258,14 @@ fn node_expire_if_stale(node: NodeAggregate&, now_ms: i64,
     return true;
 }
 
+fn daemonset_node_eligible(ready: bool, lease_valid: bool, schedulable: bool) -> bool
+    ensures tolerates_cordon: result == (ready && lease_valid)
+    ensures cordon_invariant: !ready || !lease_valid || result
+{
+    let _ = schedulable;
+    return ready && lease_valid;
+}
+
 fn spec_node_schedulable(node: const NodeAggregate&, active_pods: i64, now_ms: i64) -> kboot_ddd::SpecResult {
     if !node.ready || now_ms > node.lease_expires_at_ms {
         return kboot_ddd::spec_fail("node is NotReady or lease expired");

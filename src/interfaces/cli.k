@@ -965,23 +965,33 @@ fn cmd_certificate(app: kcli::AppSpec&, inv: kcli::Invocation&, mode: i32) -> i6
         }
         if replace && file_exists(str(stls[..], "/server-ca.crt")[..]) {
             let _ = tls_pki::write_file_text(str(stls[..], "/dynamic-cert-regenerate")[..], "1\n");
-            // Propagate rotated CA bundle through cluster datastore so peer servers adopt it on restart
+            // Propagate rotated CA bundle via an encrypted, HMAC-authenticated Secret (never a plaintext ConfigMap).
             var new_ca_pem: u8[>..] = []; var new_key_pem: u8[>..] = [];
             if read_file(str(tls_dir[..], "/server-ca.crt")[..], new_ca_pem) &&
                read_file(str(tls_dir[..], "/server-ca.key")[..], new_key_pem) {
-                var cm_body: u8[>..] = [];
-                cm_body.append("{\"apiVersion\":\"v1\",\"kind\":\"ConfigMap\",\"metadata\":{\"name\":\"k3s-ca-rotation\",\"namespace\":\"kube-system\"},\"data\":{\"caCrt\":");
-                json::format_string(cm_body, new_ca_pem[..]);
-                cm_body.append(",\"caKey\":");
-                json::format_string(cm_body, new_key_pem[..]);
-                cm_body.append("}}");
                 var rm_ca = raft_cluster::RaftMeta { .. };
                 if raft_cluster::load_meta(data_dir, rm_ca) && rm_ca.cluster_secret.len > 0 {
+                    var mac_in: u8[>..] = [];
+                    format(mac_in, "k3s-ca-rot-v1\n", new_ca_pem[..], "\n", new_key_pem[..]);
+                    var mac_hex: u8[>..] = [];
+                    kboot_auth::hmac_sha256_hex(rm_ca.cluster_secret[..], mac_in[..], mac_hex);
+                    var crt_b64: u8[>..] = []; var key_b64: u8[>..] = []; var mac_b64: u8[>..] = [];
+                    base64::encode(crt_b64, new_ca_pem[..]);
+                    base64::encode(key_b64, new_key_pem[..]);
+                    base64::encode(mac_b64, mac_hex[..]);
+                    var sec_body: u8[>..] = [];
+                    sec_body.append("{\"apiVersion\":\"v1\",\"kind\":\"Secret\",\"type\":\"k3s.io/ca-rotation\",\"metadata\":{\"name\":\"k3s-ca-rotation\",\"namespace\":\"kube-system\"},\"data\":{\"caCrt\":");
+                    json::format_string(sec_body, crt_b64[..]);
+                    sec_body.append(",\"caKey\":");
+                    json::format_string(sec_body, key_b64[..]);
+                    sec_body.append(",\"caMac\":");
+                    json::format_string(sec_body, mac_b64[..]);
+                    sec_body.append("}}");
                     var cst: i32 = 0; var cresp: u8[>..] = [];
                     let cap = str(tls_dir[..], "/server-ca.crt");
-                    let _ = tls_pki::https_request("127.0.0.1", 6443, cap[..], "PUT", "/api/v1/namespaces/kube-system/configmaps/k3s-ca-rotation", rm_ca.cluster_secret[..], cm_body[..], cst, cresp, "", 5000);
+                    let _ = tls_pki::https_request("127.0.0.1", 6443, cap[..], "PUT", "/api/v1/namespaces/kube-system/secrets/k3s-ca-rotation", rm_ca.cluster_secret[..], sec_body[..], cst, cresp, "", 5000);
                     if cst == 404 {
-                        let _ = tls_pki::https_request("127.0.0.1", 6443, cap[..], "POST", "/api/v1/namespaces/kube-system/configmaps", rm_ca.cluster_secret[..], cm_body[..], cst, cresp, "", 5000);
+                        let _ = tls_pki::https_request("127.0.0.1", 6443, cap[..], "POST", "/api/v1/namespaces/kube-system/secrets", rm_ca.cluster_secret[..], sec_body[..], cst, cresp, "", 5000);
                     }
                 }
             }
@@ -2770,7 +2780,7 @@ fn prepare_log_follow(sctx: const k8s_router::ServerCtx&, db: const kboot_orm::D
         return false;
     }
     var id = auth_middleware::AuthIdentity { .. };
-    if !k8s_router::require_access(sctx, db, req, resp, "pods", id) { return false; }
+    if !k8s_router::require_access(sctx, db, req, resp, "pods/log", id) { return false; }
     let ns = kboot_http::req_param(req, "ns");
     let name = kboot_http::req_param(req, "name");
     var pod = workload_ctx::PodAggregate { .. };
@@ -2891,7 +2901,8 @@ async fn handle_tls_connection(fd: i64, sctx: k8s_router::ServerCtx, db: kboot_o
         var want_close = false;
         var parsed = net_services::try_parse_http_request(rbuf, req, cli_cn[..], cli_org[..], sctx.tls_internal_secret[..], want_close);
         while parsed == 0 {
-            if rbuf.len > 16777216 { return; }
+            let max_rbuf: i64 = if starts_with(rbuf[..], "POST /_k3s/raft/") { 134217728 } else { 16777216 };
+            if rbuf.len > max_rbuf { return; }
             if !(await crypto_tls::receive_app_async(fd, ch, rbuf, 600000)) {
                 return;
             }
@@ -3566,7 +3577,7 @@ thread_fn reconcile_bg_thread(tick_ms: i32, sctx: k8s_router::ServerCtx, db_path
             let _, _ = kboot_orm::outbox_reclaim_expired(db, now);
             let _ = kboot_orm::cache_prune_expired(db, now);
             enterprise_service::prune_old_events(db, 2000);
-            generic_store::prune_watch_events(db, 1500);
+            generic_store::prune_watch_events(db, 10000);
         }
     }
 }
@@ -4263,7 +4274,11 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
         }
     }
 
+    schema::init_write_epoch();
     if !initialize_store(db) { return 1; }
+    if raft_cluster::is_enabled(data_dir) {
+        let _ = schema::enable_raft_durability(db);
+    }
     // Reserve standard cluster DNS 10.43.0.10 (slot 1) when built-in DNS is
     // published to managed Pods so user Services never collide with kube-dns.
     if dns_p > 0 && child > 0 && raft_cluster::is_leader_or_standalone(data_dir) {
@@ -4312,26 +4327,33 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
     if !disable_tls {
         var has_ca_rot = false;
         {
-            var rot_cm = config_ctx::ConfigMapAggregate { .. };
-            let rot_found, _ = apiserver_service::qry_get_configmap(db, "kube-system", "k3s-ca-rotation", rot_cm);
-            if rot_found && rot_cm.data_json.len > 2 {
+            var rot_sec = config_ctx::SecretAggregate { .. };
+            var rot_plain: u8[>..] = [];
+            let rot_found, rot_err = apiserver_service::qry_get_secret_decrypted(db, "kube-system", "k3s-ca-rotation", rot_sec, rot_plain);
+            if rot_found && !kboot_ddd::is_err(rot_err) && rot_sec.secret_type[..] == "k3s.io/ca-rotation" && rot_plain.len > 2 {
                 var rnodes: json::Node[>..] = []; var rbuf: u8[>..] = [];
-                let rroot, rerr = json::parse(rot_cm.data_json[..], rnodes, rbuf);
+                let rroot, rerr = json::parse(rot_plain[..], rnodes, rbuf);
                 if rerr.len == 0 && rroot {
                     let rcrt, ok1 = json::as_string(json::member(rroot, "caCrt"));
                     let rkey, ok2 = json::as_string(json::member(rroot, "caKey"));
-                    if ok1 && ok2 && rcrt.len > 0 && rkey.len > 0 {
-                        var cur_ca: u8[>..] = [];
-                        let cur_ok = read_file(str(tls_dir[..], "/server-ca.crt")[..], cur_ca);
-                        if !cur_ok || cur_ca[..] != rcrt {
-                            if cur_ok && cur_ca.len > 0 {
-                                let _ = tls_pki::write_file_text(str(tls_dir[..], "/prev-server-ca.crt")[..], cur_ca[..]);
+                    let rmac, ok3 = json::as_string(json::member(rroot, "caMac"));
+                    if ok1 && ok2 && ok3 && rcrt.len > 0 && rkey.len > 0 && rmac.len > 0 && tok_buf.len > 0 {
+                        var mac_in: u8[>..] = [];
+                        format(mac_in, "k3s-ca-rot-v1\n", rcrt, "\n", rkey);
+                        var exp_mac: u8[>..] = [];
+                        kboot_auth::hmac_sha256_hex(tok_buf[..], mac_in[..], exp_mac);
+                        if auth_middleware::ct_str_eq(rmac, exp_mac[..]) {
+                            var cur_ca: u8[>..] = [];
+                            let cur_ok = read_file(str(tls_dir[..], "/server-ca.crt")[..], cur_ca);
+                            if !cur_ok || cur_ca[..] != rcrt {
+                                if cur_ok && cur_ca.len > 0 {
+                                    let _ = tls_pki::write_file_text(str(tls_dir[..], "/prev-server-ca.crt")[..], cur_ca[..]);
+                                }
+                                let _ = tls_pki::mkdir_p(tls_dir[..]);
+                                let _ = tls_pki::write_secret_file_atomic(str(tls_dir[..], "/server-ca.key")[..], rkey);
+                                let _ = tls_pki::write_file_text(str(tls_dir[..], "/server-ca.crt")[..], rcrt);
+                                has_ca_rot = true;
                             }
-                            let _ = tls_pki::mkdir_p(tls_dir[..]);
-                            let _ = tls_pki::write_file_text(str(tls_dir[..], "/server-ca.crt")[..], rcrt);
-                            let _ = tls_pki::write_file_text(str(tls_dir[..], "/server-ca.key")[..], rkey);
-                            let _ = chmod(str(tls_dir[..], "/server-ca.key")[..], 384);
-                            has_ca_rot = true;
                         }
                     }
                 }
@@ -4858,7 +4880,8 @@ fn migrate_secret_keys(app: kcli::AppSpec&, inv: kcli::Invocation&) -> i64 {
         write_stderr("fatal: cannot migrate Secret records\n"); return 1;
     }
     var rows: apiserver_service::SecretView[>..] = [];
-    if kboot_ddd::is_err(apiserver_service::qry_list_secrets(db,"",rows)) || rows.len != count ||
+    var rows_payload: u8[>..] = [];
+    if kboot_ddd::is_err(apiserver_service::qry_list_secrets(db,"",rows,rows_payload)) || rows.len != count ||
        kboot_ddd::is_err(tls_pki::publish_snapshot(db,output,true,true)) {
         write_stderr("fatal: migrated database verification or publication failed\n"); return 1;
     }

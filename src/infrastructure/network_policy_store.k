@@ -7,9 +7,24 @@ import kboot_orm;
 import kboot_ddd;
 import src.domain.enterprise_ctx;
 
+fn load_ns_doc(db: const kboot_orm::Db&, ns: const u8[:], out: u8[>..]&) {
+    out.clear();
+    if ns.len == 0 { out.append("{}"); return; }
+    let st, err = kboot_orm::db_prepare(db, "SELECT body_json FROM k3s_generic_docs WHERE gvk_key='core/v1/namespaces_ov' AND namespace='' AND name=?");
+    if kboot_ddd::is_err(err) { out.append("{}"); return; }
+    defer kboot_orm::sqlite_finalize(st);
+    if kboot_orm::sqlite_bind_text(st, 1, ns) == 0 && kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
+        if kboot_orm::sqlite_col_text(st, 0, out) == 1 && out.len > 1 { return; }
+    }
+    out.clear();
+    out.append("{}");
+}
+
 fn allows(db: const kboot_orm::Db&, ns: const u8[:], labels: const u8[:], port: i32,
           peer_ns: const u8[:], egress: bool, peer_ip: const u8[:], peer_labels: const u8[:], udp: bool = false) -> bool {
     if ns.len == 0 { return false; }
+    var peer_ns_doc: u8[>..] = [];
+    load_ns_doc(db, peer_ns, peer_ns_doc);
     let stmt, err = kboot_orm::db_prepare(db,"SELECT spec_json FROM k3s_network_policies WHERE namespace=?");
     if kboot_ddd::is_err(err) { return false; }
     defer kboot_orm::sqlite_finalize(stmt);
@@ -26,7 +41,7 @@ fn allows(db: const kboot_orm::Db&, ns: const u8[:], labels: const u8[:], port: 
         if kboot_orm::sqlite_col_text(stmt,0,spec) != 1 { return false; }
         var selected = false;
         var valid = false;
-        let hit = enterprise_ctx::netpol_eval_spec(spec[..],labels,port,peer_ns,selected,valid,egress,peer_ip,peer_labels,udp);
+        let hit = enterprise_ctx::netpol_eval_spec(spec[..],labels,port,peer_ns,selected,valid,egress,peer_ip,peer_labels,udp,peer_ns_doc[..]);
         if !valid { return false; }
         if selected {
             isolated = true;
@@ -70,7 +85,8 @@ fn destination_allowed(db: const kboot_orm::Db&, ns: const u8[:], labels: const 
                kboot_orm::sqlite_step(src) != kboot_orm::SQLITE_DONE { return false; }
         } else if rc != kboot_orm::SQLITE_DONE { return false; }
     }
-    let from_ns: const u8[:] = if src_ns.len > 0 { src_ns[..] } else { "kube-system" };
+    // Never spoof "kube-system" for unresolved/external sources; keep peer_ns empty for non-Pod callers.
+    let from_ns: const u8[:] = src_ns[..];
     let ingress = allows(db,ns,labels,port,from_ns,false,src_ip,src_labels[..],udp);
     let pod_source = src_ns.len > 0;
     let egress = ingress && pod_source && allows(db,src_ns[..],src_labels[..],port,ns,true,ip,labels,udp);

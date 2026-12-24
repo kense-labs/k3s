@@ -62,3 +62,23 @@ fn expire_turn(cursor: i64, ticket: i64) -> i64
     if cursor >= ticket { return cursor; }
     return ticket;
 }
+
+// Raft §5.4.1 election restriction: higher last-applied term always wins; equal term compares index.
+fn candidate_log_up_to_date(cand_term: i64, cand_index: i64, local_term: i64, local_index: i64) -> bool
+    ensures term_wins: (cand_term > local_term) == (cand_term > local_term && result)
+    ensures stale_term_rejected: !(cand_term < local_term && result)
+    ensures exact_order: result == (cand_term > local_term || (cand_term == local_term && cand_index >= local_index))
+{
+    if cand_term > local_term { return true; }
+    if cand_term < local_term { return false; }
+    return cand_index >= local_index;
+}
+
+// Commit index may only advance strictly after quorum confirmation.
+fn commit_advance_allowed(quorum_confirmed: bool, current_index: i64, target_index: i64) -> bool
+    ensures requires_quorum: quorum_confirmed || !result
+    ensures monotonic: !result || (target_index >= current_index && current_index >= 0)
+{
+    if !quorum_confirmed || current_index < 0 { return false; }
+    return target_index >= current_index;
+}

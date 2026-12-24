@@ -77,6 +77,43 @@ fn reconcile_node_leases(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&
         }
         if !kboot_ddd::is_err(apiserver_service::commit_uow(db, events, hub, "nodes")) {
             changed += 1;
+            // Evict non-DaemonSet pods stranded on the expired NotReady node so controllers recreate them on healthy nodes.
+            var pods: workload_ctx::PodAggregate[>..] = [];
+            if !kboot_ddd::is_err(apiserver_service::qry_list_pods(db, "", pods)) {
+                for pi in pods.len {
+                    let p = pods[pi];
+                    if p.deletion_timestamp_ms > 0 || p.node_name[..] != node.name[..] ||
+                       (p.phase[..] != "Running" && p.phase[..] != "Scheduled") { continue; }
+                    if p.ns[..] == "kube-system" { continue; }
+                    // Preserve DaemonSet-owned pods on NotReady nodes.
+                    var is_ds = false;
+                    if p.owner_uid.len > 0 {
+                        let dst, derr = kboot_orm::db_prepare(db, "SELECT 1 FROM k3s_daemonsets WHERE id=? LIMIT 1");
+                        if !kboot_ddd::is_err(derr) {
+                            let _ = kboot_orm::sqlite_bind_text(dst, 1, p.owner_uid[..]);
+                            if kboot_orm::sqlite_step(dst) == kboot_orm::SQLITE_ROW { is_ds = true; }
+                            kboot_orm::sqlite_finalize(dst);
+                        }
+                    }
+                    if is_ds { continue; }
+                    // Respect explicit toleration for node.kubernetes.io/unreachable (NoExecute)
+                    var tolerates_unreach = false;
+                    if p.extra.len > 2 && find(p.extra[..], "\"tolerations\"") >= 0 {
+                        var en: json::Node[>..] = []; var eb: u8[>..] = [];
+                        let er, ee = json::parse(p.extra[..], en, eb);
+                        let tols = if ee.len == 0 && er { json::member(er, "tolerations") } else { null };
+                        var tol_secs: i64 = -1;
+                        if scheduler_service::tolerates_taint(tols, "node.kubernetes.io/unreachable", "", "NoExecute", tol_secs) {
+                            if tol_secs < 0 || (now_ms - node.lease_expires_at_ms) < tol_secs * 1000 {
+                                tolerates_unreach = true;
+                            }
+                        }
+                    }
+                    if tolerates_unreach { continue; }
+                    var del_p = workload_ctx::PodAggregate { .. };
+                    let _ = apiserver_service::cmd_delete_pod(db, hub, p.ns[..], p.name[..], now_ms, corr, del_p, p.meta.id[..], str(p.meta.version)[..]);
+                }
+            }
         }
     }
     return changed;
@@ -729,7 +766,7 @@ fn reconcile_daemonsets(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         var unavail_cnt: i64 = 0;
         for ni0 in nodes.len {
             let nd0 = nodes[ni0];
-            if !cluster_ctx::spec_node_schedulable(nd0, 0, now_ms).satisfied ||
+            if !cluster_ctx::daemonset_node_eligible(nd0.ready, now_ms <= nd0.lease_expires_at_ms, nd0.schedulable) ||
                !scheduler_service::node_matches_pod_constraints(nd0, ds_extra[..]) { continue; }
             var node_rdy = false;
             for pi0 in owned.len {
@@ -742,7 +779,8 @@ fn reconcile_daemonsets(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         }
         for ni in nodes.len {
             let nd = nodes[ni];
-            let node_ok = cluster_ctx::spec_node_schedulable(nd, 0, now_ms).satisfied &&
+            // DaemonSet pods tolerate node.kubernetes.io/unschedulable (kubectl cordon must never delete them).
+            let node_ok = cluster_ctx::daemonset_node_eligible(nd.ready, now_ms <= nd.lease_expires_at_ms, nd.schedulable) &&
                           scheduler_service::node_matches_pod_constraints(nd, ds_extra[..]);
             if !node_ok {
                 for pi in owned.len {
@@ -2315,7 +2353,54 @@ fn reconcile_replicasets(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&
         if perr.len > 0 || !root { continue; }
         let meta = json::member(root, "metadata");
         let rs_uid = pod_wire::field(meta, "uid");
+        let rs_del_ts = pod_wire::field(meta, "deletionTimestamp");
         let rs_hash_top = pod_wire::field(json::member(meta, "labels"), "pod-template-hash");
+        if rs_del_ts.len > 0 {
+            // Terminating ReplicaSet (e.g. Foreground deletion): never adopt/recreate pods; delete remaining dependents and clear foregroundDeletion finalizer.
+            var pods_d: workload_ctx::PodAggregate[>..] = [];
+            if !kboot_ddd::is_err(apiserver_service::qry_list_pods(db, rs_ns, pods_d)) {
+                var rem_owned: i64 = 0;
+                for j in pods_d.len {
+                    if rs_uid.len > 0 && pods_d[j].owner_uid[..] == rs_uid {
+                        rem_owned += 1;
+                        if pods_d[j].deletion_timestamp_ms == 0 {
+                            var dout = workload_ctx::PodAggregate { .. };
+                            let _ = apiserver_service::cmd_delete_pod(db, hub, rs_ns, pods_d[j].name[..], now_ms, corr, dout, "", "");
+                            ops += 1;
+                        }
+                    }
+                }
+                if rem_owned == 0 {
+                    let fins = json::member(meta, "finalizers");
+                    if fins && fins.first {
+                        var keep_f: u8[>..] = [];
+                        keep_f.append("{\"metadata\":{\"finalizers\":[");
+                        var kf_cnt: i64 = 0;
+                        var saw_fg = false;
+                        var fi .= fins.first;
+                        while fi {
+                            let fs, fok = json::as_string(fi);
+                            if fok {
+                                if fs == "foregroundDeletion" { saw_fg = true; }
+                                else {
+                                    if kf_cnt > 0 { keep_f.push(','); }
+                                    json::format_string(keep_f, fs);
+                                    kf_cnt += 1;
+                                }
+                            }
+                            fi .= fi.next;
+                        }
+                        keep_f.append("]}}");
+                        if saw_fg {
+                            var fout: u8[>..] = [];
+                            let _ = generic_store::cmd_update(db, "apps/v1/replicasets", "apps/v1", "ReplicaSet", rs_ns, rs_nm, keep_f[..], true, fout);
+                            ops += 1;
+                        }
+                    }
+                }
+            }
+            continue;
+        }
         let spec = json::member(root, "spec");
         let tmpl = json::member(spec, "template");
         let tspec = json::member(tmpl, "spec");

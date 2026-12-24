@@ -126,13 +126,25 @@ fn request_frame(buf: const u8[:], hdr_end: i64, first_nl: i64,
             }
             if body_bytes.len + sz > MAX_HTTP_BODY { return -1; }
             cp += nl + 2;
-            if buf.len - cp < sz + 2 { return 0; }
-            if buf[cp+sz] != '\r' || buf[cp+sz+1] != '\n' { return -1; }
             if sz == 0 {
-                consumed = cp + 2;
+                // RFC 9112: last-chunk may be followed by optional trailer-section then CRLF.
+                if buf.len - cp < 2 { return 0; }
+                if buf[cp] == '\r' && buf[cp + 1] == '\n' {
+                    consumed = cp + 2;
+                    done_chunks = true;
+                    break;
+                }
+                let tr_end = find_crlfcrlf(buf[cp..]);
+                if tr_end < 0 {
+                    return if buf.len - cp > 16384 { -1 } else { 0 };
+                }
+                if tr_end > 16384 { return -1; }
+                consumed = cp + tr_end + 4;
                 done_chunks = true;
                 break;
             }
+            if buf.len - cp < sz + 2 { return 0; }
+            if buf[cp+sz] != '\r' || buf[cp+sz+1] != '\n' { return -1; }
             body_bytes.append(buf[cp..cp + sz]);
             cp += sz + 2;
         }
@@ -179,7 +191,11 @@ fn try_parse_http_request(buf: u8[>..]&, req: kboot_http::RequestSync&,
     let qm = find(raw_target, "?");
     if qm >= 0 {
         req.path = kboot_ddd::clip(raw_target[..qm], 511);
-        req.query = kboot_ddd::clip(raw_target[qm + 1..], 511);
+        let qraw = raw_target[qm + 1..];
+        req.query = kboot_ddd::clip(qraw, 511);
+        if qraw.len > 511 {
+            req.long_query.append(qraw);
+        }
     } else {
         req.path = kboot_ddd::clip(raw_target, 511);
     }
@@ -194,11 +210,12 @@ fn try_parse_http_request(buf: u8[>..]&, req: kboot_http::RequestSync&,
             let k = trim_ws(line[..col]);
             let v = trim_ws(line[col + 1..]);
             // Security: strip any client-supplied X-K3s-* headers!
+            // Store client headers in req.raw_hdrs without 511-byte truncation (supports large OIDC JWTs).
             if !ci_starts_with(k, "x-k3s-") {
-                req.headers.push(kboot_http::HeaderKV {
-                    name: kboot_ddd::clip(k, 63),
-                    value: kboot_ddd::clip(v, 511),
-                });
+                req.raw_hdrs.append(k);
+                req.raw_hdrs.append(": ");
+                req.raw_hdrs.append(v);
+                req.raw_hdrs.append("\r\n");
             }
         }
         hpos = lend + 2;
@@ -703,6 +720,91 @@ fn dns_lookup_external_name(db: const kboot_orm::Db&, qname: const u8[:], cname_
     return dns_encode_dotted(cname_str[..], cname_wire);
 }
 
+// Lookup Headless Service (`cluster_ip == "None"`) ready Pod IPv4 addresses (up to 16 A records).
+// Returns: 0 = headless service found with >=1 ready IP (ips_out filled 4 bytes each, cnt_out set),
+//          3 = headless service found with 0 ready endpoints (NXDOMAIN),
+//          1 = not a headless service (caller should fall back to normal ClusterIP lookup).
+fn dns_lookup_headless_ips(db: const kboot_orm::Db&, qname: const u8[:], ips_out: u8[>..]&, cnt_out: i64&) -> u8 {
+    ips_out.clear();
+    cnt_out = 0;
+    var parts_s: i64[8] = [0; 8]; var parts_e: i64[8] = [0; 8]; var pc: i64 = 0; var p: i64 = 0;
+    while p < qname.len && pc < 8 {
+        var e = p;
+        while e < qname.len && qname[e] != '.' { e += 1; }
+        if e > p { parts_s[pc] = p; parts_e[pc] = e; pc += 1; }
+        p = e + 1;
+    }
+    if pc < 1 || pc == 6 { return 1; }
+    if pc >= 3 {
+        if qname[parts_s[2]..parts_e[2]] != "svc" { return 1; }
+        if pc == 5 && (qname[parts_s[3]..parts_e[3]] != "cluster" || qname[parts_s[4]..parts_e[4]] != "local") { return 1; }
+        if pc != 3 && pc != 5 { return 1; }
+    }
+    let svc = qname[parts_s[0]..parts_e[0]];
+    let ns: const u8[:] = if pc >= 2 { qname[parts_s[1]..parts_e[1]] } else { "default" };
+    let st, err = kboot_orm::db_prepare(db, "SELECT COALESCE(e.addresses_json,'') FROM k3s_services s LEFT JOIN k3s_endpoints e ON e.namespace=s.namespace AND e.name=s.name WHERE s.namespace=? AND s.name=? AND s.cluster_slot = -1 AND s.service_type != 'ExternalName'");
+    if kboot_ddd::is_err(err) { return 1; }
+    defer kboot_orm::sqlite_finalize(st);
+    let _ = kboot_orm::sqlite_bind_text(st, 1, ns);
+    let _ = kboot_orm::sqlite_bind_text(st, 2, svc);
+    if kboot_orm::sqlite_step(st) != kboot_orm::SQLITE_ROW { return 1; }
+    var addrs_j: u8[>..] = [];
+    let _ = kboot_orm::sqlite_col_text(st, 0, addrs_j);
+    var ip4: u8[4] = [0; 4];
+    if addrs_j.len >= 4 {
+        var jnodes: json::Node[>..] = []; var jbuf: u8[>..] = [];
+        let root, perr = json::parse(addrs_j[..], jnodes, jbuf);
+        if perr.len == 0 && root {
+            var cur .= root.first;
+            while cur && cnt_out < 16 {
+                let pip, ok = json::as_string(json::member(cur, "ip"));
+                if ok && tls_pki::parse_ipv4(pip, ip4[..]) {
+                    ips_out.append(ip4[..]);
+                    cnt_out += 1;
+                }
+                cur .= cur.next;
+            }
+        }
+    }
+    if cnt_out == 0 {
+        // Fallback to manual Endpoints document in k3s_generic_docs for selectorless Headless Services.
+        let est, eerr = kboot_orm::db_prepare(db, "SELECT body_json FROM k3s_generic_docs WHERE gvk_key='core/v1/endpoints' AND namespace=? AND name=? LIMIT 1");
+        if !kboot_ddd::is_err(eerr) {
+            let _ = kboot_orm::sqlite_bind_text(est, 1, ns);
+            let _ = kboot_orm::sqlite_bind_text(est, 2, svc);
+            var edoc: u8[>..] = [];
+            if kboot_orm::sqlite_step(est) == kboot_orm::SQLITE_ROW {
+                let _ = kboot_orm::sqlite_col_text(est, 0, edoc);
+            }
+            kboot_orm::sqlite_finalize(est);
+            if edoc.len > 2 {
+                var en: json::Node[>..] = []; var eb: u8[>..] = [];
+                let er, ee = json::parse(edoc[..], en, eb);
+                let subs = if ee.len == 0 && er { json::member(er, "subsets") } else { null };
+                if subs {
+                    var sub .= subs.first;
+                    while sub && cnt_out < 16 {
+                        let addrs = json::member(sub, "addresses");
+                        if addrs {
+                            var a .= addrs.first;
+                            while a && cnt_out < 16 {
+                                let pip, ok = json::as_string(json::member(a, "ip"));
+                                if ok && tls_pki::parse_ipv4(pip, ip4[..]) {
+                                    ips_out.append(ip4[..]);
+                                    cnt_out += 1;
+                                }
+                                a .= a.next;
+                            }
+                        }
+                        sub .= sub.next;
+                    }
+                }
+            }
+        }
+    }
+    return if cnt_out > 0 { 0 } else { 3 };
+}
+
 fn build_dns_response(db: const kboot_orm::Db&, q: const u8[:], resp: u8[>..]&) -> bool {
     resp.clear();
     if q.len < 17 || (q[2] & 0xfa) != 0 || q[4] != 0 || q[5] != 1 { return false; }
@@ -728,6 +830,8 @@ fn build_dns_response(db: const kboot_orm::Db&, q: const u8[:], resp: u8[>..]&) 
     let qtype = ((q[pos] as i64) << 8) | q[pos + 1];
 
     var ip4: u8[4] = [0; 4];
+    var headless_ips: u8[>..] = [];
+    var headless_cnt: i64 = 0;
     var ptr_wire: u8[>..] = [];
     var cname_wire: u8[>..] = [];
     var cname_str: u8[>..] = [];
@@ -760,7 +864,12 @@ fn build_dns_response(db: const kboot_orm::Db&, q: const u8[:], resp: u8[>..]&) 
         if dns_lookup_external_name(db, qname[..], cname_wire, cname_str) {
             rcode = 0;
         } else {
-            rcode = dns_lookup_service(db,qname[..],ip4[..],"","",port);
+            let hl_rc = dns_lookup_headless_ips(db, qname[..], headless_ips, headless_cnt);
+            if hl_rc != 1 {
+                rcode = hl_rc;
+            } else {
+                rcode = dns_lookup_service(db,qname[..],ip4[..],"","",port);
+            }
         }
     }
     var ip6: u8[16] = [0; 16];
@@ -778,11 +887,13 @@ fn build_dns_response(db: const kboot_orm::Db&, q: const u8[:], resp: u8[>..]&) 
             cname_chain_a = true;
         }
     }
-    let found_a = !found_cname && rcode == 0 && port == 0 && ptr_wire.len == 0 && qtype == 1;
+    let found_headless_a = !found_cname && rcode == 0 && headless_cnt > 0 && qtype == 1;
+    let found_a = !found_cname && !found_headless_a && rcode == 0 && port == 0 && ptr_wire.len == 0 && qtype == 1;
     let found_aaaa = !found_cname && rcode == 0 && port == 0 && ptr_wire.len == 0 && qtype == 28 && dns_lookup_ipv6(db, qname[..], ip6[..]);
     let found_srv = rcode == 0 && port > 0 && qtype == 33;
     let found_ptr = rcode == 0 && ptr_wire.len > 0 && qtype == 12;
     let an_cnt: u8 = if found_cname { if cname_chain_a { 2 } else { 1 } }
+        else if found_headless_a { headless_cnt as! u8 }
         else if found_a || found_aaaa || found_srv || found_ptr { 1 } else { 0 };
 
     // Header (12 bytes): RFC 4074 — return NOERROR (empty answer) for non-A/AAAA queries on existing names
@@ -805,6 +916,12 @@ fn build_dns_response(db: const kboot_orm::Db&, q: const u8[:], resp: u8[>..]&) 
             let rra: u8[10] = [0, 1, 0, 1, 0, 0, 0, 30, 0, 4];
             resp.append(rra[..]);
             resp.append(ip4[..]);
+        }
+    } else if found_headless_a {
+        let rr: u8[12] = [0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 30, 0, 4];
+        for hi in headless_cnt {
+            resp.append(rr[..]);
+            resp.append(headless_ips[hi * 4..hi * 4 + 4]);
         }
     } else if found_a {
         // Answer RR: pointer 0xC00C, Type A(1), Class IN(1), TTL 30s, RDLENGTH 4, IPv4
@@ -852,7 +969,7 @@ thread_fn serve_dns_udp(fd: i64, path: u8[]) {
         q.clear(); peer.clear();
         let n = net::recvfrom(fd,q,4096,peer,port,200);
         if n == -2 { continue; }
-        if n < 0 { abort("DNS receive failed"); }
+        if n < 0 { sleep_ms(10); continue; }
         if build_dns_response(db,q[..],ans) {
             let _ = net::sendto_some(fd,ans[..],peer[..],port);
         }
@@ -1652,7 +1769,8 @@ fn resolve_pod_named_port_db(db: const kboot_orm::Db&, pod_uid: const u8[:], pna
 
 fn connect_service(rt: const cri_runtime::RuntimeClient&, db: const kboot_orm::Db&, ns: const u8[:], svc_name: const u8[:],
                     rr_seq: i64, ip_out: u8[>..]&, port_out: i32&, service_uid: const u8[:] = "", requested: const u8[:] = "",
-                    local_node: const u8[:] = "", relay_secret: const u8[:] = "", src_ip: const u8[:] = "") -> i64 {
+                    local_node: const u8[:] = "", relay_secret: const u8[:] = "", src_ip: const u8[:] = "",
+                    aff_ip: const u8[:] = "") -> i64 {
     ip_out.clear();
     // Accepted sockets stay bound to the Service lifetime observed on accept.
     // HTTP Ingress and API proxy requests resolve the current name instead.
@@ -1754,8 +1872,9 @@ fn connect_service(rt: const cri_runtime::RuntimeClient&, db: const kboot_orm::D
     var cur .= root.first;
     while cur { count += 1; cur .= cur.next; }
     if count == 0 { return -2; }
-    let use_aff = eff_ns.len > 0 && eff_nm.len > 0 && src_ip.len > 0 && svc_session_affinity_client_ip(db, eff_ns[..], eff_nm[..]);
-    let pick = if use_aff { hash_src_ip_pick(src_ip, count) } else { (rr_seq % count + count) % count };
+    let eff_aff_ip: const u8[:] = if aff_ip.len > 0 { aff_ip } else { src_ip };
+    let use_aff = eff_ns.len > 0 && eff_nm.len > 0 && eff_aff_ip.len > 0 && svc_session_affinity_client_ip(db, eff_ns[..], eff_nm[..]);
+    let pick = if use_aff { hash_src_ip_pick(eff_aff_ip, count) } else { (rr_seq % count + count) % count };
     // Try each eligible backend once. Never replay a request after sending any bytes.
     cur .= root.first;
     for _ in pick { if !cur { return -2; } cur .= cur.next; }
@@ -1818,9 +1937,10 @@ async fn handle_service_proxy_conn(job: ServiceProxyConn, db: kboot_orm::Db, rt:
     } else {
         "10.42.0.1"
     };
+    let client_aff_ip: const u8[:] = if got_peer && peer_ip.len > 0 { peer_ip[..] } else { "127.0.0.1" };
     var pod_ip: u8[>..] = [];
     var pod_port: i32 = 0;
-    let ufd = connect_service(rt,db,"","",job.rr_seq,pod_ip,pod_port,job.service_uid[..],"",local_node,relay_secret,eff_src_ip);
+    let ufd = connect_service(rt,db,"","",job.rr_seq,pod_ip,pod_port,job.service_uid[..],"",local_node,relay_secret,eff_src_ip,client_aff_ip);
     if ufd == -2 {
         await proxy_error(fd,503,"k3s proxy: no endpoints\n");
         return;
@@ -2402,7 +2522,7 @@ fn sync_overlay_routes_local(db: const kboot_orm::Db&, local_node: const u8[:], 
     for i in active.len {
         if active[i].kind == 3 || active[i].kind == 4 {
             format(manifest, active[i].vip[..], " ", active[i].vport, " 127.0.0.1 ", active[i].listen_port, " udp\n");
-        } else if active[i].kind == 2 {
+        } else if active[i].kind == 1 || active[i].kind == 2 {
             format(manifest, active[i].vip[..], " ", active[i].vport, " 127.0.0.1 ", active[i].listen_port, " src\n");
         } else {
             format(manifest, active[i].vip[..], " ", active[i].vport, " 127.0.0.1 ", active[i].listen_port, "\n");
@@ -2470,7 +2590,7 @@ async fn overlay_receive(ch: channel::Channel<OverlayProxyConn>, routes: channel
         let fd = job.client_fd;
         if fd <= 0 { continue; }
         var request = OverlayDial { job: job, reply: reply };
-        if job.kind == 2 {
+        if job.kind == 1 || job.kind == 2 {
             var src_line: u8[>..] = [];
             let _ = net::set_timeout(fd, 5000, 5000);
             if node_relay::read_line(fd, src_line, 64) && starts_with(src_line[..], "SRC ") && src_line.len > 4 {
@@ -2504,7 +2624,7 @@ async fn overlay_dial_loop(routes: channel::Channel<OverlayDial>, wdb: kboot_orm
         let job = request.job;
         var ufd: i64 = -1;
         if job.kind == 1 {
-            ufd = dial_backend(wdb, rt, job.vip[..], job.pod_uid[..], job.vport, local_node[..], relay_secret[..]);
+            ufd = dial_backend(wdb, rt, job.vip[..], job.pod_uid[..], job.vport, local_node[..], relay_secret[..], request.source_ip[..]);
         } else if job.kind == 2 {
             var pip: u8[>..] = []; var pport: i32 = 0;
             let eff_sp = if job.svc_port > 0 { job.svc_port } else { job.vport };

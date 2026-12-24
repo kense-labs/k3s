@@ -75,6 +75,32 @@ fn pod_resource_requests(pod_extra: const u8[:], cpu_m_out: i64&, mem_b_out: i64
     if ms.len > 0 { let v = pod_wire::quantity(ms, false); if v > 0 { mem_b_out = v; } }
 }
 
+fn node_capacity_cpu_mem(db: const kboot_orm::Db&, node_name: const u8[:], cap_cpu_out: i64&, cap_mem_out: i64&) {
+    cap_cpu_out = 4000;
+    cap_mem_out = 4096 * 1048576;
+    var nst_ov: u8[>..] = [];
+    let has_nst, _ = generic_store::qry_get(db, "_internal/node-status", "", node_name, nst_ov);
+    if !has_nst || nst_ov.len <= 2 { return; }
+    var nn: json::Node[>..] = []; var nb: u8[>..] = [];
+    let nr, ne = json::parse(nst_ov[..], nn, nb);
+    if ne.len > 0 || !nr { return; }
+    let st_nd = json::member(nr, "status");
+    let alloc = if st_nd { json::member(st_nd, "allocatable") } else { null };
+    let cap_nd = if st_nd { json::member(st_nd, "capacity") } else { null };
+    let src = if alloc { alloc } else { cap_nd };
+    if !src { return; }
+    let cs = jstr(src, "cpu");
+    if cs.len > 0 {
+        let cv = pod_wire::quantity(cs, true);
+        if cv > 0 { cap_cpu_out = cv; }
+    }
+    let ms = jstr(src, "memory");
+    if ms.len > 0 {
+        let mv = pod_wire::quantity(ms, false);
+        if mv > 0 { cap_mem_out = mv; }
+    }
+}
+
 fn pod_fits_resources(used_cpu: i64, req_cpu: i64, cap_cpu: i64,
                       used_mem: i64, req_mem: i64, cap_mem: i64) -> bool {
     return used_cpu + req_cpu <= cap_cpu && used_mem + req_mem <= cap_mem;
@@ -170,15 +196,26 @@ fn node_fits_extended_resources(db: const kboot_orm::Db&, node_name: const u8[:]
     let res = json::member(ex, "resources");
     let reqs = if res { json::member(res, "requests") } else { null };
     let lims = if res { json::member(res, "limits") } else { null };
-    let src_m = if reqs && reqs.first { reqs } else if lims && lims.first { lims } else { null };
-    if !src_m { return true; }
+    if !reqs && !lims { return true; }
+    // Check BOTH requests and limits for extended resources (e.g. requests.cpu + limits["nvidia.com/gpu"]).
     var has_ext = false;
-    var f0 .= src_m.first;
-    while f0 {
-        if f0.key != "cpu" && f0.key != "memory" && f0.key != "ephemeral-storage" && f0.key != "pods" {
-            has_ext = true; break;
+    if reqs {
+        var f0 .= reqs.first;
+        while f0 {
+            if f0.key != "cpu" && f0.key != "memory" && f0.key != "ephemeral-storage" && f0.key != "pods" {
+                has_ext = true; break;
+            }
+            f0 .= f0.next;
         }
-        f0 .= f0.next;
+    }
+    if !has_ext && lims {
+        var f0 .= lims.first;
+        while f0 {
+            if f0.key != "cpu" && f0.key != "memory" && f0.key != "ephemeral-storage" && f0.key != "pods" {
+                has_ext = true; break;
+            }
+            f0 .= f0.next;
+        }
     }
     if !has_ext { return true; }
     var nst_ov: u8[>..] = [];
@@ -190,35 +227,41 @@ fn node_fits_extended_resources(db: const kboot_orm::Db&, node_name: const u8[:]
     let alloc = if st_nd { json::member(st_nd, "allocatable") } else { null };
     let cap_nd = if st_nd { json::member(st_nd, "capacity") } else { null };
     if !alloc && !cap_nd { return false; }
-    var f .= src_m.first;
-    while f {
-        if f.key != "cpu" && f.key != "memory" && f.key != "ephemeral-storage" && f.key != "pods" {
-            let rv_s, rok = json::as_string(f);
-            let rv_i, ri_ok = json::as_i64(f);
-            var req_v: i64 = 0; var rv_ok = false;
-            if rok { req_v = parse_k8s_ext_qty(rv_s, rv_ok); } else if ri_ok { req_v = rv_i; rv_ok = true; }
-            if rv_ok && req_v > 0 {
-                let am_n = if alloc { json::member(alloc, f.key) } else { null };
-                let cm_n = if !am_n && cap_nd { json::member(cap_nd, f.key) } else { null };
-                let val_n = if am_n { am_n } else { cm_n };
-                let av_s, as_ok = json::as_string(val_n);
-                let av_i, ai_ok = json::as_i64(val_n);
-                var cap_v: i64 = 0; var av_ok = false;
-                if as_ok { cap_v = parse_k8s_ext_qty(av_s, av_ok); } else if ai_ok { cap_v = av_i; av_ok = true; }
-                if !av_ok || cap_v < req_v { return false; }
-                var used_v: i64 = 0;
-                for pi in pods.len {
-                    let p = pods[pi];
-                    if p.deletion_timestamp_ms > 0 || p.node_name[..] != node_name || p.phase[..] == "Succeeded" || p.phase[..] == "Failed" { continue; }
-                    var skipped = false;
-                    for si in skip_victims.len { if skip_victims[si] == pi { skipped = true; break; } }
-                    if skipped { continue; }
-                    used_v += pod_ext_resource_req(p.extra[..], f.key);
+    for pass in 2 {
+        let src_m = if pass == 0 { reqs } else { lims };
+        if !src_m { continue; }
+        var f .= src_m.first;
+        while f {
+            if f.key != "cpu" && f.key != "memory" && f.key != "ephemeral-storage" && f.key != "pods" {
+                // On limits pass, skip keys already checked in requests pass.
+                if pass == 1 && reqs && json::member(reqs, f.key) != null { f .= f.next; continue; }
+                let rv_s, rok = json::as_string(f);
+                let rv_i, ri_ok = json::as_i64(f);
+                var req_v: i64 = 0; var rv_ok = false;
+                if rok { req_v = parse_k8s_ext_qty(rv_s, rv_ok); } else if ri_ok { req_v = rv_i; rv_ok = true; }
+                if rv_ok && req_v > 0 {
+                    let am_n = if alloc { json::member(alloc, f.key) } else { null };
+                    let cm_n = if !am_n && cap_nd { json::member(cap_nd, f.key) } else { null };
+                    let val_n = if am_n { am_n } else { cm_n };
+                    let av_s, as_ok = json::as_string(val_n);
+                    let av_i, ai_ok = json::as_i64(val_n);
+                    var cap_v: i64 = 0; var av_ok = false;
+                    if as_ok { cap_v = parse_k8s_ext_qty(av_s, av_ok); } else if ai_ok { cap_v = av_i; av_ok = true; }
+                    if !av_ok || cap_v < req_v { return false; }
+                    var used_v: i64 = 0;
+                    for pi in pods.len {
+                        let p = pods[pi];
+                        if p.deletion_timestamp_ms > 0 || p.node_name[..] != node_name || p.phase[..] == "Succeeded" || p.phase[..] == "Failed" { continue; }
+                        var skipped = false;
+                        for si in skip_victims.len { if skip_victims[si] == pi { skipped = true; break; } }
+                        if skipped { continue; }
+                        used_v += pod_ext_resource_req(p.extra[..], f.key);
+                    }
+                    if used_v + req_v > cap_v { return false; }
                 }
-                if used_v + req_v > cap_v { return false; }
             }
+            f .= f.next;
         }
-        f .= f.next;
     }
     return true;
 }
@@ -302,14 +345,29 @@ fn pod_matches_selector(pod_labels_json: const u8[:], selector: json::Node?) -> 
     return true;
 }
 
+fn pod_in_term_namespaces(pod_ns: const u8[:], self_ns: const u8[:], ns_list: json::Node?) -> bool {
+    if ns_list && ns_list.first {
+        var cur .= ns_list.first;
+        while cur {
+            let ns_s, ok = json::as_string(cur);
+            if ok && ns_s == pod_ns { return true; }
+            cur .= cur.next;
+        }
+        return false;
+    }
+    return self_ns.len == 0 || pod_ns == self_ns;
+}
+
 fn count_matching_pods_in_domain(nodes: const cluster_ctx::NodeAggregate[:], pods: const workload_ctx::PodAggregate[:],
-                                 topo_key: const u8[:], topo_val: const u8[:], selector: json::Node?) -> i64 {
+                                 topo_key: const u8[:], topo_val: const u8[:], selector: json::Node?,
+                                 self_ns: const u8[:] = "", ns_list: json::Node? = null) -> i64 {
     var cnt: i64 = 0;
     var lv: u8[>..] = [];
     for pi in pods.len {
         let p = pods[pi];
         if p.deletion_timestamp_ms > 0 || p.node_name.len == 0 ||
            p.phase[..] == "Succeeded" || p.phase[..] == "Failed" { continue; }
+        if !pod_in_term_namespaces(p.ns[..], self_ns, ns_list) { continue; }
         if !pod_matches_selector(p.labels_json[..], selector) { continue; }
         for ni in nodes.len {
             if nodes[ni].name[..] == p.node_name[..] {
@@ -323,7 +381,7 @@ fn count_matching_pods_in_domain(nodes: const cluster_ctx::NodeAggregate[:], pod
 
 fn node_matches_pod_affinity_and_spread(nodes: const cluster_ctx::NodeAggregate[:], ni: i64,
                                         pods: const workload_ctx::PodAggregate[:],
-                                        pod_extra: const u8[:]) -> bool {
+                                        pod_extra: const u8[:], pod_ns: const u8[:] = "") -> bool {
     if pod_extra.len <= 2 { return true; }
     if find(pod_extra, "\"podAffinity\"") < 0 && find(pod_extra, "\"podAntiAffinity\"") < 0 &&
        find(pod_extra, "\"topologySpreadConstraints\"") < 0 { return true; }
@@ -338,9 +396,10 @@ fn node_matches_pod_affinity_and_spread(nodes: const cluster_ctx::NodeAggregate[
             while term {
                 let tk = jstr(term, "topologyKey");
                 let sel = json::member(term, "labelSelector");
+                let nsl = json::member(term, "namespaces");
                 var lv: u8[>..] = [];
                 if tk.len > 0 && sel && node_label_value(nodes[ni], tk, lv) {
-                    if count_matching_pods_in_domain(nodes, pods, tk, lv[..], sel) > 0 { return false; }
+                    if count_matching_pods_in_domain(nodes, pods, tk, lv[..], sel, pod_ns, nsl) > 0 { return false; }
                 }
                 term .= term.next;
             }
@@ -351,9 +410,10 @@ fn node_matches_pod_affinity_and_spread(nodes: const cluster_ctx::NodeAggregate[
             while term {
                 let tk = jstr(term, "topologyKey");
                 let sel = json::member(term, "labelSelector");
+                let nsl = json::member(term, "namespaces");
                 var lv: u8[>..] = [];
                 if tk.len > 0 && sel {
-                    if !node_label_value(nodes[ni], tk, lv) || count_matching_pods_in_domain(nodes, pods, tk, lv[..], sel) == 0 {
+                    if !node_label_value(nodes[ni], tk, lv) || count_matching_pods_in_domain(nodes, pods, tk, lv[..], sel, pod_ns, nsl) == 0 {
                         return false;
                     }
                 }
@@ -373,13 +433,13 @@ fn node_matches_pod_affinity_and_spread(nodes: const cluster_ctx::NodeAggregate[
             var lv: u8[>..] = [];
             if tk.len > 0 && sok && skew >= 1 && sel {
                 if !node_label_value(nodes[ni], tk, lv) { return false; }
-                let cur_cnt = count_matching_pods_in_domain(nodes, pods, tk, lv[..], sel);
+                let cur_cnt = count_matching_pods_in_domain(nodes, pods, tk, lv[..], sel, pod_ns, null);
                 var min_cnt = cur_cnt;
                 var olv: u8[>..] = [];
                 for oj in nodes.len {
                     if !nodes[oj].ready || !nodes[oj].schedulable { continue; }
                     if node_label_value(nodes[oj], tk, olv) {
-                        let oc = count_matching_pods_in_domain(nodes, pods, tk, olv[..], sel);
+                        let oc = count_matching_pods_in_domain(nodes, pods, tk, olv[..], sel, pod_ns, null);
                         if oc < min_cnt { min_cnt = oc; }
                     }
                 }
@@ -590,14 +650,24 @@ fn try_preempt_for_pod(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                        pod: const workload_ctx::PodAggregate&, pod_pri: i64,
                        req_cpu: i64, req_mem: i64, local_node: const u8[:], now_ms: i64,
                        corr: const kboot_ddd::CorrelationContext&) -> i64 {
-    let cap_cpu: i64 = 4000;
-    let cap_mem: i64 = 4096 * 1048576;
-    if pod_pri <= 0 || req_cpu > cap_cpu || req_mem > cap_mem { return -1; }
+    if pod_pri <= 0 { return -1; }
     if find(pod.extra[..], "\"preemptionPolicy\":\"Never\"") >= 0 { return -1; }
+    // Snapshot PDB remaining disruption budgets so a single preemption round never violates cumulative PDB budgets.
+    var all_pdbs: enterprise_service::PdbRecord[>..] = [];
+    let _ = enterprise_service::qry_list_pdbs(db, "", all_pdbs);
+    var pdb_base_allow: i64[>..] = [];
+    for pi in all_pdbs.len {
+        var exp: i64 = 0; var hlth: i64 = 0; var des: i64 = 0; var allow: i64 = 0;
+        enterprise_service::pdb_compute_health(db, all_pdbs[pi], exp, hlth, des, allow);
+        pdb_base_allow.push(allow);
+    }
     for ni in nodes.len {
         if pod.pvc_name.len > 0 && local_node.len > 0 && nodes[ni].name[..] != local_node { continue; }
         if !nodes[ni].ready || !nodes[ni].schedulable || nodes[ni].lease_expires_at_ms < now_ms { continue; }
-        if !node_matches_pod_constraints(nodes[ni], pod.extra[..]) || !node_matches_pod_affinity_and_spread(nodes, ni, pods[..], pod.extra[..]) { continue; }
+        var cap_cpu: i64 = 0; var cap_mem: i64 = 0;
+        node_capacity_cpu_mem(db, nodes[ni].name[..], cap_cpu, cap_mem);
+        if req_cpu > cap_cpu || req_mem > cap_mem { continue; }
+        if !node_matches_pod_constraints(nodes[ni], pod.extra[..]) || !node_matches_pod_affinity_and_spread(nodes, ni, pods[..], pod.extra[..], pod.ns[..]) { continue; }
         var free_cpu = used_cpu[ni];
         var free_mem = used_mem[ni];
         var cand_idx: i64[>..] = [];
@@ -608,7 +678,6 @@ fn try_preempt_for_pod(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
             if vp.ns[..] == "kube-system" || vp.ns[..] == "conformance" { continue; }
             let vpri = pod_priority_value(vp.extra[..], pcs);
             if vpri >= pod_pri { continue; }
-            if !enterprise_service::pdb_allows_eviction(db, vp) { continue; }
             var vc: i64 = 0; var vm: i64 = 0;
             pod_resource_requests(vp.extra[..], vc, vm);
             let has_ext_v = pod_requests_any_ext_resource(vp.extra[..]);
@@ -631,19 +700,36 @@ fn try_preempt_for_pod(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
             cand_pri[cj + 1] = k_pri;
             ci += 1;
         }
+        var pdb_rem: i64[>..] = [];
+        for pi in pdb_base_allow.len { pdb_rem.push(pdb_base_allow[pi]); }
         var victims: i64[>..] = [];
         for si in cand_idx.len {
             let vi = cand_idx[si];
+            let vp = pods[vi];
+            var pdb_ok = true;
+            for pi in all_pdbs.len {
+                if all_pdbs[pi].ns[..] == vp.ns[..] && enterprise_service::pdb_pod_matches_sel_json(db, all_pdbs[pi], vp.labels_json[..]) {
+                    if pdb_rem[pi] <= 0 { pdb_ok = false; break; }
+                }
+            }
+            if !pdb_ok { continue; }
+            for pi in all_pdbs.len {
+                if all_pdbs[pi].ns[..] == vp.ns[..] && enterprise_service::pdb_pod_matches_sel_json(db, all_pdbs[pi], vp.labels_json[..]) {
+                    pdb_rem[pi] -= 1;
+                }
+            }
             var vc: i64 = 0; var vm: i64 = 0;
-            pod_resource_requests(pods[vi].extra[..], vc, vm);
+            pod_resource_requests(vp.extra[..], vc, vm);
             victims.push(vi);
             free_cpu -= vc;
             free_mem -= vm;
             if pod_fits_resources(free_cpu, req_cpu, cap_cpu, free_mem, req_mem, cap_mem) &&
-               node_fits_extended_resources(db, nodes[ni].name[..], pods[..], pod.extra[..], victims[..]) { break; }
+               node_fits_extended_resources(db, nodes[ni].name[..], pods[..], pod.extra[..], victims[..]) &&
+               !node_has_hostport_conflict_skip(nodes[ni].name[..], pods[..], pod.extra[..], victims[..]) { break; }
         }
         if victims.len > 0 && pod_fits_resources(free_cpu, req_cpu, cap_cpu, free_mem, req_mem, cap_mem) &&
-           node_fits_extended_resources(db, nodes[ni].name[..], pods[..], pod.extra[..], victims[..]) {
+           node_fits_extended_resources(db, nodes[ni].name[..], pods[..], pod.extra[..], victims[..]) &&
+           !node_has_hostport_conflict_skip(nodes[ni].name[..], pods[..], pod.extra[..], victims[..]) {
             for k in victims.len {
                 let vi = victims[k];
                 mark_pod_preempted_condition(db, pods[vi], now_ms);
@@ -729,7 +815,7 @@ fn pod_collect_host_ports(extra: const u8[:], ports_out: i64[16]&, protos_out: i
     return cnt;
 }
 
-fn node_has_hostport_conflict(node_name: const u8[:], pods: const workload_ctx::PodAggregate[:], candidate_extra: const u8[:]) -> bool {
+fn node_has_hostport_conflict_skip(node_name: const u8[:], pods: const workload_ctx::PodAggregate[:], candidate_extra: const u8[:], skip_victims: const i64[:]) -> bool {
     var want_p: i64[16] = [0; 16]; var want_pr: i32[16] = [0; 16]; var want_ip: u8[..47][16] = [""; 16];
     let wcnt = pod_collect_host_ports(candidate_extra, want_p, want_pr, want_ip);
     if wcnt == 0 { return false; }
@@ -737,6 +823,9 @@ fn node_has_hostport_conflict(node_name: const u8[:], pods: const workload_ctx::
         let p = pods[i];
         if p.deletion_timestamp_ms > 0 || p.node_name[..] != node_name ||
            p.phase[..] == "Succeeded" || p.phase[..] == "Failed" { continue; }
+        var skipped = false;
+        for si in skip_victims.len { if skip_victims[si] == i { skipped = true; break; } }
+        if skipped { continue; }
         var used_p: i64[16] = [0; 16]; var used_pr: i32[16] = [0; 16]; var used_ip: u8[..47][16] = [""; 16];
         let ucnt = pod_collect_host_ports(p.extra[..], used_p, used_pr, used_ip);
         for wi in wcnt {
@@ -752,6 +841,11 @@ fn node_has_hostport_conflict(node_name: const u8[:], pods: const workload_ctx::
         }
     }
     return false;
+}
+
+fn node_has_hostport_conflict(node_name: const u8[:], pods: const workload_ctx::PodAggregate[:], candidate_extra: const u8[:]) -> bool {
+    var empty: i64[>..] = [];
+    return node_has_hostport_conflict_skip(node_name, pods, candidate_extra, empty[..]);
 }
 
 fn schedule_pending_pods_local(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
@@ -777,7 +871,7 @@ fn schedule_pending_pods_local(db: const kboot_orm::Db&, hub: kboot_realtime::Wa
     var pending_pri: i64[>..] = [];
     var pcs: enterprise_service::PriorityClassRecord[>..] = [];
     for pi in pods.len {
-        if pods[pi].phase[..] == "Pending" {
+        if pods[pi].phase[..] == "Pending" && pods[pi].deletion_timestamp_ms == 0 && pods[pi].node_name.len == 0 {
             if pending_idx.len == 0 { let _ = enterprise_service::qry_list_priority_classes(db, pcs); }
             pending_idx.push(pi);
             pending_pri.push(pod_priority_value(pods[pi].extra[..], pcs[..]));
@@ -825,14 +919,14 @@ fn schedule_pending_pods_local(db: const kboot_orm::Db&, hub: kboot_realtime::Wa
             if pod.pvc_name.len > 0 && local_node.len > 0 && nodes[ni].name[..] != local_node { continue; }
             let load = loads[ni];
             let spec = cluster_ctx::spec_node_schedulable(nodes[ni], load, now_ms);
-            let cap_cpu: i64 = 4000;
-            let cap_mem: i64 = 4096 * 1048576;
+            var cap_cpu: i64 = 0; var cap_mem: i64 = 0;
+            node_capacity_cpu_mem(db, nodes[ni].name[..], cap_cpu, cap_mem);
             var no_skip: i64[>..] = [];
             if spec.satisfied && pod_fits_resources(used_cpu[ni], req_cpu, cap_cpu, used_mem[ni], req_mem, cap_mem) &&
                node_fits_extended_resources(db, nodes[ni].name[..], pods[..], pod.extra[..], no_skip[..]) &&
                node_matches_pod_constraints(nodes[ni], pod.extra[..]) &&
                !node_has_hostport_conflict(nodes[ni].name[..], pods[..], pod.extra[..]) &&
-               node_matches_pod_affinity_and_spread(nodes[..], ni, pods[..], pod.extra[..]) {
+               node_matches_pod_affinity_and_spread(nodes[..], ni, pods[..], pod.extra[..], pod.ns[..]) {
                 let score = node_soft_affinity_score(nodes[ni], pod.extra[..]) * 100 - load;
                 if score > best_score {
                     best_score = score;

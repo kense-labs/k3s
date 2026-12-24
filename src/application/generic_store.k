@@ -38,6 +38,7 @@ recursive fn write_json(node: json::Node?, out: u8[>..]&, depth: i32) {
     match node.val {
         Str s => { json::format_string(out, s.s); },
         Int n => { format(out, n.v); },
+        Num f => { format(out, f.v); },
         Bool b => { out.append(if b.v { "true" } else { "false" }); },
         Arr => {
             out.push('[');
@@ -510,6 +511,15 @@ fn qry_watch_events_tracked(db: const kboot_orm::Db&, gvk_key: const u8[:], ns: 
             cnt += 1;
         }
     }
+    // Compact deleted tombstones so long-lived selector watches stay O(live) instead of O(churn).
+    var widx: i64 = 0;
+    for ri in tracked_keys.len {
+        if tracked_keys[ri].len > 0 {
+            if widx != ri { tracked_keys[widx] = tracked_keys[ri]; }
+            widx += 1;
+        }
+    }
+    if widx < tracked_keys.len { tracked_keys.resize(widx); }
     return cnt;
 }
 
@@ -561,6 +571,10 @@ fn cmd_create(db: const kboot_orm::Db&, gvk_key: const u8[:], api_ver: const u8[
         kboot_ddd::uuid_v4(raw_u);
         meta.id = kboot_ddd::clip(raw_u[..], 63);
     }
+    let berr = kboot_orm::db_begin(db);
+    if kboot_ddd::is_err(berr) { return berr; }
+    var committed = false;
+    defer { if !committed { let _ = kboot_orm::db_rollback(db); } }
     let rv, rerr = schema::next_rv(db);
     if kboot_ddd::is_err(rerr) { return rerr; }
     if !normalize_doc(raw_body, api_ver, kind, ns, nm[..], meta.id[..], rv, 1, meta.created_at_ms, out_doc) {
@@ -593,6 +607,9 @@ fn cmd_create(db: const kboot_orm::Db&, gvk_key: const u8[:], api_ver: const u8[
         return kboot_ddd::err_not_found("namespace",ns);
     }
     record_watch_event(db, rv, gvk_key, ns, nm[..], "ADDED", out_doc[..]);
+    let cerr = kboot_orm::db_commit(db);
+    if kboot_ddd::is_err(cerr) { out_doc.clear(); return cerr; }
+    committed = true;
     return kboot_ddd::ok_err();
 }
 
@@ -693,21 +710,41 @@ fn cmd_update(db: const kboot_orm::Db&, gvk_key: const u8[:], api_ver: const u8[
               ns: const u8[:], name: const u8[:], body: const u8[:], is_patch: bool,
               out_doc: u8[>..]&) -> kboot_ddd::DomainError {
     out_doc.clear();
-    let qst, qerr = kboot_orm::db_prepare(db, "SELECT id, body_json, version, created_at_ms FROM k3s_generic_docs WHERE gvk_key=? AND namespace=? AND name=?");
+    let berr_tx = kboot_orm::db_begin(db);
+    if kboot_ddd::is_err(berr_tx) { return berr_tx; }
+    var committed = false;
+    defer { if !committed { let _ = kboot_orm::db_rollback(db); } }
+    let qst, qerr = kboot_orm::db_prepare(db, "SELECT id, body_json, version, created_at_ms, rv FROM k3s_generic_docs WHERE gvk_key=? AND namespace=? AND name=?");
     if kboot_ddd::is_err(qerr) { return qerr; }
     let _ = kboot_orm::sqlite_bind_text(qst, 1, gvk_key);
     let _ = kboot_orm::sqlite_bind_text(qst, 2, ns);
     let _ = kboot_orm::sqlite_bind_text(qst, 3, name);
     var id_s: u8[>..] = []; var cur_doc: u8[>..] = [];
-    var cur_ver: i64 = 0; var created_ms: i64 = 0;
+    var cur_ver: i64 = 0; var created_ms: i64 = 0; var cur_rv: i64 = 0;
     let found = kboot_orm::sqlite_step(qst) == kboot_orm::SQLITE_ROW;
     if found {
         col_s(qst, 0, id_s); col_s(qst, 1, cur_doc);
         cur_ver = kboot_orm::sqlite_col_int(qst, 2);
         created_ms = kboot_orm::sqlite_col_int(qst, 3);
+        cur_rv = kboot_orm::sqlite_col_int(qst, 4);
     }
     kboot_orm::sqlite_finalize(qst);
     if !found { return kboot_ddd::err_not_found(kind, name); }
+
+    // Enforce optimistic concurrency CAS when a non-patch PUT supplies metadata.resourceVersion.
+    if !is_patch && body.len > 2 {
+        var in_n: json::Node[>..] = []; var in_b: u8[>..] = [];
+        let in_r, in_e = json::parse(body, in_n, in_b);
+        if in_e.len == 0 && in_r {
+            let want_rv_s = jstr(json::member(in_r, "metadata"), "resourceVersion");
+            if want_rv_s.len > 0 {
+                let want_rv, ok_rv = parse_int(want_rv_s);
+                if !ok_rv || want_rv != cur_rv {
+                    return kboot_ddd::err_conflict("resource_version_conflict", name);
+                }
+            }
+        }
+    }
 
     var merged: u8[>..] = [];
     if is_patch {
@@ -742,7 +779,7 @@ fn cmd_update(db: const kboot_orm::Db&, gvk_key: const u8[:], api_ver: const u8[
     if !normalize_doc(merged[..], api_ver, kind, ns, name, id_s[..], rv, next_ver, created_ms, out_doc) {
         return kboot_ddd::err_validation("body", "failed normalizing updated document");
     }
-    let ust, uerr = kboot_orm::db_prepare(db, "UPDATE k3s_generic_docs SET body_json=?, rv=?, version=?, updated_at_ms=? WHERE gvk_key=? AND namespace=? AND name=?");
+    let ust, uerr = kboot_orm::db_prepare(db, "UPDATE k3s_generic_docs SET body_json=?, rv=?, version=?, updated_at_ms=? WHERE gvk_key=? AND namespace=? AND name=? AND version=?");
     if kboot_ddd::is_err(uerr) { return uerr; }
     defer kboot_orm::sqlite_finalize(ust);
     let _ = kboot_orm::sqlite_bind_text(ust, 1, out_doc[..]);
@@ -752,27 +789,139 @@ fn cmd_update(db: const kboot_orm::Db&, gvk_key: const u8[:], api_ver: const u8[
     let _ = kboot_orm::sqlite_bind_text(ust, 5, gvk_key);
     let _ = kboot_orm::sqlite_bind_text(ust, 6, ns);
     let _ = kboot_orm::sqlite_bind_text(ust, 7, name);
+    let _ = kboot_orm::sqlite_bind_int(ust, 8, cur_ver);
     if kboot_orm::sqlite_step(ust) != kboot_orm::SQLITE_DONE {
         return kboot_ddd::err_infra("doc_update", "failed updating document");
     }
-    record_watch_event(db, rv, gvk_key, ns, name, "MODIFIED", out_doc[..]);
+    if kboot_orm::sqlite_changes(db.handle) != 1 {
+        out_doc.clear();
+        return kboot_ddd::err_conflict("resource_version_conflict", name);
+    }
+    if !starts_with(gvk_key, "_internal/") && doc_has_deletion_timestamp(out_doc[..]) && !doc_has_finalizers(out_doc[..]) {
+        let dst, derr = kboot_orm::db_prepare(db, "DELETE FROM k3s_generic_docs WHERE gvk_key=? AND namespace=? AND name=?");
+        if !kboot_ddd::is_err(derr) {
+            let _ = kboot_orm::sqlite_bind_text(dst, 1, gvk_key);
+            let _ = kboot_orm::sqlite_bind_text(dst, 2, ns);
+            let _ = kboot_orm::sqlite_bind_text(dst, 3, name);
+            let _ = kboot_orm::sqlite_step(dst);
+            kboot_orm::sqlite_finalize(dst);
+            record_watch_event(db, rv, gvk_key, ns, name, "DELETED", out_doc[..]);
+        }
+    } else {
+        record_watch_event(db, rv, gvk_key, ns, name, "MODIFIED", out_doc[..]);
+    }
+    let cerr = kboot_orm::db_commit(db);
+    if kboot_ddd::is_err(cerr) { out_doc.clear(); return cerr; }
+    committed = true;
     return kboot_ddd::ok_err();
+}
+
+fn doc_has_finalizers(doc: const u8[:]) -> bool {
+    if doc.len < 2 || find(doc, "\"finalizers\"") < 0 { return false; }
+    var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
+    let root, err = json::parse(doc, nodes, buf);
+    if err.len > 0 || !root { return false; }
+    let fins = json::member(json::member(root, "metadata"), "finalizers");
+    return fins != null && fins.first != null;
+}
+
+fn doc_has_deletion_timestamp(doc: const u8[:]) -> bool {
+    if doc.len < 2 || find(doc, "\"deletionTimestamp\"") < 0 { return false; }
+    var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
+    let root, err = json::parse(doc, nodes, buf);
+    if err.len > 0 || !root { return false; }
+    return jstr(json::member(root, "metadata"), "deletionTimestamp").len > 0;
 }
 
 fn cmd_delete(db: const kboot_orm::Db&, gvk_key: const u8[:], kind: const u8[:],
               ns: const u8[:], name: const u8[:], out_doc: u8[>..]&) -> kboot_ddd::DomainError {
-    let found, gerr = qry_get(db, gvk_key, ns, name, out_doc);
-    if kboot_ddd::is_err(gerr) { return gerr; }
+    let berr_tx = kboot_orm::db_begin(db);
+    if kboot_ddd::is_err(berr_tx) { return berr_tx; }
+    var committed = false;
+    defer { if !committed { let _ = kboot_orm::db_rollback(db); } }
+    let qst, qerr = kboot_orm::db_prepare(db, "SELECT id, body_json, version, created_at_ms FROM k3s_generic_docs WHERE gvk_key=? AND namespace=? AND name=?");
+    if kboot_ddd::is_err(qerr) { return qerr; }
+    let _ = kboot_orm::sqlite_bind_text(qst, 1, gvk_key);
+    let _ = kboot_orm::sqlite_bind_text(qst, 2, ns);
+    let _ = kboot_orm::sqlite_bind_text(qst, 3, name);
+    var id_s: u8[>..] = []; var cur_ver: i64 = 0; var created_ms: i64 = 0;
+    out_doc.clear();
+    let found = kboot_orm::sqlite_step(qst) == kboot_orm::SQLITE_ROW;
+    if found {
+        col_s(qst, 0, id_s); col_s(qst, 1, out_doc);
+        cur_ver = kboot_orm::sqlite_col_int(qst, 2);
+        created_ms = kboot_orm::sqlite_col_int(qst, 3);
+    }
+    kboot_orm::sqlite_finalize(qst);
     if !found { return kboot_ddd::err_not_found(kind, name); }
-    let drv, _ = schema::next_rv(db);
+
+    // Honor metadata.finalizers on non-internal resources: set deletionTimestamp instead of hard-deleting.
+    if !starts_with(gvk_key, "_internal/") && doc_has_finalizers(out_doc[..]) {
+        if !doc_has_deletion_timestamp(out_doc[..]) {
+            let now_m = kboot_ddd::now_ms();
+            var ts: u8[>..] = []; format_ts(now_m, ts);
+            var patch: u8[>..] = [];
+            patch.append("{\"metadata\":{\"deletionTimestamp\":");
+            json::format_string(patch, ts[..]);
+            patch.append("}}");
+            var bn: json::Node[>..] = []; var bb: u8[>..] = [];
+            var pn: json::Node[>..] = []; var pb: u8[>..] = [];
+            let br, be = json::parse(out_doc[..], bn, bb);
+            let pr, pe = json::parse(patch[..], pn, pb);
+            if be.len == 0 && pe.len == 0 && br && pr {
+                var merged: u8[>..] = [];
+                merge_json_nodes(br, pr, merged, 0);
+                let api_v = jstr(br, "apiVersion");
+                let rv, rerr = schema::next_rv(db);
+                if kboot_ddd::is_err(rerr) { return rerr; }
+                var updated: u8[>..] = [];
+                if normalize_doc(merged[..], api_v, kind, ns, name, id_s[..], rv, cur_ver + 1, created_ms, updated) {
+                    let ust, uerr = kboot_orm::db_prepare(db, "UPDATE k3s_generic_docs SET body_json=?, rv=?, version=?, updated_at_ms=? WHERE gvk_key=? AND namespace=? AND name=? AND version=?");
+                    if kboot_ddd::is_err(uerr) { return uerr; }
+                    defer kboot_orm::sqlite_finalize(ust);
+                    let _ = kboot_orm::sqlite_bind_text(ust, 1, updated[..]);
+                    let _ = kboot_orm::sqlite_bind_int(ust, 2, rv);
+                    let _ = kboot_orm::sqlite_bind_int(ust, 3, cur_ver + 1);
+                    let _ = kboot_orm::sqlite_bind_int(ust, 4, now_m);
+                    let _ = kboot_orm::sqlite_bind_text(ust, 5, gvk_key);
+                    let _ = kboot_orm::sqlite_bind_text(ust, 6, ns);
+                    let _ = kboot_orm::sqlite_bind_text(ust, 7, name);
+                    let _ = kboot_orm::sqlite_bind_int(ust, 8, cur_ver);
+                    if kboot_orm::sqlite_step(ust) != kboot_orm::SQLITE_DONE {
+                        return kboot_ddd::err_infra("doc_delete", "failed marking deletionTimestamp");
+                    }
+                    out_doc.clear();
+                    out_doc.append(updated[..]);
+                    record_watch_event(db, rv, gvk_key, ns, name, "MODIFIED", out_doc[..]);
+                }
+            }
+        }
+        let cerr = kboot_orm::db_commit(db);
+        if kboot_ddd::is_err(cerr) { out_doc.clear(); return cerr; }
+        committed = true;
+        return kboot_ddd::ok_err();
+    }
+
+    let drv, rerr = schema::next_rv(db);
+    if kboot_ddd::is_err(rerr) { return rerr; }
     let stmt, err = kboot_orm::db_prepare(db, "DELETE FROM k3s_generic_docs WHERE gvk_key=? AND namespace=? AND name=?");
     if kboot_ddd::is_err(err) { return err; }
     defer kboot_orm::sqlite_finalize(stmt);
     let _ = kboot_orm::sqlite_bind_text(stmt, 1, gvk_key);
     let _ = kboot_orm::sqlite_bind_text(stmt, 2, ns);
     let _ = kboot_orm::sqlite_bind_text(stmt, 3, name);
-    let _ = kboot_orm::sqlite_step(stmt);
+    if kboot_orm::sqlite_step(stmt) != kboot_orm::SQLITE_DONE {
+        out_doc.clear();
+        return kboot_ddd::err_infra("doc_delete", "failed deleting document");
+    }
+    if kboot_orm::sqlite_changes(db.handle) != 1 {
+        out_doc.clear();
+        return kboot_ddd::err_not_found(kind, name);
+    }
     record_watch_event(db, drv, gvk_key, ns, name, "DELETED", out_doc[..]);
+    let cerr = kboot_orm::db_commit(db);
+    if kboot_ddd::is_err(cerr) { out_doc.clear(); return cerr; }
+    committed = true;
     return kboot_ddd::ok_err();
 }
 

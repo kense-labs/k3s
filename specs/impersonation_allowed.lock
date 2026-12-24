@@ -1,0 +1,3 @@
+K_VERIFY_LOCK_V1
+FN	enterprise_ctx::impersonation_allowed	none	8a196fac1c8f33e6629cc60184223370adbefb80e43bcc66685f6f64e6e323e0	flags=none|ens:requires_user=(enterprise_ctx::has_user || !enterprise_ctx::result)|ens:requires_user_auth=((enterprise_ctx::is_admin || enterprise_ctx::user_allowed) || !enterprise_ctx::result)|ens:requires_group_auth=(((enterprise_ctx::is_admin || !enterprise_ctx::has_group) || enterprise_ctx::group_allowed) || !enterprise_ctx::result)|ens:exact_decision=(enterprise_ctx::result == (enterprise_ctx::has_user && (enterprise_ctx::is_admin || (enterprise_ctx::user_allowed && (!enterprise_ctx::has_group || enterprise_ctx::group_allowed)))))
+BUNDLE_SHA256	4fed15e7c7cd4bc01b862f50023f65ebcac4996401440c8427e4da5d9c0c1780

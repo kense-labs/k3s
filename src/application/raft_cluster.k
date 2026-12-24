@@ -10,6 +10,7 @@ import json;
 import base64;
 import channel;
 import kboot_ddd;
+import kboot_auth;
 import kboot_http;
 import kboot_orm;
 import src.infrastructure.schema;
@@ -30,6 +31,7 @@ struct RaftMeta {
     leader_url: u8[..127] = "",
     commit_index: i64 = 0,
     last_applied: i64 = 0,
+    last_applied_term: i64 = 0,
     last_rv: i64 = 0,
     last_hb_ms: i64 = 0,
     delta_applied: i64 = 0,
@@ -162,13 +164,13 @@ fn persist_meta(data_dir: const u8[:], m: const RaftMeta&) -> bool {
     json::format_string(out, m.leader_name[..]);
     out.append(",\"leaderUrl\":");
     json::format_string(out, m.leader_url[..]);
-    format(out, ",\"commitIndex\":", m.commit_index, ",\"lastApplied\":", m.last_applied, ",\"lastRv\":", m.last_rv, ",\"lastHbMs\":", m.last_hb_ms, ",\"deltaApplied\":", m.delta_applied, ",\"snapApplied\":", m.snap_applied);
+    format(out, ",\"commitIndex\":", m.commit_index, ",\"lastApplied\":", m.last_applied, ",\"lastAppliedTerm\":", m.last_applied_term, ",\"lastRv\":", m.last_rv, ",\"lastHbMs\":", m.last_hb_ms, ",\"deltaApplied\":", m.delta_applied, ",\"snapApplied\":", m.snap_applied);
     out.append(",\"clusterSecret\":");
     json::format_string(out, m.cluster_secret[..]);
     out.append(",\"peersCsv\":");
     json::format_string(out, m.peers_csv[..]);
     out.push('}');
-    return write_file_atomic(path[..], out[..]) && chmod(path[..], 384);
+    return tls_pki::write_secret_file_atomic(path[..], out[..]);
 }
 
 fn load_meta(data_dir: const u8[:], out: RaftMeta&) -> bool {
@@ -196,6 +198,7 @@ fn load_meta(data_dir: const u8[:], out: RaftMeta&) -> bool {
     out.leader_url = kboot_ddd::clip(jstr(root, "leaderUrl"), 127);
     out.commit_index = ji64(root, "commitIndex", 0);
     out.last_applied = ji64(root, "lastApplied", 0);
+    out.last_applied_term = ji64(root, "lastAppliedTerm", 0);
     out.last_rv = ji64(root, "lastRv", 0);
     out.last_hb_ms = ji64(root, "lastHbMs", 0);
     out.delta_applied = ji64(root, "deltaApplied", 0);
@@ -277,12 +280,16 @@ fn is_enabled(data_dir: const u8[:]) -> bool {
 }
 
 fn election_timeout_for(node_name: const u8[:]) -> i64 {
+    var rnd: u8[2] = [0; 2];
+    if random_bytes(rnd[..]) {
+        let v: i64 = rnd[0] | ((rnd[1] as i64) << 8);
+        return 1500 + (v % 1500);
+    }
     var h: u64 = 1469598103934665603;
     for ch in node_name {
         h ^= ch;
         h = h * 1099511628211;
     }
-    // Deterministic per-node staggered timeout 1600..2600ms so elections resolve on round 1.
     return 1600 + ((h % 10) as i64) * 100;
 }
 
@@ -313,9 +320,18 @@ fn base_snap_path(data_dir: const u8[:], out: u8[>..]&) {
     format(out, data_dir, "/.raft-base.db");
 }
 
-fn encode_db_snapshot_gz_b64(db: const kboot_orm::Db&, data_dir: const u8[:], tag: const u8[:], out_b64: u8[>..]&) -> bool {
+fn committed_snap_path(data_dir: const u8[:], out: u8[>..]&) {
+    out.clear();
+    format(out, data_dir, "/.raft-committed.db");
+}
+
+fn encode_db_snapshot_gz_b64(db: const kboot_orm::Db&, data_dir: const u8[:], tag: const u8[:],
+                             out_b64: u8[>..]&, update_base: bool = true) -> bool {
     out_b64.clear();
-    let tmp = str(data_dir, "/.raft-", tag, ".db");
+    var rb: u8[4] = [0; 4];
+    let _ = random_bytes(rb[..]);
+    let rnd_u: u32 = rb[0] | ((rb[1] as u32) << 8) | ((rb[2] as u32) << 16) | ((rb[3] as u32) << 24);
+    let tmp = str(data_dir, "/.raft-", tag, "-", rnd_u, ".db");
     let _ = delete_file(tmp[..]);
     let berr = kboot_orm::db_backup_to_file(db, tmp[..]);
     if kboot_ddd::is_err(berr) {
@@ -325,10 +341,12 @@ fn encode_db_snapshot_gz_b64(db: const kboot_orm::Db&, data_dir: const u8[:], ta
     var raw: u8[>..] = [];
     let rok = read_file(tmp[..], raw);
     let _ = delete_file(tmp[..]);
-    if !rok || raw.len == 0 { return false; }
-    var bp: u8[>..] = [];
-    base_snap_path(data_dir, bp);
-    let _ = write_file_atomic(bp[..], raw[..]);
+    if !rok || raw.len == 0 || raw.len > 268435456 { return false; }
+    if update_base {
+        var bp: u8[>..] = [];
+        base_snap_path(data_dir, bp);
+        let _ = write_file_atomic(bp[..], raw[..]);
+    }
     var gz: u8[>..] = [];
     snapshot_io::gzip_compress(raw[..], gz);
     base64::encode(out_b64, gz[..]);
@@ -341,7 +359,10 @@ fn encode_db_delta_or_snap(db: const kboot_orm::Db&, data_dir: const u8[:], tag:
                            raw: u8[>..]&, delta_b64_out: u8[>..]&, snap_b64_out: u8[>..]&) -> bool {
     delta_b64_out.clear();
     snap_b64_out.clear();
-    let tmp = str(data_dir, "/.raft-", tag, ".db");
+    var rb: u8[4] = [0; 4];
+    let _ = random_bytes(rb[..]);
+    let rnd_u: u32 = rb[0] | ((rb[1] as u32) << 8) | ((rb[2] as u32) << 16) | ((rb[3] as u32) << 24);
+    let tmp = str(data_dir, "/.raft-", tag, "-", rnd_u, ".db");
     let _ = delete_file(tmp[..]);
     let berr = kboot_orm::db_backup_to_file(db, tmp[..]);
     if kboot_ddd::is_err(berr) {
@@ -351,7 +372,7 @@ fn encode_db_delta_or_snap(db: const kboot_orm::Db&, data_dir: const u8[:], tag:
     raw.clear();
     let rok = read_file(tmp[..], raw);
     let _ = delete_file(tmp[..]);
-    if !rok || raw.len == 0 { return false; }
+    if !rok || raw.len == 0 || raw.len > 268435456 { return false; }
 
     var bp: u8[>..] = [];
     base_snap_path(data_dir, bp);
@@ -450,24 +471,42 @@ fn decode_and_apply_delta(db: const kboot_orm::Db&, data_dir: const u8[:], delta
     let _ = delete_file(str(tmp[..], "-shm")[..]);
     if kboot_ddd::is_err(rerr) { return false; }
     let _ = write_file_atomic(bp[..], buf[..]);
+    var cp: u8[>..] = [];
+    committed_snap_path(data_dir, cp);
+    let _ = write_file_atomic(cp[..], buf[..]);
+    schema::bump_write_epoch();
     return true;
 }
 
 fn decode_and_apply_snapshot(db: const kboot_orm::Db&, data_dir: const u8[:], snap_b64: const u8[:]) -> bool {
     var tmp: u8[>..] = [];
     unique_apply_path(data_dir, tmp);
-    if !decode_gz_b64_to_file(snap_b64, tmp[..], data_dir) {
+    // Decode to temp file WITHOUT overwriting .raft-base.db until db_restore_from_file succeeds.
+    if !decode_gz_b64_to_file(snap_b64, tmp[..], "") {
         write_stderr("k3s raft: decode_gz_b64_to_file failed\n");
         return false;
     }
     let rerr = kboot_orm::db_restore_from_file(db, tmp[..]);
-    let _ = delete_file(tmp[..]);
-    let _ = delete_file(str(tmp[..], "-wal")[..]);
-    let _ = delete_file(str(tmp[..], "-shm")[..]);
     if kboot_ddd::is_err(rerr) {
+        let _ = delete_file(tmp[..]);
+        let _ = delete_file(str(tmp[..], "-wal")[..]);
+        let _ = delete_file(str(tmp[..], "-shm")[..]);
         write_stderr(str("k3s raft: db_restore_from_file failed: ", rerr.message[..], "\n"));
         return false;
     }
+    var raw: u8[>..] = [];
+    if read_file(tmp[..], raw) && raw.len > 0 {
+        var bp: u8[>..] = [];
+        base_snap_path(data_dir, bp);
+        let _ = write_file_atomic(bp[..], raw[..]);
+        var cp: u8[>..] = [];
+        committed_snap_path(data_dir, cp);
+        let _ = write_file_atomic(cp[..], raw[..]);
+    }
+    let _ = delete_file(tmp[..]);
+    let _ = delete_file(str(tmp[..], "-wal")[..]);
+    let _ = delete_file(str(tmp[..], "-shm")[..]);
+    schema::bump_write_epoch();
     return true;
 }
 
@@ -554,11 +593,20 @@ fn bootstrap_join(server_url: const u8[:], token: const u8[:], ca_cert_path: con
 }
 
 fn step_down_to_term(data_dir: const u8[:], m: RaftMeta&, rterm: i64) {
-    m.term = rterm;
-    m.role = "follower";
-    m.voted_for = "";
-    m.last_hb_ms = kboot_ddd::now_ms();
-    let _ = save_meta(data_dir, m);
+    if g_meta_mutex.h == 0 { return; }
+    sync::mutex_lock(g_meta_mutex);
+    defer sync::mutex_unlock(g_meta_mutex);
+    var cur = RaftMeta { .. };
+    if !load_meta(data_dir, cur) || !cur.enabled { return; }
+    // Never overwrite a newer term or clobber a concurrent voted_for in the same term.
+    if rterm <= cur.term { return; }
+    cur.term = rterm;
+    cur.role = "follower";
+    cur.voted_for = "";
+    cur.last_hb_ms = kboot_ddd::now_ms();
+    if persist_meta(data_dir, cur) {
+        m = cur;
+    }
 }
 
 // The server owns one Raft group. The metadata lock protects ticket
@@ -620,6 +668,7 @@ fn replicate_to_quorum(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_
     let through = round_ticket(false);
     var m = RaftMeta { .. };
     if !load_meta(data_dir, m) || !m.enabled || m.role[..] != "leader" { return false; }
+    let disk_peers_csv = m.peers_csv;
     sync_peers_from_db(db, m);
     let prior, available = channel::try_recv<ConfirmedRound>(g_round);
     if available < 0 { return false; }
@@ -638,28 +687,47 @@ fn replicate_to_quorum(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_
     var snap_b64: u8[>..] = [];
     var image: u8[>..] = [];
     let prev_index = m.commit_index;
+    let target_index = if send_snap { prev_index + 1 } else { prev_index };
+    let cur_rv = if send_snap { schema::current_rv(db) } else { m.last_rv };
+    // Ensure a pre-write committed snapshot exists before overwriting .raft-base.db so quorum loss can roll back.
+    var committed_p: u8[>..] = [];
+    committed_snap_path(data_dir, committed_p);
+    if send_snap && !file_exists(committed_p[..]) {
+        var bp_pre: u8[>..] = [];
+        base_snap_path(data_dir, bp_pre);
+        var pre_raw: u8[>..] = [];
+        if read_file(bp_pre[..], pre_raw) && pre_raw.len > 0 {
+            let _ = write_file_atomic(committed_p[..], pre_raw[..]);
+        }
+    }
     if send_snap {
-        m.commit_index += 1;
-        m.last_applied = m.commit_index;
-        m.last_rv = schema::current_rv(db);
         // A blocked delta staging path may still allow a full snapshot.
-        // Never acknowledge the change without actual peer confirmation.
+        // Never advance persisted commit_index or last_applied before actual peer quorum confirmation.
         if !encode_db_delta_or_snap(db, data_dir, "snap", image, delta_b64, snap_b64) &&
-           !encode_db_snapshot_gz_b64(db, data_dir, "full", snap_b64) {
+           !encode_db_snapshot_gz_b64(db, data_dir, "full", snap_b64, true) {
             return false;
         }
     }
-    m.last_hb_ms = kboot_ddd::now_ms();
-    if !save_meta(data_dir, m) { return false; }
 
-    if peers.len <= 1 { return raft_ctx::has_write_quorum(peers.len, 1); }
+    if peers.len <= 1 {
+        if !raft_ctx::has_write_quorum(peers.len, 1) { return false; }
+        if send_snap {
+            m.commit_index = target_index;
+            m.last_applied = target_index;
+            m.last_applied_term = m.term;
+            m.last_rv = cur_rv;
+            if image.len > 0 { let _ = write_file_atomic(committed_p[..], image[..]); }
+        }
+        m.last_hb_ms = kboot_ddd::now_ms();
+        return save_meta(data_dir, m);
+    }
 
     var body: u8[>..] = [];
     format(body, "{\"term\":", m.term, ",\"leaderName\":");
     json::format_string(body, m.self_name[..]);
     body.append(",\"leaderUrl\":");
     json::format_string(body, m.self_url[..]);
-    format(body, ",\"prevIndex\":", prev_index, ",\"commitIndex\":", m.commit_index, ",\"peersCsv\":");
+    format(body, ",\"prevIndex\":", prev_index, ",\"commitIndex\":", target_index, ",\"lastAppliedTerm\":", m.term, ",\"peersCsv\":");
     json::format_string(body, m.peers_csv[..]);
     if delta_b64.len > 0 {
         body.append(",\"deltaGzB64\":");
@@ -694,15 +762,15 @@ fn replicate_to_quorum(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_
                 var ok_v = false;
                 if ok_n { let v, ok2 = json::as_bool(ok_n); if ok2 { ok_v = v; } }
                 let applied = ji64(root, "applied", -1);
-                let accepted = ok_v && applied == m.commit_index;
-                let need_catchup = (!ok_v && delta_b64.len > 0) || (ok_v && applied >= 0 && applied < m.commit_index);
+                let accepted = ok_v && applied == target_index;
+                let need_catchup = (!ok_v && delta_b64.len > 0) || (ok_v && applied >= 0 && applied < target_index);
                 if accepted { acks += 1; }
                 if need_catchup {
                     // A rejected delta must fall back to its own target image.
                     // A second live backup could capture a later transaction at
                     // the same index and change the base for every other peer.
                     if raft_ctx::can_capture_catchup(send_snap,delta_b64.len,snap_b64.len) {
-                        let _ = encode_db_snapshot_gz_b64(db,data_dir,"catchup",snap_b64);
+                        let _ = encode_db_snapshot_gz_b64(db,data_dir,"catchup",snap_b64,false);
                     } else if snap_b64.len == 0 {
                         if image.len == 0 { return false; }
                         var gz: u8[>..] = [];
@@ -715,7 +783,7 @@ fn replicate_to_quorum(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_
                         json::format_string(cbody, m.self_name[..]);
                         cbody.append(",\"leaderUrl\":");
                         json::format_string(cbody, m.self_url[..]);
-                        format(cbody, ",\"commitIndex\":", m.commit_index, ",\"peersCsv\":");
+                        format(cbody, ",\"commitIndex\":", target_index, ",\"lastAppliedTerm\":", m.term, ",\"peersCsv\":");
                         json::format_string(cbody, m.peers_csv[..]);
                         cbody.append(",\"snapGzB64\":");
                         json::format_string(cbody, snap_b64[..]);
@@ -733,7 +801,7 @@ fn replicate_to_quorum(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_
                                     return false;
                                 }
                                 let accepted_node = json::member(croot, "ok");
-                                if accepted_node && cterm == m.term && ji64(croot, "applied", -1) == m.commit_index {
+                                if accepted_node && cterm == m.term && ji64(croot, "applied", -1) == target_index {
                                     let flag, valid = json::as_bool(accepted_node);
                                     if flag && valid { acks += 1; }
                                 }
@@ -744,16 +812,49 @@ fn replicate_to_quorum(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_
             }
         }
     }
+    let quorum_ok = raft_ctx::has_write_quorum(peers.len, acks);
+    if !quorum_ok {
+        // Quorum lost: never advance commit_index, and roll back local SQLite to last quorum-committed image!
+        if send_snap && file_exists(committed_p[..]) {
+            let _ = kboot_orm::db_restore_from_file(db, committed_p[..]);
+            var cr: u8[>..] = [];
+            if read_file(committed_p[..], cr) && cr.len > 0 {
+                var bp_rb: u8[>..] = [];
+                base_snap_path(data_dir, bp_rb);
+                let _ = write_file_atomic(bp_rb[..], cr[..]);
+            }
+            schema::bump_write_epoch();
+        }
+        return false;
+    }
     var final_meta = RaftMeta { .. };
-    let confirmed = raft_ctx::has_write_quorum(peers.len, acks) &&
-           load_meta(data_dir, final_meta) && final_meta.enabled && final_meta.role[..] == "leader" &&
-           final_meta.term == m.term && final_meta.commit_index == m.commit_index &&
-           final_meta.peers_csv[..] == m.peers_csv[..];
+    var confirmed = false;
+    if g_meta_mutex.h != 0 {
+        sync::mutex_lock(g_meta_mutex);
+        if load_meta(data_dir, final_meta) && final_meta.enabled && final_meta.role[..] == "leader" &&
+           final_meta.term == m.term && final_meta.commit_index == prev_index &&
+           (final_meta.peers_csv[..] == m.peers_csv[..] || final_meta.peers_csv[..] == disk_peers_csv[..]) &&
+           raft_ctx::commit_advance_allowed(quorum_ok, final_meta.commit_index, target_index) {
+            final_meta.peers_csv = m.peers_csv;
+            if send_snap {
+                final_meta.commit_index = target_index;
+                final_meta.last_applied = target_index;
+                final_meta.last_applied_term = final_meta.term;
+                final_meta.last_rv = cur_rv;
+            }
+            final_meta.last_hb_ms = kboot_ddd::now_ms();
+            confirmed = persist_meta(data_dir, final_meta);
+        }
+        sync::mutex_unlock(g_meta_mutex);
+    }
     if confirmed {
+        if send_snap && image.len > 0 {
+            let _ = write_file_atomic(committed_p[..], image[..]);
+        }
         let proof = ConfirmedRound { through: through, meta: final_meta, sent_image: send_snap };
         return channel::try_send<ConfirmedRound>(g_round,proof) == 1;
     }
-    return confirmed;
+    return false;
 }
 
 // Build a join image on a private copy first. A failed backup must not
@@ -784,7 +885,7 @@ fn stage_join(db: const kboot_orm::Db&, data_dir: const u8[:], name: const u8[:]
     if kboot_ddd::is_err(failure) { return false; }
     defer kboot_orm::db_close(staged);
     return set_join_member(staged,name,url,peer,observer) &&
-           encode_db_snapshot_gz_b64(staged,data_dir,"join",image);
+           encode_db_snapshot_gz_b64(staged,data_dir,"join",image,false);
 }
 
 // Handle `/_k3s/raft/*` RPC endpoints. Returns true if handled.
@@ -808,9 +909,30 @@ fn handle_raft_rpc(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path
         json::format_string(out, m.leader_name[..]);
         out.append(",\"leaderUrl\":");
         json::format_string(out, m.leader_url[..]);
-        format(out, ",\"commitIndex\":", m.commit_index, ",\"lastApplied\":", m.last_applied, ",\"deltaApplied\":", m.delta_applied, ",\"snapApplied\":", m.snap_applied, ",\"peersCsv\":");
+        format(out, ",\"commitIndex\":", m.commit_index, ",\"lastApplied\":", m.last_applied, ",\"lastAppliedTerm\":", m.last_applied_term, ",\"deltaApplied\":", m.delta_applied, ",\"snapApplied\":", m.snap_applied, ",\"peersCsv\":");
         json::format_string(out, m.peers_csv[..]);
         out.push('}');
+        kboot_http::resp_json(resp, 200, out[..]);
+        return true;
+    }
+    // Linearizable ReadIndex endpoint: confirms live leader quorum before returning authoritative commitIndex & rv.
+    if req.path[..] == "/_k3s/raft/read-index" {
+        if m.role[..] != "leader" {
+            var out: u8[>..] = [];
+            out.append("{\"ok\":false,\"error\":\"not leader\",\"leaderUrl\":");
+            json::format_string(out, m.leader_url[..]);
+            out.push('}');
+            kboot_http::resp_json(resp, 409, out[..]);
+            return true;
+        }
+        if !replicate_to_quorum(db, data_dir, ca_cert_path, false) {
+            kboot_http::resp_json(resp, 503, "{\"ok\":false,\"error\":\"raft quorum unavailable\"}");
+            return true;
+        }
+        var cur_m = RaftMeta { .. };
+        let _ = load_meta(data_dir, cur_m);
+        var out: u8[>..] = [];
+        format(out, "{\"ok\":true,\"term\":", cur_m.term, ",\"commitIndex\":", cur_m.commit_index, ",\"rv\":", schema::current_rv(db), "}");
         kboot_http::resp_json(resp, 200, out[..]);
         return true;
     }
@@ -880,11 +1002,13 @@ fn handle_raft_rpc(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path
         sync_peers_from_db(db, m);
         m.commit_index += 1;
         m.last_applied = m.commit_index;
+        m.last_applied_term = m.term;
         m.last_rv = schema::current_rv(db);
         if !save_meta(data_dir,m) {
             kboot_http::resp_json(resp,500,"{\"error\":\"cannot persist membership\"}");
             return true;
         }
+        let _ = kboot_orm::db_exec(gate, "COMMIT");
         var out: u8[>..] = [];
         out.append("{\"caCrt\":"); json::format_string(out, ca_crt[..]);
         out.append(",\"caKey\":"); json::format_string(out, ca_key[..]);
@@ -916,7 +1040,7 @@ fn handle_raft_rpc(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path
             return true;
         }
         var snap_b64: u8[>..] = [];
-        if !encode_db_snapshot_gz_b64(db, data_dir, "sync", snap_b64) {
+        if !encode_db_snapshot_gz_b64(db, data_dir, "sync", snap_b64, false) {
             kboot_http::resp_json(resp, 500, "{\"error\":\"snapshot failed\"}");
             return true;
         }
@@ -930,8 +1054,8 @@ fn handle_raft_rpc(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path
         return true;
     }
     // Refresh the local ballot after taking the same lock used by campaign
-    // publication. Neither AppendEntries nor RequestVote calls another peer.
-    let ballot = req.path[..] == "/_k3s/raft/append" || req.path[..] == "/_k3s/raft/vote";
+    // publication. Neither AppendEntries, PreVote, nor RequestVote calls another peer.
+    let ballot = req.path[..] == "/_k3s/raft/append" || req.path[..] == "/_k3s/raft/vote" || req.path[..] == "/_k3s/raft/prevote";
     if ballot {
         if g_meta_mutex.h == 0 { kboot_http::resp_json(resp,503,"{}"); return true; }
         sync::mutex_lock(g_meta_mutex);
@@ -953,6 +1077,7 @@ fn handle_raft_rpc(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path
         let lurl = jstr(root, "leaderUrl");
         let cidx = ji64(root, "commitIndex", m.commit_index);
         let pidx = ji64(root, "prevIndex", -1);
+        let lterm_applied = ji64(root, "lastAppliedTerm", rterm);
         let pcsv = jstr(root, "peersCsv");
         let delta_b64 = jstr(root, "deltaGzB64");
         let snap_b64 = jstr(root, "snapGzB64");
@@ -963,24 +1088,30 @@ fn handle_raft_rpc(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path
         if lname.len > 0 { m.leader_name = kboot_ddd::clip(lname, 63); }
         if lurl.len > 0 { m.leader_url = kboot_ddd::clip(lurl, 127); }
         if pcsv.len > 0 { m.peers_csv = kboot_ddd::clip(pcsv, 1023); }
-        m.commit_index = cidx;
         m.last_hb_ms = kboot_ddd::now_ms();
         var ok = true;
         if delta_b64.len > 0 {
             if pidx == m.last_applied && decode_and_apply_delta(db, data_dir, delta_b64) {
+                m.commit_index = cidx;
                 m.last_applied = cidx;
+                m.last_applied_term = lterm_applied;
                 m.last_rv = schema::current_rv(db);
                 m.delta_applied += 1;
             } else {
                 ok = false;
             }
-        } else if snap_b64.len > 0 && (cidx > m.last_applied || rterm > old_term) {
+        } else if snap_b64.len > 0 && (cidx > m.last_applied || lterm_applied > m.last_applied_term || rterm > old_term) {
             ok = decode_and_apply_snapshot(db, data_dir, snap_b64);
             if ok {
+                m.commit_index = cidx;
                 m.last_applied = cidx;
+                m.last_applied_term = lterm_applied;
                 m.last_rv = schema::current_rv(db);
                 m.snap_applied += 1;
             }
+        } else if delta_b64.len == 0 && snap_b64.len == 0 {
+            // Heartbeat: only update commit_index when local state already covers cidx.
+            if cidx <= m.last_applied { m.commit_index = cidx; }
         }
         if !persist_meta(data_dir, m) { ok = false; }
         var out: u8[>..] = [];
@@ -992,9 +1123,11 @@ fn handle_raft_rpc(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path
         let next_term = ji64(root, "nextTerm", 0);
         let cname = jstr(root, "candidateName");
         let ccommit = ji64(root, "lastCommitIndex", 0);
+        let cterm = ji64(root, "lastAppliedTerm", m.last_applied_term);
         let now_ms = kboot_ddd::now_ms();
         let active_leader = m.role[..] == "leader" || (m.leader_name.len > 0 && now_ms - m.last_hb_ms < 1000);
-        let granted = !active_leader && next_term > m.term && ccommit >= m.last_applied && cname.len > 0;
+        let up_to_date = raft_ctx::candidate_log_up_to_date(cterm, ccommit, m.last_applied_term, m.last_applied);
+        let granted = !active_leader && next_term > m.term && up_to_date && cname.len > 0;
         var out: u8[>..] = [];
         format(out, "{\"preVoteGranted\":", if granted { "true" } else { "false" }, ",\"term\":", m.term, "}");
         kboot_http::resp_json(resp, 200, out[..]);
@@ -1113,8 +1246,10 @@ fn handle_raft_rpc(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path
             return true;
         }
         sync_peers_from_db(db, m);
-        let _ = save_meta(data_dir, m);
-        let _ = replicate_to_quorum(db, data_dir, ca_cert_path, true);
+        if !save_meta(data_dir, m) || !replicate_to_quorum(db, data_dir, ca_cert_path, true) {
+            kboot_http::resp_json(resp, 503, "{\"error\":\"failed committing membership removal to quorum\"}");
+            return true;
+        }
         var out: u8[>..] = [];
         out.append("{\"removed\":"); json::format_string(out, target);
         out.append(",\"peersCsv\":"); json::format_string(out, m.peers_csv[..]);
@@ -1126,6 +1261,7 @@ fn handle_raft_rpc(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path
         let rterm = ji64(root, "term", 0);
         let cname = jstr(root, "candidateName");
         let ccommit = ji64(root, "lastCommitIndex", 0);
+        let cterm = ji64(root, "lastAppliedTerm", m.last_applied_term);
         var granted = false;
         if rterm >= m.term {
             if rterm > m.term {
@@ -1133,7 +1269,8 @@ fn handle_raft_rpc(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path
                 m.voted_for = "";
                 m.role = "follower";
             }
-            if (m.voted_for.len == 0 || m.voted_for[..] == cname) && ccommit >= m.last_applied && cname.len > 0 {
+            let up_to_date = raft_ctx::candidate_log_up_to_date(cterm, ccommit, m.last_applied_term, m.last_applied);
+            if (m.voted_for.len == 0 || m.voted_for[..] == cname) && up_to_date && cname.len > 0 {
                 m.voted_for = kboot_ddd::clip(cname, 63);
                 m.last_hb_ms = kboot_ddd::now_ms();
                 granted = true;
@@ -1174,7 +1311,7 @@ fn tick(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path: const u8[
     var pv_body: u8[>..] = [];
     format(pv_body, "{\"nextTerm\":", m.term + 1, ",\"candidateName\":");
     json::format_string(pv_body, m.self_name[..]);
-    format(pv_body, ",\"lastCommitIndex\":", m.last_applied, "}");
+    format(pv_body, ",\"lastCommitIndex\":", m.last_applied, ",\"lastAppliedTerm\":", m.last_applied_term, "}");
     var pre_votes: i64 = 1;
     for i in peers.len {
         if peers[i].name[..] == m.self_name[..] { continue; }
@@ -1216,7 +1353,7 @@ fn tick(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path: const u8[
     json::format_string(vbody, m.self_name[..]);
     vbody.append(",\"candidateUrl\":");
     json::format_string(vbody, m.self_url[..]);
-    format(vbody, ",\"lastCommitIndex\":", m.last_applied, "}");
+    format(vbody, ",\"lastCommitIndex\":", m.last_applied, ",\"lastAppliedTerm\":", m.last_applied_term, "}");
 
     var votes: i64 = 1; // Self vote
     for i in peers.len {
@@ -1554,10 +1691,26 @@ fn start_forward_mutation(data_dir: const u8[:], ca_cert_path: const u8[:],
     full_path.append(req.path[..]);
     if req.query.len > 0 { full_path.push('?'); full_path.append(req.query[..]); }
     var bearer: u8[>..] = [];
-    if starts_with(ah, "Bearer ") { bearer.append(ah[7..]); }
-    else { bearer.append(m.cluster_secret[..]); }
     var xhdrs: u8[>..] = [];
     xhdrs.append("X-Raft-Forwarded: 1\r\n");
+    if starts_with(ah, "Bearer ") {
+        bearer.append(ah[7..]);
+    } else {
+        // Never escalate an arbitrary mTLS client to m.cluster_secret (system:masters).
+        // Forward verified CN/Org authenticated by an HMAC over method+path+identity.
+        let cn = trim(kboot_http::req_header(req, "X-K3s-Client-CN"));
+        let org = trim(kboot_http::req_header(req, "X-K3s-Client-Org"));
+        if cn.len == 0 || m.cluster_secret.len == 0 { return 0; }
+        var mac_in: u8[>..] = [];
+        format(mac_in, "k3s-raft-fwd-v1\n", req.method[..], "\n", full_path[..], "\n", cn, "\n", org);
+        var mac_hex: u8[>..] = [];
+        kboot_auth::hmac_sha256_hex(m.cluster_secret[..], mac_in[..], mac_hex);
+        format(xhdrs, "X-Raft-Client-CN: ", cn, "\r\nX-Raft-Client-Org: ", org, "\r\nX-Raft-Fwd-Mac: ", mac_hex[..], "\r\n");
+    }
+    let imp_u = trim(kboot_http::req_header(req, "Impersonate-User"));
+    let imp_g = trim(kboot_http::req_header(req, "Impersonate-Group"));
+    if imp_u.len > 0 { format(xhdrs, "Impersonate-User: ", imp_u, "\r\n"); }
+    if imp_g.len > 0 { format(xhdrs, "Impersonate-Group: ", imp_g, "\r\n"); }
     if kboot_http::req_header(req, "X-Agent-Relay") == "1" { xhdrs.append("X-Agent-Relay: 1\r\n"); }
     let ct = kboot_http::req_header(req, "Content-Type");
     if ct.len > 0 { format(xhdrs, "Content-Type: ", ct, "\r\n"); }

@@ -131,7 +131,7 @@ struct SecretAggregate {
     ns: u8[..63] = "default",
     name: u8[..253] = "",
     secret_type: u8[..63] = "Opaque",
-    encrypted_blob: u8[..16383] = "",
+    encrypted_blob: u8[..255] = "",
     key_id: u8[..31] = "k1",
     immutable: bool = false,
 }
@@ -151,7 +151,7 @@ fn secret_write(ns: const cluster_ctx::NamespaceAggregate&, name: const u8[:],
     let kind = if secret_type.len > 0 { secret_type } else { "Opaque" };
     if !secret_type_valid(kind) { return kboot_ddd::err_validation("type","unsupported Secret type"); }
     let prefix = if encrypted { "k3s:enc:v1:" } else { "k3s:plain:v1:" };
-    let limit: i64 = 16383;
+    let limit: i64 = 2162688;
     if !starts_with(envelope,prefix) || envelope.len > limit {
         return kboot_ddd::err_invariant("secret_envelope","invalid Secret envelope");
     }
@@ -169,7 +169,7 @@ fn secret_write(ns: const cluster_ctx::NamespaceAggregate&, name: const u8[:],
         sec.name = lbl.raw;
         sec.secret_type = kboot_ddd::clip(kind,63);
     }
-    sec.encrypted_blob = kboot_ddd::clip(envelope,16383);
+    sec.encrypted_blob = kboot_ddd::clip(envelope,255);
     sec.key_id = kboot_ddd::clip(key_id,31);
     sec.immutable = immutable;
     // Domain event intentionally omits secret data (zero secret leakage in outbox!)

@@ -532,34 +532,52 @@ fn project_remote_mount_list(cfg: const AgentConfig&, rt: const cri_runtime::Run
             } else if hp_n {
                 let hp = jstr(hp_n, "path");
                 let hpt = jstr(hp_n, "type");
-                if hp.len > 0 && hp[0] == '/' && find(hp, "..") < 0 {
-                    if stat_kind(hp, false) == 0 {
-                        if hpt == "DirectoryOrCreate" || hpt == "FileOrCreate" {
-                            var hp_pos: i64 = 1;
-                            let lim = if hpt == "FileOrCreate" {
-                                var ls: i64 = hp.len - 1;
-                                while ls > 0 && hp[ls] != '/' { ls -= 1; }
-                                ls
-                            } else { hp.len };
-                            while hp_pos <= lim {
-                                if hp_pos == lim || hp[hp_pos] == '/' {
-                                    let sub = hp[..hp_pos];
-                                    if sub.len > 1 && stat_kind(sub, false) == 0 {
-                                        let _ = make_dir(sub);
-                                        let _ = chmod(sub, 511);
-                                    }
+                var hp_ok = workload_ctx::host_path_allowed(hp);
+                if hp_ok {
+                    var probe: u8[>..] = [];
+                    probe.append(hp);
+                    var resolved: u8[>..] = [];
+                    var found_real = false;
+                    while probe.len > 1 {
+                        if realpath(probe[..], resolved) {
+                            hp_ok = workload_ctx::host_path_allowed(resolved[..]);
+                            found_real = true;
+                            break;
+                        }
+                        var ls: i64 = probe.len - 1;
+                        while ls > 0 && probe[ls] != '/' { ls -= 1; }
+                        if ls <= 0 { break; }
+                        probe.resize(ls, 0);
+                    }
+                    if !found_real { hp_ok = false; }
+                }
+                if !hp_ok { return false; }
+                if stat_kind(hp, false) == 0 {
+                    if hpt == "DirectoryOrCreate" || hpt == "FileOrCreate" {
+                        var hp_pos: i64 = 1;
+                        let lim = if hpt == "FileOrCreate" {
+                            var ls: i64 = hp.len - 1;
+                            while ls > 0 && hp[ls] != '/' { ls -= 1; }
+                            ls
+                        } else { hp.len };
+                        while hp_pos <= lim {
+                            if hp_pos == lim || hp[hp_pos] == '/' {
+                                let sub = hp[..hp_pos];
+                                if sub.len > 1 && stat_kind(sub, false) == 0 {
+                                    let _ = make_dir(sub);
+                                    let _ = chmod(sub, 488);
                                 }
-                                hp_pos += 1;
                             }
-                            if hpt == "FileOrCreate" {
-                                let _ = os::write_file(hp, "");
-                                let _ = chmod(hp, 438);
-                            }
+                            hp_pos += 1;
+                        }
+                        if hpt == "FileOrCreate" {
+                            let _ = os::write_file(hp, "");
+                            let _ = chmod(hp, 416);
                         }
                     }
-                    is_ed_vol = true;
-                    host_path_direct.append(hp);
                 }
+                is_ed_vol = true;
+                host_path_direct.append(hp);
             } else if img_n {
                 let iref = jstr(img_n, "reference");
                 let ipp = jstr(img_n, "pullPolicy");
@@ -1588,6 +1606,7 @@ fn sync_agent_overlay(cfg: const AgentConfig&, active: AgentOverlayTarget[>..]&,
                 node_ip: kboot_ddd::clip(p_nip, 63),
                 kubelet_port: p_kp as! i32,
                 has_netpol: has_netpol,
+                send_src: true,
                 ..
             };
             all_pods.push(t);

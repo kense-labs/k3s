@@ -56,6 +56,24 @@ fn write_file_text(path: const u8[:], data: const u8[:]) -> bool {
     return write_file(path, data);
 }
 
+// Atomically publish a secret file with 0600 permissions BEFORE it becomes visible at `path`.
+fn write_secret_file_atomic(path: const u8[:], data: const u8[:]) -> bool {
+    var rnd: u8[8] = [0; 8];
+    var hex: u8[>..] = [];
+    if random_bytes(rnd[..]) {
+        kboot_auth::hex_encode(rnd[..], hex);
+    } else {
+        format(hex, kboot_ddd::now_ms());
+    }
+    let tmp = str(path, ".sec.", hex[..]);
+    if !write_file(tmp[..], data) { return false; }
+    if !chmod(tmp[..], 384) || !rename_file(tmp[..], path) {
+        let _ = delete_file(tmp[..]);
+        return false;
+    }
+    return true;
+}
+
 fn append_file_text(path: const u8[:], data: const u8[:]) -> bool {
     return append_file(path, data);
 }
@@ -232,6 +250,51 @@ fn pem_decode(pem: const u8[:], out: u8[>..]&) -> bool {
     return pem_decode_tagged(pem, "-----BEGIN ", out);
 }
 
+// Decode a Kubernetes base64-encoded caBundle (PEM certificate or raw DER) into DER bytes.
+fn decode_ca_bundle_b64(b64: const u8[:], der_out: u8[>..]&) -> bool {
+    der_out.clear();
+    if b64.len < 8 { return false; }
+    var raw: u8[>..] = [];
+    if !base64::decode(raw, b64) || raw.len == 0 { return false; }
+    if pem_decode_tagged(raw[..], "-----BEGIN CERTIFICATE-----", der_out) {
+        return der_out.len > 64;
+    }
+    if raw[0] == 0x30 && raw.len > 64 {
+        der_out.append(raw[..]);
+        return true;
+    }
+    return false;
+}
+
+// Format Unix epoch seconds into X.509 UTCTime (`YYMMDDHHMMSSZ`, valid for 1950..2049).
+fn format_utctime(epoch_sec: i64, out: u8[>..]&) {
+    out.clear();
+    let clamped = if epoch_sec < 1704067200 { 1704067200 } else if epoch_sec > 2524607999 { 2524607999 } else { epoch_sec };
+    let days = clamped / 86400;
+    let rem = clamped % 86400;
+    let hour = rem / 3600;
+    let min = (rem % 3600) / 60;
+    let sec = rem % 60;
+    // Civil date from Unix days (Howard Hinnant algorithm)
+    let z = days + 719468;
+    let era = z / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    var y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + (if mp < 10 { 3 } else { -9 });
+    if m <= 2 { y += 1; }
+    let yy = y % 100;
+    let vals: i64[6] = [yy, m, d, hour, min, sec];
+    for v in vals {
+        out.push(('0' + (v / 10) % 10) as! u8);
+        out.push(('0' + (v % 10)) as! u8);
+    }
+    out.push('Z');
+}
+
 fn der_len(out: u8[>..]&, n: i64) {
     if n < 128 {
         out.push(n as! u8);
@@ -366,10 +429,17 @@ fn build_x509_p256(subj_cn: const u8[:], subj_org: const u8[:],
         der_name(issuer_cn, issuer_org, tbs_body);
     }
 
-    // Validity: UTCTime 250101000000Z .. 361231235959Z
+    // Validity: dynamic UTCTime from wall clock (CA: -1d..+10y, Leaf: -5m..+1y)
+    let now_s = kboot_ddd::now_sec();
+    let nb_s = if kind == 0 { now_s - 86400 } else { now_s - 300 };
+    let na_s = if kind == 0 { now_s + 315360000 } else { now_s + 31536000 };
+    var nb_str: u8[>..] = [];
+    var na_str: u8[>..] = [];
+    format_utctime(nb_s, nb_str);
+    format_utctime(na_s, na_str);
     var val_body: u8[>..] = [];
-    der_wrap(0x17, "250101000000Z", val_body);
-    der_wrap(0x17, "361231235959Z", val_body);
+    der_wrap(0x17, nb_str[..], val_body);
+    der_wrap(0x17, na_str[..], val_body);
     der_wrap(0x30, val_body[..], tbs_body);
 
     // Subject
@@ -657,8 +727,8 @@ fn write_pem_pair(crt_path: const u8[:], key_path: const u8[:],
     var key_pem: u8[>..] = [];
     pem_encode("CERTIFICATE", cert_der, crt_pem);
     pem_encode("EC PRIVATE KEY", key_sec1, key_pem);
-    return write_file_atomic(key_path,key_pem[..]) && chmod(key_path,384) &&
-           write_file_atomic(crt_path,crt_pem[..]);
+    return write_secret_file_atomic(key_path, key_pem[..]) &&
+           write_file_atomic(crt_path, crt_pem[..]);
 }
 
 fn read_pair(dir: const u8[:], name: const u8[:], cert: u8[>..]&, key: u8[>..]&) -> bool {
@@ -667,13 +737,30 @@ fn read_pair(dir: const u8[:], name: const u8[:], cert: u8[>..]&, key: u8[>..]&)
            pem_decode(cp[..],cert) && pem_decode(kp[..],key);
 }
 
+// Strict ASN.1 DER TLV check for BasicConstraints cA == TRUE.
+// Skips optional Extension.critical BOOLEAN (01 01 ff) so CA:FALSE critical leaves never match.
 fn has_basic_constraints_ca(exts: const u8[:]) -> bool {
-    let bc_oid: u8[5] = [0x06, 0x03, 0x55, 0x1d, 0x13];
-    let ca_true: u8[3] = [0x01, 0x01, 0xff];
-    let p = find(exts, bc_oid[..]);
-    if p < 0 { return false; }
-    let tail_end = if p + 24 < exts.len { p + 24 } else { exts.len };
-    return find(exts[p..tail_end], ca_true[..]) >= 0;
+    if exts.len < 11 { return false; }
+    for i in exts.len - 10 {
+        if exts[i] == 0x06 && exts[i + 1] == 0x03 && exts[i + 2] == 0x55 &&
+           exts[i + 3] == 0x1d && exts[i + 4] == 0x13 {
+            var p = i + 5;
+            // Optional critical BOOLEAN: 01 01 <val>
+            if p + 3 <= exts.len && exts[p] == 0x01 && exts[p + 1] == 0x01 { p += 3; }
+            // extnValue OCTET STRING (0x04)
+            if p + 2 >= exts.len || exts[p] != 0x04 { continue; }
+            let oct_len = exts[p + 1] as i64;
+            if oct_len < 2 || oct_len > 64 || p + 2 + oct_len > exts.len { continue; }
+            let seq_p = p + 2;
+            // BasicConstraints SEQUENCE (0x30)
+            if exts[seq_p] != 0x30 { continue; }
+            let seq_len = exts[seq_p + 1] as i64;
+            if seq_len < 3 || seq_len + 2 != oct_len { return false; }
+            // First element must be BOOLEAN cA = TRUE (01 01 ff)
+            return exts[seq_p + 2] == 0x01 && exts[seq_p + 3] == 0x01 && exts[seq_p + 4] == 0xff;
+        }
+    }
+    return false;
 }
 
 fn count_pem_certs(pem: const u8[:]) -> i64 {
@@ -689,6 +776,16 @@ fn count_pem_certs(pem: const u8[:]) -> i64 {
     return count;
 }
 
+fn decode_second_pem_cert(pem: const u8[:], out: u8[>..]&) -> bool {
+    out.clear();
+    let tag = "-----BEGIN CERTIFICATE-----";
+    let first = find(pem, tag);
+    if first < 0 { return false; }
+    let after_first = first + tag.len;
+    if after_first >= pem.len { return false; }
+    return pem_decode_tagged(pem[after_first..], tag, out);
+}
+
 fn read_root(dir: const u8[:], cert: u8[>..]&, key: u8[>..]&) -> bool {
     var cp: u8[>..] = []; var kp: u8[>..] = [];
     if !read_file(str(dir,"/server-ca.crt")[..],cp) || !read_file(str(dir,"/server-ca.key")[..],kp) ||
@@ -702,9 +799,20 @@ fn read_root(dir: const u8[:], cert: u8[>..]&, key: u8[>..]&) -> bool {
     var iss_der: u8[>..] = []; var sub_der: u8[>..] = [];
     var exts: u8[>..] = []; var nb: u8[>..] = []; var na: u8[>..] = [];
     let has_dn = crypto_tls::x509_extract_issuer_subject(cert[..], iss_der, sub_der, exts, nb, na);
-    if has_dn && iss_der[..] != sub_der[..] {
-        // Chained custom leaf CA (e.g. k3s generate-custom-ca-certs.sh): must be CA:true with parent chain.
-        return has_basic_constraints_ca(exts[..]) && count_pem_certs(cp[..]) >= 2;
+    if !has_dn { return false; }
+    if iss_der[..] != sub_der[..] {
+        // Chained custom intermediate CA: must be CA:TRUE and cryptographically signed by a CA parent cert.
+        if !has_basic_constraints_ca(exts[..]) { return false; }
+        var parent_der: u8[>..] = [];
+        if !decode_second_pem_cert(cp[..], parent_der) { return false; }
+        var pt0: i64 = 0; var pt1: i64 = 0;
+        var psig: u8[>..] = []; var ppub: u8[>..] = []; var pser: u8[>..] = [];
+        var pcn: u8[>..] = []; var porg: u8[>..] = [];
+        if !crypto_tls::x509_parse_p256(parent_der[..], pt0, pt1, psig, ppub, pser, pcn, porg) { return false; }
+        var piss: u8[>..] = []; var psub: u8[>..] = []; var pexts: u8[>..] = []; var pnb: u8[>..] = []; var pna: u8[>..] = [];
+        if !crypto_tls::x509_extract_issuer_subject(parent_der[..], piss, psub, pexts, pnb, pna) { return false; }
+        if !has_basic_constraints_ca(pexts[..]) || psub[..] != iss_der[..] { return false; }
+        return crypto_tls::ecdsa_verify_p256(ppub[..], cert[t0..t1], sig[..]);
     }
     return crypto_tls::ecdsa_verify_p256(pub[..],cert[t0..t1],sig[..]);
 }
@@ -739,6 +847,9 @@ fn issue_pki(dir: const u8[:], san: const u8[:], replace_root: bool, source: con
     var ca_iss_der: u8[>..] = []; var ca_sub_der: u8[>..] = [];
     var ca_exts: u8[>..] = []; var ca_nb: u8[>..] = []; var ca_na: u8[>..] = [];
     let _ = crypto_tls::x509_extract_issuer_subject(ca[..], ca_iss_der, ca_sub_der, ca_exts, ca_nb, ca_na);
+    if !has_basic_constraints_ca(ca_exts[..]) {
+        return kboot_ddd::err_validation("ca","CA cannot issue k3s server and admin certificates");
+    }
     var ca_ski: u8[>..] = [];
     let _ = extract_ca_ski(ca_exts[..], ca_ski);
     var server: u8[121] = [0; 121]; var admin: u8[121] = [0; 121];
@@ -954,7 +1065,7 @@ fn https_request(host: const u8[:], port: i32, ca_cert_path: const u8[:],
     var raw: u8[>..] = [];
     var hdr_end: i64 = -1;
     var clen: i64 = -1;
-    for _ in 4096 {
+    for _ in 65536 {
         if !crypto_tls::receive(fd, ch, raw) { break; }
         if hdr_end < 0 {
             hdr_end = find_header_end(raw[..]);
@@ -1032,7 +1143,7 @@ fn https_request_on_fd(fd: i64, sni_host: const u8[:], port: i32, ca_der: const 
     var raw: u8[>..] = [];
     var hdr_end: i64 = -1;
     var clen: i64 = -1;
-    for _ in 4096 {
+    for _ in 65536 {
         if !crypto_tls::receive(fd, ch, raw) { break; }
         if hdr_end < 0 {
             hdr_end = find_header_end(raw[..]);
@@ -1050,7 +1161,10 @@ fn https_request_on_fd(fd: i64, sni_host: const u8[:], port: i32, ca_der: const 
     let bslice = raw[hdr_end + 4..];
     if find(raw[..hdr_end], "chunked") >= 0 || find(raw[..hdr_end], "Chunked") >= 0 {
         decode_chunked_body(bslice, resp_out);
-    } else if clen >= 0 && bslice.len >= clen {
+    } else if clen >= 0 {
+        if bslice.len < clen {
+            return kboot_ddd::err_infra("https_resp", "truncated HTTPS response body");
+        }
         resp_out.append(bslice[..clen]);
     } else {
         resp_out.append(bslice);

@@ -1602,33 +1602,52 @@ fn format_custom_obj(o: const enterprise_ctx::CustomObjectAggregate&, out: u8[>.
         out.append(",\"namespace\":"); json::format_string(out, o.ns[..]);
     }
     out.append(",\"uid\":"); json::format_string(out, o.meta.id[..]);
-    format(out, ",\"resourceVersion\":\"", o.meta.version, "\",\"creationTimestamp\":\"", timestamp(o.meta.created_at_ms), "\"}");
+    format(out, ",\"resourceVersion\":\"", o.meta.version, "\",\"creationTimestamp\":\"", timestamp(o.meta.created_at_ms), "\"");
     var wrote_full_cr = false;
-    if o.spec_json.len >= 2 && o.spec_json[0] == '{' &&
-       find(o.spec_json[..], "\"apiVersion\"") >= 0 && find(o.spec_json[..], "\"kind\"") >= 0 {
-        var cn: json::Node[>..] = []; var cb: u8[>..] = [];
-        let cr, ce = json::parse(o.spec_json[..], cn, cb);
-        if ce.len == 0 && cr {
-            var cf .= cr.first;
-            while cf {
-                if cf.key != "apiVersion" && cf.key != "kind" && cf.key != "metadata" && cf.key != "status" {
-                    out.push(',');
-                    json::format_string(out, cf.key);
-                    out.push(':');
-                    pod_wire::append_raw_json(cf, out, 0);
-                }
-                cf .= cf.next;
+    var cn: json::Node[>..] = []; var cb: u8[>..] = [];
+    var cr: json::Node? = null;
+    let spec_s = enterprise_ctx::cr_spec(o);
+    let stat_s = enterprise_ctx::cr_status(o);
+    if spec_s.len >= 2 && spec_s[0] == '{' &&
+       ((find(spec_s, "\"apiVersion\"") >= 0 && find(spec_s, "\"kind\"") >= 0) ||
+        find(spec_s, "\"metadata\"") >= 0) {
+        let parsed, ce = json::parse(spec_s, cn, cb);
+        if ce.len == 0 && parsed {
+            cr .= parsed;
+            let cm = json::member(cr, "metadata");
+            if cm {
+                let lb = json::member(cm, "labels");
+                if lb { out.append(",\"labels\":"); pod_wire::append_raw_json(lb, out, 0); }
+                let an = json::member(cm, "annotations");
+                if an { out.append(",\"annotations\":"); pod_wire::append_raw_json(an, out, 0); }
+                let fn_n = json::member(cm, "finalizers");
+                if fn_n { out.append(",\"finalizers\":"); pod_wire::append_raw_json(fn_n, out, 0); }
+                let ow = json::member(cm, "ownerReferences");
+                if ow { out.append(",\"ownerReferences\":"); pod_wire::append_raw_json(ow, out, 0); }
             }
             wrote_full_cr = true;
         }
     }
+    out.push('}');
+    if wrote_full_cr && cr {
+        var cf .= cr.first;
+        while cf {
+            if cf.key != "apiVersion" && cf.key != "kind" && cf.key != "metadata" && cf.key != "status" {
+                out.push(',');
+                json::format_string(out, cf.key);
+                out.push(':');
+                pod_wire::append_raw_json(cf, out, 0);
+            }
+            cf .= cf.next;
+        }
+    }
     if !wrote_full_cr {
         out.append(",\"spec\":");
-        if o.spec_json.len >= 2 && o.spec_json[0] == '{' { out.append(o.spec_json[..]); } else { out.append("{}"); }
+        if spec_s.len >= 2 && spec_s[0] == '{' { out.append(spec_s); } else { out.append("{}"); }
     }
-    if o.status_json.len >= 2 && o.status_json[0] == '{' {
+    if stat_s.len >= 2 && stat_s[0] == '{' {
         out.append(",\"status\":");
-        out.append(o.status_json[..]);
+        out.append(stat_s);
     } else if o.group_name[..] == "gateway.networking.k8s.io" && (o.kind[..] == "GatewayClass" || o.kind[..] == "Gateway") {
         out.append(",\"status\":{\"conditions\":[{\"type\":\"Accepted\",\"status\":\"True\",\"reason\":\"Accepted\"},{\"type\":\"Programmed\",\"status\":\"True\",\"reason\":\"Programmed\"}]}");
     } else if o.group_name[..] == "gateway.networking.k8s.io" && o.kind[..] == "HTTPRoute" {
@@ -2039,7 +2058,9 @@ fn format_pdb(p: const enterprise_service::PdbRecord&, expected: i64, healthy: i
     format(out, ",\"generation\":", p.version, ",\"resourceVersion\":\"", p.version, "\",\"creationTimestamp\":\"", timestamp(p.created_at_ms), "\"},\"spec\":{");
     var has_spec = false;
     if p.min_available >= 0 { format(out, "\"minAvailable\":", p.min_available); has_spec = true; }
+    else if p.min_available <= -100 && p.min_available >= -200 { format(out, "\"minAvailable\":\"", -(p.min_available + 100), "%\""); has_spec = true; }
     if p.max_unavailable >= 0 { if has_spec { out.push(','); } format(out, "\"maxUnavailable\":", p.max_unavailable); has_spec = true; }
+    else if p.max_unavailable <= -100 && p.max_unavailable >= -200 { if has_spec { out.push(','); } format(out, "\"maxUnavailable\":\"", -(p.max_unavailable + 100), "%\""); has_spec = true; }
     if has_spec { out.push(','); }
     out.append("\"selector\":{\"matchLabels\":{");
     if p.selector_key.len > 0 { json::format_string(out, p.selector_key[..]); out.push(':'); json::format_string(out, p.selector_val[..]); }

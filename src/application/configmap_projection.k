@@ -494,32 +494,36 @@ fn base_name(p: const u8[:]) -> const u8[:] {
 
 fn merge_mount_list(mounts: json::Node?, common: u8[>..]&) {
     if !mounts || !mounts.first { return; }
+    var cur_common: u8[>..] = [];
+    cur_common.append(common[..]);
     var m .= mounts.first;
     while m {
         if pod_wire::field(m, "name") == "kube-api-access-k3s" { m .= m.next; continue; }
         let raw_p = norm_path(pod_wire::field(m, "mountPath"));
         let sp = pod_wire::field(m, "subPath");
         let eff_p: const u8[:] = if sp.len > 0 && parent_dir(raw_p).len > 1 { parent_dir(raw_p) } else { raw_p };
-        if common.len == 0 {
-            common.append(eff_p);
+        if cur_common.len == 0 {
+            cur_common.append(eff_p);
         } else {
             var k: i64 = 0;
-            let lim = if common.len < eff_p.len { common.len } else { eff_p.len };
-            while k < lim && common[k] == eff_p[k] { k += 1; }
-            if k == common.len && k == eff_p.len {
-                // exact match: keep common unchanged
-            } else if k < common.len && (k == eff_p.len && common[k] == '/') {
-                common.resize(k);
-            } else if k < eff_p.len && (k == common.len && eff_p[k] == '/') {
-                // common is already a directory prefix of eff_p
+            let lim = if cur_common.len < eff_p.len { cur_common.len } else { eff_p.len };
+            while k < lim && cur_common[k] == eff_p[k] { k += 1; }
+            if k == cur_common.len && k == eff_p.len {
+                // exact match: keep cur_common unchanged
+            } else if k < cur_common.len && (k == eff_p.len && cur_common[k] == '/') {
+                cur_common.resize(k);
+            } else if k < eff_p.len && (k == cur_common.len && eff_p[k] == '/') {
+                // cur_common is already a directory prefix of eff_p
             } else {
-                while k > 0 && common[k - 1] != '/' { k -= 1; }
+                while k > 0 && cur_common[k - 1] != '/' { k -= 1; }
                 if k > 1 { k -= 1; }
-                common.resize(k);
+                cur_common.resize(k);
             }
         }
         m .= m.next;
     }
+    common.clear();
+    common.append(cur_common[..]);
 }
 
 fn compute_mount_base(spec: json::Node?, mounts: json::Node?, out: u8[>..]&) {
@@ -582,11 +586,11 @@ fn populate(db: const kboot_orm::Db&, pod: const workload_ctx::PodAggregate&, vo
         } else if json::member(volume, "hostPath") {
             let hp_n = json::member(volume, "hostPath");
             let hp = pod_wire::field(hp_n, "path");
-            if hp.len == 0 || hp[0] != '/' || find(hp, "..") >= 0 { return false; }
+            if !safe_host_path(hp) { return false; }
             let hpt = pod_wire::field(hp_n, "type");
             if stat_kind(hp, false) == 0 {
-                if hpt == "FileOrCreate" { let _ = write_file_atomic(hp, ""); }
-                else if hpt == "DirectoryOrCreate" { let _ = make_dir_all(hp); }
+                if hpt == "FileOrCreate" { let _ = write_file_atomic(hp, ""); let _ = chmod(hp, 416); }
+                else if hpt == "DirectoryOrCreate" { let _ = make_dir_all(hp); let _ = chmod(hp, 488); }
             }
             if stat_kind(hp, false) == 1 {
                 var fb: u8[>..] = [];
@@ -608,6 +612,29 @@ fn populate(db: const kboot_orm::Db&, pod: const workload_ctx::PodAggregate&, vo
         mount .= mount.next;
     }
     return mounted_any;
+}
+
+// Validate hostPath against domain policy AND canonicalize existing path/nearest parent to block symlink escapes.
+fn safe_host_path(hp: const u8[:], blocked_root: const u8[:] = "") -> bool {
+    var blocked_real: u8[>..] = [];
+    if blocked_root.len > 0 && !realpath(blocked_root, blocked_real) {
+        blocked_real.clear();
+        blocked_real.append(blocked_root);
+    }
+    if !workload_ctx::host_path_allowed(hp, blocked_real[..]) { return false; }
+    var probe: u8[>..] = [];
+    probe.append(hp);
+    var resolved: u8[>..] = [];
+    while probe.len > 1 {
+        if realpath(probe[..], resolved) {
+            return workload_ctx::host_path_allowed(resolved[..], blocked_real[..]);
+        }
+        var ls: i64 = probe.len - 1;
+        while ls > 0 && probe[ls] != '/' { ls -= 1; }
+        if ls <= 0 { break; }
+        probe.resize(ls, 0);
+    }
+    return false;
 }
 
 fn private_dir(data_dir: const u8[:], pod: const workload_ctx::PodAggregate&, out: u8[>..]&) -> bool {
@@ -737,11 +764,11 @@ fn project_multi_mount_list(db: const kboot_orm::Db&, pod: const workload_ctx::P
             }
         } else if hp_n {
             let hp = pod_wire::field(hp_n, "path");
-            if hp.len == 0 || hp[0] != '/' || find(hp, "..") >= 0 { return false; }
+            if !safe_host_path(hp, parent_dir(parent)) { return false; }
             let hpt = pod_wire::field(hp_n, "type");
             if stat_kind(hp, false) == 0 {
-                if hpt == "FileOrCreate" { let _ = write_file_atomic(hp, ""); let _ = chmod(hp, 438); }
-                else if hpt == "DirectoryOrCreate" || hpt.len == 0 { let _ = make_dir_all(hp); let _ = chmod(hp, 511); }
+                if hpt == "FileOrCreate" { let _ = write_file_atomic(hp, ""); let _ = chmod(hp, 416); }
+                else if hpt == "DirectoryOrCreate" || hpt.len == 0 { let _ = make_dir_all(hp); let _ = chmod(hp, 488); }
             }
             is_rw_vol = true;
             hpath.append(hp);
@@ -973,11 +1000,11 @@ fn project(db: const kboot_orm::Db&, data_dir: const u8[:], pod: workload_ctx::P
                 let hp_n = if vchk { json::member(vchk, "hostPath") } else { null };
                 if hp_n {
                     let hp = pod_wire::field(hp_n, "path");
-                    if hp.len == 0 || hp[0] != '/' || find(hp, "..") >= 0 { return false; }
+                    if !safe_host_path(hp, data_dir) { return false; }
                     let hpt = pod_wire::field(hp_n, "type");
                     if stat_kind(hp, false) == 0 {
-                        if hpt == "FileOrCreate" { let _ = write_file_atomic(hp, ""); let _ = chmod(hp, 438); }
-                        else if hpt == "DirectoryOrCreate" || hpt.len == 0 { let _ = make_dir_all(hp); let _ = chmod(hp, 511); }
+                        if hpt == "FileOrCreate" { let _ = write_file_atomic(hp, ""); let _ = chmod(hp, 416); }
+                        else if hpt == "DirectoryOrCreate" || hpt.len == 0 { let _ = make_dir_all(hp); let _ = chmod(hp, 488); }
                     }
                     pod.mount_path = kboot_ddd::clip(mp, 127);
                     bind.append(hp);

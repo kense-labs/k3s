@@ -1894,6 +1894,9 @@ fn cmd_write_secret(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         let err = secret_cipher::encrypt_secret(dek[..],kid[..],body,blob,secret_cipher::MAX_SECRET_BYTES);
         if kboot_ddd::is_err(err) { return err; }
     } else {
+        if body.len > secret_cipher::MAX_SECRET_BYTES {
+            return kboot_ddd::err_validation("secret", "secret payload exceeds 1 MiB limit");
+        }
         kid.clear(); kid.append("plain");
         blob.append(secret_cipher::PLAIN_PREFIX); blob.append(body);
     }
@@ -1973,7 +1976,7 @@ fn secret_row(stmt: u64, meta_out: config_ctx::SecretAggregate&, plaintext_out: 
         ns: kboot_ddd::clip(nss[..], 63),
         name: kboot_ddd::clip(nm[..], 253),
         secret_type: kboot_ddd::clip(st[..], 63),
-        encrypted_blob: kboot_ddd::clip(blob[..], 16383),
+        encrypted_blob: kboot_ddd::clip(blob[..], 255),
         key_id: kboot_ddd::clip(kid[..], 31),
         immutable: kboot_orm::sqlite_col_int(stmt, 14) != 0,
     };
@@ -2295,11 +2298,12 @@ fn qry_pod_environment(db: const kboot_orm::Db&, ns: const u8[:], name: const u8
 
 struct SecretView {
     secret: config_ctx::SecretAggregate = config_ctx::SecretAggregate { .. },
-    data: u8[..16383] = "",
+    start: i64 = 0,
+    end: i64 = 0,
 }
 
 @kboot_ddd::QueryHandlerSync("ListSecrets")
-fn qry_list_secrets(db: const kboot_orm::Db&, ns: const u8[:], out: SecretView[>..]&) -> kboot_ddd::DomainError {
+fn qry_list_secrets(db: const kboot_orm::Db&, ns: const u8[:], out: SecretView[>..]&, payload: u8[>..]&) -> kboot_ddd::DomainError {
     let sql = str(SECRET_SELECT,if ns.len > 0 { "WHERE s.namespace=? ORDER BY s.name" } else { "ORDER BY s.namespace,s.name" });
     let stmt, err = kboot_orm::db_prepare(db,sql[..]);
     if kboot_ddd::is_err(err) { return err; }
@@ -2308,6 +2312,7 @@ fn qry_list_secrets(db: const kboot_orm::Db&, ns: const u8[:], out: SecretView[>
         return kboot_ddd::err_infra("secret_bind","cannot bind Secret namespace");
     }
     out.clear();
+    payload.clear();
     loop {
         let rc = kboot_orm::sqlite_step(stmt);
         if rc == kboot_orm::SQLITE_DONE { break; }
@@ -2316,8 +2321,10 @@ fn qry_list_secrets(db: const kboot_orm::Db&, ns: const u8[:], out: SecretView[>
         var pt: u8[>..] = [];
         let failure = secret_row(stmt,row.secret,pt);
         if kboot_ddd::is_err(failure) { return failure; }
-        if pt.len > 16383 { return kboot_ddd::err_infra("secret_size","invalid stored Secret size"); }
-        row.data = kboot_ddd::clip(pt[..],16383);
+        if pt.len > secret_cipher::MAX_SECRET_BYTES { return kboot_ddd::err_infra("secret_size","invalid stored Secret size"); }
+        row.start = payload.len;
+        payload.append(pt[..]);
+        row.end = payload.len;
         out.push(row);
     }
     return kboot_ddd::ok_err();
@@ -2695,7 +2702,8 @@ fn cmd_delete_secret_collection(db: const kboot_orm::Db&, hub: kboot_realtime::W
     var committing = false;
     defer { if !committing { let _ = kboot_orm::db_rollback(db); } }
     var items: SecretView[>..] = [];
-    let err = qry_list_secrets(db,ns,items);
+    var payload: u8[>..] = [];
+    let err = qry_list_secrets(db,ns,items,payload);
     if kboot_ddd::is_err(err) { return err; }
     var events = kboot_ddd::EventCollector { .. };
     for i in items.len {

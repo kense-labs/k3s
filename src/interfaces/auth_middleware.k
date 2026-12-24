@@ -12,12 +12,14 @@ import kboot_http;
 import kboot_orm;
 import src.domain.cluster_ctx;
 import src.domain.config_ctx;
+import src.domain.enterprise_ctx;
 import src.infrastructure.tls_pki;
 import src.application.apiserver_service;
 import src.application.enterprise_service;
 
 struct AuthIdentity {
     authenticated: bool = false,
+    impersonation_denied: bool = false,
     subject: u8[..127] = "",
     node_name: u8[..63] = "",
     node_uid: u8[..63] = "",
@@ -65,20 +67,49 @@ fn verify_bootstrap_secret(db: const kboot_orm::Db&, tok: const u8[:], id_out: u
 fn authenticate_full(db: const kboot_orm::Db&, req: const kboot_http::RequestSync&,
                      admin_token: const u8[:], jwt_secret: const u8[:],
                      tls_internal_secret: const u8[:], now_sec: i64) -> AuthIdentity {
-    // 1. Native OpenSSL 3 mTLS Client Certificate (trusted ONLY with matching internal TLS secret!)
+    // 1. Native TLS 1.3 mTLS Client Certificate (trusted ONLY with matching internal TLS secret!)
     if tls_internal_secret.len > 0 {
         let sec_hdr = trim(kboot_http::req_header(req, "X-K3s-TLS-Secret"));
         if sec_hdr.len > 0 && ct_str_eq(sec_hdr, tls_internal_secret) {
             let cn = trim(kboot_http::req_header(req, "X-K3s-Client-CN"));
             let org = trim(kboot_http::req_header(req, "X-K3s-Client-Org"));
             if cn.len > 0 {
-                return AuthIdentity {
+                var mid = AuthIdentity {
                     authenticated: true,
                     subject: kboot_ddd::clip(cn, 127),
                     role: kboot_ddd::clip(if org.len > 0 { org } else { "viewer" }, 63),
                     method: "mtls",
                 };
+                apply_impersonation(db, req, mid);
+                return mid;
             }
+        }
+    }
+
+    // 1b. Raft Follower-forwarded mTLS identity authenticated by cluster_secret HMAC (never escalated to system:masters).
+    if admin_token.len > 0 && kboot_http::req_header(req, "X-Raft-Forwarded") == "1" {
+        let fmac = trim(kboot_http::req_header(req, "X-Raft-Fwd-Mac"));
+        if fmac.len > 0 {
+            let fcn = trim(kboot_http::req_header(req, "X-Raft-Client-CN"));
+            let forg = trim(kboot_http::req_header(req, "X-Raft-Client-Org"));
+            var full_target: u8[>..] = [];
+            full_target.append(req.path[..]);
+            if req.query.len > 0 { full_target.push('?'); full_target.append(req.query[..]); }
+            var mac_in: u8[>..] = [];
+            format(mac_in, "k3s-raft-fwd-v1\n", req.method[..], "\n", full_target[..], "\n", fcn, "\n", forg);
+            var expected_mac: u8[>..] = [];
+            kboot_auth::hmac_sha256_hex(admin_token, mac_in[..], expected_mac);
+            if fcn.len > 0 && ct_str_eq(fmac, expected_mac[..]) {
+                var fmid = AuthIdentity {
+                    authenticated: true,
+                    subject: kboot_ddd::clip(fcn, 127),
+                    role: kboot_ddd::clip(if forg.len > 0 { forg } else { "viewer" }, 63),
+                    method: "mtls",
+                };
+                apply_impersonation(db, req, fmid);
+                return fmid;
+            }
+            return AuthIdentity { .. };
         }
     }
 
@@ -144,12 +175,18 @@ fn authenticate_full(db: const kboot_orm::Db&, req: const kboot_http::RequestSyn
 }
 
 fn apply_impersonation(db: const kboot_orm::Db&, req: const kboot_http::RequestSync&, id: AuthIdentity&) {
-    let imp_u = kboot_http::req_header(req, "Impersonate-User");
-    if imp_u.len == 0 || !id.authenticated { return; }
-    let can_imp = id.role[..] == "system:masters" || id.role[..] == "admin" ||
-        enterprise_service::authorize_dynamic_rbac(db, id.subject[..], "POST", "users", "", id.role[..], imp_u, "", "");
-    if !can_imp { return; }
-    let imp_g = kboot_http::req_header(req, "Impersonate-Group");
+    let imp_u = trim(kboot_http::req_header(req, "Impersonate-User"));
+    let imp_g = trim(kboot_http::req_header(req, "Impersonate-Group"));
+    if (imp_u.len == 0 && imp_g.len == 0) || !id.authenticated { return; }
+    let is_adm = id.role[..] == "system:masters" || id.role[..] == "admin";
+    let user_ok = imp_u.len > 0 && (is_adm ||
+        enterprise_service::authorize_dynamic_rbac(db, id.subject[..], "IMPERSONATE", "users", "", id.role[..], imp_u, "", ""));
+    let group_ok = imp_g.len == 0 || is_adm ||
+        enterprise_service::authorize_dynamic_rbac(db, id.subject[..], "IMPERSONATE", "groups", "", id.role[..], imp_g, "", "");
+    if !enterprise_ctx::impersonation_allowed(is_adm, imp_u.len > 0, user_ok, imp_g.len > 0, group_ok) {
+        id.impersonation_denied = true;
+        return;
+    }
     id.subject = kboot_ddd::clip(imp_u, 127);
     id.role = kboot_ddd::clip(if imp_g.len > 0 { imp_g } else { "impersonated" }, 63);
     id.method = "impersonate";
@@ -160,7 +197,7 @@ fn authorize_full(db: const kboot_orm::Db&, id: const AuthIdentity&,
                   method: const u8[:], resource: const u8[:], req_ns: const u8[:],
                   req_name: const u8[:] = "", api_group: const u8[:] = "",
                   req_path: const u8[:] = "") -> bool {
-    if !id.authenticated { return false; }
+    if !id.authenticated || id.impersonation_denied { return false; }
     // Built-in `system:nodes` role for multi-node `k3s agent` workers (least-privilege)
     if id.role[..] == "system:nodes" {
         if id.worker_grant.len == 0 { return false; }
