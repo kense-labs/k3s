@@ -344,13 +344,13 @@ def apply_kui_chrome(out_path, root, out_url, src_rel, groups, sym_index=None, i
         + "</footer>"
     )
     home_href = f"{root}README.zh-CN.html" if zh_mode else f"{root}index.html"
-    home_title = "返回 k3s 首页" if zh_mode else "k3s home"
+    home_title = "返回 K3s 首页" if zh_mode else "K3s home"
     brand_lockup = (
         '<div class="brand-split">'
         f'<a class="brand-home" href="{home_href}" '
         f'data-en-href="{root}index.html" data-zh-href="{root}README.zh-CN.html" '
         f'aria-label="{home_title}" title="{home_title}" '
-        'data-en-title="k3s home" data-zh-title="返回 k3s 首页">'
+        'data-en-title="K3s home" data-zh-title="返回 K3s 首页">'
         '<svg class="k-brand-emblem" width="24" height="24" viewBox="0 0 100 100" fill="none" aria-hidden="true">'
         '<defs><clipPath id="kense-bars-top">'
         '<path d="M42.2 12.8H48.4L62.2 31.1L56.7 36.3L38.1 16.9L41.4 13.4Z"/>'
@@ -369,8 +369,8 @@ def apply_kui_chrome(out_path, root, out_url, src_rel, groups, sym_index=None, i
         f'<a class="brand-product brand-wordmark" href="{home_href}" '
         f'data-en-href="{root}index.html" data-zh-href="{root}README.zh-CN.html" '
         f'aria-label="{home_title}" title="{home_title}" '
-        'data-en-title="k3s home" data-zh-title="返回 k3s 首页" '
-        'data-en="k3s" data-zh="k3s">k3s</a>'
+        'data-en-title="K3s home" data-zh-title="返回 K3s 首页" '
+        'data-en="K3s" data-zh="K3s">K3s</a>'
         '</div>'
     )
     raw = raw.replace("<!--KUI_LAYOUT-->", "landing" if is_home else "docs")

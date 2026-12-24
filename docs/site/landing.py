@@ -1,4 +1,4 @@
-"""Flagship KUI landing page generator for Pure-K k3s (aligned with klang, KBoot & kfik)."""
+"""Flagship KUI landing page generator for Pure-K K3s (aligned with klang, KBoot & kfik)."""
 import html
 import re
 
@@ -181,23 +181,24 @@ def _format_focus_range(focus_lines):
 
 def _render_code_card(filename, badge, code, lang="k", zh=False):
     copy_lbl = _t(zh, "复制", "Copy")
-    rows = _render_code_rows(code, lang=lang)
+    joined_rows = _render_code_rows(code, lang=lang)
     return (
-        f'<div class="kb-code-win">'
-        f'<div class="kb-code-bar">'
-        f'<div class="kb-code-bar-l"><span class="kb-code-dots" aria-hidden="true"><i></i><i></i><i></i></span>'
-        f'<span class="kb-code-file">{html.escape(filename)}</span>'
-        f'<span class="kb-code-badge">{html.escape(badge)}</span></div>'
-        f'<button type="button" class="kb-copy-btn" data-kb-copy="{html.escape(code.strip())}" '
+        f'<div class="kb-code-window">'
+        f'<div class="kb-code-head">'
+        f'<div class="kb-code-file"><span class="kb-code-dots" aria-hidden="true"><i></i><i></i><i></i></span>'
+        f'<span>{html.escape(filename)}</span></div>'
+        f'<div class="kb-code-actions">'
+        f'<span class="kb-code-badge">{html.escape(badge)}</span>'
+        f'<button type="button" class="kb-code-copy" data-kb-copy="{html.escape(code.strip())}" '
         f'data-en="Copy" data-zh="复制">{copy_lbl}</button>'
-        f'</div>'
-        f'<pre class="kb-code-pre"><code>{rows}</code></pre>'
+        f'</div></div>'
+        f'<pre class="kb-code-pre"><code class="kb-code-lines" data-lang="{lang}">{joined_rows}</code></pre>'
         f'</div>'
     )
 
 
 def render_scrolly_walkthrough(root, zh, embedded=False):
-    """Render the KUI Code Hike Spotlight & FLIP scroll-morphing walkthrough for Pure-K k3s."""
+    """Render the KUI Code Hike Spotlight & FLIP scroll-morphing walkthrough for Pure-K K3s."""
     arch_href = f"{root}{'ARCHITECTURE.zh-CN.html' if zh else 'ARCHITECTURE.html'}"
     ga_href = f"{root}benchmarks/ecs-f29934d/07c86d3/index.html"
     runbook_href = f"{root}docs/enterprise-ga-runbook.zh-CN.html"
@@ -206,24 +207,24 @@ def render_scrolly_walkthrough(root, zh, embedded=False):
         (
             "manifest",
             "01",
-            _t(zh, "零 vendor · 100% 纯 K 锁定依赖树", "Zero Vendor · 100% Pure-K Dependency Graph"),
-            _t(zh, "一份 k.kcl + k.lock 将控制面、纯 K TLS 1.3（k-crypto-tls）、CRI 运行时（krun）与轻量用户态沙箱（knix）全部锁定至可复现的 Git 提交，无 Go shim、无手写 C 生产代码。", "One k.kcl + k.lock pins the control plane, Pure-K TLS 1.3 (k-crypto-tls), embedded CRI runtime (krun), and zero-HV sandbox (knix) to exact Git commits — zero Go shims, zero C production code."),
+            _t(zh, "零 vendor · 纯 K 锁定依赖树", "Zero Vendor · Pure-K Dependency Graph"),
+            _t(zh, "一份 k.kcl 将控制面、纯 K TLS 1.3、嵌入式 CRI（krun）与零虚拟化沙箱（knix）锁定到确切提交，编出单个 10.3 MiB 静态二进制。", "One k.kcl pins the control plane, Pure-K TLS 1.3, embedded krun CRI, and zero-HV knix sandbox into a single 10.3 MiB static binary."),
             [
-                _t(zh, "单一 10.30 MiB Linux x86_64 静态发行二进制，冷启动 104.9 ms", "Single 10.30 MiB Linux x86_64 binary with 104.9 ms cold start"),
-                _t(zh, "CI 自动校验 k.lock、.github/runtime/revisions 与 CycloneDX 1.5 SBOM", "CI enforces k.lock, runtime revisions & CycloneDX 1.5 SBOM"),
+                _t(zh, "10.30 MiB Linux x86_64 单二进制，冷启动 104.9 ms", "10.30 MiB Linux x86_64 binary · 104.9 ms cold start"),
+                _t(zh, "CI 自动核验 k.lock 与 CycloneDX 1.5 SBOM", "CI verifies k.lock & CycloneDX 1.5 SBOM on every release"),
             ],
             "k.kcl",
-            "Package · Supply Chain",
+            "Supply Chain",
             "kcl",
             f"{root}k.kcl.html",
             ga_href,
-            _t(zh, "第 1 步 · 纯 K 依赖锁与嵌入式运行时声明", "Step 1 · Pure-K dependency lock & embedded runtime pins"),
-            _t(zh, "k audit --locked -> 12 pinned pure-K components · 0 vendor/", "k audit --locked -> 12 pinned pure-K components · 0 vendor/"),
-            [1, 2, 3, 7, 8, 9, 10, 11],
-            [8, 9, 10, 11],
+            _t(zh, "第 1 步 · 声明式锁定纯 K 运行时与密码学依赖", "Step 1 · Declaratively pinned Pure-K runtime & TLS deps"),
+            _t(zh, "k audit --locked -> 12 pinned pure-K deps · 0 vendor/", "k audit --locked -> 12 pinned pure-K deps · 0 vendor/"),
+            [1, 2, 3, 7, 8, 9, 12, 13],
+            [8, 9, 12, 13],
             {
-                8: (_t(zh, "krun_client", "krun_client"), _t(zh, "嵌入式纯 K CRI 运行时（krun://2.2.0-k），零 containerd / runc 依赖", "Embedded Pure-K CRI runtime (krun://2.2.0-k) — zero containerd/runc")),
-                10: (_t(zh, "crypto_tls", "crypto_tls"), _t(zh, "100% 纯 K TLS 1.3 + ECDSA P-256 + Session Resumption（467 QPS / P50 2.12 ms）", "100% Pure-K TLS 1.3 + P-256 + Resumption (467 QPS / 2.12 ms P50)")),
+                8: (_t(zh, "krun_client", "krun_client"), _t(zh, "嵌入式纯 K CRI（krun://2.2.0-k），零 containerd 依赖", "Embedded Pure-K CRI (krun://2.2.0-k), zero containerd")),
+                12: (_t(zh, "crypto_tls", "crypto_tls"), _t(zh, "100% 纯 K TLS 1.3 + ECDSA P-256（467 QPS / 2.12 ms P50）", "100% Pure-K TLS 1.3 + P-256 (467 QPS / 2.12 ms P50)")),
             },
             """package {
     name = "k3s"
@@ -232,73 +233,93 @@ def render_scrolly_walkthrough(root, zh, embedded=False):
 }
 
 dependencies {
-    krun_client = { git = "kense-labs/krun" ref = "4cb6dbe9cf373945f4262160a3f235208eba9272" }
-    knix_core   = { git = "kense-labs/knix" ref = "29319fcb701f1b5284b2c62aa6b0b0b3739fa0da" }
-    crypto_tls  = { git = "kense-labs/k-crypto-tls" ref = "9c6e47e36e4dde0d24b6977461d4690da0ced807" }
-    kboot_orm   = { git = "kense-labs/kboot-orm" ref = "0a89651d7fbe4420ff9de115487438a620261c06" }
+    krun_client = { git = "kense-labs/krun"
+                    ref = "4cb6dbe9" }
+    knix_core   = { git = "kense-labs/knix"
+                    ref = "29319fcb" }
+    crypto_tls  = { git = "kense-labs/k-crypto-tls"
+                    ref = "9c6e47e3" }
+    kboot_orm   = { git = "kense-labs/kboot-orm"
+                    ref = "0a89651d" }
 }""",
         ),
         (
             "domain",
             "02",
-            _t(zh, "零 I/O 领域内核 + 原生 K 形式化契约", "Zero-I/O Domain Kernel + Native K Formal Contracts"),
-            _t(zh, "38 个模块严格遵循四层 DDD（src/domain/ 零 I/O 副作用），核心不变量直接以 requires / ensures 契约写在生产代码上，配合 51/51 禁用缓存原生证明与 36 套 TLA+ 守护状态机。", "38 modules enforce strict 4-layer DDD (zero I/O in src/domain/), with requires/ensures contracts written directly on production code — backed by 51/51 uncached native proofs & 36 TLA+ specs."),
+            _t(zh, "零 I/O 领域核与安全准入策略", "Zero-I/O Domain Kernel & Admission Policy"),
+            _t(zh, "38 个模块严格遵循四层 DDD（src/domain/ 零 I/O），PodSecurity 准入与启动所有权契约直接经 k verify 原生证明。", "38 modules enforce strict 4-layer DDD (zero I/O in src/domain/), with PodSecurity and ownership contracts proved directly by k verify."),
             [
-                _t(zh, "51/51 禁用缓存 k verify 原生证明（k v0.9.3）+ 5/5 模型 10/10 状态精确一致", "51/51 uncached k verify proofs (k v0.9.3) + 10/10 exact K-vs-TLC state matches"),
-                _t(zh, "PodStartOwnership 与 HostPortPublication 经 Z3 + TLC + 11 变异体守护", "PodStartOwnership & HostPortPublication proved with Z3 + TLC + 11 mutants"),
+                _t(zh, "51/51 禁用缓存原生证明 + 36 套 TLA+ 模型", "51/51 uncached native proofs + 36 TLA+ specs"),
+                _t(zh, "强制拒绝 privileged / hostNetwork 宿主机逃逸", "Fail-closed rejection of privileged & hostNetwork escapes"),
             ],
             "src/domain/workload_ctx.k",
-            "Domain · Native Proof",
+            "Domain · Zero I/O",
             "k",
             f"{root}src/domain/workload_ctx.k.html",
             arch_href,
-            _t(zh, "第 2 步 · 生产源码上的原生 requires / ensures 契约", "Step 2 · Native requires / ensures contracts on production code"),
-            _t(zh, "k verify --solver builtin --no-cache -> 51/51 PROVED (0 unknown)", "k verify --solver builtin --no-cache -> 51/51 PROVED (0 unknown)"),
-            [2, 3, 4, 5, 7, 8, 9, 10],
-            [3, 4, 8, 9],
+            _t(zh, "第 2 步 · 零 I/O PodSecurity 沙箱准入边界", "Step 2 · Side-effect-free PodSecurity sandbox guard"),
+            _t(zh, "k verify --solver builtin --no-cache -> 51/51 PROVED", "k verify --solver builtin --no-cache -> 51/51 PROVED"),
+            [3, 4, 8, 9, 13, 14, 18],
+            [8, 9, 13, 14],
             {
-                3: (_t(zh, "requires / ensures", "requires / ensures"), _t(zh, "直接由 K 编译器内置求解器证明，杜绝仅验证复制示例的空证明", "Proved directly by the K compiler's built-in solver on real production code")),
-                8: (_t(zh, "ownership guard", "ownership guard"), _t(zh, "确保替换 Pod 或重复启动绝不会覆盖/误杀仍在运行的容器沙箱", "Guarantees replacement Pods or retries never hijack or kill active sandboxes")),
+                8: (_t(zh, "privileged guard", "privileged guard"), _t(zh, "零虚拟化沙箱拒绝 privileged:true 逃逸，确保宿主机零回退", "Zero-HV sandbox blocks privileged:true escapes with zero host fallback")),
+                13: (_t(zh, "hostNetwork guard", "hostNetwork guard"), _t(zh, "在 baseline / restricted 命名空间默认阻断宿主机网络绑定", "Blocks hostNetwork in baseline & restricted namespaces by default")),
             },
             """namespace workload_ctx;
 
-pub fn can_bind_runtime(present: bool, same_uid: bool,
-                        has_cid: bool, same_cid: bool) -> bool
-    ensures result == (present && same_uid && (!has_cid || same_cid))
-{
-    if !present || !same_uid { return false; }
-    if has_cid && !same_cid { return false; }
-    return true;
+@kboot_ddd::Policy("pod", "pod_security_admission")
+fn spec_pod_security(
+    ns_level: const u8[:],
+    posture: const PodSecurityPosture&
+) -> kboot_ddd::SpecResult {
+    if posture.privileged && ns_level != "privileged" {
+        return kboot_ddd::spec_fail(
+            "knix rejects privileged containers"
+        );
+    }
+    if posture.host_network && ns_level != "privileged" {
+        return kboot_ddd::spec_fail(
+            "hostNetwork forbidden in sandbox"
+        );
+    }
+    return kboot_ddd::spec_ok();
 }""",
         ),
         (
             "reconcile",
             "03",
-            _t(zh, "SQLite WAL 单事务原子调谐 · 462/462 兼容", "Atomic SQLite WAL Reconciliation · 462/462 Conformance"),
-            _t(zh, "控制面采用 SQLite WAL + KBoot CQRS，在单事务内原子提交资源 Spec、附加元数据、ResourceVersion 与 Outbox 监听事件，单轮通过官方 Kubernetes v1.37.3 全部 462/462 CNCF 兼容性测试。", "Powered by SQLite WAL and KBoot CQRS, specs, extra metadata, ResourceVersions, and watch outbox events commit in one atomic transaction — passing 462/462 single-run Kubernetes v1.37.3 CNCF Conformance."),
+            _t(zh, "SQLite WAL 单事务原子调谐 · 462/462", "Atomic SQLite WAL Reconcile · 462/462"),
+            _t(zh, "通过 SQLite WAL 单快照读取与原子事务提交 Spec、ResourceVersion 与 Watch 事件，单轮零重试通过 462/462 官方 CNCF 测试。", "Single-snapshot SQLite WAL reads commit specs, ResourceVersions, and watch outbox events atomically — passing 462/462 single-run CNCF tests."),
             [
-                _t(zh, "DaemonSet / Deployment / Job / CronJob / StatefulSet / CRD / VAP+CEL 全覆盖", "Full DaemonSet, Deployment, Job, CronJob, StatefulSet, CRD & VAP+CEL support"),
-                _t(zh, "250 QPS 混合写入下达 Go K3s 15.42× CPU 与 27.18× 内存效率（P99 0.627 ms）", "15.42× CPU & 27.18× memory efficiency over Go K3s at 250 QPS mixed (0.627 ms P99)"),
+                _t(zh, "单轮零重试通过 Kubernetes v1.37.3 全部 462/462", "462/462 Kubernetes v1.37.3 Conformance with 0 retries"),
+                _t(zh, "250 QPS 混合效率领先 Go K3s 15.4× CPU / 27.2× 内存", "15.4× CPU & 27.2× memory efficiency vs Go K3s at 250 QPS"),
             ],
             "src/application/controller_service.k",
             "Application · CQRS",
             "k",
             f"{root}src/application/controller_service.k.html",
             ga_href,
-            _t(zh, "第 3 步 · 单快照 LEFT JOIN 消除控制器读竞态", "Step 3 · Single-snapshot LEFT JOIN eliminates controller races"),
-            _t(zh, "Conformance v1.37.3 -> 462/462 PASS (0 failed, 0 retries)", "Conformance v1.37.3 -> 462/462 PASS (0 failed, 0 retries)"),
-            [3, 4, 5, 6, 8, 9, 10],
-            [4, 5, 9],
+            _t(zh, "第 3 步 · 单快照 LEFT JOIN 消除控制器竞态", "Step 3 · Single-snapshot LEFT JOIN removes reconcile skew"),
+            _t(zh, "CNCF v1.37.3 -> 462/462 PASS · 0 failed · 0 retries", "CNCF v1.37.3 -> 462/462 PASS · 0 failed · 0 retries"),
+            [5, 8, 9, 13, 14, 16, 17],
+            [8, 9, 16],
             {
-                4: (_t(zh, "LEFT JOIN single snapshot", "LEFT JOIN single snapshot"), _t(zh, "在单次 SQLite WAL 快照读内合并 DaemonSet 与模板哈希，杜绝回滚误重启", "Reads DaemonSet spec and templateHash in one WAL snapshot, preventing spurious rollback restarts")),
-                9: (_t(zh, "ControllerRevision sync", "ControllerRevision sync"), _t(zh, "完整支持历史版本回滚与缺失 ControllerRevision 自动重建", "Supports revision rollback and automatic recreation of deleted ControllerRevisions")),
+                8: (_t(zh, "LEFT JOIN snapshot", "LEFT JOIN snapshot"), _t(zh, "同一次 WAL 快照合并 DaemonSet 与模板哈希，杜绝回滚误重启", "Reads DaemonSet & templateHash in one WAL snapshot, preventing rollback races")),
+                16: (_t(zh, "defer finalize", "defer finalize"), _t(zh, "确定性释放 SQLite 语句句柄，高并发压测零 FD/内存泄漏", "Deterministic statement cleanup with zero FD or memory leaks under load")),
             },
-            """fn reconcile_daemonsets(db: const kboot_orm::Db&, rt: cri_runtime::RuntimeClient) -> i64 {
-    let sql = "SELECT d.id, d.namespace, d.name, d.image, d.template_hash, "
-              "COALESCE(e.doc, '') FROM k3s_daemonsets d "
-              "LEFT JOIN k3s_generic_objects e "
-              "ON e.gvk='_internal/ds-extra' AND e.namespace=d.namespace AND e.name=d.name";
-    // Atomic single-snapshot read: zero split-transaction templateHash skew
+            """fn reconcile_daemonsets(
+    db: const kboot_orm::Db&,
+    rt: cri_runtime::RuntimeClient
+) -> i64 {
+    let sql =
+        "SELECT d.id, d.namespace, d.name, "
+        "d.template_hash, COALESCE(e.doc, '') "
+        "FROM k3s_daemonsets d "
+        "LEFT JOIN k3s_generic_objects e "
+        "ON e.gvk='_internal/ds-extra' "
+        "AND e.namespace=d.namespace "
+        "AND e.name=d.name";
+    // Single WAL snapshot: zero templateHash skew
     let st, err = kboot_orm::db_prepare(db, sql);
     if kboot_ddd::is_err(err) { return 0; }
     defer kboot_orm::sqlite_finalize(st);
@@ -308,116 +329,151 @@ pub fn can_bind_runtime(present: bool, same_uid: bool,
         (
             "raft",
             "04",
-            _t(zh, "3 节点 Raft 强一致仲裁与 217 ms 全站灾备", "3-Node Raft Quorum & 217 ms Full-Site DR"),
-            _t(zh, "内置纯 K Raft 共识与 PreVote 选举：多数派强一致复制、少数派自动 Fail-Closed 拒写（HTTP 503 / 404）；10 轮连续强杀 Leader 最坏 4.76 s 切主、0/250 写入丢失，全站清盘压缩快照恢复仅 0.217 s。", "Built-in Pure-K Raft consensus with PreVote: majority quorum replication and fail-closed minority rejection (503/404). 10/10 SIGKILL leader failovers passed in ≤4.76 s with 0/250 lost writes and 217 ms full-site DR RTO."),
+            _t(zh, "3 节点 Raft 仲裁与 217 ms 全站灾备", "3-Node Raft Quorum & 217 ms Full-Site DR"),
+            _t(zh, "内置纯 K Raft 共识零外置 etcd，10 轮连续强杀 Leader 最坏 4.76 s 切主、0/250 丢写，全站清盘快照恢复仅 217 ms。", "Built-in Pure-K Raft consensus needs zero external etcd: 10/10 SIGKILL failovers in ≤4.76 s with 0/250 lost writes and 217 ms full-site DR."),
             [
-                _t(zh, "10/10 连续 3 节点 HA 强杀切主：选主 4.22–4.76 s，旧主重入 1.44–1.80 s", "10/10 3-node HA failovers: 4.22–4.76 s election, 1.44–1.80 s rejoin"),
-                _t(zh, "纯 K RFC 1952 gzip 在线热快照 + S3 SigV4 异地备份 + 外置 KEK 静态加密", "Pure-K gzip online snapshots + S3 SigV4 offload + external KEK encryption"),
+                _t(zh, "10/10 强杀切主 ≤4.76 s，旧主 1.80 s 自动追平", "10/10 SIGKILL failovers ≤4.76 s · old leader rejoins ≤1.80 s"),
+                _t(zh, "纯 K gzip 热快照 + 外置 KEK 静态加密（RPO = 0）", "Pure-K gzip snapshots + external KEK encryption (RPO = 0)"),
             ],
-            "src/application/raft_cluster.k",
-            "Application · Raft HA",
+            "src/domain/raft_ctx.k",
+            "Raft HA · Proved",
             "k",
-            f"{root}src/application/raft_cluster.k.html",
+            f"{root}src/domain/raft_ctx.k.html",
             runbook_href,
-            _t(zh, "第 4 步 · 多数派仲裁写入与少数派 Fail-Closed 守卫", "Step 4 · Majority quorum commit & fail-closed minority guard"),
-            _t(zh, "10/10 HA failovers -> 4.76s worst · 0/250 writes lost · 217ms DR RTO", "10/10 HA failovers -> 4.76s worst · 0/250 writes lost · 217ms DR RTO"),
-            [2, 3, 4, 6, 7, 8, 9],
-            [3, 4, 7, 8],
+            _t(zh, "第 4 步 · 经原生证明的多数派仲裁与快照捕获守卫", "Step 4 · Proved majority quorum & snapshot capture guards"),
+            _t(zh, "10/10 HA failovers -> 4.76s worst · 0/250 lost · 217ms DR", "10/10 HA failovers -> 4.76s worst · 0/250 lost · 217ms DR"),
+            [2, 3, 4, 5, 8, 11, 15, 18],
+            [3, 4, 8, 18],
             {
-                3: (_t(zh, "quorum_needed", "quorum_needed"), _t(zh, "3 节点需至少 2 票确认提交；1/3 孤岛立即返回 HTTP 503 防止脑裂", "3-voter cluster requires ≥2 acks; isolated 1/3 minority fails closed with HTTP 503")),
-                7: (_t(zh, "term & commitIndex", "term & commitIndex"), _t(zh, "旧主重入自动降级 Follower 并在 1.80 s 内追平全部已提交日志", "Rejoining old leader steps down to Follower and catches up within 1.80 s")),
+                3: (_t(zh, "ensures majority", "ensures majority"), _t(zh, "用 voters - acks < acks 证明多数派，杜绝 2*acks 整数溢出", "Proves majority via voters - acks < acks with zero integer overflow")),
+                8: (_t(zh, "fail-closed 503", "fail-closed 503"), _t(zh, "少数派孤岛立即拒绝写入返回 HTTP 503，彻底杜绝脑裂", "Isolated minority fails closed with HTTP 503 to prevent split-brain")),
             },
-            """pub fn replicate_to_quorum(st: RaftState&, entry: const LogEntry&) -> bool {
-    let quorum = (st.voter_count / 2) + 1;
-    if st.role != ROLE_LEADER || st.acks_for(entry.index) < quorum {
-        return false; // Fail-closed: HTTP 503 on minority partition
+            """// Overflow-free majority quorum (proved by k verify)
+fn has_write_quorum(voters: i64, acks: i64) -> bool
+    ensures majority: result == (
+        voters > 0 && acks > 0 &&
+        acks <= voters && acks > voters - acks
+    )
+{
+    if voters <= 0 || acks <= 0 || acks > voters {
+        return false; // Fail-closed: HTTP 503
     }
-    if entry.term == st.current_term && entry.index > st.commit_index {
-        st.commit_index = entry.index;
-        return true;
-    }
-    return false;
+    return voters - acks < acks;
+}
+
+// Live backup requires idle stream with zero delta
+fn can_capture_catchup(
+    sending: bool, delta: i64, snap: i64
+) -> bool
+    ensures unbound: result == (
+        !sending && delta == 0 && snap == 0
+    )
+{
+    if sending || delta != 0 { return false; }
+    return snap == 0;
 }""",
         ),
     ]
 
-    steps_html = []
-    frames_html = []
-    dots_html = []
-    for idx, (sid, num, title, desc, bullets, fname, badge, lang, src_href, guide_href, caption, status_txt, focus_lines, added_lines, callouts, code) in enumerate(scrolly_steps):
+    scrolly_steps_html = []
+    scrolly_frames_html = []
+    scrolly_dots_html = []
+
+    for idx, (
+        sid, num, title, desc, bullets, fname, pkg_badge, lang,
+        src_href, guide_href, caption, status_line, focus_lines, added_lines, callouts, code
+    ) in enumerate(scrolly_steps):
         active_cls = " is-active" if idx == 0 else ""
-        bullets_html = "".join(f"<li>{html.escape(b)}</li>" for b in bullets)
-        steps_html.append(
-            f'<article class="kb-scrolly-step{active_cls}" data-scrolly-step="{idx}" data-step-id="{sid}" tabindex="0">'
-            f'<div class="kb-scrolly-step-top"><span class="kb-scrolly-num">{num}</span>'
-            f'<span class="kb-scrolly-file">{html.escape(fname)}</span></div>'
+        bullets_html = "".join(f'<li>{html.escape(b)}</li>' for b in bullets)
+        focus_lbl = _format_focus_range(focus_lines)
+        scrolly_steps_html.append(
+            f'<article class="kb-scrolly-step{active_cls}" data-scrolly-step="{idx}" data-scrolly-id="{sid}" tabindex="0">'
+            f'<div class="kb-scrolly-step-meta">'
+            f'<span class="kb-scrolly-num">{num}</span>'
+            f'<span class="kb-chip-tag">{html.escape(pkg_badge)}</span>'
+            f'</div>'
             f'<h3>{html.escape(title)}</h3>'
             f'<p>{html.escape(desc)}</p>'
-            f'<ul class="kb-scrolly-bullets">{bullets_html}</ul>'
-            f'<div class="kb-scrolly-links">'
-            f'<a href="{src_href}">{_t(zh, "阅读源码", "View source")} →</a>'
-            f'<a href="{guide_href}">{_t(zh, "查看详情", "Read guide")}</a>'
+            f'<ul class="kb-check-list">{bullets_html}</ul>'
+            f'<div class="kb-tour-links">'
+            f'<a class="kb-inline-link" href="{src_href}">{_t(zh, "阅读源码", "View source")} <span aria-hidden="true">→</span></a>'
+            f'<a class="kb-inline-link kb-inline-link--muted" href="{guide_href}">{_t(zh, "查看详情", "Read guide")}</a>'
             f'</div></article>'
         )
-        rows = _render_code_rows(code, lang=lang, focus_lines=focus_lines, added_lines=added_lines, callouts=callouts)
-        margin_html = _render_margin_notes(callouts, zh=zh)
-        focus_lbl = _format_focus_range(focus_lines)
-        frames_html.append(
-            f'<div class="kb-scrolly-frame" data-scrolly-frame="{idx}" '
-            f'data-filename="{html.escape(fname)}" data-badge="{html.escape(badge)}" '
-            f'data-caption="{html.escape(caption)}" data-focus="{html.escape(focus_lbl)}" '
-            f'data-status="{html.escape(status_txt)}" data-raw="{html.escape(code.strip())}">'
-            f'<div class="kb-scrolly-split">'
-            f'<pre class="kb-code-pre"><code>{rows}</code></pre>'
-            f'{margin_html}'
-            f'</div></div>'
+
+        rows_html = _render_code_rows(
+            code, lang=lang, focus_lines=focus_lines, added_lines=added_lines, callouts=callouts
         )
-        dots_html.append(
-            f'<button type="button" class="kb-scrolly-dot{active_cls}" data-scrolly-jump="{idx}" '
-            f'aria-label="{num} {html.escape(title)}">{num}</button>'
+        notes_html = _render_margin_notes(callouts, zh=zh)
+        scrolly_frames_html.append(
+            f'<div class="kb-scrolly-frame{active_cls}" data-scrolly-frame="{idx}" '
+            f'data-filename="{html.escape(fname)}" data-badge="{html.escape(pkg_badge)}" '
+            f'data-caption="{html.escape(caption)}" data-focus-range="{html.escape(focus_lbl)}" '
+            f'data-status="{html.escape(status_line)}" data-raw="{html.escape(code.strip())}"'
+            f'{"" if idx == 0 else " hidden"}>'
+            f'<div class="kb-scrolly-stage-split">'
+            f'<div class="kb-scrolly-code-col">'
+            f'<pre class="kb-code-pre kb-scrolly-pre"><code class="kb-code-lines" data-lang="{lang}">{rows_html}</code></pre>'
+            f'</div>'
+            f'<svg class="kb-ann-svg" aria-hidden="true"></svg>'
+            f'{notes_html}'
+            f'</div>'
+            f'</div>'
         )
 
-    sec_cls = "k-section kb-scrolly kb-scrolly--embedded" if embedded else "k-section k-bounds kb-scrolly"
-    return f"""  <section class="{sec_cls}" data-kb-scrolly aria-labelledby="kb-scrolly-heading">
+        scrolly_dots_html.append(
+            f'<button type="button" class="kb-scrolly-dot{active_cls}" data-scrolly-jump="{idx}" '
+            f'aria-label="{num} {html.escape(title)}" title="{num} {html.escape(title)}">{num}</button>'
+        )
+
+    first = scrolly_steps[0]
+    first_focus = _format_focus_range(first[12])
+    sec_cls = "kb-scrolly kb-scrolly--embedded" if embedded else "k-section k-bounds kb-scrolly"
+    head_link = "" if embedded else f'<a class="k-more-link" href="{arch_href}">{_t(zh, "阅读架构文档", "Read architecture")} <span aria-hidden="true">→</span></a>'
+    return f"""<section class="{sec_cls}" data-kb-scrolly aria-labelledby="kb-scrolly-heading">
     <div class="k-section-head">
       <div>
-        <h2 id="kb-scrolly-heading">{_t(zh, "四步读懂纯 K K3s 核心架构（零 Go / 零 C / 全证明）", "Tour the Pure-K K3s architecture in 4 live code steps")}</h2>
-        <p class="k-section-note">{_t(zh, "向下滚动或点击左侧步骤卡片，右侧窗口将以高亮聚光与批注联动展示真实生产代码：从依赖锁、领域契约到原子调谐与 Raft 强一致。", "Scroll or select any step on the left — the right spotlight morphs through real production K code with line focus and interactive margin notes.")}</p>
+        <h2 id="kb-scrolly-heading">{_t(zh, "四步读懂纯 K K3s 核心架构", "Tour the Pure-K K3s architecture in 4 live steps")}</h2>
+        <p class="k-section-note">{_t(zh, "滚动或点击左侧步骤卡片，右侧实时联动展示真实生产代码与关键批注：从依赖锁、领域契约到原子调谐与 Raft 仲裁。", "Scroll or select any step on the left to inspect real production K code with line focus and interactive margin notes.")}</p>
       </div>
-      <a class="k-more-link" href="{arch_href}">{_t(zh, "阅读完整架构文档", "Read full architecture")} <span aria-hidden="true">→</span></a>
+      {head_link}
     </div>
 
-    <div class="kb-scrolly-grid">
-      <div class="kb-scrolly-rail">
-        {"".join(steps_html)}
+    <div class="kb-scrolly-layout">
+      <div class="kb-scrolly-steps">
+        {"".join(scrolly_steps_html)}
       </div>
 
       <div class="kb-scrolly-stage-col">
-        <div class="kb-scrolly-stage">
-          <div class="kb-code-win kb-scrolly-win">
-            <div class="kb-code-bar">
-              <div class="kb-code-bar-l">
+        <div class="kb-scrolly-sticky">
+          <div class="kb-code-window kb-scrolly-window">
+            <div class="kb-code-head">
+              <div class="kb-code-file">
                 <span class="kb-code-dots" aria-hidden="true"><i></i><i></i><i></i></span>
-                <span class="kb-code-file" data-scrolly-filename>k.kcl</span>
-                <span class="kb-code-badge" data-scrolly-badge>Package · Supply Chain</span>
+                <span data-scrolly-filename>{html.escape(first[5])}</span>
               </div>
-              <div class="kb-scrolly-bar-r">
-                <div class="kb-scrolly-dots" role="tablist" aria-label="{_t(zh, "切换步骤", "Jump to step")}">{"".join(dots_html)}</div>
-                <button type="button" class="kb-copy-btn" data-scrolly-copy data-en="Copy" data-zh="复制">{_t(zh, "复制", "Copy")}</button>
+              <div class="kb-code-actions">
+                <span class="kb-code-badge" data-scrolly-badge>{html.escape(first[6])}</span>
+                <button type="button" class="kb-code-copy" data-scrolly-copy data-kb-copy="{html.escape(first[15].strip())}" data-en="Copy" data-zh="复制">{_t(zh, "复制", "Copy")}</button>
               </div>
             </div>
-            <div class="kb-scrolly-subbar">
-              <span class="kb-scrolly-caption" data-scrolly-caption></span>
-              <span class="kb-scrolly-focus" data-scrolly-focus></span>
+            <div class="kb-scrolly-context">
+              <span class="kb-scrolly-caption" data-scrolly-caption>{html.escape(first[10])}</span>
+              <span class="kb-scrolly-focus-pill" data-scrolly-focus>{html.escape(first_focus)}</span>
             </div>
-            <div class="kb-scrolly-progress"><i data-scrolly-progress></i></div>
-            <div class="kb-scrolly-viewport">
+            <div class="kb-scrolly-progress" aria-hidden="true">
+              <div class="kb-scrolly-progress-bar" data-scrolly-progress></div>
+            </div>
+            <div class="kb-scrolly-dots" role="tablist" aria-label="{_t(zh, "步骤快速跳转", "Step quick jump")}">
+              {"".join(scrolly_dots_html)}
+            </div>
+            <div class="kb-scrolly-frames">
               <div class="kb-scrolly-live" data-scrolly-live></div>
-              <div class="kb-scrolly-templates" hidden>{"".join(frames_html)}</div>
+              {"".join(scrolly_frames_html)}
             </div>
             <div class="kb-scrolly-status">
-              <span class="kb-scrolly-status-dot" aria-hidden="true"></span>
-              <code data-scrolly-status></code>
+              <span class="kb-scrolly-led" aria-hidden="true"></span>
+              <code data-scrolly-status>{html.escape(first[11])}</code>
             </div>
           </div>
         </div>
@@ -437,33 +493,49 @@ def render_landing(root, zh):
     parity_href = f"{root}docs/go-parity.zh-CN.html"
     cri_href = f"{root}CRI-AUDIT.zh-CN.html"
 
-    install_cmd = "curl -fsSL https://github.com/kense-labs/k3s/releases/latest/download/k3s-v1.37.10-linux-x64.tar.gz | tar xz && sudo sh install.sh server"
-    run_cmd = "k3s server --data-dir /var/lib/k3s-k --https-listen-port 6443"
-    ha_cmd = "k3s server --cluster-init --node s1 --bind-address 10.0.0.1 --https-listen-port 6443"
+    run_cmd = "k3s server --data-dir /var/lib/k3s-k"
+    ha_cmd = "k3s server --cluster-init --node s1 --bind-address 10.0.0.1"
+    install_cmd = "sha256sum -c SHA256SUMS && sudo sh install.sh server"
     verify_cmd = "make K=k audit verify check-start-recovery"
 
-    hero_code = """// Pure-K K3s v1.37.10 · Single Binary · Zero Go / Zero C
-import src::domain::workload_ctx;
-import src::application::raft_cluster;
-import src::infrastructure::cri_runtime;
-import crypto_tls;
+    # Authentic production Pure-K code from src/domain/raft_ctx.k (<= 51 chars/line, zero overflow)
+    hero_code = """// Pure-K K3s · Proved Raft Quorum (zero Go / zero C)
+namespace raft_ctx;
 
-// 100% Pure-K TLS 1.3 + mTLS + SQLite WAL + Embedded krun://2.2.0-k
-// Single-Run CNCF v1.37.3 Conformance: 462 / 462 PASS (0 retries)
-// Xeon Mixed 250 QPS: 15.42x CPU & 27.18x Mem vs Go K3s
-// 10/10 HA Leader Failovers: <= 4.76s election, 0/250 writes lost
-fn boot_enterprise_control_plane(cfg: const ServerConfig&) -> i64 {
-    let db  = kboot_orm::open_wal(cfg.data_dir[..]);
-    let tls = crypto_tls::server_init_p256_resumption(cfg.tls_dir[..]);
-    let rt  = cri_runtime::connect_embedded_krun(cfg.krun_sock[..]);
-    return serve_https_and_raft(db, tls, rt, cfg);
+// Overflow-free majority quorum (proved by k verify)
+fn has_write_quorum(voters: i64, acks: i64) -> bool
+    ensures majority: result == (
+        voters > 0 && acks > 0 &&
+        acks <= voters && acks > voters - acks
+    )
+{
+    if voters <= 0 || acks <= 0 || acks > voters {
+        return false;
+    }
+    return voters - acks < acks;
+}
+
+// Staged join pinned to one leader term & log index
+fn can_publish_join(
+    leader: bool, term: i64, index: i64,
+    cur_term: i64, cur_index: i64
+) -> bool
+    ensures stable: result == (
+        leader && term > 0 && index >= 0 &&
+        cur_term == term && cur_index == index
+    )
+{
+    if !leader || term <= 0 || index < 0 {
+        return false;
+    }
+    return cur_term == term && cur_index == index;
 }"""
 
     scrolly_html = render_scrolly_walkthrough(root, zh, embedded=False)
 
     subsystems = [
         ("workload_ctx", "domain", _t(zh, "Domain · Zero I/O", "Domain · Zero I/O"),
-         _t(zh, "Pod / Deployment / DaemonSet / Job 生命周期聚合与启动所有权守卫，纯 K 原生契约证明。", "Pod, Deployment, DaemonSet & Job aggregates with proved start-ownership guards."),
+         _t(zh, "Pod / Deployment / DaemonSet / Job 聚合与启动所有权守卫，纯 K 原生契约证明。", "Pod, Deployment, DaemonSet & Job aggregates with proved start-ownership guards."),
          "src/domain/workload_ctx.k", f"{root}src/domain/workload_ctx.k.html"),
         ("cluster_ctx", "domain", _t(zh, "Domain · Zero I/O", "Domain · Zero I/O"),
          _t(zh, "节点状态机、Service/Endpoint、RBAC、PSA Restricted 与策略引用域规则。", "Node state machines, Service/Endpoints, RBAC, PSA Restricted & policy rules."),
@@ -472,31 +544,31 @@ fn boot_enterprise_control_plane(cfg: const ServerConfig&) -> i64 {
          _t(zh, "Raft 任期、投票仲裁与日志提交状态核，对应 K3sRaftHA / DeltaPreVote TLA+ 模型。", "Raft term, quorum voting & log commit kernel matched to K3sRaftHA TLA+."),
          "src/domain/raft_ctx.k", f"{root}src/domain/raft_ctx.k.html"),
         ("apiserver_service", "application", _t(zh, "Application · CQRS", "Application · CQRS"),
-         _t(zh, "核心 Kubernetes API 命令/查询服务、乐观并发 CAS（409）、Watch Outbox 与 Pod 生命周期。", "Core K8s API CQRS service, ResourceVersion CAS (409), Watch outbox & Pod lifecycle."),
+         _t(zh, "核心 Kubernetes API 命令/查询服务、乐观并发 CAS（409）与 Watch Outbox。", "Core K8s API CQRS service, ResourceVersion CAS (409) & Watch outbox."),
          "src/application/apiserver_service.k", f"{root}src/application/apiserver_service.k.html"),
         ("controller_service", "application", _t(zh, "Application · Reconcile", "Application · Reconcile"),
-         _t(zh, "Deployment、ReplicaSet、DaemonSet、StatefulSet、Job、CronJob、PDB 与 RC 原子调谐循环。", "Atomic SQLite WAL reconciliation for Deployment, RS, DS, STS, Job, CronJob & PDB."),
+         _t(zh, "Deployment、ReplicaSet、DaemonSet、StatefulSet、Job、CronJob 与 PDB 原子调谐。", "Atomic SQLite WAL reconciliation for Deployment, RS, DS, STS, Job & PDB."),
          "src/application/controller_service.k", f"{root}src/application/controller_service.k.html"),
         ("raft_cluster", "application", _t(zh, "Application · 3-Node HA", "Application · 3-Node HA"),
-         _t(zh, "3 节点 Raft 选举、快照同步、少数派 503/404 隔离与 10/10 强杀 4.76 s 切主零丢写。", "3-node Raft election, snapshot sync, minority 503/404 fencing & 4.76s failover."),
+         _t(zh, "3 节点 Raft 选举、快照同步、少数派 503 隔离与 10/10 强杀 4.76 s 切主零丢写。", "3-node Raft election, snapshot sync, minority fencing & 4.76s failover."),
          "src/application/raft_cluster.k", f"{root}src/application/raft_cluster.k.html"),
         ("kubelet_service", "application", _t(zh, "Application · Node/CRI", "Application · Node/CRI"),
-         _t(zh, "容器启动/清理所有权协议、HTTP/TCP/Exec/gRPC 探针、PreStop/PostStart 钩子与状态上报。", "Pod start/cleanup ownership, HTTP/TCP/Exec/gRPC probes & lifecycle hooks."),
+         _t(zh, "容器启动/清理所有权协议、HTTP/TCP/Exec/gRPC 探针与生命周期钩子。", "Pod start/cleanup ownership, HTTP/TCP/Exec/gRPC probes & lifecycle hooks."),
          "src/application/kubelet_service.k", f"{root}src/application/kubelet_service.k.html"),
         ("tls_pki & secret_cipher", "infrastructure", _t(zh, "Infra · Pure-K Crypto", "Infra · Pure-K Crypto"),
-         _t(zh, "纯 K TLS 1.3 + ECDSA P-256 PKI 签发轮转、AEAD 静态加密与外置 KEK 密钥文件隔离。", "Pure-K TLS 1.3 + P-256 PKI rotation, AEAD Secret encryption & external KEK."),
+         _t(zh, "纯 K TLS 1.3 + ECDSA P-256 PKI 签发轮转、AEAD 静态加密与外置 KEK 隔离。", "Pure-K TLS 1.3 + P-256 PKI rotation, AEAD Secret encryption & external KEK."),
          "src/infrastructure/tls_pki.k · secret_cipher.k", f"{root}src/infrastructure/tls_pki.k.html"),
         ("cri_runtime & knix", "infrastructure", _t(zh, "Infra · krun://2.2.0-k", "Infra · krun://2.2.0-k"),
-         _t(zh, "嵌入式纯 K CRI 网关与零硬件虚拟化用户态容器，100 并发 Pod 5.74 s 就绪 / 1.19 MiB/Pod。", "Embedded Pure-K CRI + zero-HV sandboxes: 100 Pods ready in 5.74s at 1.19 MiB/Pod."),
+         _t(zh, "嵌入式纯 K CRI 与零虚拟化容器，100 并发 Pod 5.74 s 就绪、仅 1.19 MiB/Pod。", "Embedded Pure-K CRI + zero-HV sandboxes: 100 Pods ready in 5.74s (1.19 MiB/Pod)."),
          "src/infrastructure/cri_runtime.k", f"{root}src/infrastructure/cri_runtime.k.html"),
         ("net_services & overlay", "infrastructure", _t(zh, "Infra · DNS/Ingress/L4", "Infra · DNS/Ingress/L4"),
-         _t(zh, "内置 UDP/TCP DNS、ClusterIP/NodePort 代理、L7 HTTP/TLS Ingress 与跨节点加密 Overlay。", "Built-in UDP/TCP DNS, ClusterIP/NodePort proxy, L7 HTTP/TLS Ingress & overlay."),
+         _t(zh, "内置 UDP/TCP DNS、ClusterIP/NodePort 代理、L7 HTTP/TLS Ingress 与加密 Overlay。", "Built-in UDP/TCP DNS, ClusterIP/NodePort proxy, L7 Ingress & overlay."),
          "src/infrastructure/net_services.k", f"{root}src/infrastructure/net_services.k.html"),
-        ("k8s_router & k8s_proto", "interfaces", _t(zh, "Interfaces · 75 Proto Types", "Interfaces · 75 Proto Types"),
-         _t(zh, "完整 Kubernetes REST、JSON/Table/Watch/SSA/StrategicMergePatch 与 75 类 Protobuf 编解码。", "Full K8s REST, Table, Watch Bookmarks, SSA, SMP & 75 Kubernetes Protobuf types."),
+        ("k8s_router & k8s_proto", "interfaces", _t(zh, "Interfaces · 75 Proto", "Interfaces · 75 Proto"),
+         _t(zh, "完整 K8s REST、JSON/Table/Watch/SSA/SMP 与 75 类 Kubernetes Protobuf 编解码。", "Full K8s REST, Table, Watch Bookmarks, SSA, SMP & 75 Protobuf types."),
          "src/interfaces/k8s_router.k · k8s_proto.k", f"{root}src/interfaces/k8s_router.k.html"),
-        ("enterprise_router & cli", "interfaces", _t(zh, "Interfaces · VAP/CRD/CLI", "Interfaces · VAP/CRD/CLI"),
-         _t(zh, "ValidatingAdmissionPolicy (CEL)、CRD OpenAPI v3 剪枝校验与一体化 Day-2 运维 CLI。", "ValidatingAdmissionPolicy (CEL), CRD OpenAPI v3 pruning & unified Day-2 ops CLI."),
+        ("enterprise_router & cli", "interfaces", _t(zh, "Interfaces · VAP/CRD", "Interfaces · VAP/CRD"),
+         _t(zh, "ValidatingAdmissionPolicy (CEL)、CRD OpenAPI v3 剪枝与一体化 Day-2 运维 CLI。", "ValidatingAdmissionPolicy (CEL), CRD OpenAPI v3 pruning & Day-2 ops CLI."),
          "src/interfaces/enterprise_router.k · cli.k", f"{root}src/interfaces/enterprise_router.k.html"),
     ]
 
@@ -512,8 +584,8 @@ fn boot_enterprise_control_plane(cfg: const ServerConfig&) -> i64 {
     deployments = [
         (
             "single-node",
-            _t(zh, "Linux x86_64 单二进制 · 一键安装", "Linux x86_64 Single Binary · 1-Cmd Install"),
-            _t(zh, "SHA256SUMS + CycloneDX 1.5 SBOM + provenance.json 验签安装，内置 krun://2.2.0-k，104.9 ms 冷启动、12.1 MiB 空闲 PSS。", "Verified with SHA256SUMS, CycloneDX 1.5 SBOM & provenance.json; embedded krun://2.2.0-k, 104.9 ms cold start, 12.1 MiB idle PSS."),
+            _t(zh, "Linux x86_64 单二进制 · 验签安装", "Linux x86_64 Single Binary · Verified Install"),
+            _t(zh, "随包附带 SHA256SUMS、CycloneDX 1.5 SBOM 与 provenance，内置 krun，104.9 ms 冷启动、12.1 MiB 空闲 PSS。", "Verified with SHA256SUMS, CycloneDX 1.5 SBOM & provenance; embedded krun, 104.9 ms cold start, 12.1 MiB idle PSS."),
             ["Linux x86_64 GA", "10.30 MiB", "SBOM 1.5"],
             "sha256sum -c SHA256SUMS && sudo sh ./install.sh server",
             runbook_href,
@@ -522,8 +594,8 @@ fn boot_enterprise_control_plane(cfg: const ServerConfig&) -> i64 {
         ),
         (
             "raft-ha",
-            _t(zh, "3 节点 Raft 强一致高可用集群", "3-Node Raft Strong-Consistency HA Cluster"),
-            _t(zh, "内置 Raft 共识零外置 etcd，10 轮连续强杀 Leader 最坏 4.76 s 切主、0/250 写入丢失、旧主 1.80 s 自动追平。", "Zero external etcd: 10/10 consecutive SIGKILL leader failovers passed in ≤4.76 s with 0/250 lost writes and ≤1.80 s rejoin."),
+            _t(zh, "3 节点 Raft 强一致高可用集群", "3-Node Raft Strong-Consistency HA"),
+            _t(zh, "内置 Raft 共识零外置 etcd，10 轮连续强杀 Leader 最坏 4.76 s 切主、0/250 丢写、旧主 1.80 s 追平。", "Zero external etcd: 10/10 SIGKILL failovers in ≤4.76 s with 0/250 lost writes and ≤1.80 s old-leader rejoin."),
             ["Raft Quorum", "4.76s Failover", "0 Write Loss"],
             "k3s server --cluster-init --node s1 --bind-address 10.0.0.1",
             runbook_href,
@@ -532,8 +604,8 @@ fn boot_enterprise_control_plane(cfg: const ServerConfig&) -> i64 {
         ),
         (
             "external-kek",
-            _t(zh, "外置 KEK 静态加密与热快照灾备", "External KEK At-Rest Encryption & 217 ms DR"),
-            _t(zh, "独立 0400/0600 密钥文件与数据目录物理分离，支持在线全量密钥轮转、纯 K gzip 快照与 0.217 s 全站清盘恢复（RPO=0）。", "Separate 0400/0600 KEK file outside --data-dir, online key rotation, Pure-K gzip snapshots & 0.217 s full-site DR (RPO=0)."),
+            _t(zh, "外置 KEK 静态加密与 217 ms 灾备", "External KEK Encryption & 217 ms DR"),
+            _t(zh, "密钥文件与数据目录物理分离，支持在线密钥轮转、纯 K gzip 快照与 0.217 s 全站清盘恢复（RPO = 0）。", "KEK file isolated outside --data-dir, online key rotation, Pure-K gzip snapshots & 0.217 s full-site DR (RPO = 0)."),
             ["External KEK", "gzip + S3 SigV4", "217ms RTO"],
             "k3s etcd-snapshot save --data-dir /var/lib/k3s-k --snapshot-compress",
             kek_href,
@@ -542,8 +614,8 @@ fn boot_enterprise_control_plane(cfg: const ServerConfig&) -> i64 {
         ),
         (
             "migration",
-            _t(zh, "上游 Go K3s / K8s 平滑迁移与预检", "Upstream Go K3s / K8s Preflight & Cutover"),
-            _t(zh, "自动预检拦截 privileged:true / hostNetwork:true 不兼容项，15/15 兼容资源与 RBAC/CRD/Secret 校验和无损回放对账。", "Automated preflight blocks privileged/hostNetwork escapes and replays 15/15 enterprise workloads with 100% checksum & RBAC parity."),
+            _t(zh, "上游 Go K3s / K8s 预检与平滑迁移", "Go K3s / K8s Preflight & Cutover"),
+            _t(zh, "自动预检拦截 privileged / hostNetwork 不兼容项，15/15 企业负载与 RBAC/CRD/Secret 校验和无损回放。", "Automated preflight blocks privileged/hostNetwork escapes and replays 15/15 workloads with 100% checksum parity."),
             ["Fail-Closed Preflight", "100% Parity", "Rollback Gate"],
             "k3s check-config --data-dir /var/lib/k3s-k && k3s doctor",
             runbook_href,
@@ -567,21 +639,21 @@ fn boot_enterprise_control_plane(cfg: const ServerConfig&) -> i64 {
 
     tracks = [
         (
-            _t(zh, "路线一 · 架构与 DDD 边界", "Track I · Architecture & DDD"),
-            _t(zh, "四层 DDD、嵌入式 krun 与零虚拟化安全边界", "4-Layer DDD, Embedded krun & Zero-HV Security"),
-            _t(zh, "深入 38 模块分层依赖、纯 K TLS 1.3 PKI、SQLite WAL 事务模型与 CRI 零容器泄漏设计。", "Explore the 38-module DDD graph, Pure-K TLS 1.3 PKI, SQLite WAL transactions & zero-leak CRI."),
+            _t(zh, "路线一 · 架构与 DDD", "Track I · Architecture & DDD"),
+            _t(zh, "四层 DDD 与零虚拟化安全边界", "4-Layer DDD & Zero-HV Security"),
+            _t(zh, "深入 38 模块分层依赖、纯 K TLS 1.3 PKI、SQLite WAL 事务与嵌入式 krun CRI。", "Explore the 38-module DDD graph, Pure-K TLS 1.3 PKI, SQLite WAL & embedded krun CRI."),
             arch_href,
         ),
         (
-            _t(zh, "路线二 · 企业 GA 运维与平滑迁移", "Track II · Day-2 Ops & K8s Migration"),
-            _t(zh, "证书/密钥轮转、3 节点 HA 演练与 K8s 切流手册", "Cert/KEK Rotation, 3-Node HA & Upstream Cutover"),
-            _t(zh, "覆盖发布包验签、外置 KEK、在线压缩快照、217 ms 全站恢复、告警演练与从上游 K8s 迁移回滚闸口。", "Covers SHA256SUMS/SBOM verification, external KEK, 217 ms DR, alerting & upstream migration cutover."),
+            _t(zh, "路线二 · 运维与迁移", "Track II · Day-2 Ops & Migration"),
+            _t(zh, "证书轮转、3 节点 HA 与 K8s 切流", "Cert/KEK Rotation, HA & K8s Cutover"),
+            _t(zh, "涵盖发布包验签、外置 KEK、217 ms 全站恢复、告警演练与从上游 K8s 迁移回滚闸口。", "Covers SHA256SUMS/SBOM verification, external KEK, 217 ms DR, alerting & cutover."),
             runbook_href,
         ),
         (
-            _t(zh, "路线三 · 单二进制验收总账与形式化验证", "Track III · Single-Binary GA Evidence & Proofs"),
-            _t(zh, "462/462 兼容性、Xeon/EPYC 压测与 51+36 形式化证明", "462/462 Conformance, Xeon/EPYC Benchmarks & Proofs"),
-            _t(zh, "逐项审阅冻结二进制 e4dc534a... 的 JUnit 摘要、10 轮 HA 日志、81.83% GCC 覆盖率与 SBOM/Provenance。", "Audit exact JUnit digests, 10-round HA logs, 81.83% GCC coverage & CycloneDX SBOM for e4dc534a...."),
+            _t(zh, "路线三 · 验收总账与证明", "Track III · GA Evidence & Proofs"),
+            _t(zh, "462/462 兼容性与 51+36 形式化证明", "462/462 Conformance & Formal Proofs"),
+            _t(zh, "审阅冻结二进制 07c86d3 的 JUnit 摘要、10 轮 HA 日志、81.83% 覆盖率与 SBOM。", "Audit JUnit digests, 10-round HA logs, 81.83% GCC coverage & CycloneDX SBOM."),
             ga_href,
         ),
     ]
@@ -601,34 +673,34 @@ fn boot_enterprise_control_plane(cfg: const ServerConfig&) -> i64 {
       <div class="kb-hero-copy">
         <div class="kb-pill-note">
           <span class="kb-pill-dot" aria-hidden="true"></span>
-          <span>{_t(zh, "k3s v1.37.10 · Linux x86_64 企业 GA (07c86d3) · 单轮 462/462 CNCF 兼容 · 15.4× CPU / 27.2× 内存 · 51 原生证明 + 36 TLA+", "k3s v1.37.10 · Linux x86_64 Enterprise GA (07c86d3) · Single-Run 462/462 CNCF · 15.4× CPU / 27.2× Mem · 51 Native Proofs + 36 TLA+")}</span>
+          <span>{_t(zh, "v1.37.10 · Linux x86_64 企业 GA · 462/462 CNCF 兼容 · 51 原生证明", "v1.37.10 · Linux x86_64 GA · 462/462 CNCF · 51 Native Proofs")}</span>
         </div>
-        <h1 id="kb-hero-title">{_t(zh, "经形式化验证、100% 纯 K 单二进制 Kubernetes 发行版，无缝替换 K8s", "Formally verified, 100% Pure-K single-binary Kubernetes — seamless K8s replacement")}</h1>
-        <p class="kb-hero-lead">{_t(zh, "纯 K 版 K3s 将完整 Kubernetes 控制面、纯 K TLS 1.3 + ECDSA P-256 PKI（k-crypto-tls）、3 节点 Raft 共识、SQLite WAL 存储与嵌入式 krun + knix 零硬件虚拟化运行时融于单个 10.30 MiB 静态二进制——同一冻结二进制（e4dc534a...）单轮零重试通过 462/462 官方 Kubernetes v1.37.3 CNCF 兼容性测试，空闲内存低至 12.1–12.6 MiB（较 Go K3s 低 29×）、冷启动 104.9 ms（快 19×）、250 QPS 混合效率领先 15.4× CPU 与 27.2× 内存。", "Built 100% in Pure K with strict 4-layer DDD, K3s unifies the full Kubernetes control plane, Pure-K TLS 1.3 + P-256 PKI (k-crypto-tls), 3-node Raft HA, SQLite WAL storage, and embedded zero-HV krun + knix containers into one 10.30 MiB binary — passing 462/462 single-run Kubernetes v1.37.3 CNCF Conformance on one frozen binary (e4dc534a...) at 12.1–12.6 MiB idle PSS (29× leaner than Go K3s), 104.9 ms cold start (19× faster), and 15.4× CPU / 27.2× memory efficiency.")}</p>
+        <h1 id="kb-hero-title">{_t(zh, "纯 K 单二进制 Kubernetes，无缝替换 K8s", "Pure-K single-binary Kubernetes for production")}</h1>
+        <p class="kb-hero-lead">{_t(zh, "10.3 MiB 单二进制内置完整控制面、纯 K TLS 1.3、3 节点 Raft 与零虚拟化 krun 容器。单轮通过 462/462 官方 CNCF 兼容测试，空闲仅 12 MiB，较 Go K3s 效率最高领先 28×。", "One 10.3 MiB binary unifying the full K8s control plane, Pure-K TLS 1.3, 3-node Raft HA, and zero-HV krun containers — passing 462/462 single-run CNCF Conformance at 12 MiB idle and up to 28× efficiency over Go K3s.")}</p>
 
         <div class="kb-hero-ctas">
-          <a class="k-cover-btn k-cover-btn--primary" href="{runbook_href}">{_t(zh, "企业 GA 运维与迁移手册", "Enterprise GA Runbook")} <span aria-hidden="true">→</span></a>
-          <a class="k-cover-btn k-cover-btn--secondary" href="{docs_href}">{_t(zh, "浏览文档总览", "Browse Docs")}</a>
-          <a class="kb-text-cta" href="{ga_href}">{_t(zh, "单二进制 462/462 验收总账", "Single-Binary 462/462 Scorecard")} <span aria-hidden="true">→</span></a>
+          <a class="k-cover-btn k-cover-btn--primary" href="{runbook_href}">{_t(zh, "运维与迁移手册", "Get Started")} <span aria-hidden="true">→</span></a>
+          <a class="k-cover-btn k-cover-btn--secondary" href="{docs_href}">{_t(zh, "浏览文档", "Browse Docs")}</a>
+          <a class="kb-text-cta" href="{ga_href}">{_t(zh, "GA 验收总账", "GA Scorecard")} <span aria-hidden="true">→</span></a>
         </div>
 
         <div class="k-cmd-dock kb-hero-dock" role="region" aria-label="{_t(zh, "快速命令", "Quick CLI commands")}">
           <div class="k-cmd-tabs" role="tablist">
-            <button type="button" class="k-cmd-tab" aria-selected="true" data-cmd="{html.escape(install_cmd)}">{_t(zh, "安装 Linux x64", "Install Linux x64")}</button>
-            <button type="button" class="k-cmd-tab" aria-selected="false" data-cmd="{html.escape(run_cmd)}">{_t(zh, "单机启动", "Start Server")}</button>
-            <button type="button" class="k-cmd-tab" aria-selected="false" data-cmd="{html.escape(ha_cmd)}">{_t(zh, "3 节点 Raft HA", "3-Node Raft HA")}</button>
+            <button type="button" class="k-cmd-tab" aria-selected="true" data-cmd="{html.escape(run_cmd)}">{_t(zh, "单机启动", "Single Node")}</button>
+            <button type="button" class="k-cmd-tab" aria-selected="false" data-cmd="{html.escape(ha_cmd)}">{_t(zh, "3 节点 HA", "3-Node HA")}</button>
+            <button type="button" class="k-cmd-tab" aria-selected="false" data-cmd="{html.escape(install_cmd)}">{_t(zh, "验签安装", "Verify & Install")}</button>
             <button type="button" class="k-cmd-tab" aria-selected="false" data-cmd="{html.escape(verify_cmd)}">{_t(zh, "形式化验证", "Formal Verify")}</button>
           </div>
           <div class="k-cmd-bar">
             <span class="k-cmd-prompt" aria-hidden="true">$</span>
-            <code class="k-cmd-code" id="k-hero-cmd">{html.escape(install_cmd)}</code>
+            <code class="k-cmd-code" id="k-hero-cmd">{html.escape(run_cmd)}</code>
             <button type="button" class="k-cmd-copy" id="k-hero-cmd-copy" data-en="Copy" data-zh="复制">{_t(zh, "复制", "Copy")}</button>
           </div>
         </div>
       </div>
 
       <div class="kb-hero-code">
-        {_render_code_card("main.k", "Pure-K v1.37.10 · 462/462 CNCF · Zero Go/C", hero_code, lang="k", zh=zh)}
+        {_render_code_card("src/domain/raft_ctx.k", "k verify · 51/51 PROVED", hero_code, lang="k", zh=zh)}
       </div>
     </div>
   </section>
@@ -640,32 +712,32 @@ fn boot_enterprise_control_plane(cfg: const ServerConfig&) -> i64 {
   <section class="k-section k-bounds kb-rust-bench" id="kb-rust-bench" aria-labelledby="kb-rust-bench-heading">
     <div class="k-section-head">
       <div>
-        <h2 id="kb-rust-bench-heading">{_t(zh, "双平台正面实测（Intel Xeon & AMD EPYC）：全面超越 Go 版 K3s 12×–53×", "Dual-CPU head-to-head showdown (Intel Xeon & AMD EPYC): 12×–53× over Go K3s")}</h2>
-        <p class="k-section-note">{_t(zh, "所有指标均在同一份冻结二进制 07c86d3（SHA-256 e4dc534a...）上实测产出，对照组为固定版本 Go K3s（ad6b0a99...），零拼接、零跳过。", "Every number below is measured on the exact same frozen Linux x86_64 binary 07c86d3 (SHA-256 e4dc534a...) against pinned Go K3s (ad6b0a99...) with zero splicing.")}</p>
+        <h2 id="kb-rust-bench-heading">{_t(zh, "双平台正面实测：全面超越 Go 版 K3s 12×–53×", "Dual-CPU head-to-head showdown: 12×–53× over Go K3s")}</h2>
+        <p class="k-section-note">{_t(zh, "全部数据在 Intel Xeon 与 AMD EPYC 隔离环境基于同一份冻结二进制 07c86d3 实测产出，对照固定版本 Go K3s，零拼接、零跳过。", "Every metric is measured on the same frozen Linux x86_64 binary 07c86d3 across isolated Intel Xeon & AMD EPYC hosts against pinned Go K3s.")}</p>
       </div>
-      <a class="k-more-link" href="{ga_href}">{_t(zh, "查看完整单二进制验收总账", "Full single-binary scorecard")} <span aria-hidden="true">→</span></a>
+      <a class="k-more-link" href="{ga_href}">{_t(zh, "查看验收总账", "Full scorecard")} <span aria-hidden="true">→</span></a>
     </div>
 
     <div class="k-metric-bento">
       <div class="k-metric-tile">
-        <span class="k-serial">SINGLE-RUN OFFICIAL CNCF v1.37.3</span>
+        <span class="k-serial">SINGLE-RUN CNCF v1.37.3</span>
         <strong class="k-metric-big">462<span>/462</span></strong>
-        <p>{_t(zh, "双机原生 x86_64 单轮零重试全绿（433 并行 + 29 Serial）", "Single-run multi-node x86_64 pass (433 parallel + 29 Serial, 0 retries)")}</p>
+        <p>{_t(zh, "原生双机单轮零重试全绿（433 并行 + 29 Serial）", "Single-run multi-node pass (433 parallel + 29 Serial, 0 retries)")}</p>
       </div>
       <div class="k-metric-tile">
         <span class="k-serial">IDLE PSS &amp; COLD START</span>
         <strong class="k-metric-big">29.4<span>×</span></strong>
-        <p>{_t(zh, "空闲 12.63 vs 371.01 MiB PSS · 冷启动 104.9 ms（19.4×）", "12.63 vs 371.01 MiB idle PSS · 104.9 ms cold start (19.4× faster)")}</p>
+        <p>{_t(zh, "空闲 12.6 vs 371.0 MiB · 冷启动 104.9 ms（19.4×）", "12.6 vs 371.0 MiB idle PSS · 104.9 ms cold start (19.4×)")}</p>
       </div>
       <div class="k-metric-tile">
-        <span class="k-serial">EPYC 32C READ TAIL (PROC-32)</span>
+        <span class="k-serial">EPYC 32C READ TAIL</span>
         <strong class="k-metric-big">53.2<span>×</span></strong>
-        <p>{_t(zh, "52,481 QPS / P99 0.991 ms（Go 986 QPS / 54.77 ms）· 0 错", "52,481 QPS / 0.991 ms P99 (Go 986 QPS / 54.77 ms) · 0 errors")}</p>
+        <p>{_t(zh, "52,481 QPS / P99 0.991 ms（Go 986 QPS / 54.8 ms）", "52,481 QPS / 0.991 ms P99 (Go 986 QPS / 54.8 ms)")}</p>
       </div>
       <div class="k-metric-tile">
-        <span class="k-serial">10/10 HA FAILOVER &amp; FULL-SITE DR</span>
+        <span class="k-serial">10/10 HA &amp; FULL-SITE DR</span>
         <strong class="k-metric-big">0<span>/250</span></strong>
-        <p>{_t(zh, "10 轮强杀最坏 4.76 s 切主零丢写 · 全站清盘恢复 217 ms", "10 SIGKILL failovers ≤4.76s, 0 lost writes · 217 ms full-site DR")}</p>
+        <p>{_t(zh, "10 轮强杀 ≤4.76 s 零丢写 · 全站恢复 217 ms", "10 SIGKILL failovers ≤4.76 s, 0 lost · 217 ms DR")}</p>
       </div>
     </div>
 
@@ -678,11 +750,11 @@ fn boot_enterprise_control_plane(cfg: const ServerConfig&) -> i64 {
           <button type="button" class="kb-rust-tab" data-rust-dim="burst" aria-pressed="false">{_t(zh, "100 Pod 突发与容量 (4)", "100-Pod Burst & Scale (4)")}</button>
           <button type="button" class="kb-rust-tab" data-rust-dim="ha" aria-pressed="false">{_t(zh, "10 轮 HA 与全站 DR (4)", "10-Round HA & DR (4)")}</button>
         </div>
-        <span class="k-bench-legend"><i></i>{_t(zh, "倍率 > 1.00x 表示纯 K k3s 更快 / 更省资源 / 远优于 SLA（虚线为 1.00x 基线）", "Ratio > 1.00x = Pure-K k3s faster / leaner / ahead of SLA (dashed = 1.00x)")}</span>
+        <span class="k-bench-legend"><i></i>{_t(zh, "倍率 > 1.00x 表示纯 K K3s 更快 / 更省资源（虚线为 1.00x 基线）", "Ratio > 1.00x = Pure-K K3s faster / leaner (dashed = 1.00x)")}</span>
       </div>
       <div class="kb-rust-rows" id="kb-rust-rows"></div>
       <div class="kb-rust-footnote">
-        <span>{_t(zh, "注：全部数据采自冻结候选 07c86d3（Linux x86_64 SHA-256 e4dc534a...）在 Intel Xeon 8C32G 与 AMD EPYC 32C64G 的真实隔离运行归档。", "Note: All measurements collected on frozen candidate 07c86d3 (Linux x86_64 SHA-256 e4dc534a...) across isolated Intel Xeon 8C32G & AMD EPYC 32C64G hosts.")}</span>
+        <span>{_t(zh, "注：全部数据采自冻结候选 07c86d3（Linux x86_64 SHA-256 e4dc534a...）在 Intel Xeon 8C32G 与 AMD EPYC 32C64G 的隔离归档。", "Note: All measurements collected on frozen candidate 07c86d3 (Linux x86_64 SHA-256 e4dc534a...) across isolated Intel Xeon & AMD EPYC hosts.")}</span>
         <a class="kb-inline-link" href="{ga_href}">{_t(zh, "查看原始 JSON 与复现命令", "Raw JSON & reproduction")} <span aria-hidden="true">→</span></a>
       </div>
     </div>
@@ -692,10 +764,10 @@ fn boot_enterprise_control_plane(cfg: const ServerConfig&) -> i64 {
   <section class="k-section k-bounds kb-packages" id="kb-packages" aria-labelledby="kb-packages-heading">
     <div class="k-section-head">
       <div>
-        <h2 id="kb-packages-heading">{_t(zh, "12 个高内聚纯 K 核心模块，严格遵循四层 DDD 边界", "12 cohesive Pure-K subsystems with strict 4-layer DDD boundaries")}</h2>
-        <p class="k-section-note">{_t(zh, "38 个源文件按 Domain -> Application -> Infrastructure -> Interfaces 单向依赖（src/domain/ 零 I/O），由 make audit 与 6 项反例变异测试自动守护。", "38 source modules enforce strict unidirectional DDD (zero I/O in src/domain/), verified on every commit by make audit and 6 architecture mutation tests.")}</p>
+        <h2 id="kb-packages-heading">{_t(zh, "12 个高内聚纯 K 模块，严格遵循四层 DDD 边界", "12 cohesive Pure-K modules with strict 4-layer DDD")}</h2>
+        <p class="k-section-note">{_t(zh, "38 个源文件按 Domain → Application → Infrastructure → Interfaces 单向依赖，由 make audit 与 6 项变异测试自动守护。", "38 source files enforce unidirectional DDD (zero I/O in src/domain/), guarded on every commit by make audit and 6 mutation checks.")}</p>
       </div>
-      <a class="k-more-link" href="{arch_href}">{_t(zh, "阅读四层 DDD 架构", "Open DDD architecture")} <span aria-hidden="true">→</span></a>
+      <a class="k-more-link" href="{arch_href}">{_t(zh, "阅读 DDD 架构", "Open DDD architecture")} <span aria-hidden="true">→</span></a>
     </div>
 
     <div class="kb-filter-bar" role="tablist" aria-label="{_t(zh, "按分层筛选模块", "Filter subsystems by DDD layer")}">
@@ -715,10 +787,10 @@ fn boot_enterprise_control_plane(cfg: const ServerConfig&) -> i64 {
   <section class="k-section k-bounds kb-learn" id="kb-learn" aria-labelledby="kb-learn-heading">
     <div class="k-section-head">
       <div>
-        <h2 id="kb-learn-heading">{_t(zh, "4 种生产级部署与迁移拓扑 + 3 条进阶路线", "4 production topologies & 3 guided engineering tracks")}</h2>
-        <p class="k-section-note">{_t(zh, "从单机静态二进制、3 节点 Raft HA、外置 KEK 静态加密到从上游 Go K3s / K8s 无损预检迁移与 217 ms 全站灾备，全套命令均可直接复制执行。", "From single-binary install and 3-node Raft HA to external KEK encryption, upstream K8s preflight cutover, and 217 ms full-site DR.")}</p>
+        <h2 id="kb-learn-heading">{_t(zh, "4 种生产部署拓扑与 3 条进阶路线", "4 production topologies & 3 engineering tracks")}</h2>
+        <p class="k-section-note">{_t(zh, "覆盖单二进制验签安装、3 节点 Raft HA、外置 KEK 加密灾备与上游 Go K3s / K8s 无损迁移预检。", "Covering verified single-binary installs, 3-node Raft HA, external KEK disaster recovery, and upstream K8s cutover.")}</p>
       </div>
-      <a class="k-more-link" href="{runbook_href}">{_t(zh, "打开企业 GA 运维手册", "Open Enterprise GA Runbook")} <span aria-hidden="true">→</span></a>
+      <a class="k-more-link" href="{runbook_href}">{_t(zh, "打开运维手册", "Open Runbook")} <span aria-hidden="true">→</span></a>
     </div>
 
     <div class="kb-proj-grid">
@@ -734,10 +806,10 @@ fn boot_enterprise_control_plane(cfg: const ServerConfig&) -> i64 {
   <section class="k-section k-bounds kb-proofs" id="kb-proofs" aria-labelledby="kb-proofs-heading">
     <div class="k-section-head">
       <div>
-        <h2 id="kb-proofs-heading">{_t(zh, "全栈形式化验证、CycloneDX SBOM 与诚实边界声明", "Full-stack formal proofs, CycloneDX SBOM & honest GA boundaries")}</h2>
-        <p class="k-section-note">{_t(zh, "51/51 禁用缓存原生 K 契约证明 + 36 套 TLA+ 与 Z3 SMT + 11 项所有权变异体 + 81.83% Linux x86_64 GCC 覆盖率 + CycloneDX 1.5 SBOM / Provenance，同时公开声明剩余墙钟长稳与 ARM64 实机边界。", "51/51 uncached native K proofs + 36 TLA+ specs & Z3 SMT + 11 ownership mutants + 81.83% Linux x86_64 GCC coverage + CycloneDX 1.5 SBOM & provenance — paired with transparent scope boundaries.")}</p>
+        <h2 id="kb-proofs-heading">{_t(zh, "形式化验证、SBOM 供应链与诚实支持边界", "Formal proofs, CycloneDX SBOM & honest boundaries")}</h2>
+        <p class="k-section-note">{_t(zh, "51/51 原生 K 证明 + 36 套 TLA+/Z3 + 81.83% Linux x86_64 覆盖率与 CycloneDX 1.5 SBOM，并公开声明长稳与平台支持范围。", "51/51 native K proofs, 36 TLA+/Z3 specs, 81.83% Linux x86_64 coverage & CycloneDX 1.5 SBOM with transparent platform boundaries.")}</p>
       </div>
-      <a class="k-more-link" href="{ga_href}">{_t(zh, "审计完整验证证据", "Audit verification evidence")} <span aria-hidden="true">→</span></a>
+      <a class="k-more-link" href="{ga_href}">{_t(zh, "审计完整证据", "Audit evidence")} <span aria-hidden="true">→</span></a>
     </div>
 
     <div class="k-metric-bento">
@@ -747,7 +819,7 @@ fn boot_enterprise_control_plane(cfg: const ServerConfig&) -> i64 {
       </div>
       <div class="k-metric-tile">
         <strong class="k-metric-big">36<span>+Z3</span></strong>
-        <p>{_t(zh, "TLA+ 控制面/运行时模型 + 全部 Z3 SMT 与 11 变异体", "TLA+ control-plane/runtime models + Z3 SMT & 11 mutants")}</p>
+        <p>{_t(zh, "TLA+ 控制面/运行时模型 + Z3 SMT 与 11 变异体", "TLA+ control-plane/runtime models + Z3 & 11 mutants")}</p>
       </div>
       <div class="k-metric-tile">
         <strong class="k-metric-big">81.83<span>%</span></strong>
@@ -755,22 +827,22 @@ fn boot_enterprise_control_plane(cfg: const ServerConfig&) -> i64 {
       </div>
       <div class="k-metric-tile">
         <strong class="k-metric-big">12<span>PKGS</span></strong>
-        <p>{_t(zh, "CycloneDX 1.5 SBOM 固定纯 K 组件 · 0 vendor/ · 0 Go", "CycloneDX 1.5 SBOM pinned Pure-K deps · 0 vendor/ · 0 Go")}</p>
+        <p>{_t(zh, "CycloneDX 1.5 SBOM 固定纯 K 依赖 · 0 vendor/ · 0 Go", "CycloneDX 1.5 SBOM pinned Pure-K deps · 0 vendor/ · 0 Go")}</p>
       </div>
     </div>
 
     <div class="k-clean-pillars">
       <article class="k-pillar-card">
-        <h3><a href="{conf_href}">{_t(zh, "单轮 462/462 兼容性与规范取证", "Single-Run 462/462 Conformance Evidence")} <span aria-hidden="true">→</span></a></h3>
-        <p>{_t(zh, "同一份冻结二进制（e4dc534a...）在原生双机 Linux x86_64 集群单轮零重试通过 462/462 官方测试，原始 JUnit、Ginkgo JSON 与 SHA-256 全部归档可查。", "Exact frozen binary (e4dc534a...) passed 462/462 official tests in one uninterrupted multi-node Linux x86_64 run with archived JUnit, Ginkgo JSON & digests.")}</p>
+        <h3><a href="{conf_href}">{_t(zh, "单轮 462/462 兼容性取证", "Single-Run 462/462 Evidence")} <span aria-hidden="true">→</span></a></h3>
+        <p>{_t(zh, "同一冻结二进制在原生双机 Linux x86_64 单轮零重试通过 462/462 官方测试，原始 JUnit 与 SHA-256 全部归档。", "One frozen binary passed 462/462 official tests in a single uninterrupted Linux x86_64 run with archived JUnit & digests.")}</p>
       </article>
       <article class="k-pillar-card">
-        <h3><a href="{parity_href}">{_t(zh, "8 大 Go K3s 对等套件 + 20 组企业生态契约", "8 Go-K3s Parity Suites + 20 Enterprise API Groups")} <span aria-hidden="true">→</span></a></h3>
-        <p>{_t(zh, "覆盖 Token、Secrets 加密、快照恢复、CA 轮转、PSA Hardened、VAP+CEL、Webhook 12 项校验、CRD 剪枝严格模式、75 类 Protobuf 与集群外告警闭环。", "Covers tokens, Secret encryption, snapshot/restore, CA rotation, PSA Hardened, VAP+CEL, Webhook validation, CRD strict pruning, 75 Protobuf types & alerting.")}</p>
+        <h3><a href="{parity_href}">{_t(zh, "8 大 Go K3s 对等与 20 组企业契约", "8 Go-K3s Parity & 20 Enterprise Suites")} <span aria-hidden="true">→</span></a></h3>
+        <p>{_t(zh, "覆盖 Token、Secret 加密、快照恢复、CA 轮转、PSA Hardened、VAP+CEL、CRD 严格剪枝与 75 类 Protobuf。", "Covers tokens, Secret encryption, snapshot/restore, CA rotation, PSA Hardened, VAP+CEL, CRD pruning & 75 Protobuf types.")}</p>
       </article>
       <article class="k-pillar-card">
-        <h3><a href="{cri_href}">{_t(zh, "零虚拟化安全边界与诚实支持矩阵", "Zero-HV Security Boundary & Honest Support Matrix")} <span aria-hidden="true">→</span></a></h3>
-        <p>{_t(zh, "专一支持 krun + knix，拒绝 privileged:true 宿主机逃逸与宿主机 iptables/eBPF CNI；Linux x86_64 企业 GA 已就绪，72h 持久长稳正在运行，ARM64 实机单独追踪。", "Exclusively supports krun + knix (rejecting privileged host escapes); Linux x86_64 GA ready with live 72h soak running and native ARM64 tracked separately.")}</p>
+        <h3><a href="{cri_href}">{_t(zh, "零虚拟化安全边界与支持矩阵", "Zero-HV Boundary & Support Matrix")} <span aria-hidden="true">→</span></a></h3>
+        <p>{_t(zh, "专一支持 krun + knix，拒绝 privileged 宿主机逃逸；Linux x86_64 GA 就绪，72h 持久长稳运行中，ARM64 独立追踪。", "Exclusively supports krun + knix (no privileged host escapes); Linux x86_64 GA ready, 72h soak live, ARM64 tracked separately.")}</p>
       </article>
     </div>
   </section>
@@ -816,9 +888,9 @@ def render_landing_footer(root, zh, source_rel):
             </g>
             <path clip-path="url(#kense-bars-footer)" fill="#4D60FD" d="M36 11H86V14.2C83.2 14.2 81.8 14.8 79.8 14.5C77.5 14.1 76.2 13.0 74.0 15.2C71.8 17.4 69.2 17.0 66.8 15.7C64.2 14.4 62.2 16.2 60.0 20.1C57.6 24.0 54.4 16.4 50.8 17.2C47.5 17.9 45.2 21.2 41.8 21.1C39.2 21.0 37.2 18.2 36 16.5Z"/>
           </svg>
-          <span>k3s</span>
+          <span>K3s</span>
         </a>
-        <p>{_t(zh, "100% 纯 K（klang v0.9.2）单二进制 Kubernetes 发行版（k3s + krun + knix + k-crypto-tls），单轮 462/462 CNCF 兼容、51 原生证明 + 36 TLA+ 守护，Linux x86_64 企业 GA 就绪。", "100% Pure-K (klang v0.9.2) single-binary Kubernetes distribution (k3s + krun + knix + k-crypto-tls) with single-run 462/462 CNCF Conformance, 51 native proofs & 36 TLA+ specs.")}</p>
+        <p>{_t(zh, "100% 纯 K 单二进制 Kubernetes 发行版（K3s + krun + knix + k-crypto-tls），单轮 462/462 CNCF 兼容、51 原生证明 + 36 TLA+ 守护，Linux x86_64 企业 GA 就绪。", "100% Pure-K single-binary Kubernetes distribution (K3s + krun + knix + k-crypto-tls) with single-run 462/462 CNCF Conformance, 51 native proofs & 36 TLA+ specs.")}</p>
       </div>
       <div class="k-footer-col">
         <h3>{_t(zh, "文档与架构", "Docs & Architecture")}</h3>
@@ -849,8 +921,8 @@ def render_landing_footer(root, zh, source_rel):
       </div>
     </div>
     <div class="k-footer-legal">
-      <span>© k3s v1.37.10 · Kense Labs · MIT License</span>
-      <a href="{docs_home}">{_t(zh, "k3s 官方文档", "k3s Documentation")}</a>
+      <span>© K3s v1.37.10 · Kense Labs · MIT License</span>
+      <a href="{docs_home}">{_t(zh, "K3s 官方文档", "K3s Documentation")}</a>
     </div>
   </div>
 </footer>"""
