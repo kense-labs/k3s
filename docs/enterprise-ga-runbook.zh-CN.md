@@ -1,6 +1,6 @@
 # 纯 K 版 K3s 企业 GA 运维、灾备与 K8s 平滑迁移手册
 
-本手册面向值班与平台运维工程师，覆盖纯 K 版 K3s（`k3s + krun + knix + k-crypto-tls`）的发布包校验、集群高可用运维、证书与加密密钥轮转、在线快照与全站灾备、以及从上游 Kubernetes / Go 版 K3s 迁移的预检、切流与回滚流程。所有命令均已在候选版本 `fcf5494`（Linux x86_64 二进制 SHA-256 `54eae906...`）实测通过。
+本手册面向值班与平台运维工程师，覆盖纯 K 版 K3s（`k3s + krun + knix + k-crypto-tls`）的发布包校验、集群高可用运维、证书与加密密钥轮转、在线快照与全站灾备、以及从上游 Kubernetes / Go 版 K3s 迁移的预检、切流与回滚流程。所有命令与实测指标均已在冻结候选版本 `07c86d3`（Linux x86_64 单二进制 SHA-256 `e4dc534af8f0fc335b9a25950633d67499f55d73e50929eeccd49fa44801f750`，详见 [benchmarks/ecs-f29934d/07c86d3/README.md](../benchmarks/ecs-f29934d/07c86d3/README.md)）实测通过。
 
 ---
 
@@ -82,7 +82,7 @@ k3s etcd-snapshot restore \
 
 ### 2.5 三节点 Raft HA 故障演练与节点替换
 
-1. **Leader 故障切换**（3 投票节点实测 `tests/ecs_ha_failover.py`：Leader 宕机后 `4.90 s` 完成选主（SLA ≤ 30 s），`0/20` 已确认写入丢失，旧 Leader 重入后 `1.53 s` 自动追平全部提交）：
+1. **Leader 故障切换**（3 投票节点实测 `tests/ecs_ha_failover.py`：Leader 宕机后 `4.80 s` 完成选主（SLA ≤ 30 s），`0/20` 已确认写入丢失，旧 Leader 重入后 `1.57 s` 自动追平全部 `25/25` 提交）：
    - 少数派（1/3）自动拒绝写入（HTTP `503`）与陈旧读（HTTP `404`），防止脑裂。
    - 替换永久损坏节点前，先保留其余 2 个健康投票节点确保多数派在线，在新节点以新数据目录加入集群并确认同步追平后再下线旧节点记录。
 2. **Worker 节点下线与替换**：
@@ -104,12 +104,12 @@ k3s etcd-snapshot restore \
 
 ---
 
-## 4. 企业 GA 支持矩阵与诚实边界（候选 `fcf5494`）
+## 4. 企业 GA 支持矩阵与诚实边界（冻结候选 `07c86d3` / `e4dc534a...`）
 
 | 维度 | 已验证范围 | 边界与未覆盖项 |
 | :--- | :--- | :--- |
-| **控制面与运行时** | 100% 纯 K 单二进制（`k3s + krun + knix + k-crypto-tls`），严格 4 层 DDD，零 Go shim / 零手写 C 生产代码 / 零硬件虚拟化 | 专一支持 `krun`（`knix`）；刻意拒绝 `privileged: true` 宿主机逃逸与宿主机 iptables/eBPF CNI 插件 |
-| **平台架构** | Linux `x86_64`（Intel Xeon + AMD EPYC 实机多维验证）；macOS `arm64`（本机开发与单机测试全绿） | 本轮四机 ECS 均为 `x86_64`，原生 Linux `aarch64` 实机 462/462 与 GCC 覆盖率待配备 ARM64 ECS 节点补测 |
-| **高可用与升级** | 3 节点 Raft 仲裁、Leader 强杀 4.90 s 切主（0 写入丢失）、旧主重入追平、`release90 <-> fcf5494` 5 阶段升降级与快照恢复 | 跨可用区容灾与百节点规模容量不可由 4 节点直接外推；外部 KEK 当前仅支持独立单机，不支持 Raft 集群 KEK 自动分发或 KMS v2 |
-| **性能与效率** | 单机隔离 250 QPS 混合负载下相对 Go K3s 达 **14.77× CPU / 26.82× 内存效率**；8 并发读 **21,303 QPS / P99 0.684 ms**；100 并发 Pod **4.762 s / 1.185 MiB/Pod** | AMD EPYC 5 轮效率序列与 462/462 单轮 Conformance 以当次实测归档为准；72 小时长稳需完整墙钟周期验收 |
-| **形式化与覆盖率** | 51/51 禁用缓存原生 K 证明 + 5/5 纯 K/TLC 状态精确一致 + 36 套 TLA+ 与 32 项 Z3 + StartOwnership Z3/TLC；Linux x86_64 GCC 行覆盖率 **80.49%**（`32,284/40,110`） | 距 100% GCC 行覆盖率尚余 `7,826` 行（主要为极端错误与冷门分支） |
+| **控制面与运行时** | 100% 纯 K 单二进制（`k3s + krun + knix + k-crypto-tls`），严格 4 层 DDD，零 Go shim / 零手写 C 生产代码 / 零硬件虚拟化；**单轮 462/462 官方 Kubernetes v1.37.3 CNCF Conformance PASS**（0 失败 / 0 重试） | 专一支持 `krun`（`knix`）；刻意拒绝 `privileged: true` 宿主机逃逸与宿主机 iptables/eBPF CNI 插件 |
+| **平台架构** | Linux `x86_64`（Intel Xeon 8C32G + AMD EPYC 32C64G 实机全套验证）；macOS `arm64`（本机编译与 `make test check-start-recovery` 全绿） | 本轮四机 ECS 均为 `x86_64`，原生 Linux `aarch64` 实机 462/462 与 GCC 覆盖率待配备 ARM64 ECS 节点补测 |
+| **高可用与升级** | 3 节点 Raft 仲裁、Leader 强杀 `4.80 s` 切主（`0/20` 写入丢失）、旧主 `1.57 s` 重入追平、跨机 `two_vm` 控制面/Worker 演练、`release90 <-> 07c86d3` 5 阶段升降级与快照恢复 | 跨可用区容灾与百节点规模容量不可由 4 节点直接外推；外部 KEK 当前仅支持独立单机，不支持 Raft 集群 KEK 自动分发或 KMS v2 |
+| **性能与效率** | Intel Xeon 混合 250 QPS 达 **`15.42×` CPU / `27.18×` 内存效率**（读 P99 `0.627 ms`、写 P99 `1.918 ms`），Fresh TLS 1T **`467.4 QPS` / P50 `2.12 ms`**，8 并发读 **`22,527.9 QPS` / P99 `0.629 ms`**；AMD EPYC 5 轮混合达 **`12.82×–15.34×` CPU / `27.29×–28.35×` 内存**，32 并发读 **`52,481.4 QPS` / P99 `0.991 ms`**，100 并发 Pod 中位 **`5.741 s` / `1.187 MiB/Pod`**（`fd_delta = 0`） | 72 小时长稳需完整墙钟周期验收（当前 `k3s-node3` 独立单机 soak 已无错运行 21.85 小时，RSS 稳态 `61 MiB`） |
+| **形式化与覆盖率** | **51/51** 禁用缓存原生 K 证明 + **5/5** 纯 K/TLC 状态精确一致 + **36** 套 TLA+ 与全部 Z3 + StartOwnership Z3/TLC（11 变异体）；Linux x86_64 GCC 行覆盖率 **`80.71%`**（`32,414/40,161`） | 距 100% GCC 行覆盖率尚余 `7,747` 行（主要为极端错误与冷门分支） |

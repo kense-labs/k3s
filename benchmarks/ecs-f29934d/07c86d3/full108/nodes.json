@@ -1,0 +1,136 @@
+[
+  {
+    "apiVersion": "v1",
+    "kind": "Node",
+    "metadata": {
+      "creationTimestamp": "2026-12-24T00:54:38Z",
+      "labels": {
+        "k3s.io/runtime": "krun",
+        "kubernetes.io/arch": "amd64",
+        "kubernetes.io/hostname": "agent-0",
+        "kubernetes.io/os": "linux",
+        "node-role.kubernetes.io/control-plane": "true"
+      },
+      "name": "agent-0",
+      "resourceVersion": "5",
+      "uid": "node_dc1a5210-f4d0-4239-9b75-12f7e5de2dd9"
+    },
+    "spec": {
+      "podCIDR": "10.88.2.0/24",
+      "podCIDRs": [
+        "10.88.2.0/24"
+      ],
+      "unschedulable": false
+    },
+    "status": {
+      "addresses": [
+        {
+          "address": "10.119.7.0",
+          "type": "InternalIP"
+        },
+        {
+          "address": "agent-0",
+          "type": "Hostname"
+        }
+      ],
+      "allocatable": {
+        "cpu": "4",
+        "ephemeral-storage": "100Gi",
+        "memory": "4Gi",
+        "pods": "110"
+      },
+      "capacity": {
+        "cpu": "4",
+        "ephemeral-storage": "100Gi",
+        "memory": "4Gi",
+        "pods": "110"
+      },
+      "conditions": [
+        {
+          "reason": "KubeletReady",
+          "status": "True",
+          "type": "Ready"
+        }
+      ],
+      "daemonEndpoints": {
+        "kubeletEndpoint": {
+          "Port": 33463
+        }
+      },
+      "nodeInfo": {
+        "architecture": "amd64",
+        "containerRuntimeVersion": "krun://2.2.0-k",
+        "kubeletVersion": "v1.37.10+k3s1",
+        "osImage": "k3s-krun"
+      }
+    }
+  },
+  {
+    "apiVersion": "v1",
+    "kind": "Node",
+    "metadata": {
+      "creationTimestamp": "2026-12-24T00:54:15Z",
+      "labels": {
+        "k3s.io/runtime": "krun",
+        "kubernetes.io/arch": "amd64",
+        "kubernetes.io/hostname": "server-0",
+        "kubernetes.io/os": "linux",
+        "node-role.kubernetes.io/control-plane": "true",
+        "node-role.kubernetes.io/etcd": "true",
+        "node-role.kubernetes.io/master": "true"
+      },
+      "name": "server-0",
+      "resourceVersion": "97",
+      "uid": "node_2444c5d8-5d4d-4995-9569-466fd2306b1d"
+    },
+    "spec": {
+      "podCIDR": "10.88.1.0/24",
+      "podCIDRs": [
+        "10.88.1.0/24"
+      ],
+      "unschedulable": false
+    },
+    "status": {
+      "addresses": [
+        {
+          "address": "10.119.6.247",
+          "type": "InternalIP"
+        },
+        {
+          "address": "server-0",
+          "type": "Hostname"
+        }
+      ],
+      "allocatable": {
+        "cpu": "4",
+        "ephemeral-storage": "100Gi",
+        "memory": "4Gi",
+        "pods": "110"
+      },
+      "capacity": {
+        "cpu": "4",
+        "ephemeral-storage": "100Gi",
+        "memory": "4Gi",
+        "pods": "110"
+      },
+      "conditions": [
+        {
+          "reason": "KubeletReady",
+          "status": "True",
+          "type": "Ready"
+        }
+      ],
+      "daemonEndpoints": {
+        "kubeletEndpoint": {
+          "Port": 43741
+        }
+      },
+      "nodeInfo": {
+        "architecture": "amd64",
+        "containerRuntimeVersion": "krun://2.2.0-k",
+        "kubeletVersion": "v1.37.10+k3s1",
+        "osImage": "k3s-krun"
+      }
+    }
+  }
+]
