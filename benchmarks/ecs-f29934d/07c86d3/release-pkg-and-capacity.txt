@@ -1,0 +1,55 @@
+Ubuntu 24.04.1 LTS
+Authorized uses only. All activity may be monitored and reported.
+kubectl=/work/k3s-ga-f29934d/kubectl
+e4dc534af8f0fc335b9a25950633d67499f55d73e50929eeccd49fa44801f750  /work/k3s-ga-f29934d/trial-07c86d3/k3s
+=== 1. Release install.sh & live krun Ready check ===
+Skipping installation of SELinux RPM
+Installed /tmp/tmp.69HueEYtZm/bin/k3s. Start manually with /tmp/tmp.69HueEYtZm/bin/k3s server --data-dir /var/lib/k3s-k
+PASS installed K server k3s-node-1 Ready krun://2.2.0-k
+=== 2. Release tarball SHA256SUMS verify + tamper & wrong-arch rejection ===
+k3s-07c86d3-linux-amd64.tar.gz: OK
+PASS tampered release tarball rejected by SHA256SUMS
+PASS wrong-architecture (aarch64 on x86_64) binary rejected fail-closed
+=== 3. Capacity scaling curve (10 -> 50 -> 100 real krun+knix Pods) ===
+--- scale=10 pods ---
+python3: can't open file '/work/k3s-ga-f29934d/trial-07c86d3/tests/bench_pods.py': [Errno 2] No such file or directory
+/work/k3s-ga-f29934d/trial-07c86d3/:
+total 13224
+drwxr-xr-x  5 root root     4096 Dec 24 00:54 .
+drwx------ 39 root root     4096 Dec 24 00:53 ..
+drwxr-xr-x  2 root root     4096 Dec 24 01:28 burst-results
+-rwxr-xr-x  1 root root  1428408 Dec 24 00:53 guest.elf
+-rwxr-xr-x  1 root root 10802616 Dec 24 00:53 k3s
+-rwxr-xr-x  1 root root  1275160 Dec 24 00:53 krun
+drwx------  2 root root     4096 Dec 24 01:28 results
+drwxr-xr-x  4 root root    12288 Dec 24 00:53 tests
+
+/work/k3s-ga-f29934d/trial-07c86d3/tests/:
+total 2044
+drwxr-xr-x 4 root root  12288 Dec 24 00:53 .
+drwxr-xr-x 5 root root   4096 Dec 24 00:54 ..
+drwxr-xr-x 2 root root   4096 Dec 24 00:53 __pycache__
+-rw-r--r-- 1 root root   8254 Dec 24 00:53 admission_storage.py
+-rw-r--r-- 1 root root    676 Dec 24 00:53 aead_vectors.py
+-rw-r--r-- 1 root root   3877 Dec 24 00:53 agent_dns.py
+-rw-r--r-- 1 root root  38670 Dec 24 00:53 api_contracts.py
+-rw-r--r-- 1 root root   3402 Dec 24 00:53 architecture.py
+-rw-r--r-- 1 root root   4040 Dec 24 00:53 audit_delivery.py
+-rw-r--r-- 1 root root   1943 Dec 24 00:53 basics_monitor.py
+-rwxr-xr-x 1 root root   1578 Dec 24 00:53 basics_node.sh
+-rw-r--r-- 1 root root    704 Dec 24 00:53 bench_burst_memory.py
+-rw-r--r-- 1 root root   2067 Dec 24 00:53 bench_configmaps.py
+-rw-r--r-- 1 root root   1550 Dec 24 00:53 bench_control_plane.py
+-rw-r--r-- 1 root root  12847 Dec 24 00:53 bench_efficiency.py
+-rw-r--r-- 1 root root   1505 Dec 24 00:53 bench_efficiency_series.sh
+-rw-r--r-- 1 root root   3035 Dec 24 00:53 bench_gc.py
+-rwxr-xr-x 1 root root   1271 Dec 24 00:53 bench_isolated.sh
+-rw-r--r-- 1 root root   7088 Dec 24 00:53 bench_knix.py
+-rw-r--r-- 1 root root   2975 Dec 24 00:53 bench_listeners.py
+-rw-r--r-- 1 root root   3221 Dec 24 00:53 bench_managed_idle.py
+-rw-r--r-- 1 root root   3124 Dec 24 00:53 bench_managed_maps.py
+-rw-r--r-- 1 root root   6484 Dec 24 00:53 bench_managed_workers.py
+-rw-r--r-- 1 root root  10713 Dec 24 00:53 bench_pod_burst.py
+-rw-r--r-- 1 root root   4928 Dec 24 00:53 bench_read_tail.py
+-rw-r--r-- 1 root root   1741 Dec 24 00:53 bench_sync.sh
+-rw-r--r-- 1 root root   3285 Dec 24 00:53 bench_toyou_x86_64.json

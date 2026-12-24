@@ -1,0 +1,71 @@
+=== HA Failover Round 1 / 10 (2026-12-24T02:43:04Z) ===
+k3s-ha-40a16ba0cd68 e4dc534af8f0fc335b9a25950633d67499f55d73e50929eeccd49fa44801f750
+initial leader=k3s-node1 term=1 survivors=['k3s-node2', 'k3s-node4']
+PASS 10/10 pre-failover writes replicated across all 3 servers
+PASS leader failover: old=k3s-node1(term 1) -> new=k3s-node2(term 2) election_s=4.31s first_10_writes_s=13.10s (target <=30s)
+PASS 0 confirmed writes lost (20/20 pre+post writes intact on both survivors)
+PASS old leader k3s-node1 rejoined as follower in 1.44s and replicated all 25/25 writes
+=== HA Failover Round 2 / 10 (2026-12-24T02:44:18Z) ===
+k3s-ha-d39a65bda76c e4dc534af8f0fc335b9a25950633d67499f55d73e50929eeccd49fa44801f750
+initial leader=k3s-node1 term=1 survivors=['k3s-node2', 'k3s-node4']
+PASS 10/10 pre-failover writes replicated across all 3 servers
+PASS leader failover: old=k3s-node1(term 1) -> new=k3s-node2(term 2) election_s=4.22s first_10_writes_s=12.94s (target <=30s)
+PASS 0 confirmed writes lost (20/20 pre+post writes intact on both survivors)
+PASS old leader k3s-node1 rejoined as follower in 1.47s and replicated all 25/25 writes
+=== HA Failover Round 3 / 10 (2026-12-24T02:45:32Z) ===
+k3s-ha-1c9586fb068a e4dc534af8f0fc335b9a25950633d67499f55d73e50929eeccd49fa44801f750
+initial leader=k3s-node1 term=1 survivors=['k3s-node2', 'k3s-node4']
+PASS 10/10 pre-failover writes replicated across all 3 servers
+PASS leader failover: old=k3s-node1(term 1) -> new=k3s-node2(term 2) election_s=4.70s first_10_writes_s=14.59s (target <=30s)
+PASS 0 confirmed writes lost (20/20 pre+post writes intact on both survivors)
+PASS old leader k3s-node1 rejoined as follower in 1.45s and replicated all 25/25 writes
+=== HA Failover Round 4 / 10 (2026-12-24T02:46:47Z) ===
+k3s-ha-8951f623e265 e4dc534af8f0fc335b9a25950633d67499f55d73e50929eeccd49fa44801f750
+initial leader=k3s-node1 term=1 survivors=['k3s-node2', 'k3s-node4']
+PASS 10/10 pre-failover writes replicated across all 3 servers
+PASS leader failover: old=k3s-node1(term 1) -> new=k3s-node2(term 2) election_s=4.25s first_10_writes_s=13.05s (target <=30s)
+PASS 0 confirmed writes lost (20/20 pre+post writes intact on both survivors)
+PASS old leader k3s-node1 rejoined as follower in 1.47s and replicated all 25/25 writes
+=== HA Failover Round 5 / 10 (2026-12-24T02:48:00Z) ===
+k3s-ha-a48a3e138282 e4dc534af8f0fc335b9a25950633d67499f55d73e50929eeccd49fa44801f750
+initial leader=k3s-node1 term=1 survivors=['k3s-node2', 'k3s-node4']
+PASS 10/10 pre-failover writes replicated across all 3 servers
+PASS leader failover: old=k3s-node1(term 1) -> new=k3s-node2(term 2) election_s=4.53s first_10_writes_s=13.96s (target <=30s)
+PASS 0 confirmed writes lost (20/20 pre+post writes intact on both survivors)
+PASS old leader k3s-node1 rejoined as follower in 1.67s and replicated all 25/25 writes
+=== HA Failover Round 6 / 10 (2026-12-24T02:49:19Z) ===
+k3s-ha-754f4ad09cb6 e4dc534af8f0fc335b9a25950633d67499f55d73e50929eeccd49fa44801f750
+initial leader=k3s-node1 term=1 survivors=['k3s-node2', 'k3s-node4']
+PASS 10/10 pre-failover writes replicated across all 3 servers
+PASS leader failover: old=k3s-node1(term 1) -> new=k3s-node2(term 2) election_s=4.76s first_10_writes_s=13.56s (target <=30s)
+PASS 0 confirmed writes lost (20/20 pre+post writes intact on both survivors)
+PASS old leader k3s-node1 rejoined as follower in 1.56s and replicated all 25/25 writes
+=== HA Failover Round 7 / 10 (2026-12-24T02:50:34Z) ===
+k3s-ha-e0f509085424 e4dc534af8f0fc335b9a25950633d67499f55d73e50929eeccd49fa44801f750
+initial leader=k3s-node1 term=1 survivors=['k3s-node2', 'k3s-node4']
+PASS 10/10 pre-failover writes replicated across all 3 servers
+PASS leader failover: old=k3s-node1(term 1) -> new=k3s-node2(term 2) election_s=4.74s first_10_writes_s=13.63s (target <=30s)
+PASS 0 confirmed writes lost (20/20 pre+post writes intact on both survivors)
+PASS old leader k3s-node1 rejoined as follower in 1.49s and replicated all 25/25 writes
+=== HA Failover Round 8 / 10 (2026-12-24T02:51:54Z) ===
+k3s-ha-a11488e96a97 e4dc534af8f0fc335b9a25950633d67499f55d73e50929eeccd49fa44801f750
+initial leader=k3s-node1 term=1 survivors=['k3s-node2', 'k3s-node4']
+PASS 10/10 pre-failover writes replicated across all 3 servers
+PASS leader failover: old=k3s-node1(term 1) -> new=k3s-node2(term 2) election_s=4.60s first_10_writes_s=14.18s (target <=30s)
+PASS 0 confirmed writes lost (20/20 pre+post writes intact on both survivors)
+PASS old leader k3s-node1 rejoined as follower in 1.80s and replicated all 25/25 writes
+=== HA Failover Round 9 / 10 (2026-12-24T02:53:13Z) ===
+k3s-ha-cb7df9a19f6b e4dc534af8f0fc335b9a25950633d67499f55d73e50929eeccd49fa44801f750
+initial leader=k3s-node1 term=1 survivors=['k3s-node2', 'k3s-node4']
+PASS 10/10 pre-failover writes replicated across all 3 servers
+PASS leader failover: old=k3s-node1(term 1) -> new=k3s-node2(term 2) election_s=4.31s first_10_writes_s=13.06s (target <=30s)
+PASS 0 confirmed writes lost (20/20 pre+post writes intact on both survivors)
+PASS old leader k3s-node1 rejoined as follower in 1.49s and replicated all 25/25 writes
+=== HA Failover Round 10 / 10 (2026-12-24T02:54:27Z) ===
+k3s-ha-8ca1b8579339 e4dc534af8f0fc335b9a25950633d67499f55d73e50929eeccd49fa44801f750
+initial leader=k3s-node1 term=1 survivors=['k3s-node2', 'k3s-node4']
+PASS 10/10 pre-failover writes replicated across all 3 servers
+PASS leader failover: old=k3s-node1(term 1) -> new=k3s-node2(term 2) election_s=4.26s first_10_writes_s=13.21s (target <=30s)
+PASS 0 confirmed writes lost (20/20 pre+post writes intact on both survivors)
+PASS old leader k3s-node1 rejoined as follower in 1.50s and replicated all 25/25 writes
+HA_10ROUNDS_ALL_PASS

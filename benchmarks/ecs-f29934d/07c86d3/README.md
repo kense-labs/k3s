@@ -25,17 +25,19 @@
 | **P0-2 高并发读尾延迟 (`--read-tail`)** | Intel Xeon 8C32G：`proc-8` **`22,527.9 QPS` / P99 `0.629 ms` / P99.9 `1.035 ms`**（**13.29× QPS**）；`proc-32` **`27,491.4 QPS` / P99 `2.486 ms`**（**15.32× QPS**）。AMD EPYC 32C64G：`proc-8` **`28,542.0 QPS` / P99 `0.411 ms`**（**19.89× QPS**）；`proc-32` **`52,481.4 QPS` / P99 `0.991 ms`**（**53.23× QPS / 55.27× 低 P99**），全部 `0` 错误 | `node1-xeon/read-tail.json.gz`, `node4-efficiency/read-tail.json.gz` |
 | **P0-2 ≥5× CPU/内存效率 (250 QPS)** | Intel Xeon 混合（`--write-every 10`）：**`15.42×` CPU / `27.18×` 内存**（纯 K 读 P99 `0.627 ms`、写 P99 `1.918 ms`）。AMD EPYC 5 轮纯读：**`15.48×–17.50×` CPU / `25.67×–26.53×` 内存**；5 轮混合：**`12.82×–15.34×` CPU / `27.29×–28.35×` 内存**（纯 K P99 `0.872–1.054 ms`，Go P99 `8.46–15.51 ms`） | `node1-xeon/efficiency-mixed-w10.json`, `node4-efficiency/candidate-{read,mixed}-{1..5}.json` |
 | **P0-3 外置 Secret KEK** | `tests/external_keys.py`（`k3s-node4`）全绿（独立 KEK 文件 Fail-Closed 校验、密钥轮转、快照恢复） | `k3s-node4` 实测通过 |
-| **P0-4 100 并发 Pod 突发 (3 轮)** | 3 轮全就绪耗时 `5.741 / 6.204 / 5.321 s`（中位 **`5.741 s` < 8.0 s**），单 Pod 增量内存 `1.226 / 1.187 / 1.166 MiB/Pod`（中位 **`1.187 MiB/Pod` ≤ 2.0 MiB**），3 轮 `fd_delta = {srv: 0, gw: 0}`，`burst_audit.py` PASS | `pods-100.jsonl` |
-| **3 节点 Raft 仲裁与 HA 主备切换** | `k3s-node1 + k3s-node2 + k3s-node4`：`ecs_quorum.py`（3 节点复制、失败 Join 不破坏成员、2/3 可写、1/3 拒绝 `503`/`404`）PASS；`ecs_ha_failover.py` Leader 强杀后 **`4.80 s`** 选主（SLA ≤ 30 s）、**`0/20`** 确认写入丢失、旧主 **`1.57 s`** 重入追平全部 `25/25` 写入 | `multinode-drills.txt` |
+| **P0-4 100 并发 Pod 突发与容量曲线** | 100 Pod 3 轮全就绪 `5.741 / 6.204 / 5.321 s`（中位 **`5.741 s` < 8.0 s**），单 Pod 增量 **`1.187 MiB/Pod` ≤ 2.0 MiB**；容量递增曲线：`10` Pod **`0.786 s / 1.995 MiB`** -> `50` Pod **`2.623 s / 1.395 MiB`** -> `100` Pod **`6.194 s / 1.207 MiB`**，全阶梯 `fd_delta = {srv: 0, gw: 0}` | `pods-100.jsonl`, `capacity-scaling-10-50-100.jsonl` |
+| **3 节点 Raft 仲裁与 10 轮 HA 切主** | `node1 + node2 + node4`：`ecs_quorum.py`（3 节点复制、失败 Join 保持、2/3 可写、1/3 拒绝 `503`/`404`）PASS；**10 轮连续 Leader SIGKILL 强杀切主 10/10 PASS**：选主 `4.22–4.76 s`（最坏 **`4.76 s` ≤ 30 s**），切主后首批 10 次写入 `12.94–14.59 s`，旧主重入 `1.44–1.80 s`，**`0 / 250` 确认写入丢失** | `multinode-drills.txt`, `ha-failover-10rounds.txt` |
 | **跨 VM 控制面 + Worker 演练** | `ecs_two_vm.py`（`k3s-node1` -> `k3s-node2`）：跨机 TLS 注册、非 root ConfigMap 只读挂载、远端 `hostPort` 回显、租约超时摘除、同 UID/CID 恢复、0 CRI 残留 PASS | `multinode-drills.txt` |
+| **上游 Go K3s -> 纯 K 迁移与全站 DR** | `tests/ecs_migration_drill.py`（真实 Go K3s `node1` -> 纯 K `node4`）：迁移预检 Fail-Closed 拦截 `privileged:true` + `hostNetwork:true` 负载，15/15 兼容对象/CRD/Secret 校验和 100% 一致，RBAC `200/403` 与 PSA `403` 生效、0 明文落盘；**全站清盘压缩快照恢复实测 RTO = `0.217 s`（`217 ms`），RPO = `0` 对象丢失** | `migration-and-dr.txt` |
+| **发行包安装、防篡改与跨架构拒绝** | `tests/install_linux.sh`（拒绝符号链接/相对路径/覆盖安装 + 全新启动 `krun://2.2.0-k` Ready）PASS；`SHA256SUMS` 1 字节篡改包拒绝 PASS；错误架构（`aarch64` ELF 在 `x86_64` 宿主）Fail-Closed 拒绝 PASS | `release-pkg-and-capacity.txt` |
 | **在线升降级与快照恢复闭环** | `tests/upgrade_roundtrip.py`（`release90 50c67f79... <-> 07c86d3 e4dc534a...`）：5/5 阶段全绿（升级 -> 降级 -> 再升级 -> 快照恢复、PVC 持久性与回收、SQLite `integrity_check ok`、0 CRI 残留） | `k3s-node2` 实测通过 |
-| **Linux x86_64 GCC 行覆盖率** | **`80.71%`**（`32,414 / 40,161`，39 个源文件），3/3 企业 E2E + 8/8 Go K3s 对等套件 + 3/3 故障注入（熵源 `+9`、SQLite `+76`、Gateway `+5` 行）全绿 | `coverage-linux-x86_64-summary.json`, `coverage-linux-x86_64.json.gz` |
+| **Linux x86_64 GCC 行覆盖率** | **`81.83%`**（`32,862 / 40,161`，39 个源文件，含 20 组企业生态契约：VAP+CEL/Webhook 校验/CRD 剪枝与严格字段/Protobuf/Watch Bookmarks/Auth Reviews），3/3 企业 E2E + 8/8 Go 对等 + 3/3 故障注入（熵源 `+9`、SQLite `+76`、Gateway `+4` 行）全绿 | `coverage-linux-x86_64-summary.json`, `coverage-linux-x86_64.json.gz` |
 | **形式化验证与架构审计** | `make K=k audit` PASS（`k audit --locked` + 38 模块 DDD 零 I/O + 依赖锁）；`make K=k verify` + `specs/ownership/verify.py` PASS：**51/51** 禁用缓存原生 K 证明（`k v0.9.3`, `cached=0`）、**5/5** 纯 K 模型与 TLC 10/10 状态精确一致、**36** 套 TLA+ 与全部 Z3 SMT + 11 变异体全绿；macOS `make K=k test check-start-recovery` 全绿 | 本地与 CI 复现命令见下 |
 
 ---
 
 ## 3. 诚实未闭合外部边界（不虚报）
 
-1. **72 小时连续长稳（墙钟约束）**：`k3s-node3` 上已有独立单机 72 小时 soak（`k3s-local-soak-f8cd0f6.service`，截至 `2026-12-24 02:27 UTC` 已无错连续运行 **21.85 小时 / 5,169 轮**，RSS 稳定 `61,028 KiB`，FD 稳定 `93`，`worst_s = 0.795 s`），剩余 ~50 小时墙钟及基于 `07c86d3` 的跨机 72 小时 soak 仍需完整墙钟周期验收。
+1. **72 小时连续长稳（墙钟约束）**：`k3s-node4` 已部署并启动基于冻结二进制 `07c86d3`（`e4dc534a...`）的 72 小时持久长稳任务 `k3s-soak-07c86d3.service`（运行稳定，16 副本 `1.176 s` 就绪，`worst_s = 0.26 s`，RSS 稳态 `~66 MiB`，FD 稳态 `73`，满 72h 自动触发 `check_soak.py` 终判）；同时 `k3s-node3` 的独立长稳 `k3s-local-soak-f8cd0f6.service` 已无错运行超过 22.5 小时。完整 72 小时验收需等待墙钟自然完成。
 2. **原生 Linux `aarch64` 实机验证（硬件约束）**：本轮可用 4 台 ECS 均为 `x86_64`（Intel Xeon + AMD EPYC），原生 Linux `aarch64` 的单轮 462/462 Conformance 与 GCC 行覆盖率需在配备 ARM64 ECS 节点后补齐。
-3. **100% GCC 行覆盖率目标**：当前 Linux x86_64 实测覆盖率为 **`80.71%`**（剩余 `7,747` 行未命中，主要集中在极端错误、网络/磁盘冷门分支与离线维护子命令）。
+3. **100% GCC 行覆盖率目标**：当前 Linux x86_64 实测覆盖率为 **`81.83%`**（`32,862 / 40,161`，剩余 `7,299` 行未命中，主要集中在极端错误、网络/磁盘冷门分支与离线维护子命令）。

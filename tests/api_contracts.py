@@ -1117,6 +1117,7 @@ def enterprise_api_contracts(api):
 
 
 if __name__ == "__main__":
+    from enterprise_ecosystem_contracts import run_ecosystem_contracts
     server = Api(int(sys.argv[1]), Path(sys.argv[2]))
     try:
         pipelined_list(server)
@@ -1126,6 +1127,7 @@ if __name__ == "__main__":
         namespace_lifecycle(server, Path(sys.argv[2]).parent/"state.db")
         pod_lifecycle(server)
         enterprise_api_contracts(server)
+        run_ecosystem_contracts(server)
     finally:
         server.conn.close()
     print("  [OK] API discovery, JSON lists, tables, NetworkPolicy persistence, hostPort reuse, Downward API and stale deletion guards")

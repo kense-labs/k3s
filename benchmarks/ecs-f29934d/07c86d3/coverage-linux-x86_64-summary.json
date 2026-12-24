@@ -2,11 +2,11 @@
   "commit": "07c86d3dbc756b98360117acb08f4a2eadb64f07",
   "scope": "k3s server and agent, GCC mapped lines in main.k and src/",
   "elf_machine": 62,
-  "hit": 32414,
+  "hit": 32862,
   "total": 40161,
-  "missed": 7747,
-  "percent": 80.71,
-  "live_hit": 32324,
+  "missed": 7299,
+  "percent": 81.83,
+  "live_hit": 32773,
   "suites": [
     "tests/run_live_krun_e2e.sh",
     "tests/run_k3s_go_parity_e2e.sh"
@@ -14,7 +14,7 @@
   "fault_tests_gained_lines": {
     "tests/entropy_failures.py": 9,
     "tests/sqlite_failures.py": 76,
-    "tests/gateway_stop.py": 5
+    "tests/gateway_stop.py": 4
   },
   "file_count": 39
 }
