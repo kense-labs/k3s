@@ -1,0 +1,31 @@
+=== 1. ecs_quorum.py (k3s-node1, k3s-node2, k3s-node4) ===
+k3s-q-1e5b19ee3a6f e4dc534af8f0fc335b9a25950633d67499f55d73e50929eeccd49fa44801f750
+leader k3s-node1 term 1
+PASS write read on all three
+PASS failed join kept three voters
+PASS two of three remain writable
+minority write HTTP 503, read HTTP 404
+=== 2. ecs_ha_failover.py (k3s-node1, k3s-node2, k3s-node4) ===
+k3s-ha-c7cf058591d0 e4dc534af8f0fc335b9a25950633d67499f55d73e50929eeccd49fa44801f750
+initial leader=k3s-node1 term=1 survivors=['k3s-node2', 'k3s-node4']
+PASS 10/10 pre-failover writes replicated across all 3 servers
+PASS leader failover: old=k3s-node1(term 1) -> new=k3s-node2(term 2) election_s=4.80s first_10_writes_s=13.67s (target <=30s)
+PASS 0 confirmed writes lost (20/20 pre+post writes intact on both survivors)
+PASS old leader k3s-node1 rejoined as follower in 1.57s and replicated all 25/25 writes
+=== 3. ecs_two_vm.py (k3s-node1 -> k3s-node2) ===
+Ubuntu 24.04.1 LTS
+Authorized uses only. All activity may be monitored and reported.
+Ubuntu 24.04.1 LTS
+Authorized uses only. All activity may be monitored and reported.
+Ubuntu 24.04.1 LTS
+Authorized uses only. All activity may be monitored and reported.
+k3s: external krun unavailable: CRI connection failed
+k3s server (100% pure-K TLS 1.3+mTLS) listening on https://10.119.6.247:53219 node=control krun=/tmp/k3-dual-aartn0st/absent.sock
+Ubuntu 24.04.1 LTS
+Authorized uses only. All activity may be monitored and reported.
+loaded sha256:b0a5a985c706cf35f6320838dc662c513a857876a213603dd79cbc6342f78130 (1433866 bytes)
+krun cri serve listening on cri=/tmp/k3-worker-ixyfxjqb/krun/cri.sock stream=http://127.0.0.1:35579 cidr=10.88.2.0/24 state=/tmp/k3-worker-ixyfxjqb/krun
+k3s agent joined https://10.119.6.247:53219 node=worker-remote krun=/tmp/k3-worker-ixyfxjqb/krun/cri.sock
+PASS remote non-root ConfigMap key mapping and read-only mount
+PASS cross-VM TLS registration, remote hostPort echo, lease expiry, endpoint withdrawal, pending admission, same UID/CID recovery, zero CRI objects
+k3s agent shutting down gracefully
