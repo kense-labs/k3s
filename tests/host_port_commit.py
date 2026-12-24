@@ -60,6 +60,8 @@ def exercise(root):
             directory = Path("/tmp/knix-pod-"+key[:24])
             alias, = [p for p in directory.iterdir() if p.is_symlink() and len(p.name)==40
                       and p.readlink()==Path(key[24:])]
+            until(lambda: any(b"LISTENING" in lg.read_bytes() for lg in (state/"logs").glob("*.log")),
+                  "guest listening", proc)
             reply()
             # Simulate loss of the publication after the transaction committed.
             alias.unlink()

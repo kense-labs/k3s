@@ -440,9 +440,9 @@ def worker_reply():
     # prefixes fit their slot and that publication requires a complete frame.
     patch = (ROOT.parents[2]/"krun/src/adapters/cri_transport.k").read_text()
     require(patch, "let ASYNC_REPLY_CAP: i64 = 16777216;")
-    require(patch, "let cap: i64 = ASYNC_REPLY_CAP;")
+    require(patch, "let cap: i64 = if use_exec { ASYNC_REPLY_CAP } else { ASYNC_SMALL_CAP };")
     require(patch, "let start = jslot * cap;")
-    require(patch, "if !fits || mlen > 65536 || plen > (ASYNC_REPLY_CAP - 12) || received > expected")
+    require(patch, "if !fits || mlen > 65536 || plen > (cap - 12) || received > expected")
     require(patch, "else if received < expected")
     require(patch, "aj.reply_len[jslot] = 0;")
     model = """
@@ -590,15 +590,18 @@ def raft_quorum_safety():
     require(raft, "if n_voters <= 1 { return 1; }")
     require(raft, "return (n_voters / 2) + 1;")
     require(raft, """
-    let confirmed = raft_ctx::has_write_quorum(peers.len, acks) &&
-           load_meta(data_dir, final_meta) && final_meta.enabled && final_meta.role[..] == "leader" &&
-           final_meta.term == m.term && final_meta.commit_index == m.commit_index &&
-           final_meta.peers_csv[..] == m.peers_csv[..];
-    if confirmed {
+    let quorum_ok = raft_ctx::has_write_quorum(peers.len, acks);
+    if !quorum_ok {
+    """)
+    require(raft, """
+        if load_meta(data_dir, final_meta) && final_meta.enabled && final_meta.role[..] == "leader" &&
+           final_meta.term == m.term && final_meta.commit_index == prev_index &&
+           (final_meta.peers_csv[..] == m.peers_csv[..] || final_meta.peers_csv[..] == disk_peers_csv[..]) &&
+           raft_ctx::commit_advance_allowed(quorum_ok, final_meta.commit_index, target_index) {
+    """)
+    require(raft, """
         let proof = ConfirmedRound { through: through, meta: final_meta, sent_image: send_snap };
         return channel::try_send<ConfirmedRound>(g_round,proof) == 1;
-    }
-    return confirmed;
     """)
     require(raft, """
         if raft_ctx::covered_by_round(ticket,prior.through,m.term,prior.meta.term,
@@ -787,7 +790,8 @@ def scheduler_preemption_safety():
     sched = (ROOT.parent / "application/scheduler_service.k").read_text()
     require(sched, "let vpri = pod_priority_value(vp.extra[..], pcs);")
     require(sched, "if vpri >= pod_pri { continue; }")
-    require(sched, "if !enterprise_service::pdb_allows_eviction(db, vp) { continue; }")
+    require(sched, "if pdb_rem[pi] <= 0 { pdb_ok = false; break; }")
+    require(sched, "if !pdb_ok { continue; }")
     require(sched, "if victims.len > 0 && pod_fits_resources(free_cpu, req_cpu, cap_cpu, free_mem, req_mem, cap_mem)")
     model = """
 (set-logic QF_LIA)

@@ -571,10 +571,13 @@ fn cmd_create(db: const kboot_orm::Db&, gvk_key: const u8[:], api_ver: const u8[
         kboot_ddd::uuid_v4(raw_u);
         meta.id = kboot_ddd::clip(raw_u[..], 63);
     }
-    let berr = kboot_orm::db_begin(db);
-    if kboot_ddd::is_err(berr) { return berr; }
+    let own_tx = kboot_orm::orm_in_autocommit(db.handle);
+    if own_tx {
+        let berr = kboot_orm::db_begin(db);
+        if kboot_ddd::is_err(berr) { return berr; }
+    }
     var committed = false;
-    defer { if !committed { let _ = kboot_orm::db_rollback(db); } }
+    defer { if own_tx && !committed { let _ = kboot_orm::db_rollback(db); } }
     let rv, rerr = schema::next_rv(db);
     if kboot_ddd::is_err(rerr) { return rerr; }
     if !normalize_doc(raw_body, api_ver, kind, ns, nm[..], meta.id[..], rv, 1, meta.created_at_ms, out_doc) {
@@ -607,8 +610,10 @@ fn cmd_create(db: const kboot_orm::Db&, gvk_key: const u8[:], api_ver: const u8[
         return kboot_ddd::err_not_found("namespace",ns);
     }
     record_watch_event(db, rv, gvk_key, ns, nm[..], "ADDED", out_doc[..]);
-    let cerr = kboot_orm::db_commit(db);
-    if kboot_ddd::is_err(cerr) { out_doc.clear(); return cerr; }
+    if own_tx {
+        let cerr = kboot_orm::db_commit(db);
+        if kboot_ddd::is_err(cerr) { out_doc.clear(); return cerr; }
+    }
     committed = true;
     return kboot_ddd::ok_err();
 }
@@ -710,10 +715,13 @@ fn cmd_update(db: const kboot_orm::Db&, gvk_key: const u8[:], api_ver: const u8[
               ns: const u8[:], name: const u8[:], body: const u8[:], is_patch: bool,
               out_doc: u8[>..]&) -> kboot_ddd::DomainError {
     out_doc.clear();
-    let berr_tx = kboot_orm::db_begin(db);
-    if kboot_ddd::is_err(berr_tx) { return berr_tx; }
+    let own_tx = kboot_orm::orm_in_autocommit(db.handle);
+    if own_tx {
+        let berr_tx = kboot_orm::db_begin(db);
+        if kboot_ddd::is_err(berr_tx) { return berr_tx; }
+    }
     var committed = false;
-    defer { if !committed { let _ = kboot_orm::db_rollback(db); } }
+    defer { if own_tx && !committed { let _ = kboot_orm::db_rollback(db); } }
     let qst, qerr = kboot_orm::db_prepare(db, "SELECT id, body_json, version, created_at_ms, rv FROM k3s_generic_docs WHERE gvk_key=? AND namespace=? AND name=?");
     if kboot_ddd::is_err(qerr) { return qerr; }
     let _ = kboot_orm::sqlite_bind_text(qst, 1, gvk_key);
@@ -810,8 +818,10 @@ fn cmd_update(db: const kboot_orm::Db&, gvk_key: const u8[:], api_ver: const u8[
     } else {
         record_watch_event(db, rv, gvk_key, ns, name, "MODIFIED", out_doc[..]);
     }
-    let cerr = kboot_orm::db_commit(db);
-    if kboot_ddd::is_err(cerr) { out_doc.clear(); return cerr; }
+    if own_tx {
+        let cerr = kboot_orm::db_commit(db);
+        if kboot_ddd::is_err(cerr) { out_doc.clear(); return cerr; }
+    }
     committed = true;
     return kboot_ddd::ok_err();
 }
@@ -835,10 +845,13 @@ fn doc_has_deletion_timestamp(doc: const u8[:]) -> bool {
 
 fn cmd_delete(db: const kboot_orm::Db&, gvk_key: const u8[:], kind: const u8[:],
               ns: const u8[:], name: const u8[:], out_doc: u8[>..]&) -> kboot_ddd::DomainError {
-    let berr_tx = kboot_orm::db_begin(db);
-    if kboot_ddd::is_err(berr_tx) { return berr_tx; }
+    let own_tx = kboot_orm::orm_in_autocommit(db.handle);
+    if own_tx {
+        let berr_tx = kboot_orm::db_begin(db);
+        if kboot_ddd::is_err(berr_tx) { return berr_tx; }
+    }
     var committed = false;
-    defer { if !committed { let _ = kboot_orm::db_rollback(db); } }
+    defer { if own_tx && !committed { let _ = kboot_orm::db_rollback(db); } }
     let qst, qerr = kboot_orm::db_prepare(db, "SELECT id, body_json, version, created_at_ms FROM k3s_generic_docs WHERE gvk_key=? AND namespace=? AND name=?");
     if kboot_ddd::is_err(qerr) { return qerr; }
     let _ = kboot_orm::sqlite_bind_text(qst, 1, gvk_key);
@@ -896,8 +909,10 @@ fn cmd_delete(db: const kboot_orm::Db&, gvk_key: const u8[:], kind: const u8[:],
                 }
             }
         }
-        let cerr = kboot_orm::db_commit(db);
-        if kboot_ddd::is_err(cerr) { out_doc.clear(); return cerr; }
+        if own_tx {
+            let cerr = kboot_orm::db_commit(db);
+            if kboot_ddd::is_err(cerr) { out_doc.clear(); return cerr; }
+        }
         committed = true;
         return kboot_ddd::ok_err();
     }
@@ -919,8 +934,10 @@ fn cmd_delete(db: const kboot_orm::Db&, gvk_key: const u8[:], kind: const u8[:],
         return kboot_ddd::err_not_found(kind, name);
     }
     record_watch_event(db, drv, gvk_key, ns, name, "DELETED", out_doc[..]);
-    let cerr = kboot_orm::db_commit(db);
-    if kboot_ddd::is_err(cerr) { out_doc.clear(); return cerr; }
+    if own_tx {
+        let cerr = kboot_orm::db_commit(db);
+        if kboot_ddd::is_err(cerr) { out_doc.clear(); return cerr; }
+    }
     committed = true;
     return kboot_ddd::ok_err();
 }

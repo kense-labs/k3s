@@ -233,33 +233,74 @@ def test_single_server_security(binary: str):
             log.close()
 
 
+def start_raft_srv(binary: str, data_dir: Path, api_port: int, extra: list[str]):
+    log = open(data_dir / "server.log", "wb")
+    proc = subprocess.Popen(
+        [
+            binary, "server",
+            "--data-dir", str(data_dir),
+            "--https-listen-port", str(api_port),
+            "--node-ip", "127.0.0.1",
+            "--bind-address", "127.0.0.1",
+            "--tls-san", "IP:127.0.0.1",
+            "--dns-port", "0",
+            "--ingress-port", "0",
+            "--tick-ms", "250",
+            "--container-runtime-endpoint", str(data_dir / "absent.sock"),
+            *extra,
+        ],
+        stdout=log, stderr=log, start_new_session=True,
+    )
+    ca_p = data_dir / "tls" / "server-ca.crt"
+    crt_p = data_dir / "tls" / "client-admin.crt"
+    key_p = data_dir / "tls" / "client-admin.key"
+    deadline = time.monotonic() + 25.0
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            raise RuntimeError(f"k3s exited early:\n{(data_dir / 'server.log').read_text(errors='replace')}")
+        if ca_p.exists() and crt_p.exists() and key_p.exists():
+            try:
+                ctx = make_ssl_ctx(str(ca_p), str(crt_p), str(key_p))
+                st, _ = https_req(api_port, ctx, "GET", "/readyz")
+                if st == 200:
+                    return proc, log
+            except Exception:
+                pass
+        time.sleep(0.1)
+    raise RuntimeError(f"k3s not ready:\n{(data_dir / 'server.log').read_text(errors='replace')}")
+
+
 def test_raft_follower_mtls_no_escalation(binary: str):
     """SEC-01: Unprivileged mTLS client writing to a Raft follower must get 403, NEVER system:masters!"""
     with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
         root = Path(tmp)
         d1, d2 = root / "s1", root / "s2"
         d1.mkdir(); d2.mkdir()
-        api1, http1, dns1, ing1, sup1 = ports()
-        api2, http2, dns2, ing2, sup2 = ports()
+        api1, _, _, _, sup1 = ports()
+        api2, _, _, _, sup2 = ports()
         tok = "phase0-raft-secret-token-123456"
-        p1, l1, _, _ = start_k3s_k(binary, str(d1), api1, http1, dns1, ing1, [
-            "--cluster-init", "--node-name", "srv-1", "--token", tok,
-            "--supervisor-port", str(sup1),
-            "--container-runtime-endpoint", str(d1 / "absent.sock"),
+        p1, l1 = start_raft_srv(binary, d1, api1, [
+            "--cluster-init", "--node", "srv-1", "--token", tok, "--supervisor-port", str(sup1),
         ])
         p2, l2 = None, None
         try:
-            p2, l2, _, _ = start_k3s_k(binary, str(d2), api2, http2, dns2, ing2, [
-                "--server", f"https://127.0.0.1:{api1}", "--node-name", "srv-2", "--token", tok,
-                "--ca-cert", str(d1 / "tls" / "server-ca.crt"),
-                "--supervisor-port", str(sup2),
-                "--container-runtime-endpoint", str(d2 / "absent.sock"),
+            p2, l2 = start_raft_srv(binary, d2, api2, [
+                "--server", f"https://127.0.0.1:{api1}", "--node", "srv-2", "--token", tok,
+                "--ca-cert", str(d1 / "tls" / "server-ca.crt"), "--supervisor-port", str(sup2),
             ])
             tls1 = d1 / "tls"
             # Mint an unprivileged client cert signed by cluster CA (CN=alice-mtls, O=devs)
             crt, key = mint_client_cert(tls1, "alice", "alice-mtls", "devs")
             alice_ctx = make_ssl_ctx(str(tls1 / "server-ca.crt"), str(crt), str(key))
             admin_ctx = make_ssl_ctx(str(tls1 / "server-ca.crt"), str(tls1 / "client-admin.crt"), str(tls1 / "client-admin.key"))
+
+            # Wait briefly until follower sees leader
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline:
+                st, body = https_req(api2, admin_ctx, "GET", "/_k3s/raft/status")
+                if st == 200 and json.loads(body).get("leaderName"):
+                    break
+                time.sleep(0.1)
 
             # Write to Follower (api2) as unprivileged mTLS client -> MUST be 403!
             st, body = https_req(api2, alice_ctx, "POST", "/api/v1/namespaces/default/configmaps",

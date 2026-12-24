@@ -1269,6 +1269,12 @@ fn sync_agent_once(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClient
                         if !kboot_ddd::is_err(serr) {
                             if sst == 200 {
                                 ops += 1;
+                                if phase == "Running" && rt.private_kubelet && pod.host_port > 0 {
+                                    pod.phase = kboot_ddd::clip("Running", 15);
+                                    pod.runtime_container_id = kst.id;
+                                    pod.pod_ip = kst.ip_address;
+                                    let _ = cri_runtime::publish_host_ports(rt, pod, kst);
+                                }
                                 if (phase == "Succeeded" || phase == "Failed") && (pod.restart_policy[..] == "Always" || (pod.restart_policy[..] == "OnFailure" && code != 0)) {
                                     let _ = cri_runtime::cleanup_pod(rt, cfg.node_name[..], node_uid, p_uid);
                                 }
@@ -1310,7 +1316,8 @@ fn sync_agent_once(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClient
                 refresh_identity(cfg,rt.receipt_dir[..],p_uid,p_ns,p_name,node_uid,ver_n);
                 // Periodically refresh projected/ConfigMap/Secret/DownwardAPI volumes for running Pods.
                 var rc = pod_wire::Container { .. };
-                if pod_wire::container(spec, rc, true) && rc.extra.len > 2 && find(rc.extra[..], "\"volumes\"") >= 0 &&
+                let rc_ok = pod_wire::container(spec, rc, true);
+                if rc_ok && rc.extra.len > 2 && find(rc.extra[..], "\"volumes\"") >= 0 &&
                    (find(rc.extra[..], "\"configMap\"") >= 0 || find(rc.extra[..], "\"secret\"") >= 0 ||
                     find(rc.extra[..], "\"projected\"") >= 0 || find(rc.extra[..], "\"downwardAPI\"") >= 0) {
                     var rlbl_s: u8[>..] = [];
@@ -1336,6 +1343,24 @@ fn sync_agent_once(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClient
                 var kst = runtime_ctx::ContainerState { .. };
                 let exists, ierr = cri_runtime::inspect_container(rt, cid_raw[..], p_uid, node_name, kst, node_uid);
                 if !kboot_ddd::is_err(ierr) {
+                    // Replay hostPort publication on Raft followers/agents after status commit.
+                    if exists && rt.private_kubelet && rc_ok && rc.host > 0 {
+                        var hpod = workload_ctx::PodAggregate {
+                            meta: kboot_ddd::aggregate_reconstitute(p_uid, ver_n, 0, 0, 0),
+                            ns: kboot_ddd::clip(p_ns, 63),
+                            name: kboot_ddd::clip(p_name, 253),
+                            host_port: rc.host,
+                            phase: kboot_ddd::clip("Running", 15),
+                            node_name: cfg.node_name,
+                            node_uid: kboot_ddd::clip(node_uid, 63),
+                            runtime_container_id: kboot_ddd::clip(cid_raw[..], 127),
+                            pod_ip: kboot_ddd::clip(jstr(st, "podIP"), 31),
+                        };
+                        var hrec = runtime_ctx::RuntimeIdentity { .. };
+                        if runtime_ctx::live_identity(hpod, kst, hrec) {
+                            let _ = cri_runtime::publish_host_ports(rt, hpod, kst);
+                        }
+                    }
                     let new_ph,code,obs_msg2 = runtime_ctx::observation(exists,kst,jstr(st,"podIP"));
                     if new_ph.len > 0 {
                         var log_msg2: u8[>..] = [];

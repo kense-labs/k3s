@@ -2024,8 +2024,10 @@ def run_block3_raft_ha_and_crossnode_relay(tmp: Path, demo_tar: Path, tag: str):
         ):
             with socket.create_connection(("127.0.0.1", kp2), timeout=3) as rs:
                 rs.sendall(bad_wire)
+                rs.shutdown(socket.SHUT_WR)
                 data = rs.recv(256)
-                assert data.startswith(b"ERR") or data.startswith(b"OK"), (bad_wire, data)
+                # SEC-04: X25519+HMAC AEAD relay closes plaintext/unauthenticated peers fail-closed.
+                assert data == b"" or data.startswith(b"ERR"), (bad_wire, data)
         # Port-forward to closed port on remote agent Pod -> remote_dial_pod gets ERR (hits node_relay:254-255!)
         api_req(leader_p, "GET", "/api/v1/namespaces/default/pods/pod-ra/portforward?ports=19999", tok, ca_path=ca1,
                 extra_headers={"Upgrade": "websocket", "Connection": "Upgrade", "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ=="})
@@ -2150,12 +2152,13 @@ def run_block3_raft_ha_and_crossnode_relay(tmp: Path, demo_tar: Path, tag: str):
 
         initial_members = voters(l2)
         assert len(initial_members) == 3 and not any(p.startswith("raft-jf=") for p in initial_members)
-        block_join_dir = directories[l2] / ".raft-join.db"
-        block_join_dir.mkdir(exist_ok=True)
+        jwt_key_file = directories[l2] / "server/jwt-key"
+        jwt_key_bak = directories[l2] / "server/jwt-key.bak"
+        jwt_key_file.rename(jwt_key_bak)
         try:
             api_json(l2, "POST", "/_k3s/raft/join", tok, {"name": "fail-join", "url": "https://127.0.0.1:1"}, expected=(500,), ca_path=ca1)
         finally:
-            block_join_dir.rmdir()
+            jwt_key_bak.rename(jwt_key_file)
         assert voters(l2) == initial_members, "failed snapshot published a voter"
         with closing(sqlite3.connect(directories[l2] / "state.db")) as membership:
             assert not membership.execute(
