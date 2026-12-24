@@ -1,0 +1,56 @@
+# Builds the bilingual Pure-K K3s documentation site with pandoc (docs/site/build.py)
+# on every push to main and publishes it via GitHub Pages.
+name: Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+
+      - name: Install pandoc
+        run: |
+          wget -q https://github.com/jgm/pandoc/releases/download/3.6.4/pandoc-3.6.4-1-amd64.deb
+          sudo dpkg -i pandoc-3.6.4-1-amd64.deb
+          pandoc --version | head -1
+
+      - name: Build and check the site
+        run: python3 docs/site/build.py --out build/site --check
+
+      - uses: actions/configure-pages@v5
+        if: github.event.repository.has_pages
+
+      - uses: actions/upload-pages-artifact@v3
+        if: github.event.repository.has_pages
+        with:
+          path: build/site
+
+  deploy:
+    if: github.event.repository.has_pages
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
