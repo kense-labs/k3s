@@ -52,4 +52,4 @@ drwxr-xr-x 2 root root   4096 Dec 24 00:53 __pycache__
 -rw-r--r-- 1 root root  10713 Dec 24 00:53 bench_pod_burst.py
 -rw-r--r-- 1 root root   4928 Dec 24 00:53 bench_read_tail.py
 -rw-r--r-- 1 root root   1741 Dec 24 00:53 bench_sync.sh
--rw-r--r-- 1 root root   3285 Dec 24 00:53 bench_toyou_x86_64.json
+-rw-r--r-- 1 root root   3285 Dec 24 00:53 bench_xeon_x86_64.json

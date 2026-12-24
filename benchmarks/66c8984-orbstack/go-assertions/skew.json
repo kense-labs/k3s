@@ -1,6 +1,6 @@
 [
   {
-    "SuitePath": "/Volumes/GXF-Q-8T/kense/k3s/build/go-diag-66c8984-dns/runner",
+    "SuitePath": "<repo>/build/go-diag-66c8984-dns/runner",
     "SuiteDescription": "K fixture with upstream Go assertions",
     "SuiteLabels": [],
     "SuiteSemVerConstraints": [],

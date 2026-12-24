@@ -1,4 +1,4 @@
-K="/Volumes/GXF-Q-8T/kense/.k3test.0VZ8Ti/kmap/build/k" python3 -B specs/projection/verify.py
+K="<repo>/build/k" python3 -B specs/projection/verify.py
 k v0.9.3-3-g3b7fb1f-dirty (runtime 2cc3ef25422c)
 parsed ok: 278 top-level declarations, 2 file(s)
 typechecked ok: 180 specialization(s), 3 struct/2 enum instance(s); optimized -O0: 0 inlined, 0 base case(s), 1 folded, 0 propagated, 0 tail loop(s), 0 reassociated

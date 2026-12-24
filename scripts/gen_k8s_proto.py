@@ -9,10 +9,11 @@ import re
 import sys
 from collections import OrderedDict, deque
 
-API_ROOT = "/Users/roylin/go/pkg/mod/k8s.io/api@v0.37.3"
-MACH_ROOT = "/Users/roylin/go/pkg/mod/k8s.io/apimachinery@v0.37.3"
-APIEXT_ROOT = "/Users/roylin/go/pkg/mod/k8s.io/apiextensions-apiserver@v0.37.3"
-AGG_ROOT = "/Users/roylin/go/pkg/mod/k8s.io/kube-aggregator@v0.37.3"
+GOMODCACHE = os.environ.get("GOMODCACHE", os.path.expanduser("~/go/pkg/mod"))
+API_ROOT = os.path.join(GOMODCACHE, "k8s.io/api@v0.37.3")
+MACH_ROOT = os.path.join(GOMODCACHE, "k8s.io/apimachinery@v0.37.3")
+APIEXT_ROOT = os.path.join(GOMODCACHE, "k8s.io/apiextensions-apiserver@v0.37.3")
+AGG_ROOT = os.path.join(GOMODCACHE, "k8s.io/kube-aggregator@v0.37.3")
 OUT_PATH = Path(__file__).resolve().parents[1] / "src/interfaces/k8s_proto.k"
 
 PROTO_GROUPS = [

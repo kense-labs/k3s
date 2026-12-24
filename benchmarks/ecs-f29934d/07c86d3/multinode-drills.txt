@@ -20,12 +20,12 @@ Authorized uses only. All activity may be monitored and reported.
 Ubuntu 24.04.1 LTS
 Authorized uses only. All activity may be monitored and reported.
 k3s: external krun unavailable: CRI connection failed
-k3s server (100% pure-K TLS 1.3+mTLS) listening on https://10.119.6.247:53219 node=control krun=/tmp/k3-dual-aartn0st/absent.sock
+k3s server (100% pure-K TLS 1.3+mTLS) listening on https://10.0.0.1:53219 node=control krun=/tmp/k3-dual-aartn0st/absent.sock
 Ubuntu 24.04.1 LTS
 Authorized uses only. All activity may be monitored and reported.
 loaded sha256:b0a5a985c706cf35f6320838dc662c513a857876a213603dd79cbc6342f78130 (1433866 bytes)
 krun cri serve listening on cri=/tmp/k3-worker-ixyfxjqb/krun/cri.sock stream=http://127.0.0.1:35579 cidr=10.88.2.0/24 state=/tmp/k3-worker-ixyfxjqb/krun
-k3s agent joined https://10.119.6.247:53219 node=worker-remote krun=/tmp/k3-worker-ixyfxjqb/krun/cri.sock
+k3s agent joined https://10.0.0.1:53219 node=worker-remote krun=/tmp/k3-worker-ixyfxjqb/krun/cri.sock
 PASS remote non-root ConfigMap key mapping and read-only mount
 PASS cross-VM TLS registration, remote hostPort echo, lease expiry, endpoint withdrawal, pending admission, same UID/CID recovery, zero CRI objects
 k3s agent shutting down gracefully

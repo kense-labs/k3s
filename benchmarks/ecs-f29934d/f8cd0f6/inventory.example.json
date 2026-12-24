@@ -1,5 +1,5 @@
 {
-  "relay": "4090",
+  "relay": "<bastion-host>",
   "sha256": "78ca03128d9d94f2d91a8f77d130d2e893b26199dd141e4d9c62193fc7421c3a",
   "runtime": "/work/k3s-ga-f29934d/k3s/build/runtime",
   "hosts": {

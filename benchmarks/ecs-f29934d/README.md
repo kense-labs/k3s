@@ -13,7 +13,7 @@
 | f8cd0f6 | 加入快照与投票成员校验，独立子目录 | 78ca03128d9d94f2d91a8f77d130d2e893b26199dd141e4d9c62193fc7421c3a |
 | Go v1.37.4+k3s1 | 上游 75430119，Go 1.26.12 | ad6b0a993104a25431e33689048daa021c446e0dbe084da22ab3efe4cea65107 |
 
-f8cd0f6 的 K3s v1.37.10+k3s1 由 node2 使用 K v0.9.2、GCC 13.3.0、离线锁定依赖与 -O2 构建，10,286,296 字节。k.lock 摘要为 b1e2db2fb500e7dc189e3ce76cfa642e956f36a13172a6120163b81aec9ea759。四机分发均核对哈希。4090 仅负责 SSH 中转。
+f8cd0f6 的 K3s v1.37.10+k3s1 由 node2 使用 K v0.9.2、GCC 13.3.0、离线锁定依赖与 -O2 构建，10,286,296 字节。k.lock 摘要为 b1e2db2fb500e7dc189e3ce76cfa642e956f36a13172a6120163b81aec9ea759。四机分发均核对哈希。中转编排机仅负责 SSH 中转。
 
 ## 等负载实测
 
@@ -74,7 +74,7 @@ f8cd0f6 的双机全量测试已出现 ConfigMap、subPath 和依赖 Secret 的 
 ```sh
 bash tests/bench_efficiency_series.sh /path/to/k3s-k /path/to/go-amd64 new-results
 python3 -B tests/check_efficiency.py new-results
-python3 -B tests/ecs_quorum.py 4090 /work/k3s-ga-q7 "$(shasum -a 256 /path/to/k3s-k | cut -d' ' -f1)" k3s-node2 k3s-node1 k3s-node3
+python3 -B tests/ecs_quorum.py <bastion-host> /work/k3s-ga-q7 "$(shasum -a 256 /path/to/k3s-k | cut -d' ' -f1)" k3s-node2 k3s-node1 k3s-node3
 ```
 
 基准要求 Linux cgroup v2 写入权限及可用的用户、挂载和网络命名空间。三机测试要求预置同摘要的 k3s/build/k3s、systemd、独立内网地址和空闲端口。仅清理各自运行编号的目录和服务。
