@@ -4665,7 +4665,7 @@ html[data-layout="landing"] .k-spec-section {
 
 .k-clean-pillars {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 1.25rem;
   margin-top: 2rem;
 }
@@ -4682,11 +4682,38 @@ html[data-layout="landing"] .k-spec-section {
   border-color: var(--border-strong, var(--border));
 }
 
+.k-pillar-head {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin-bottom: 0.65rem;
+}
+
+.k-pillar-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-muted);
+  color: var(--ink);
+  transition: border-color 180ms ease, transform 180ms ease;
+}
+
+.k-pillar-card:hover .k-pillar-icon {
+  border-color: var(--border-strong, var(--border));
+  transform: translateY(-1px);
+}
+
 .k-pillar-card h3 {
-  margin: 0 0 0.6rem;
+  margin: 0;
   font-size: 1.05rem;
   font-weight: 600;
   letter-spacing: -0.015em;
+  line-height: 1.3;
 }
 
 .k-pillar-card h3 a {
@@ -4703,6 +4730,178 @@ html[data-layout="landing"] .k-spec-section {
 
 @media (max-width: 860px) {
   .k-clean-pillars {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ---------- Live Typing Syntax & Scenarios Showcase (1:1 with KAct & Klang) ---------- */
+.k-type-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-top: 1.5rem;
+  margin-bottom: 1rem;
+}
+
+.k-type-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.k-type-tab[aria-pressed="true"] {
+  background: var(--ink);
+  color: var(--on-ink);
+}
+
+.k-type-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.k-type-stage {
+  display: grid;
+  grid-template-columns: minmax(0, 1.38fr) minmax(0, 0.92fr);
+  gap: 1.15rem;
+  align-items: stretch;
+}
+
+.k-type-editor {
+  display: flex;
+  flex-direction: column;
+  min-height: 330px;
+}
+
+.k-type-file-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.k-type-dots {
+  display: inline-flex;
+  gap: 0.32rem;
+}
+
+.k-type-dots i {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  opacity: 0.65;
+  display: block;
+}
+
+.k-type-code-shell {
+  display: flex;
+  flex: 1;
+  background: var(--code-bg);
+  overflow-x: auto;
+  min-height: 290px;
+}
+
+.k-type-gutter {
+  flex: 0 0 2.5rem;
+  padding: 0.95rem 0.65rem 0.95rem 0.4rem;
+  text-align: right;
+  font: 400 12.5px/1.65 var(--mono);
+  color: var(--muted);
+  opacity: 0.55;
+  user-select: none;
+  border-right: 1px solid var(--border-subtle);
+  white-space: pre;
+}
+
+.k-type-pre {
+  margin: 0 !important;
+  padding: 0.95rem 1rem !important;
+  flex: 1;
+  min-width: 0;
+  font: 400 12.4px/1.65 var(--mono) !important;
+  background: transparent !important;
+  border: 0 !important;
+  overflow: visible !important;
+  white-space: pre;
+}
+
+.k-type-caret {
+  display: inline-block;
+  width: 2px;
+  height: 1.15em;
+  vertical-align: -0.18em;
+  margin-left: 1px;
+  background: var(--accent-text, var(--doc-func));
+  animation: kTypeBlink 900ms steps(2, start) infinite;
+}
+
+.k-type-caret.is-done {
+  opacity: 0.4;
+}
+
+@keyframes kTypeBlink {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+
+.k-type-side {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.k-type-term {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+
+.k-type-term-body {
+  min-height: 165px;
+  font: 400 12.3px/1.6 var(--mono);
+  white-space: pre-wrap;
+}
+
+.k-type-meta-card {
+  padding: 1rem 1.15rem;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+}
+
+.k-type-desc {
+  margin: 0;
+  font-size: 0.88rem;
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+
+.k-type-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.k-type-chip {
+  font: 500 0.72rem/1 var(--mono);
+  padding: 0.34rem 0.56rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-muted);
+  color: var(--ink);
+}
+
+.k-term-ok { color: #10b981; font-weight: 560; }
+.k-term-err { color: #f87171; font-weight: 560; }
+.k-term-dim { color: var(--muted); }
+
+@media (max-width: 960px) {
+  .k-type-stage {
     grid-template-columns: 1fr;
   }
 }

@@ -1647,7 +1647,7 @@
     var cmdCopy = document.getElementById("k-hero-cmd-copy");
     var agentCopy = document.getElementById("k-hero-agent-copy");
 
-    var modes = ["ddd", "mesh", "tla"];
+    var modes = ["cncf", "krun", "raft"];
     var curIdx = 0;
     var reelHovered = false;
     var heroVisible = true;
@@ -1748,397 +1748,543 @@
     scheduleAuto();
   }
 
-  // ---------- 01: Interactive Live KBoot Architecture & Distributed Runtime Studio ----------
+  // ---------- 01: Interactive K3s Live Typing Showcase & Architecture Workbench ----------
   function initLiveStudio() {
-    var shell = document.getElementById("k-studio-shell");
-    if (!shell) return;
+    var zh = isZh();
+    function escHtml(s) {
+      return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    }
 
-    var studioTabs = document.querySelectorAll("[data-studio-tab]");
-    var panes = shell.querySelectorAll("[data-studio-pane]");
-    studioTabs.forEach(function (btn) {
+    var HL_KW = new Set([
+      "k3s", "kubectl", "make", "sha256sum", "sudo", "sh", "curl", "cat", "chmod",
+      "fn", "let", "var", "const", "if", "else", "return", "defer", "namespace", "import",
+      "ensures", "requires", "bool", "i64", "u8", "true", "false", "server", "etcd-snapshot",
+      "check-config", "doctor", "secrets-encrypt", "apply", "get", "export"
+    ]);
+    var HL_TY = new Set([
+      "RaftState", "PodSecurityPosture", "SpecResult", "ConfigMap", "DaemonSet", "Pod",
+      "LEADER", "FOLLOWER", "QUORUM", "PASS", "PROVED"
+    ]);
+    var HL_RE = /(\/\/.*$|#.*$|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\$[A-Za-z_][A-Za-z0-9_]*|--?[A-Za-z][A-Za-z0-9-]*|\b\d+(?:\.\d+)?(?:MiB|GiB|KB|ms|s|x)?\b|\b[A-Za-z_][A-Za-z0-9_-]*\b)/g;
+
+    function highlightLine(raw) {
+      if (/^\s*(\/\/|#)/.test(raw)) return '<span class="co">' + escHtml(raw) + "</span>";
+      var out = "", last = 0, m;
+      HL_RE.lastIndex = 0;
+      while ((m = HL_RE.exec(raw)) !== null) {
+        if (m.index > last) out += escHtml(raw.slice(last, m.index));
+        var tok = m[0];
+        if (tok.startsWith("//") || tok.startsWith("#")) out += '<span class="co">' + escHtml(tok) + "</span>";
+        else if (tok.startsWith('"') || tok.startsWith("'")) out += '<span class="st">' + escHtml(tok) + "</span>";
+        else if (tok.startsWith("$")) out += '<span class="cn">' + escHtml(tok) + "</span>";
+        else if (tok.startsWith("-")) out += '<span class="bu">' + escHtml(tok) + "</span>";
+        else if (/^\d/.test(tok)) out += '<span class="dv">' + escHtml(tok) + "</span>";
+        else if (HL_KW.has(tok)) out += '<span class="kw">' + escHtml(tok) + "</span>";
+        else if (HL_TY.has(tok)) out += '<span class="dt">' + escHtml(tok) + "</span>";
+        else out += escHtml(tok);
+        last = HL_RE.lastIndex;
+      }
+      if (last < raw.length) out += escHtml(raw.slice(last));
+      return out;
+    }
+    function highlightCode(raw) {
+      return String(raw).split("\n").map(highlightLine).join("\n");
+    }
+
+    // --- A. 5-Scenario Live Typing Showcase (1:1 with KAct) ---
+    var typeCodeEl = document.getElementById("k-type-code");
+    if (typeCodeEl) {
+      var gutterEl = document.getElementById("k-type-gutter");
+      var caretEl = document.getElementById("k-type-caret");
+      var fileEl = document.getElementById("k-type-filename");
+      var tagEl = document.getElementById("k-type-lang-tag");
+      var cmdEl = document.getElementById("k-type-cmd");
+      var verdictEl = document.getElementById("k-type-verdict");
+      var termEl = document.getElementById("k-type-term-out");
+      var descEl = document.getElementById("k-type-desc");
+      var chipsEl = document.getElementById("k-type-chips");
+      var typeTabs = Array.prototype.slice.call(document.querySelectorAll(".k-type-tab"));
+
+      var CHAPTERS = {
+        single: {
+          file: "k3s-server.sh", langLabel: zh ? "Shell · 单机秒启" : "Shell · Instant Server",
+          cmd: "$ k3s server --data-dir /var/lib/k3s-k",
+          verdict: zh ? "104.9 ms 就绪" : "READY IN 104.9 ms",
+          code: [
+            "# 单个 10.3 MiB 纯 K 二进制，免装 Docker / etcd / OpenSSL",
+            "k3s server \\",
+            "  --data-dir /var/lib/k3s-k \\",
+            "  --https-listen-port 6443",
+            "",
+            "# 直接使用标准 kubectl 连接并部署工作负载",
+            "export KUBECONFIG=/var/lib/k3s-k/k3s.yaml",
+            "kubectl get nodes,pods -A",
+            "kubectl create deployment web --image=nginx:alpine --replicas=3"
+          ].join("\n"),
+          term: [
+            { cls: "k-term-dim", txt: "[00:00.01] SQLite WAL + 纯 K TLS 1.3 (ECDSA P-256) 初始化完成" },
+            { cls: "k-term-ok",  txt: "[00:00.06] ✓ 嵌入式 krun://2.2.0-k 零虚拟化运行时就绪" },
+            { cls: "k-term-ok",  txt: "[00:00.10] ✓ HTTPS /api/v1 就绪 (冷启动 104.9 ms · 空闲 12.1 MiB PSS)" },
+            { cls: "k-term-ok",  txt: "[kubectl]  node/k3s-1   Ready   control-plane   v1.37.10+k3s1" },
+            { cls: "k-term-ok",  txt: "[kubectl]  deployment.apps/web created (3/3 pods Running)" }
+          ],
+          desc: zh
+            ? "无需配置外置 etcd 或容器守护进程，执行 `k3s server` 在 104.9 ms 内拉起完整 Kubernetes 控制面，空闲内存低至 12.1 MiB。"
+            : "Start a full Kubernetes control plane in 104.9 ms with `k3s server` at 12.1 MiB idle PSS — zero external etcd or Docker required.",
+          chips: zh ? ["10.3 MiB 单二进制", "104.9 ms 冷启", "12.1 MiB 空闲", "462/462 兼容"] : ["10.3 MiB Binary", "104.9 ms Boot", "12.1 MiB Idle", "462/462 CNCF"]
+        },
+        ha: {
+          file: "ha-cluster.sh", langLabel: zh ? "Shell · 3 节点 HA" : "Shell · 3-Node Raft HA",
+          cmd: "$ k3s server --cluster-init --node s1 --bind-address 10.0.0.1",
+          verdict: zh ? "10/10 强杀 0 丢写" : "10/10 FAILOVER · 0 LOSS",
+          code: [
+            "# 节点 1：初始化内置 3 节点 Raft 强一致集群（零外置 etcd）",
+            "k3s server --cluster-init --node s1 --bind-address 10.0.0.1",
+            "",
+            "# 节点 2 & 3：通过共享 Token 与控制面地址加入仲裁组",
+            "k3s server --node s2 --server https://10.0.0.1:6443 --token \"$TOKEN\"",
+            "k3s server --node s3 --server https://10.0.0.1:6443 --token \"$TOKEN\"",
+            "",
+            "# 容灾实测：连续 10 轮 kill -9 强杀当前 Leader",
+            "kill -9 \"$(pgrep -f 'node s1')\" && kubectl create cm after-kill"
+          ].join("\n"),
+          term: [
+            { cls: "k-term-dim", txt: "[Raft]  s1 (Leader) 被 SIGKILL 强杀 → s2/s3 触发 PreVote 选主" },
+            { cls: "k-term-ok",  txt: "[4.22s] ✓ 新 Leader s2 当选并开放多数派仲裁写 (最坏 4.76 s)" },
+            { cls: "k-term-ok",  txt: "[校验]  10 轮连续强杀累计 250 次已确认写入 0/250 丢失" },
+            { cls: "k-term-ok",  txt: "[重入]  旧主 s1 恢复后 1.80 s 内自动降级 Follower 并追平日志" }
+          ],
+          desc: zh
+            ? "内置纯 K Raft 共识与 PreVote 选举：多数派提交、少数派自动返回 HTTP 503 拒写防脑裂，10 轮连续强杀测试 0/250 写入丢失。"
+            : "Built-in Pure-K Raft consensus with PreVote: majority commits and fail-closed HTTP 503 minority fencing passed 10/10 SIGKILL failovers with 0/250 write loss.",
+          chips: zh ? ["零外置 etcd", "≤4.76 s 选主", "0/250 丢写", "503 防脑裂"] : ["Zero etcd", "≤4.76s Election", "0/250 Loss", "503 Split-Brain Guard"]
+        },
+        dr: {
+          file: "backup-dr.sh", langLabel: zh ? "Shell · 加密与灾备" : "Shell · KEK & 217ms DR",
+          cmd: "$ k3s etcd-snapshot save --snapshot-compress",
+          verdict: zh ? "217 ms 全站恢复" : "217 ms FULL-SITE DR",
+          code: [
+            "# 1. 启用与数据目录物理分离的 0400 外置 KEK 密钥文件",
+            "chmod 0400 /etc/k3s/secret-kek.key",
+            "k3s secrets-encrypt rotate-keys --data-dir /var/lib/k3s-k",
+            "",
+            "# 2. 生成纯 K RFC 1952 gzip 在线热快照（支持 S3 SigV4 上传）",
+            "k3s etcd-snapshot save --data-dir /var/lib/k3s-k --snapshot-compress",
+            "",
+            "# 3. 全站清盘后在全新目录毫秒级恢复并校验 Secret 明文",
+            "k3s server --cluster-reset-restore-path snap.db.gz --data-dir /var/lib/k3s-dr"
+          ].join("\n"),
+          term: [
+            { cls: "k-term-ok",  txt: "[KEK]   ✓ 外置密钥文件校验通过 (mode 0400, 位于 --data-dir 之外)" },
+            { cls: "k-term-ok",  txt: "[Snap]  ✓ 纯 K gzip 压缩快照落盘完成 (SHA-256 校验通过)" },
+            { cls: "k-term-ok",  txt: "[DR]    ✓ 全新目录 0.217 s 恢复完毕，ConfigMap/Secret/CRD 100% 一致" },
+            { cls: "k-term-dim", txt: "[RPO]   RPO = 0 丢失 · 密钥在线轮转期间服务不中断" }
+          ],
+          desc: zh
+            ? "Secret 静态加密密钥（KEK）与数据库目录物理隔离，支持在线密钥轮转、纯 K gzip 在线热快照与实测 217 ms 全站清盘恢复。"
+            : "External KEK files stay isolated outside --data-dir with online key rotation, Pure-K gzip hot snapshots, and verified 217 ms full-site DR restore.",
+          chips: zh ? ["外置 0400 KEK", "纯 K gzip 快照", "217 ms RTO", "RPO = 0"] : ["External 0400 KEK", "Pure-K gzip", "217 ms RTO", "RPO = 0"]
+        },
+        migrate: {
+          file: "migrate-preflight.sh", langLabel: zh ? "Shell · 迁移预检" : "Shell · Migration Gate",
+          cmd: "$ k3s check-config && k3s doctor",
+          verdict: zh ? "15/15 负载无损对账" : "15/15 WORKLOAD PARITY",
+          code: [
+            "# 1. 从上游 Go K3s / K8s 导出清单并运行 Fail-Closed 兼容性预检",
+            "k3s check-config --data-dir /var/lib/k3s-k",
+            "k3s doctor",
+            "",
+            "# 2. 预检自动拦截 privileged:true / hostNetwork:true 宿主机逃逸",
+            "# 3. 回放 15 类企业工作负载（RBAC / CRD / Secret / Deployment / Service）",
+            "kubectl apply -f migrated-workloads.yaml",
+            "kubectl get deploy,svc,crd,secrets -A"
+          ].join("\n"),
+          term: [
+            { cls: "k-term-ok",  txt: "[预检]  ✓ 拦截 2 项不兼容特权配置 (privileged:true / hostNetwork:true)" },
+            { cls: "k-term-ok",  txt: "[回放]  ✓ 15/15 兼容企业资源无损重建，校验和 100% 匹配" },
+            { cls: "k-term-ok",  txt: "[健康]  ✓ k3s doctor 全绿 · 业务 HTTP 端点与 RBAC 鉴权一致" },
+            { cls: "k-term-dim", txt: "[回滚]  保留原 Go K3s 快照与切换回滚闸口" }
+          ],
+          desc: zh
+            ? "从上游 Go K3s 或 K8s 平滑切流前自动拦截特权逃逸项，并在全新纯 K 集群上无损回放 RBAC、CRD、Secret 与业务负载。"
+            : "Automated fail-closed preflight flags privileged/hostNetwork workloads before replaying RBAC, CRDs, Secrets, and apps with 100% checksum parity.",
+          chips: zh ? ["Fail-Closed 预检", "15/15 无损对账", "RBAC/CRD 完整", "保留回滚闸口"] : ["Fail-Closed Preflight", "15/15 Parity", "RBAC & CRDs", "Rollback Gate"]
+        },
+        verify: {
+          file: "verify-release.sh", langLabel: zh ? "Shell · 证明与验签" : "Shell · Proofs & SBOM",
+          cmd: "$ make K=k audit verify && sha256sum -c SHA256SUMS",
+          verdict: zh ? "51 证明 + SBOM 全绿" : "51 PROOFS + SBOM PASS",
+          code: [
+            "# 1. 运行四层 DDD 架构审计与 51/51 禁用缓存原生 K 形式化证明",
+            "make K=k audit verify check-start-recovery",
+            "",
+            "# 2. 核对官方 Linux x86_64 GA 发行归档与 CycloneDX 1.5 SBOM",
+            "sha256sum -c SHA256SUMS",
+            "k3s --version",
+            "sudo sh ./install.sh server"
+          ].join("\n"),
+          term: [
+            { cls: "k-term-ok",  txt: "[audit]  ✓ 38 模块四层 DDD 边界 & 6/6 反例变异体全部拦截" },
+            { cls: "k-term-ok",  txt: "[verify] ✓ 51/51 原生 k verify 证明通过 (0 unknown) + 36 套 TLA+" },
+            { cls: "k-term-ok",  txt: "[SBOM]   ✓ CycloneDX 1.5 (12 锁定纯 K 组件 · 0 vendor/ · 0 Go)" },
+            { cls: "k-term-ok",  txt: "[SHA256] ✓ k3s-v1.37.10-linux-x64.tar.gz: OK" }
+          ],
+          desc: zh
+            ? "发版前自动执行四层 DDD 审计、51/51 禁用缓存原生证明与 36 套 TLA+ 检验，随包附带 SHA256SUMS、CycloneDX 1.5 SBOM 与溯源声明。"
+            : "Every release passes 4-layer DDD audits, 51/51 uncached native K proofs, 36 TLA+ models, SHA256SUMS, and CycloneDX 1.5 SBOM attestation.",
+          chips: zh ? ["51/51 原生证明", "36 套 TLA+", "81.83% 覆盖率", "CycloneDX 1.5"] : ["51/51 Native Proofs", "36 TLA+ Specs", "81.83% Coverage", "CycloneDX 1.5"]
+        }
+      };
+
+      var chKeys = Object.keys(CHAPTERS);
+      var curChKey = "single", autoCycle = true, typeTimer = null, nextTimer = null;
+
+      function finishChapter(ch) {
+        typeCodeEl.innerHTML = highlightCode(ch.code);
+        if (gutterEl) gutterEl.textContent = ch.code.split("\n").map(function (_, i) { return i + 1; }).join("\n");
+        if (caretEl) caretEl.classList.add("is-done");
+        if (tagEl) tagEl.textContent = ch.langLabel;
+        if (verdictEl) verdictEl.textContent = ch.verdict;
+        if (termEl) termEl.innerHTML = ch.term.map(function (l) { return '<span class="' + l.cls + '">' + escHtml(l.txt) + "</span>"; }).join("\n");
+        if (autoCycle) {
+          nextTimer = window.setTimeout(function () {
+            startChapter(chKeys[(chKeys.indexOf(curChKey) + 1) % chKeys.length], false);
+          }, 5800);
+        }
+      }
+
+      function startChapter(key, instant) {
+        window.clearInterval(typeTimer);
+        window.clearTimeout(nextTimer);
+        curChKey = CHAPTERS[key] ? key : "single";
+        var ch = CHAPTERS[curChKey];
+        typeTabs.forEach(function (t) {
+          t.setAttribute("aria-pressed", t.getAttribute("data-type-chapter") === curChKey ? "true" : "false");
+        });
+        if (fileEl) fileEl.textContent = ch.file;
+        if (cmdEl) cmdEl.textContent = ch.cmd;
+        if (descEl) {
+          descEl.innerHTML = escHtml(ch.desc).replace(/`([^`]+)`/g, '<code style="font:450 0.85em var(--mono);padding:0.1rem 0.32rem;border-radius:4px;background:var(--code-bg);border:1px solid var(--border-subtle);color:var(--ink);">$1</code>');
+        }
+        if (chipsEl) chipsEl.innerHTML = ch.chips.map(function (c) { return '<span class="k-type-chip">' + escHtml(c) + "</span>"; }).join("");
+        if (instant || (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches)) {
+          finishChapter(ch);
+          return;
+        }
+        if (caretEl) caretEl.classList.remove("is-done");
+        if (tagEl) tagEl.textContent = zh ? "输入演示中…" : "typing…";
+        if (verdictEl) verdictEl.textContent = zh ? "执行中…" : "running…";
+        if (termEl) termEl.innerHTML = '<span class="k-term-dim">' + escHtml(ch.cmd) + "</span>";
+        var pos = 0;
+        typeTimer = window.setInterval(function () {
+          pos = Math.min(ch.code.length, pos + 16);
+          var slice = ch.code.slice(0, pos);
+          typeCodeEl.innerHTML = highlightCode(slice);
+          if (gutterEl) gutterEl.textContent = slice.split("\n").map(function (_, i) { return i + 1; }).join("\n");
+          if (pos >= ch.code.length) {
+            window.clearInterval(typeTimer);
+            finishChapter(ch);
+          }
+        }, 22);
+      }
+
+      typeTabs.forEach(function (t) {
+        t.addEventListener("click", function () { startChapter(t.getAttribute("data-type-chapter"), false); });
+      });
+      var replayBtn = document.getElementById("k-type-replay");
+      if (replayBtn) replayBtn.addEventListener("click", function () { startChapter(curChKey, false); });
+      var skipBtn = document.getElementById("k-type-skip");
+      if (skipBtn) skipBtn.addEventListener("click", function () { startChapter(curChKey, true); });
+      var autoBtn = document.getElementById("k-type-auto");
+      if (autoBtn) {
+        autoBtn.addEventListener("click", function () {
+          autoCycle = !autoCycle;
+          autoBtn.setAttribute("aria-pressed", String(autoCycle));
+          if (!autoCycle) window.clearTimeout(nextTimer);
+        });
+      }
+      startChapter("single", false);
+    }
+
+    // --- B. Interactive 4-Tab Architecture Workbench ---
+    var wbTabs = Array.prototype.slice.call(document.querySelectorAll("[data-studio-tab]"));
+    var wbPanes = Array.prototype.slice.call(document.querySelectorAll("[data-studio-pane]"));
+    var wbBar = document.querySelector('[data-k-pill-bar="studio"]');
+    wbTabs.forEach(function (tab) {
+      tab.addEventListener("click", function () {
+        var target = tab.getAttribute("data-studio-tab");
+        wbTabs.forEach(function (t) { t.setAttribute("aria-pressed", t === tab ? "true" : "false"); });
+        wbPanes.forEach(function (p) {
+          if (p.getAttribute("data-studio-pane") === target) p.removeAttribute("hidden");
+          else p.setAttribute("hidden", "");
+        });
+        if (wbBar) syncPillBar(wbBar, true);
+      });
+    });
+
+    // Tab 1: Memory & Efficiency Visualizer
+    var perfSteps = [
+      {
+        lineTag: zh ? "第 1 步 · 空闲常驻对比" : "step 1 · idle PSS", activeLine: 0,
+        coreW: 14, walW: 0, podsW: 0, cursor: 16,
+        readout: zh ? "纯 K 12.1 MiB vs Go 349.9 MiB" : "Pure-K 12.1 MiB vs Go 349.9 MiB",
+        mem: "12.09 MiB", lat: "104.9 ms", ratio: zh ? "28.9× 更省" : "28.9× leaner",
+        goBadge: zh ? "Go K3s 空闲 349.9 MiB / 冷启 2.04 s" : "Go K3s 349.9 MiB idle / 2.04 s boot",
+        narr: zh ? "零 GC 与地址稳定数据栈让纯 K 控制面冷启仅 104.9 ms、空闲常驻 12.1 MiB PSS，不到 Go K3s 的 1/28。" : "Zero GC and address-stable data stacks boot Pure-K K3s in 104.9 ms at 12.1 MiB idle PSS — 29× leaner than Go K3s."
+      },
+      {
+        lineTag: zh ? "第 2 步 · 250 QPS 混合写入" : "step 2 · 250 QPS mixed", activeLine: 1,
+        coreW: 14, walW: 10, podsW: 0, cursor: 26,
+        readout: zh ? "纯 K 18.7 MiB vs Go 509.1 MiB" : "Pure-K 18.7 MiB vs Go 509.1 MiB",
+        mem: "18.73 MiB", lat: "P99 0.63 ms", ratio: zh ? "27.2× 内存" : "27.2× Mem",
+        goBadge: zh ? "Go K3s 509.1 MiB / CPU 25.57 s" : "Go K3s 509.1 MiB / 25.57 s CPU",
+        narr: zh ? "250 QPS 混合写入（10% 写）压测下，纯 K K3s 仅消耗 1.66 s CPU 与 18.73 MiB PSS，效率领先 15.4× CPU / 27.2× 内存。" : "At 250 QPS mixed load (10% writes), Pure-K K3s uses 1.66 s CPU and 18.73 MiB PSS — 15.4× CPU and 27.2× memory efficiency."
+      },
+      {
+        lineTag: zh ? "第 3 步 · 100 并发真实 Pod" : "step 3 · 100-Pod burst", activeLine: 2,
+        coreW: 14, walW: 10, podsW: 48, cursor: 74,
+        readout: zh ? "100 Pod 仅 1.19 MiB/Pod · 0 泄漏" : "100 Pods · 1.19 MiB/Pod · 0 leaks",
+        mem: "1.19 MiB/Pod", lat: "5.74 s 就绪", ratio: zh ? "0 FD 泄漏" : "0 FD leaks",
+        goBadge: zh ? "传统 containerd + runc 守护进程叠加开销" : "Traditional containerd + runc daemon overhead",
+        narr: zh ? "100 个真实 krun + knix 沙箱 Pod 并发拉起到全部返回唯一 HTTP 响应仅 5.74 s，3 轮中位内存仅 1.19 MiB/Pod，零孤儿进程。" : "100 concurrent krun + knix Pods reach live HTTP replies in 5.74 s at 1.19 MiB/Pod median with zero FD leaks or orphan processes."
+      },
+      {
+        lineTag: zh ? "第 4 步 · AMD EPYC 32C 高并发读" : "step 4 · EPYC 32C read tail", activeLine: 3,
+        coreW: 14, walW: 14, podsW: 0, cursor: 30,
+        readout: zh ? "52,481 QPS / P99 0.991 ms" : "52,481 QPS / 0.991 ms P99",
+        mem: "18.9 MiB", lat: "P99 0.99 ms", ratio: zh ? "53.2× 吞吐" : "53.2× QPS",
+        goBadge: zh ? "Go K3s 仅 986 QPS / P99 54.77 ms" : "Go K3s 986 QPS / 54.77 ms P99",
+        narr: zh ? "在 AMD EPYC 32 核 32 进程高并发读尾压测中，纯 K K3s 达到 52,481 QPS 且 P99 仅 0.991 ms（Go K3s 54.77 ms），全程零错误。" : "On AMD EPYC 32C process-32 read tail benchmarks, Pure-K K3s hits 52,481 QPS at 0.991 ms P99 vs Go K3s 986 QPS / 54.77 ms."
+      }
+    ];
+    var perfIdx = 0;
+    function renderPerf(i) {
+      perfIdx = i;
+      var s = perfSteps[i];
+      document.querySelectorAll("[data-k3s-perf]").forEach(function (b) {
+        b.setAttribute("aria-pressed", Number(b.getAttribute("data-k3s-perf")) === i ? "true" : "false");
+      });
+      document.querySelectorAll("#wb-perf-code .k-sim-line").forEach(function (l) {
+        l.classList.toggle("is-active", Number(l.getAttribute("data-line")) === s.activeLine);
+      });
+      function setEl(id, fn) { var el = document.getElementById(id); if (el) fn(el); }
+      setEl("wb-perf-line-tag", function (e) { e.textContent = s.lineTag; });
+      setEl("wb-bar-core", function (e) { e.style.width = s.coreW + "%"; });
+      setEl("wb-bar-wal", function (e) { e.style.width = s.walW + "%"; });
+      setEl("wb-bar-pods", function (e) { e.style.width = s.podsW + "%"; });
+      setEl("wb-perf-cursor", function (e) { e.style.left = s.cursor + "%"; });
+      setEl("wb-perf-readout", function (e) { e.textContent = s.readout; });
+      setEl("wb-stat-mem", function (e) { e.textContent = s.mem; });
+      setEl("wb-stat-lat", function (e) { e.textContent = s.lat; });
+      setEl("wb-stat-ratio", function (e) { e.textContent = s.ratio; });
+      setEl("wb-go-badge", function (e) { e.textContent = s.goBadge; });
+      setEl("wb-perf-narr", function (e) { e.textContent = s.narr; });
+    }
+    document.querySelectorAll("[data-k3s-perf]").forEach(function (b) {
+      b.addEventListener("click", function () { renderPerf(Number(b.getAttribute("data-k3s-perf"))); });
+    });
+    var perfNext = document.getElementById("wb-perf-next");
+    if (perfNext) perfNext.addEventListener("click", function () { renderPerf((perfIdx + 1) % perfSteps.length); });
+    if (document.getElementById("wb-bar-core")) renderPerf(0);
+
+    // Tab 2: 3-Node Raft Failover Inspector
+    var RAFT_ACTIONS = {
+      quorum: {
+        node: "s1", pill: zh ? "多数派仲裁提交 (2/3)" : "Quorum Commit (2/3)", pillCls: "k-diag-pill--ok",
+        detail: zh ? "3 节点集群写入需至少 2/3 节点确认后才提交返回 HTTP 201，无需外置 etcd 即可保证强一致。" : "Every write commits only after ≥2/3 voter acknowledgements, delivering strong consistency with zero external etcd.",
+        out: zh
+          ? "$ k3s server --cluster-init --node s1 --bind-address 10.0.0.1\n✓ 3 节点 Raft 多数派在线（s1 Leader · s2/s3 Follower）\n✓ 写入 ConfigMap quorum-test → 2/3 节点确认后返回 HTTP 201\n✓ 同步写入 SQLite WAL 与 Watch Outbox（0 丢写）"
+          : "$ k3s server --cluster-init --node s1 --bind-address 10.0.0.1\n✓ 3-node Raft quorum online (s1 Leader · s2/s3 Follower)\n✓ ConfigMap write committed by 2/3 voters (HTTP 201)\n✓ Synced to SQLite WAL & Watch outbox (0 write loss)"
+      },
+      kill: {
+        node: "s2", pill: zh ? "10/10 强杀 ≤4.76 s 切主" : "10/10 Failover ≤4.76 s", pillCls: "k-diag-pill--ok",
+        detail: zh ? "连续 10 轮对当前 Leader 执行 kill -9 强杀，存活节点通过 PreVote 在 4.22–4.76 s 内选出新主并继续服务，250 次确认写零丢失。" : "Across 10 consecutive SIGKILL rounds on the active Leader, survivors elect a new Leader in 4.22–4.76 s with 0/250 lost writes.",
+        out: zh
+          ? "$ kill -9 $(pgrep -f 'k3s server --node s1')\n✓ s2 发起 PreVote → 获得 s2+s3 (2/3) 选票当选新 Leader (4.22–4.76 s)\n✓ 强杀前 25/25 已确认写入全部保留，切主后首批 10 写 100% 成功"
+          : "$ kill -9 $(pgrep -f 'k3s server --node s1')\n✓ s2 wins PreVote with 2/3 voters (4.22–4.76 s)\n✓ 25/25 pre-kill writes intact; post-failover quorum writes pass 100%"
+      },
+      minority: {
+        node: "s3", pill: zh ? "少数派 Fail-Closed (503)" : "Minority Fail-Closed (503)", pillCls: "k-diag-pill--err",
+        detail: zh ? "发生网络分区时，孤立的 1/3 少数派节点无法凑齐多数派票数，所有写入立即返回 HTTP 503，彻底阻断脑裂双写。" : "During a network partition, an isolated 1/3 minority immediately rejects writes with HTTP 503 to prevent split-brain.",
+        out: zh
+          ? "$ kubectl --server=https://10.0.0.3:6443 create cm split-test\n✗ HTTP 503 Service Unavailable: raft quorum lost (1/3 voters reachable)\n✓ 少数派严格 Fail-Closed 拒写，绝不产生分叉历史"
+          : "$ kubectl --server=https://10.0.0.3:6443 create cm split-test\n✗ HTTP 503 Service Unavailable: raft quorum lost (1/3 voters)\n✓ Minority fails closed — zero split-brain divergence"
+      },
+      rejoin: {
+        node: "dr", pill: zh ? "旧主 1.80 s 追平 · DR 217 ms" : "Rejoin ≤1.80 s · DR 217 ms", pillCls: "k-diag-pill--ok",
+        detail: zh ? "旧主重启重入后自动降级 Follower 并在 1.44–1.80 s 追平日志；极端全站损毁时用纯 K gzip 快照 217 ms 全站恢复（RPO = 0）。" : "A restarted old leader steps down and catches up in 1.44–1.80 s; total site loss recovers in 217 ms from Pure-K gzip snapshots (RPO = 0).",
+        out: zh
+          ? "$ k3s server --cluster-reset-restore-path snap.db.gz --data-dir /var/lib/k3s-dr\n✓ 旧主重入自动降级 Follower · 1.44–1.80 s 追平 25/25 写入\n✓ 全站清盘 gzip 快照恢复耗时 0.217 s · RPO = 0 丢失"
+          : "$ k3s server --cluster-reset-restore-path snap.db.gz --data-dir /var/lib/k3s-dr\n✓ Old leader steps down & catches up 25/25 writes in 1.44–1.80 s\n✓ Full-site gzip DR restore completed in 0.217 s (RPO = 0)"
+      }
+    };
+    function renderRaft(k) {
+      var a = RAFT_ACTIONS[k];
+      if (!a) return;
+      document.querySelectorAll("[data-raft-act]").forEach(function (b) { b.setAttribute("aria-pressed", b.getAttribute("data-raft-act") === k ? "true" : "false"); });
+      document.querySelectorAll("[data-raft-node]").forEach(function (n) { n.classList.toggle("is-selected", n.getAttribute("data-raft-node") === a.node); });
+      var pill = document.getElementById("wb-raft-pill");
+      var det = document.getElementById("wb-raft-detail");
+      var out = document.getElementById("wb-raft-out");
+      if (pill) { pill.textContent = a.pill; pill.className = "k-diag-pill " + a.pillCls; }
+      if (det) det.textContent = a.detail;
+      if (out) out.innerHTML = highlightCode(a.out);
+    }
+    document.querySelectorAll("[data-raft-act]").forEach(function (b) {
+      b.addEventListener("click", function () { renderRaft(b.getAttribute("data-raft-act")); });
+    });
+    document.querySelectorAll("[data-raft-node]").forEach(function (n) {
+      n.addEventListener("click", function () {
+        var map = { s1: "quorum", s2: "kill", s3: "minority", dr: "rejoin" };
+        renderRaft(map[n.getAttribute("data-raft-node")] || "quorum");
+      });
+    });
+
+    // Tab 3: 4-Layer DDD Inspector
+    var DDD_DATA = {
+      interfaces: {
+        title: zh ? "Interfaces · 协议接入与 Day-2 CLI" : "Interfaces · Wire API & Day-2 CLI", tag: "75 PROTOBUF · CEL",
+        detail: zh ? "完整实现 Kubernetes JSON/Table/Protobuf 响应、Server-Side Apply、Watch Bookmarks、ValidatingAdmissionPolicy 与一体化运维 CLI。" : "Implements K8s JSON/Table/Protobuf wire formats, Server-Side Apply, Watch Bookmarks, VAP(CEL), and unified ops CLI.",
+        log: "$ ls src/interfaces/\nk8s_router.k        # REST / Watch / SSA / StrategicMergePatch\nk8s_proto.k         # 75 Kubernetes Protobuf wire types\nenterprise_router.k # VAP (CEL) / CRD OpenAPI v3 pruning / CLI"
+      },
+      application: {
+        title: zh ? "Application · CQRS 调谐与 Raft HA" : "Application · CQRS, Controllers & HA", tag: "462/462 CNCF",
+        detail: zh ? "通过 KBoot CQRS 驱动核心 API、单快照 LEFT JOIN 控制器调谐循环、Kubelet 容器生命周期与 3 节点 Raft 强一致集群。" : "Drives K8s API CQRS handlers, single-snapshot SQLite WAL controllers, Kubelet lifecycle, and 3-node Raft HA.",
+        log: "$ ls src/application/\napiserver_service.k  # ResourceVersion CAS (409) & Watch Outbox\ncontroller_service.k # Deployment / DaemonSet / Job / StatefulSet\nraft_cluster.k       # 3-Node Raft Election & Snapshot Sync\nkubelet_service.k    # Probes / Hooks / Start-Ownership"
+      },
+      domain: {
+        title: zh ? "Domain · 零 I/O 形式化证明核" : "Domain · Zero-I/O Proved Kernel", tag: "0 I/O · 51 PROOFS",
+        detail: zh ? "src/domain/ 严禁任何 HTTP/SQL/Socket 依赖，所有状态机不变量与 PodSecurity 策略均经 k verify 原生证明并由 make audit 强制守护。" : "src/domain/ bans all HTTP/SQL/Socket I/O; invariants and PodSecurity policies are proved directly via k verify and guarded by make audit.",
+        log: "$ ls src/domain/\nworkload_ctx.k # PodSecurity Admission & Runtime Ownership\ncluster_ctx.k  # Node FSM, RBAC, Services & Policy Rules\nraft_ctx.k     # Overflow-Free Quorum & Join Stability Proofs"
+      },
+      infrastructure: {
+        title: zh ? "Infrastructure · WAL / TLS 1.3 / krun" : "Infrastructure · WAL / TLS 1.3 / krun", tag: "ZERO GO · ZERO C",
+        detail: zh ? "全部底层能力由锁定纯 K 依赖构成：SQLite WAL、k-crypto-tls（P-256 + Resumption）、外置 KEK 加密、krun CRI 与 DNS/Ingress。" : "Powered by pinned Pure-K packages: SQLite WAL, k-crypto-tls (P-256 + resumption), external KEK, krun CRI & built-in DNS/Ingress.",
+        log: "$ ls src/infrastructure/\ntls_pki.k       # Pure-K TLS 1.3 + ECDSA P-256 + Rotation\nsecret_cipher.k # AEAD Secret Encryption + 0400 External KEK\ncri_runtime.k   # Embedded krun://2.2.0-k + knix Zero-HV\nnet_services.k  # UDP/TCP DNS, ClusterIP/NodePort & L7 Ingress"
+      }
+    };
+    document.querySelectorAll("[data-ddd-id]").forEach(function (btn) {
       btn.addEventListener("click", function () {
-        var target = btn.getAttribute("data-studio-tab");
-        studioTabs.forEach(function (b) { b.setAttribute("aria-pressed", b === btn ? "true" : "false"); });
-        panes.forEach(function (p) { p.hidden = p.getAttribute("data-studio-pane") !== target; });
-        syncPillBar(btn.closest("[data-k-pill-bar]"), true);
-        stopStackAuto();
+        var d = DDD_DATA[btn.getAttribute("data-ddd-id")];
+        if (!d) return;
+        document.querySelectorAll("[data-ddd-id]").forEach(function (b) { b.classList.toggle("is-selected", b === btn); });
+        var setT = function (id, txt) { var el = document.getElementById(id); if (el) el.textContent = txt; };
+        setT("ddd-d-title", d.title);
+        setT("ddd-d-tag", d.tag);
+        setT("ddd-d-detail", d.detail);
+        var logEl = document.getElementById("ddd-d-log");
+        if (logEl) logEl.innerHTML = highlightCode(d.log);
       });
     });
 
-    // --- Applet 1: 5 Compile-Time Convention Namespaces ---
-    var stepBtns = shell.querySelectorAll("[data-stack-step]");
-    var segScope = document.getElementById("k-seg-scope");
-    var segGrow = document.getElementById("k-seg-grow");
-    var segGrowLbl = document.getElementById("k-seg-grow-lbl");
-    var spCursor = document.getElementById("k-sp-cursor");
-    var spReadout = document.getElementById("k-sp-readout");
-    var lineTag = document.getElementById("k-stack-line-tag");
-    var narr = document.getElementById("k-stack-narr");
-    var heapStatus = document.getElementById("k-heap-status");
-    var codeLines = shell.querySelectorAll("#k-stack-code .k-sim-line");
-    var nextBtn = document.getElementById("k-stack-next");
-    var autoBtn = document.getElementById("k-stack-auto");
-
-    var curStep = 0;
-    var autoTimer = null;
-
-    function stopStackAuto() {
-      if (autoTimer) { clearInterval(autoTimer); autoTimer = null; }
-      if (autoBtn) autoBtn.setAttribute("aria-pressed", "false");
-    }
-
-    function renderStackStep(step) {
-      curStep = step % 4;
-      stepBtns.forEach(function (b) {
-        b.setAttribute("aria-pressed", Number(b.getAttribute("data-stack-step")) === curStep ? "true" : "false");
-      });
-      codeLines.forEach(function (ln) {
-        ln.classList.toggle("is-active", Number(ln.getAttribute("data-line")) === curStep);
-      });
-      var zh = isZh();
-      if (curStep === 0) {
-        if (segScope) segScope.style.width = "0%";
-        if (segGrow) segGrow.style.width = "0%";
-        if (spCursor) spCursor.style.left = "25%";
-        if (spReadout) spReadout.textContent = "DDL + Indexes · 0 reflection";
-        if (lineTag) lineTag.textContent = "namespace kboot_models";
-        if (heapStatus) heapStatus.textContent = "CREATE TABLE orders + CREATE INDEX";
-        if (narr) narr.textContent = zh
-          ? "bootstrap_app(db) 在编译期遍历 kboot_models，为每个 @Table / @Column / @PrimaryKey / @Indexed 生成建表与索引 SQL，零运行时扫描。"
-          : "bootstrap_app(db) expands kboot_models at compile time, emitting CREATE TABLE & INDEX DDL for every @Table / @Column / @Indexed struct.";
-      } else if (curStep === 1) {
-        if (segScope) segScope.style.width = "35%";
-        if (segGrow) segGrow.style.width = "0%";
-        if (spCursor) spCursor.style.left = "60%";
-        if (spReadout) spReadout.textContent = "Prefix8 Router + OpenAPI 3.1.0";
-        if (lineTag) lineTag.textContent = "namespace kboot_routes";
-        if (heapStatus) heapStatus.textContent = "/openapi.json · /_routes · 405 Allow";
-        if (narr) narr.textContent = zh
-          ? "kboot_routes 按 3 遍特异性排序（静态路由永远优先于 {id} 参数路由），编译期织入 @RequireRole、@Throttle、@CacheControl 与 OpenAPI 3.1.0 文档。"
-          : "kboot_routes compiles 3-pass specificity dispatch (static beats {id} params) with @RequireRole, @Throttle, @CacheControl & live /openapi.json.";
-      } else if (curStep === 2) {
-        if (segScope) segScope.style.width = "35%";
-        if (segGrow) segGrow.style.width = "25%";
-        if (segGrowLbl) segGrowLbl.textContent = "listeners + jobs";
-        if (spCursor) spCursor.style.left = "85%";
-        if (spReadout) spReadout.textContent = "Events + Workers + Cron + Workflows";
-        if (lineTag) lineTag.textContent = "kboot_listeners & kboot_jobs";
-        if (heapStatus) heapStatus.textContent = "uow_dispatch_listeners + run_worker_once";
-        if (narr) narr.textContent = zh
-          ? "kboot_listeners、kboot_jobs 与 kboot_workflows 自动注册领域事件订阅、租约队列 Worker、5 字段 Cron 与持久化工作流，无需任何手动注册表。"
-          : "kboot_listeners, kboot_jobs, and kboot_workflows wire domain event fan-out, lease-fenced workers, Cron ticks, and durable workflows automatically.";
-      } else {
-        if (segScope) segScope.style.width = "35%";
-        if (segGrow) segGrow.style.width = "38%";
-        if (segGrowLbl) segGrowLbl.textContent = "LTO native (~240 KB)";
-        if (spCursor) spCursor.style.left = "96%";
-        if (spReadout) spReadout.textContent = "Clang -O3 --lto · ~240 KB Binary";
-        if (lineTag) lineTag.textContent = "serve_app() · single binary";
-        if (heapStatus) heapStatus.textContent = "/health · /ready · /metrics · 0 GC";
-        if (narr) narr.textContent = zh
-          ? "serve_app() 一行启动 Keep-Alive Reactor、内建 /health /ready /metrics /openapi.json 以及周期维护时钟，产出 ~240 KB 无 GC 原生二进制！"
-          : "serve_app() launches the Keep-Alive reactor, built-in /health /ready /metrics /openapi.json, and maintenance ticks inside one ~240 KB native binary.";
+    // Tab 4: Formal Verification & Security Guardrails
+    var FV_DATA = {
+      native: {
+        file: "src/domain/raft_ctx.k", cmd: "$ k verify --solver builtin --no-cache src/domain/raft_ctx.k",
+        pill: zh ? "51/51 原生证明 · 0 unknown" : "51/51 Native Proofs · 0 unknown",
+        code: "// 无论集群规模多大，多数派判断绝不发生整数溢出：\nfn has_write_quorum(voters: i64, acks: i64) -> bool\n    ensures majority: result == (\n        voters > 0 && acks > 0 &&\n        acks <= voters && acks > voters - acks\n    )\n{\n    if voters <= 0 || acks <= 0 || acks > voters { return false; }\n    return voters - acks < acks;\n}",
+        out: zh ? "✓ k verify --solver builtin --no-cache → 51/51 PROVED (0 unknown)\n✓ K-vs-TLC 状态一致性检验：5/5 模型 10/10 精确匹配" : "✓ k verify --solver builtin --no-cache → 51/51 PROVED (0 unknown)\n✓ K-vs-TLC exact state check: 5/5 models, 10/10 exact matches",
+        note: zh ? "所有契约直接写在生产源码上并禁用缓存重新验证，绝不靠复制示例凑证明数。" : "Contracts live on production functions and are verified with --no-cache — never copied toy demos."
+      },
+      tla: {
+        file: "specs/K3sRaftHA.tla + 35 specs", cmd: "$ make verify-tla",
+        pill: zh ? "36 套 TLA+ 模型全绿" : "36 TLA+ Specs PASS",
+        code: "// 覆盖 Raft 选举、心跳租约、控制面调谐、Watch 书签与容器所有权：\nInv_ElectionSafety ==\n    \\A a, b \\in Nodes : (role[a] = \"Leader\" /\\ role[b] = \"Leader\" /\\ term[a] = term[b]) => a = b\nInv_NoCommittedWriteLost ==\n    \\A w \\in AckedWrites : w \\in CommittedLog[CurrentLeader]",
+        out: zh ? "✓ 36/36 套 TLA+ 规约全部通过 TLC 模型检验（0 死锁、0 反例）\n✓ 覆盖 K3sRaftHA / DeltaPreVote / PodStartOwnership / HostPortPublication" : "✓ 36/36 TLA+ specs passed TLC model checking (0 deadlocks, 0 counterexamples)\n✓ Covers K3sRaftHA, DeltaPreVote, PodStartOwnership & HostPortPublication",
+        note: zh ? "并发交错、选主脑裂与网络分区由 TLA+/TLC 穷举探索，与函数级原生证明形成双保险。" : "Concurrent interleavings, elections, and partitions are exhaustively checked by TLC alongside native proofs."
+      },
+      z3: {
+        file: "verification/z3_ownership + mutants", cmd: "$ make K=k check-start-recovery",
+        pill: zh ? "Z3 + 11/11 变异体拦截" : "Z3 + 11/11 Mutants Caught",
+        code: "// Pod 启动与清理所有权守卫（防止替换 Pod 误杀活跃沙箱）：\nfn can_bind_runtime(present: bool, same_uid: bool,\n                    has_cid: bool, same_cid: bool) -> bool\n    ensures result == (present && same_uid && (!has_cid || same_cid))\n{\n    if !present || !same_uid { return false; }\n    return !has_cid || same_cid;\n}",
+        out: zh ? "✓ Z3 SMT 求解通过 · 11/11 注入变异体全部检出（0 逃逸）\n✓ Linux x86_64 GCC 实测行覆盖率 81.83% (32,862 / 40,161)" : "✓ Z3 SMT proved · 11/11 injected mutants caught (0 escapes)\n✓ Linux x86_64 GCC line coverage: 81.83% (32,862 / 40,161)",
+        note: zh ? "通过主动注入 11 个所有权缺陷变异体，证明我们的形式化规约与回归测试真的能抓到真实 Bug。" : "11 planted ownership mutants confirm the formal specs and regression suite genuinely catch real defects."
+      },
+      boundary: {
+        file: "CRI-AUDIT.zh-CN.md", cmd: "$ k3s check-config --data-dir /var/lib/k3s-k",
+        pill: zh ? "零虚拟化诚实安全边界" : "Honest Zero-HV Boundary",
+        code: "// 专一支持嵌入式 krun + knix，拒绝宿主机特权逃逸：\nif posture.privileged && ns_level != \"privileged\" {\n    return spec_fail(\"knix rejects privileged containers\");\n}\nif posture.host_network && ns_level != \"privileged\" {\n    return spec_fail(\"hostNetwork forbidden in sandbox\");\n}",
+        out: zh ? "✓ Linux x86_64 企业 GA 就绪（72h 持久长稳运行中，ARM64 实机独立追踪）\n✓ 明确拒绝 privileged:true 与宿主机 iptables/eBPF CNI" : "✓ Linux x86_64 Enterprise GA ready (72h soak live; native ARM64 tracked separately)\n✓ Explicitly rejects privileged:true & host iptables/eBPF CNI",
+        note: zh ? "坚持诚实边界声明：不隐藏不支持的特权场景，通过预检 Fail-Closed 保护集群与宿主机安全。" : "Transparent scope boundaries: unsupported privileged escapes fail closed at preflight instead of silently degrading."
       }
-    }
-
-    stepBtns.forEach(function (b) {
-      b.addEventListener("click", function () {
-        stopStackAuto();
-        renderStackStep(Number(b.getAttribute("data-stack-step")));
+    };
+    document.querySelectorAll("[data-fv-spec]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var d = FV_DATA[btn.getAttribute("data-fv-spec")];
+        if (!d) return;
+        document.querySelectorAll("[data-fv-spec]").forEach(function (b) { b.setAttribute("aria-pressed", b === btn ? "true" : "false"); });
+        var setT = function (id, txt) { var el = document.getElementById(id); if (el) el.textContent = txt; };
+        setT("wb-fv-file", d.file);
+        setT("wb-fv-cmd", d.cmd);
+        setT("wb-fv-pill", d.pill);
+        setT("wb-fv-out", d.out);
+        setT("wb-fv-note", d.note);
+        var codeEl = document.getElementById("wb-fv-code");
+        if (codeEl) codeEl.innerHTML = highlightCode(d.code);
       });
     });
-    if (nextBtn) nextBtn.addEventListener("click", function () { stopStackAuto(); renderStackStep((curStep + 1) % 4); });
-    if (autoBtn) {
-      autoBtn.addEventListener("click", function () {
-        if (autoTimer) { stopStackAuto(); }
-        else {
-          autoBtn.setAttribute("aria-pressed", "true");
-          renderStackStep((curStep + 1) % 4);
-          autoTimer = setInterval(function () { renderStackStep((curStep + 1) % 4); }, 1500);
-        }
-      });
-    }
-    renderStackStep(0);
 
-    // --- Applet 2: CAS Optimistic Locking & Transactional Outbox ---
-    var ltBtns = shell.querySelectorAll("[data-lt-case]");
-    var ltCode = document.getElementById("k-lt-code");
-    var ltOut = document.getElementById("k-lt-output");
-    var ltGraph = document.getElementById("k-lt-graph");
-    var ltBadge = document.getElementById("k-lt-badge");
-    var ltStatus = document.getElementById("k-lt-status-tag");
-    var ltFile = document.getElementById("k-lt-file");
-
-    var curLtCase = "safe";
-    function renderLifetimeCase(kind) {
-      curLtCase = kind;
-      var zh = isZh();
-      ltBtns.forEach(function (b) {
-        b.setAttribute("aria-pressed", b.getAttribute("data-lt-case") === kind ? "true" : "false");
-      });
-      if (kind === "safe") {
-        if (ltFile) ltFile.textContent = "uow_outbox_commit.k";
-        if (ltBadge) { ltBadge.className = "k-diag-pill k-diag-pill--ok"; ltBadge.textContent = zh ? "OutboxRelay.tla · VERDICT PASS" : "OutboxRelay.tla · VERDICT PASS"; }
-        if (ltStatus) ltStatus.textContent = "ACID OK";
-        if (ltCode) ltCode.innerHTML =
-          '<span class="kw">let</span> tx_err = ctx.db.<span class="fn">transaction</span>() {\n' +
-          '    <span class="kw">let</span> e1 = kboot_orm::<span class="fn">db_cas_version</span>(ctx.db, <span class="str">"accounts"</span>, meta);\n' +
-          '    <span class="kw">if</span> e1.<span class="fn">is_ok</span>() { <span class="kw">let</span> _, e2 = kboot_orm::<span class="fn">flush_uow_outbox</span>(ctx.db, uow); e2 } <span class="kw">else</span> { e1 }\n' +
-          '};\n' +
-          'kboot_ddd::<span class="fn">uow_commit</span>(uow); kboot_ddd::<span class="fn">uow_dispatch_listeners</span>(uow, ctx);';
-        if (ltOut) ltOut.innerHTML =
-          '<span class="diag-ok">✓ OptimisticLock.tla + OutboxRelay.tla PASS</span>\n' +
-          '  • UPDATE accounts SET version = 2 WHERE id = ? AND version = 1 (1 row)\n' +
-          '  • INSERT INTO _kboot_outbox (...) committed in identical ACID txn';
-        if (ltGraph) ltGraph.innerHTML = zh
-          ? "<strong>原子一致性保证：</strong>聚合根版本推进与领域事件落盘位于同一 SQLite/PG 事务内，中继器按单调 <code>lease_epoch</code> 认领，绝无重复发布。"
-          : "<strong>Atomic Consistency:</strong> Aggregate version increment and outbox staging commit in one ACID transaction; relayers fence with monotonic <code>lease_epoch</code>.";
-      } else if (kind === "escape") {
-        if (ltFile) ltFile.textContent = "cas_race_conflict.k";
-        if (ltBadge) { ltBadge.className = "k-diag-pill k-diag-pill--err"; ltBadge.textContent = zh ? "CAS 冲突 · HTTP 409 (0 更新丢失)" : "CAS Conflict · HTTP 409 (0 Lost Updates)"; }
-        if (ltStatus) ltStatus.textContent = "HTTP 409";
-        if (ltCode) ltCode.innerHTML =
-          '<span class="cm">// ' + (zh ? "进程 A 与 B 同时读取 version=1；A 先提交升至 version=2" : "Process A & B both load version=1; A commits version=2 first") + '</span>\n' +
-          '<span class="kw">let</span> err_b = kboot_orm::<span class="fn">db_cas_version</span>(db, <span class="str">"accounts"</span>, <span class="err-wave">meta_b</span>);\n' +
-          '<span class="cm">// WHERE id = \'acc_1\' AND version = 1  ->  0 rows affected!</span>\n' +
-          'assert(kboot_ddd::<span class="fn">error_http_status</span>(err_b) == 409);';
-        if (ltOut) ltOut.innerHTML =
-          '<span class="diag-err">HTTP 409 Conflict</span>: optimistic concurrency conflict on aggregate `acc_1`\n' +
-          '  • expected loaded_version=1, current DB version=2\n' +
-          '  • 60-way 3-process debit storm result: 0 lost updates, exact balance';
-        if (ltGraph) ltGraph.innerHTML = zh
-          ? "<strong>零更新丢失：</strong>由 <code>OptimisticLock.tla</code> 穷举验证，并在 3 进程 <code>ledger-svc</code> 60 并发扣款风暴下实测零丢失。"
-          : "<strong>Zero Lost Updates:</strong> Exhaustively checked in <code>OptimisticLock.tla</code> and proven under 60 concurrent debits across 3 OS processes.";
-      } else {
-        if (ltFile) ltFile.textContent = "uow_rollback_atomic.k";
-        if (ltBadge) { ltBadge.className = "k-diag-pill k-diag-pill--ok"; ltBadge.textContent = zh ? "事务回滚 · 0 条幻影事件" : "Rollback · 0 Phantom Events"; }
-        if (ltStatus) ltStatus.textContent = "0 PHANTOMS";
-        if (ltCode) ltCode.innerHTML =
-          'kboot_orm::<span class="fn">db_begin</span>(db);\n' +
-          '<span class="kw">let</span> written, _ = kboot_orm::<span class="fn">flush_uow_outbox</span>(db, uow); <span class="cm">// written == 1</span>\n' +
-          'kboot_orm::<span class="fn">db_rollback</span>(db);                          <span class="cm">// DB rollback!</span>\n' +
-          'kboot_ddd::<span class="fn">uow_rollback</span>(uow);\n' +
-          'assert(kboot_orm::<span class="fn">outbox_count_status</span>(db, <span class="str">"pending"</span>) == 0);';
-        if (ltOut) ltOut.innerHTML =
-          '<span class="diag-ok">✓ OutboxRelay.tla RollbackAtomicity invariant holds</span>\n' +
-          '  • _kboot_outbox rows rolled back atomically with aggregate table\n' +
-          '  • 0 in-process @EventListener calls fired, 0 phantom webhooks';
-        if (ltGraph) ltGraph.innerHTML = zh
-          ? "<strong>零幻影事件：</strong>一旦业务事务失败回滚，暂存的外箱记录同步撤销，下游微服务永远不会收到未提交状态的假事件。"
-          : "<strong>Zero Phantom Events:</strong> Rolling back the DB transaction erases staged outbox rows atomically, so downstream consumers never see ghost events.";
-      }
-    }
-    ltBtns.forEach(function (b) { b.addEventListener("click", function () { renderLifetimeCase(b.getAttribute("data-lt-case")); }); });
-    renderLifetimeCase("safe");
-
-    // --- Applet 3: Lease-Fenced Queue & Atomic Workflow Signal ---
-    var bceBtns = shell.querySelectorAll("[data-bce-mode]");
-    var bceK = document.getElementById("k-bce-kcode");
-    var bceAsm = document.getElementById("k-bce-asm");
-    var bceBadge = document.getElementById("k-bce-badge");
-    var bceInsn = document.getElementById("k-bce-insn-tag");
-    var bceSrcTitle = document.getElementById("k-bce-src-title");
-
-    var curBceMode = "on";
-    function renderBceMode(mode) {
-      curBceMode = mode;
-      var zh = isZh();
-      bceBtns.forEach(function (b) { b.setAttribute("aria-pressed", b.getAttribute("data-bce-mode") === mode ? "true" : "false"); });
-      if (mode === "on") {
-        if (bceSrcTitle) bceSrcTitle.textContent = "kboot_queue.k · JobQueueLease.tla";
-        if (bceBadge) { bceBadge.className = "k-diag-pill k-diag-pill--ok"; bceBadge.textContent = zh ? "JobQueueLease.tla · 僵尸 Worker 严格 409 拦截" : "JobQueueLease.tla · Stale Worker Rejected (409)"; }
-        if (bceInsn) bceInsn.textContent = "monotonic lease_epoch";
-        if (bceK) bceK.innerHTML =
-          '<span class="cm">// ' + (zh ? "Worker 1 认领任务 (epoch=1) 后假死；租约过期被 Worker 2 回收 (epoch=2)" : "Worker 1 claims (epoch=1) & stalls; Worker 2 reclaims (epoch=2)") + '</span>\n' +
-          '<span class="kw">let</span> c1, _ = kboot_queue::<span class="fn">claim_next_with_lease</span>(db, <span class="str">"default"</span>, t0, 500, w1, pay);\n' +
-          '<span class="kw">let</span> _, _  = kboot_queue::<span class="fn">reclaim_expired_leases</span>(db, <span class="str">"default"</span>, t0 + 1000);\n' +
-          '<span class="kw">let</span> c2, _ = kboot_queue::<span class="fn">claim_next_with_lease</span>(db, <span class="str">"default"</span>, t0 + 1000, 500, w2, pay);\n' +
-          '<span class="cm">// ' + (zh ? "苏醒的僵尸 Worker 1 试图提交完成 -> 被 409 拒绝！" : "Zombie Worker 1 wakes and tries job_complete -> 409 REJECTED!") + '</span>\n' +
-          '<span class="kw">let</span> e_stale = kboot_queue::<span class="fn">job_complete</span>(db, w1); <span class="cm">// HTTP 409!</span>';
-        if (bceAsm) bceAsm.innerHTML =
-          '<span class="cm"># SQL Fencing Guard (JobQueueLease.tla)</span>\n' +
-          '<span class="asm-fast">UPDATE _kboot_jobs</span>\n' +
-          '  SET status = \'completed\'\n' +
-          '  WHERE id = ? AND status = \'running\'\n' +
-          '    <span class="asm-fast">AND lease_epoch = ?</span>   <span class="cm">-- w1.epoch=1 != db.epoch=2 -> 0 rows!</span>\n\n' +
-          '<span class="diag-ok">✓ Batch counters &amp; parent->child chain handoff remain exact</span>';
-      } else {
-        if (bceSrcTitle) bceSrcTitle.textContent = "kboot_workflow.k · WorkflowSignal.tla";
-        if (bceBadge) { bceBadge.className = "k-diag-pill k-diag-pill--ok"; bceBadge.textContent = zh ? "WorkflowSignal.tla · 零丢失唤醒 & 终态不可变" : "WorkflowSignal.tla · Zero Lost Wakeups & Saga Safety"; }
-        if (bceInsn) bceInsn.textContent = "BEGIN IMMEDIATE";
-        if (bceK) bceK.innerHTML =
-          '<span class="ty">@WorkflowDef</span>(<span class="str">"merchant_payout"</span>, 1)\n' +
-          '<span class="kw">fn</span> <span class="fn">kboot_workflows::merchant_payout</span>(db: <span class="kw">const</span> Db&amp;, ctx: Ctx&amp;, id: <span class="kw">const</span> u8[:]) -&gt; bool {\n' +
-          '    <span class="kw">let</span> ok1 = kboot_workflow::<span class="fn">wf_step</span>(db, id, <span class="str">"reserve_funds"</span>, out) { ... };\n' +
-          '    <span class="kw">if</span> !kboot_workflow::<span class="fn">wf_wait_signal</span>(db, id, <span class="str">"compliance.decision"</span>, sig) {\n' +
-          '        <span class="kw">return</span> false; <span class="cm">// ' + (zh ? "原子挂起，先到/后到信号均零丢失" : "atomic park; pre/post signals never lost") + '</span>\n' +
-          '    }\n' +
-          '    <span class="kw">return</span> kboot_workflow::<span class="fn">wf_complete</span>(db, id, sig[..]).<span class="fn">is_ok</span>();\n' +
-          '}';
-        if (bceAsm) bceAsm.innerHTML =
-          '<span class="cm"># Verified Invariants (WorkflowSignal.tla)</span>\n' +
-          '<span class="asm-fast">1. ZeroLostWakeup</span>:   BEGIN IMMEDIATE checks inbox before parking\n' +
-          '<span class="asm-fast">2. SingleConsume</span>:    each signal consumed at most once\n' +
-          '<span class="asm-fast">3. SagaCompensated</span>:  wf_mark_compensated blocks wf_complete (409)\n' +
-          '<span class="asm-fast">4. TerminalImmutable</span>: completed/failed workflows refuse mutation';
-      }
-    }
-    bceBtns.forEach(function (b) { b.addEventListener("click", function () { renderBceMode(b.getAttribute("data-bce-mode")); }); });
-    renderBceMode("on");
-
-    // --- Applet 4: 5-Process KPM Mesh Failover & CircuitBreaker ---
-    var nodeBtns = shell.querySelectorAll("[data-node]");
-    var cordisTitle = document.getElementById("k-cordis-title");
-    var cordisAbi = document.getElementById("k-cordis-abi");
-    var cordisDetail = document.getElementById("k-cordis-detail");
-    var cordisLog = document.getElementById("k-cordis-log");
-    var cordisGenBadge = document.getElementById("k-cordis-gen-badge");
-    var tcpGeneration = document.getElementById("k-tcp-generation");
-    var meshPeers = document.getElementById("k-mesh-peers");
-    var swapBtn = document.getElementById("k-cordis-swap");
-    var faultBtn = document.getElementById("k-cordis-fault");
-
-    var meshState = 0; // 0=3/3 healthy, 1=ledger-0 killed (failover), 2=all stopped (OPEN), 3=recovered (HALF_OPEN->CLOSED)
-    var curNode = "tcp";
-
-    var NODE_SPECS = {
-      tcp: {
-        abi: "ServiceRegistry · TTL Lease",
-        zh: "ledger-0 监听 :19100，定期续约服务心跳；承接 CAS 扣款、分布式锁与 HMAC Webhook 收件箱。",
-        en: "ledger-0 listens on :19100 with lease-fenced heartbeats; serves CAS debits, DistributedLock & HMAC Webhook Inbox."
-      },
-      policy: {
-        abi: "Round-Robin Failover",
-        zh: "ledger-1 (:19101) 与 ledger-2 (:19102) 组成多活副本，任意节点被 kpm stop 后网关无缝切流。",
-        en: "ledger-1 (:19101) and ledger-2 (:19102) form live peers; killing any node triggers instant gateway Round-Robin failover."
-      },
-      diagnostics: {
-        abi: "CircuitBreaker.tla",
-        zh: "2 个 gateway-svc 实例共享熔断状态机（Closed → Open → HalfOpen 单探针）与跨进程 Idempotency-Key 去重。",
-        en: "2 gateway-svc processes enforce CircuitBreaker (Closed → Open → HalfOpen 1-probe cap) and cross-process Idempotency-Key."
-      }
-    };
-
-    function renderCordisNode(id, customLog) {
-      curNode = id;
-      nodeBtns.forEach(function (b) { b.classList.toggle("is-selected", b.getAttribute("data-node") === id); });
-      var spec = NODE_SPECS[id] || NODE_SPECS.tcp;
-      if (cordisTitle) cordisTitle.textContent = "5-Process KPM Mesh · " + (id === "tcp" ? "ledger-0" : (id === "policy" ? "ledger-1/2" : "gateway-0/1"));
-      if (cordisAbi) cordisAbi.textContent = spec.abi;
-      if (cordisDetail) cordisDetail.textContent = isZh() ? spec.zh : spec.en;
-      if (cordisLog) {
-        cordisLog.innerHTML = customLog || (
-          "[kpm]    3 x ledger-svc (:19100..19102) + 2 x gateway-svc (:19200..19201) ONLINE\n" +
-          "[mesh]   ServiceRegistry healthy=3 · CircuitBreaker=CLOSED · 0 dropped requests"
-        );
-      }
-    }
-
-    nodeBtns.forEach(function (b) { b.addEventListener("click", function () { renderCordisNode(b.getAttribute("data-node")); }); });
-
-    if (swapBtn) {
-      swapBtn.addEventListener("click", function () {
-        meshState = meshState === 1 ? 0 : 1;
-        var zh = isZh();
-        if (meshState === 1) {
-          if (tcpGeneration) tcpGeneration.textContent = "STOPPED (kpm stop ledger-0)";
-          if (meshPeers) meshPeers.textContent = "absorbing 100% traffic · 10/10 OK";
-          if (cordisGenBadge) cordisGenBadge.textContent = zh ? "故障转移成功：2/3 健康 · 10/10 RPC 成功" : "Failover OK: 2/3 healthy · 10/10 RPCs OK";
-          renderCordisNode("policy",
-            "[kpm]    $ kpm stop ledger-0  (PID terminated)\n" +
-            "[mesh]   gateway-0 detected ECONNREFUSED on :19100 -> Round-Robin failover to :19101/:19102\n" +
-            "[result] 10/10 proxy debits succeeded · 0 user-visible errors"
-          );
-        } else {
-          if (tcpGeneration) tcpGeneration.textContent = "healthy · heartbeat active";
-          if (meshPeers) meshPeers.textContent = "healthy · Round-Robin standby";
-          if (cordisGenBadge) cordisGenBadge.textContent = zh ? "熔断器：CLOSED · 3/3 健康" : "CircuitBreaker: CLOSED · 3/3 healthy";
-          renderCordisNode("tcp");
-        }
-      });
-    }
-
-    if (faultBtn) {
-      faultBtn.addEventListener("click", function () {
-        var zh = isZh();
-        if (meshState !== 2) {
-          meshState = 2;
-          if (tcpGeneration) tcpGeneration.textContent = "STOPPED";
-          if (meshPeers) meshPeers.textContent = "STOPPED (all 3 ledgers down)";
-          if (cordisGenBadge) cordisGenBadge.textContent = zh ? "熔断器：OPEN (HTTP 503 circuit_open)" : "CircuitBreaker: OPEN (HTTP 503 circuit_open)";
-          renderCordisNode("diagnostics",
-            "[kpm]    all 3 ledger-svc instances stopped -> failure_count reached threshold (3)\n" +
-            "[mesh]   CircuitBreaker transitioned CLOSED -> OPEN (fast-fail 503 circuit_open)\n" +
-            "[tip]    click again to restart ledgers and observe HalfOpen (1 probe) -> CLOSED recovery"
-          );
-        } else {
-          meshState = 0;
-          if (tcpGeneration) tcpGeneration.textContent = "healthy · restarted";
-          if (meshPeers) meshPeers.textContent = "healthy · restarted";
-          if (cordisGenBadge) cordisGenBadge.textContent = zh ? "自愈完成：HalfOpen (1 探针) → CLOSED" : "Recovered: HalfOpen (1 probe) → CLOSED";
-          renderCordisNode("diagnostics",
-            "[kpm]    restarted ledger-0/1/2 · reset_timeout_ms elapsed\n" +
-            "[mesh]   admitted 1 bounded HalfOpen probe (half_open_max_probes=1) -> 200 OK!\n" +
-            "[mesh]   CircuitBreaker transitioned HALF_OPEN -> CLOSED (failure_count reset to 0)"
-          );
-        }
-      });
-    }
-    renderCordisNode("tcp");
-    window.__kRefreshStudioLocale = function () {
-      renderStackStep(curStep);
-      renderLifetimeCase(curLtCase);
-      renderBceMode(curBceMode);
-      renderCordisNode(curNode);
-    };
+    ["wb-raft-out", "ddd-d-log", "wb-fv-code"].forEach(function (id) {
+      var el = document.getElementById(id);
+      if (el) el.innerHTML = highlightCode(el.textContent || "");
+    });
   }
 
-  // ---------- 02: Pure-K Benchmark Explorer ----------
+  // ---------- 02: Pure-K K3s vs Go K3s Benchmark Explorer (1:1 with KAct) ----------
   function initBenchExplorer() {
     var container = document.getElementById("k-bench-rows");
     if (!container) return;
     var metricBtns = document.querySelectorAll("[data-bench-metric]");
 
     var GROUPS = {
-      parse: {
-        max: 85.0,
+      efficiency: {
+        max: 30.0,
         rows: [
-          { name: "match_route_20_table", subZh: "Prefix8 编译期 20 路由表匹配", subEn: "Prefix8 compile-time 20-route table", val: 80.13, label: "80.13M ops/s" },
-          { name: "validate_struct", subZh: "128B ASCII 位掩码 LUT + const for", subEn: "128B ASCII LUT + const for", val: 32.11, label: "32.11M ops/s" },
-          { name: "match_route_param", subZh: "零分配参数路由匹配", subEn: "Zero-alloc parameterized route", val: 31.08, label: "31.08M ops/s" },
-          { name: "struct_json_rt", subZh: "零宏 fields<T> 结构体↔JSON 往返", subEn: "Zero-macro fields<T> Struct↔JSON", val: 11.38, label: "11.38M ops/s" },
-          { name: "http_req_parse", subZh: "单遍直偏移 HTTP/1.1 请求解析", subEn: "Single-pass HTTP/1.1 parser", val: 7.43, label: "7.43M ops/s" }
+          { name: "AMD EPYC 250 QPS 混合内存效率", subZh: "5 轮实测 27.29×–28.35×（13.6 vs 0.49 QPS/MiB）", subEn: "5-round mixed mem efficiency 27.29×–28.35× vs Go K3s", val: 27.82, label: "27.8× 内存" },
+          { name: "Intel Xeon 250 QPS 混合内存效率", subZh: "纯 K 18.73 MiB PSS (P99 0.627 ms) vs Go 509.13 MiB", subEn: "Pure-K 18.73 MiB PSS (0.627 ms P99) vs Go 509.13 MiB", val: 27.18, label: "27.2× 内存" },
+          { name: "AMD EPYC 250 QPS 纯读内存效率", subZh: "5 轮实测 25.67×–26.53× · P99 0.55–0.64 ms", subEn: "5-round read mem efficiency 25.67×–26.53×", val: 26.10, label: "26.1× 内存" },
+          { name: "AMD EPYC 250 QPS 纯读 CPU 效率", subZh: "5 轮实测 15.48×–17.50× req/CPU-s", subEn: "5-round read CPU efficiency 15.48×–17.50×", val: 16.49, label: "16.5× CPU" },
+          { name: "Intel Xeon 250 QPS 混合 CPU 效率", subZh: "纯 K 1.66 s CPU (写 P99 1.92 ms) vs Go 25.57 s", subEn: "Pure-K 1.66 s CPU (1.92 ms write P99) vs Go 25.57 s", val: 15.42, label: "15.4× CPU" }
         ]
       },
-      storage: {
-        max: 210.0,
+      readtail: {
+        max: 56.0,
         rows: [
-          { name: "metrics_inc_64", subZh: "开放寻址 O(1) Prometheus 指标表", subEn: "Open-addressed O(1) Prometheus table", val: 202.02, label: "202.02M ops/s" },
-          { name: "wakehub_publish", subZh: "定长环形缓冲 SSE 扇出发布", subEn: "Fixed-ring SSE fan-out publish", val: 78.74, label: "78.74M ops/s" },
-          { name: "sqlite_select_json", subZh: "extern sqlite3 + 64 槽 LRU 语句缓存", subEn: "extern sqlite3 + 64-slot LRU cache", val: 40.8, label: "4.08M qps" },
-          { name: "cache_put_get", subZh: "持久化 SQLite WAL TTL 缓存", subEn: "Durable SQLite WAL TTL cache", val: 26.0, label: "1.30M ops/s" },
-          { name: "dist_lock_cycle", subZh: "租约围栏分布式互斥锁完整周期", subEn: "Lease-fenced DistributedLock cycle", val: 18.0, label: "630.0K ops/s" },
-          { name: "queue_enqueue_claim_ack", subZh: "持久化入队 + 租约认领 + ACK", subEn: "Durable enqueue + claim + ACK", val: 12.0, label: "210.2K ops/s" }
+          { name: "EPYC 32C · process-32 高并发读", subZh: "52,481 QPS / P99 0.991 ms vs Go 986 QPS / 54.77 ms", subEn: "52,481 QPS / 0.991 ms P99 vs Go 986 QPS / 54.77 ms", val: 53.23, label: "53.2× (52.5k)" },
+          { name: "EPYC 32C · process-8 并发读", subZh: "28,542 QPS / P99 0.411 ms vs Go 1,435 QPS / 7.57 ms", subEn: "28,542 QPS / 0.411 ms P99 vs Go 1,435 QPS / 7.57 ms", val: 19.89, label: "19.9× (28.5k)" },
+          { name: "Xeon 8C · process-32 高并发读", subZh: "27,491 QPS / P99 2.486 ms vs Go 1,795 QPS / 44.16 ms", subEn: "27,491 QPS / 2.486 ms P99 vs Go 1,795 QPS / 44.16 ms", val: 15.32, label: "15.3× (27.5k)" },
+          { name: "Xeon 8C · process-8 并发读", subZh: "22,528 QPS / P99 0.629 ms vs Go 1,695 QPS / 8.52 ms", subEn: "22,528 QPS / 0.629 ms P99 vs Go 1,695 QPS / 8.52 ms", val: 13.29, label: "13.3× (22.5k)" },
+          { name: "Xeon 8C · 单连接 Keep-Alive", subZh: "8,091 QPS / P50 0.12 ms vs Go 717 QPS / 1.36 ms", subEn: "8,091 QPS / 0.12 ms P50 vs Go 717 QPS / 1.36 ms", val: 11.29, label: "11.3× (8.1k)" }
         ]
       },
-      crypto: {
-        max: 460.0,
+      tls: {
+        max: 32.0,
         rows: [
-          { name: "sha256_64kb", subZh: "16 字滑动窗口纯 K SHA-256 (64 KB)", subEn: "16-word sliding-window SHA-256 (64 KB)", val: 436.7, label: "436.7 MB/s" },
-          { name: "sha256_4kb", subZh: "16 字滑动窗口纯 K SHA-256 (4 KB)", subEn: "16-word sliding-window SHA-256 (4 KB)", val: 271.0, label: "271.0 MB/s" },
-          { name: "pbkdf2_5k", subZh: "寄存器内 u32[8] 纯 K PBKDF2-SHA256", subEn: "In-register u32[8] PBKDF2-SHA256", val: 210.0, label: "3.92M iter/s" },
-          { name: "jwt_sign_verify", subZh: "中态缓存 HMAC + 128B LUT Base64URL", subEn: "Cached-midstate HMAC + 128B LUT JWT", val: 165.0, label: "766.6K ops/s" }
+          { name: "EPYC 32C · 空闲内存 (PSS)", subZh: "纯 K 12.63 MiB PSS vs Go 371.01 MiB PSS", subEn: "Pure-K 12.63 MiB PSS vs Go 371.01 MiB PSS", val: 29.38, label: "29.4× (12.6M)" },
+          { name: "Xeon 8C · 空闲内存 (PSS)", subZh: "纯 K 12.09 MiB PSS vs Go 349.91 MiB PSS", subEn: "Pure-K 12.09 MiB PSS vs Go 349.91 MiB PSS", val: 28.94, label: "28.9× (12.1M)" },
+          { name: "EPYC 32C · 冷启动至 HTTPS 就绪", subZh: "135.7 ms vs Go 2,711.5 ms", subEn: "135.7 ms vs Go 2,711.5 ms", val: 19.98, label: "20.0× (136ms)" },
+          { name: "Xeon 8C · 冷启动至 HTTPS 就绪", subZh: "104.9 ms vs Go 2,038.7 ms", subEn: "104.9 ms vs Go 2,038.7 ms", val: 19.43, label: "19.4× (105ms)" },
+          { name: "Xeon 8C · 纯 K TLS 1.3 完整握手", subZh: "467.4 QPS (P99 2.50 ms) vs Go 163.9 QPS (P99 100.1 ms)", subEn: "467.4 QPS (2.50 ms P99) vs Go 163.9 QPS (100.1 ms P99)", val: 10.50, label: "2.85× / 40×P99" }
+        ]
+      },
+      ha: {
+        max: 100.0,
+        rows: [
+          { name: "10/10 强杀 Leader 选主与零丢写", subZh: "3 节点 Raft 10 轮强杀选主 4.22–4.76 s · 0/250 丢写", subEn: "10/10 SIGKILL failovers in 4.22–4.76 s · 0/250 loss", val: 96, label: "≤4.76 s · 0 丢" },
+          { name: "全站清盘 gzip 快照恢复 (DR)", subZh: "在线压缩快照 -> 删库 -> 全新目录恢复验证 · RPO = 0", subEn: "Online gzip snapshot -> wipe -> fresh-dir restore · RPO = 0", val: 98, label: "217 ms · RPO=0" },
+          { name: "旧主重入自动追平 (10/10)", subZh: "降级 Follower 并在 1.44–1.80 s 内追平 25/25 写入", subEn: "Steps down & catches up 25/25 writes in 1.44–1.80 s", val: 92, label: "≤1.80 s 追平" },
+          { name: "100 并发真实 krun+knix Pod", subZh: "3 轮中位 5.74 s 全部就绪 · 1.19 MiB/Pod · 0 FD 泄漏", subEn: "3-round median 5.74 s ready · 1.19 MiB/Pod · 0 FD leaks", val: 88, label: "5.74 s · 1.19M" }
         ]
       }
     };
 
-    var curMetric = "parse";
+    var curMetric = "efficiency";
     function renderRows(metric) {
-      curMetric = GROUPS[metric] ? metric : "parse";
+      curMetric = GROUPS[metric] ? metric : "efficiency";
       var zh = isZh();
       var g = GROUPS[curMetric];
       container.innerHTML = g.rows.map(function (w) {
-        var pct = Math.max(8, Math.min(100, (w.val / g.max) * 100));
+        var pct = Math.max(12, Math.min(100, (w.val / g.max) * 100));
         return (
           '<div class="k-bench-row">' +
             '<div class="k-bench-name">' + w.name + '<small>' + (zh ? w.subZh : w.subEn) + '</small></div>' +
@@ -2160,7 +2306,7 @@
       });
     });
 
-    renderRows("parse");
+    renderRows("efficiency");
     window.__kRefreshBenchLocale = function () { renderRows(curMetric); };
   }
 
