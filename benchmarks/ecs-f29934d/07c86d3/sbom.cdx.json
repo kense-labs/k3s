@@ -1,0 +1,250 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.5",
+  "version": 1,
+  "metadata": {
+    "timestamp": "2026-12-24T03:33:30Z",
+    "component": {
+      "type": "application",
+      "name": "k3s",
+      "version": "1.37.10",
+      "purl": "pkg:github/kense-labs/k3s@07c86d3dbc756b98360117acb08f4a2eadb64f07",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "e4dc534af8f0fc335b9a25950633d67499f55d73e50929eeccd49fa44801f750"
+        }
+      ],
+      "properties": [
+        {
+          "name": "k3s:platform",
+          "value": "linux-x64"
+        },
+        {
+          "name": "k3s:compiler",
+          "value": "klang-v0.9.2-linux-x64"
+        },
+        {
+          "name": "k3s:binary_bytes",
+          "value": "10802616"
+        },
+        {
+          "name": "k3s:klock_checksum",
+          "value": "8f5e526b22dec2879fee8935019330f4b5df689b20eac80279d3a2784ca675e2"
+        }
+      ]
+    }
+  },
+  "components": [
+    {
+      "type": "library",
+      "name": "knix_core",
+      "version": "0.1.0+29319fcb701f",
+      "purl": "pkg:github/kense-labs/knix@29319fcb701f1b5284b2c62aa6b0b0b3739fa0da",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "23e253c7a6601dc9e55ebc6764906616709d3d6bc92e5afdea88638469162fce"
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/kense-labs/knix"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "krun_client",
+      "version": "2.2.0+4cb6dbe9cf37",
+      "purl": "pkg:github/kense-labs/krun@4cb6dbe9cf373945f4262160a3f235208eba9272",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "ce8af904c34558e2d449a76fb1d65229234083c0cae87795bbd7b36fc46d38bb"
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/kense-labs/krun"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "kboot_ddd",
+      "version": "0.5.0+002573435e90",
+      "purl": "pkg:github/kense-labs/kboot-ddd@002573435e9016687f04bf25c868a04f494f7605",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "8f74273d9db86148d5b320bbd16589bf5ecef761835a2b22abfe578a3613befc"
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/kense-labs/kboot-ddd"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "kboot_config",
+      "version": "0.5.0+747d096357b1",
+      "purl": "pkg:github/kense-labs/kboot-config@747d096357b10c71f9c95208d3f875aade875368",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "1f59bde2e9017aa6e8f80b281ceed26376c491ae957155fd060769240354abd6"
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/kense-labs/kboot-config"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "kboot_validation",
+      "version": "0.5.0+a6a42c893d3f",
+      "purl": "pkg:github/kense-labs/kboot-validation@a6a42c893d3f9c7d524f9f8953b21c50573d2488",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "353f21b1899e5cbf98d6a48d6fad29ce5592bb2fceaa76641a9197abf21a5192"
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/kense-labs/kboot-validation"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "kboot_auth",
+      "version": "0.5.0+a1618e000693",
+      "purl": "pkg:github/kense-labs/kboot-auth@a1618e00069340fb89289fa3eed9f0359c3105c3",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "e254daaafc437033ae432b502e52882c575d2b49e313374a282ead03ae04cc07"
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/kense-labs/kboot-auth"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "kboot_http",
+      "version": "0.5.0+46444ad11f44",
+      "purl": "pkg:github/kense-labs/kboot-http@46444ad11f44e1859d8c77636c7054a84bf8c416",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "f408774eebe94072c1aaf2b46d267aaa6489952d66147ebffa524efdff41bdaf"
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/kense-labs/kboot-http"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "kboot_orm",
+      "version": "0.5.0+0a89651d7fbe",
+      "purl": "pkg:github/kense-labs/kboot-orm@0a89651d7fbe4420ff9de115487438a620261c06",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "450c68204da882f2bc703855e0cfadbcac4f1a6da90d4dd89ea7391810f5cb90"
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/kense-labs/kboot-orm"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "kboot_realtime",
+      "version": "0.5.0+8e953c010bcc",
+      "purl": "pkg:github/kense-labs/kboot-realtime@8e953c010bcc0a80fbc0f556617fa502ea90be0d",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "25bea4e44e050e1df910fe90a035c187c172b45916df813d7c1894b0073ec1e7"
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/kense-labs/kboot-realtime"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "kcli",
+      "version": "1.0.0+f7355ccf3bf3",
+      "purl": "pkg:github/kense-labs/kcli@f7355ccf3bf32b8cc5c7d9aeb06212e4e58de4fe",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "00f2331b65ebcc6d4ed2144deca8f9deb8753b79e008d8ef83995415b2aacabb"
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/kense-labs/kcli"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "crypto_tls",
+      "version": "0.3.0+9c6e47e36e4d",
+      "purl": "pkg:github/kense-labs/k-crypto-tls@9c6e47e36e4dde0d24b6977461d4690da0ced807",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "8b0459e3c1851f5e2961543f5c72c51a941b2862d3370e59d3fba4ebe955e1f3"
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/kense-labs/k-crypto-tls"
+        }
+      ]
+    },
+    {
+      "type": "application",
+      "name": "embedded-knix",
+      "version": "655c31253818",
+      "purl": "pkg:github/kense-labs/knix@655c31253818f93645e8efe3e9bae20db88e3b03",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/kense-labs/knix"
+        }
+      ]
+    }
+  ]
+}

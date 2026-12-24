@@ -66,6 +66,12 @@ mkdir -p "$work/$bundle/benchmarks" "$work/$bundle/tests"
 cp tests/formal_runs.txt tests/e2e_runs.txt "$work/$bundle/tests/"
 cp benchmarks/managed-linux-arm64.json benchmarks/managed-macos-arm64.json "$work/$bundle/benchmarks/"
 cp benchmarks/knix-staging-linux-arm64.json benchmarks/stream-buffers-linux-arm64.json benchmarks/knix-macos-arm64.jsonl benchmarks/pods-linux-arm64.jsonl benchmarks/coverage-linux-arm64.json benchmarks/conformance-v1.37.10-linux-arm64.json benchmarks/control-plane-linux-arm64.jsonl benchmarks/upstream-linux-arm64.json "$work/$bundle/benchmarks/"
+if [[ -d benchmarks/ecs-f29934d/07c86d3 ]]; then
+  mkdir -p "$work/$bundle/benchmarks/linux-x64-ga"
+  cp benchmarks/ecs-f29934d/07c86d3/README.md benchmarks/ecs-f29934d/07c86d3/coverage-linux-x86_64-summary.json "$work/$bundle/benchmarks/linux-x64-ga/"
+fi
+"$python" -B scripts/generate_sbom.py --binary build/k3s --platform "$PLATFORM" --compiler "$compiler" --out-dir "$work/$bundle"
+"$python" -B scripts/generate_sbom.py --verify --binary build/k3s --out-dir "$work/$bundle"
 if [[ "$PLATFORM" == linux-* ]]; then
   bash tests/install_linux.sh build/k3s
   cp install.sh "$work/$bundle/"

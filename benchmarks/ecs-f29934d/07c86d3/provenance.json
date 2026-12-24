@@ -1,0 +1,21 @@
+{
+  "schemaVersion": "k3s.provenance/v1",
+  "generatedAt": "2026-12-24T03:33:30Z",
+  "package": "k3s",
+  "version": "1.37.10",
+  "platform": "linux-x64",
+  "compiler": "klang-v0.9.2-linux-x64",
+  "gitCommit": "07c86d3dbc756b98360117acb08f4a2eadb64f07",
+  "sourceCommit": "07c86d3dbc756b98360117acb08f4a2eadb64f07",
+  "klockChecksum": "8f5e526b22dec2879fee8935019330f4b5df689b20eac80279d3a2784ca675e2",
+  "runtimeRevisions": {
+    "krun": "4cb6dbe9cf373945f4262160a3f235208eba9272",
+    "knix": "655c31253818f93645e8efe3e9bae20db88e3b03",
+    "kcli": "f7355ccf3bf32b8cc5c7d9aeb06212e4e58de4fe"
+  },
+  "subject": {
+    "name": "k3s",
+    "bytes": 10802616,
+    "sha256": "e4dc534af8f0fc335b9a25950633d67499f55d73e50929eeccd49fa44801f750"
+  }
+}
