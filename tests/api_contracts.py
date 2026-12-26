@@ -584,7 +584,7 @@ def data_writes(api, ns, db, *, interleave):
         def stored_version(obj):
             row = db.execute(f"SELECT version,rv FROM k3s_{resource} WHERE id=? AND namespace=? AND name='write'",
                              (obj["metadata"]["uid"], ns)).fetchone()
-            assert row and int(obj["metadata"]["resourceVersion"]) == row[0 if secret else 1], row
+            assert row and int(obj["metadata"]["resourceVersion"]) == row[1], row
             return row
         version, revision = stored_version(first)
         api.call(endpoint,"POST",body,(409,))
@@ -625,6 +625,8 @@ def data_writes(api, ns, db, *, interleave):
         if interleave and not secret:
             assert updated_revision > int(other["metadata"]["resourceVersion"])
             api.call(endpoint+"/interleaved", "DELETE")
+        elif secret:
+            assert int(second["metadata"]["resourceVersion"]) > int(first["metadata"]["resourceVersion"])
         else:
             assert int(second["metadata"]["resourceVersion"]) == int(first["metadata"]["resourceVersion"])+1
         api.call(path,"PUT",first,(409,))

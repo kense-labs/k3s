@@ -8,6 +8,7 @@ namespace agent_service;
 import std;
 import os;
 import sync;
+import channel;
 import net;
 import json;
 import base64;
@@ -23,6 +24,7 @@ import src.infrastructure.node_relay;
 import src.infrastructure.net_services;
 import src.application.generic_store;
 import src.application.controller_service;
+import src.application.configmap_projection;
 
 struct AgentConfig {
     server_host: u8[..127] = "127.0.0.1",
@@ -625,6 +627,14 @@ fn project_remote_mount_list(cfg: const AgentConfig&, rt: const cri_runtime::Run
             } else if pvc_n {
                 let cname_p = jstr(pvc_n, "claimName");
                 if !safe_leaf(cname_p) || !safe_leaf(pod.ns[..]) { return false; }
+                // Verify PVC exists and is Bound on the control plane before mounting.
+                var pst: i32 = 0; var presp: u8[>..] = [];
+                let ppath = str("/api/v1/namespaces/", pod.ns[..], "/persistentvolumeclaims/", cname_p);
+                let perr_p = agent_https_request(cfg, "GET", ppath[..], "", pst, presp, "X-Agent-Relay: 1\r\n");
+                if kboot_ddd::is_err(perr_p) || pst != 200 || presp.len <= 2 { return false; }
+                var pn_p: json::Node[>..] = []; var pb_p: u8[>..] = [];
+                let pr_p, pe_p = json::parse(presp[..], pn_p, pb_p);
+                if pe_p.len > 0 || !pr_p || jstr(json::member(pr_p, "status"), "phase") != "Bound" { return false; }
                 let storage_base = if rt.receipt_dir.len > 0 { str(rt.receipt_dir[..], "/storage") } else { str(root, "/pvc") };
                 if stat_kind(storage_base[..], false) == 0 { let _ = make_dir_all(storage_base[..]); }
                 let pvc_dir = str(storage_base[..], "/", pod.ns[..], "_", cname_p);
@@ -633,8 +643,13 @@ fn project_remote_mount_list(cfg: const AgentConfig&, rt: const cri_runtime::Run
                     let _ = chmod(pvc_dir[..], 511);
                 }
                 if stat_kind(pvc_dir[..], false) != 2 { return false; }
-                host_path_direct.append(pvc_dir[..]);
-                is_pvc_vol = true;
+                if sp.len > 0 {
+                    if !configmap_projection::safe_subpath_under(pvc_dir[..], sp, host_path_direct) { return false; }
+                } else {
+                    host_path_direct.append(pvc_dir[..]);
+                }
+                let pvc_ro, pvc_ro_ok = json::as_bool(json::member(pvc_n, "readOnly"));
+                is_pvc_vol = !(pvc_ro_ok && pvc_ro);
             } else if hp_n {
                 let hp = jstr(hp_n, "path");
                 let hpt = jstr(hp_n, "type");
@@ -643,7 +658,9 @@ fn project_remote_mount_list(cfg: const AgentConfig&, rt: const cri_runtime::Run
                 while ls_r > 0 && root[ls_r] != '/' { ls_r -= 1; }
                 let b_raw: const u8[:] = if ls_r > 0 { root[..ls_r] } else { root };
                 if !realpath(b_raw, blocked_root) { blocked_root.clear(); blocked_root.append(b_raw); }
-                var hp_ok = workload_ctx::host_path_allowed(hp, blocked_root[..]);
+                var allow_pfx: u8[>..] = [];
+                configmap_projection::effective_allow_host_path_prefix(allow_pfx);
+                var hp_ok = workload_ctx::host_path_allowed(hp, blocked_root[..], allow_pfx[..]);
                 if hp_ok {
                     var probe: u8[>..] = [];
                     probe.append(hp);
@@ -651,7 +668,7 @@ fn project_remote_mount_list(cfg: const AgentConfig&, rt: const cri_runtime::Run
                     var found_real = false;
                     while probe.len > 1 {
                         if realpath(probe[..], resolved) {
-                            hp_ok = workload_ctx::host_path_allowed(resolved[..], blocked_root[..]);
+                            hp_ok = workload_ctx::host_path_allowed(resolved[..], blocked_root[..], allow_pfx[..]);
                             found_real = true;
                             break;
                         }
@@ -665,6 +682,7 @@ fn project_remote_mount_list(cfg: const AgentConfig&, rt: const cri_runtime::Run
                 if !hp_ok { return false; }
                 if stat_kind(hp, false) == 0 {
                     if hpt == "DirectoryOrCreate" || hpt == "FileOrCreate" {
+                        if !configmap_projection::host_path_create_allowed(hp) { return false; }
                         var hp_pos: i64 = 1;
                         let lim = if hpt == "FileOrCreate" {
                             var ls: i64 = hp.len - 1;
@@ -688,11 +706,16 @@ fn project_remote_mount_list(cfg: const AgentConfig&, rt: const cri_runtime::Run
                     }
                 }
                 is_ed_vol = true;
-                host_path_direct.append(hp);
+                if sp.len > 0 {
+                    if !configmap_projection::safe_subpath_under(hp, sp, host_path_direct) { return false; }
+                } else {
+                    host_path_direct.append(hp);
+                }
             } else if img_n {
                 let iref = jstr(img_n, "reference");
                 let ipp = jstr(img_n, "pullPolicy");
-                if iref.len == 0 || !cri_runtime::ensure_image_local(rt, iref, ipp, prune_stale) { return false; }
+                if iref.len == 0 || !workload_ctx::image_ref_valid(iref) || !workload_ctx::mount_field_safe(iref) ||
+                   !cri_runtime::ensure_image_local(rt, iref, ipp, prune_stale) { return false; }
                 host_path_direct.append("image://");
                 host_path_direct.append(iref);
             } else if cm_n {
@@ -786,6 +809,9 @@ fn project_remote_mount_list(cfg: const AgentConfig&, rt: const cri_runtime::Run
             hpath.append(target[..]);
         }
         let ro_flag: u8 = if (ro_ok && ro_v) || (!is_ed_vol && !is_pvc_vol && host_path_direct.len == 0) { '1' } else { '0' };
+        if !workload_ctx::mount_field_safe(cname) || !workload_ctx::mount_field_safe(mpath) || !workload_ctx::mount_field_safe(hpath[..]) {
+            return false;
+        }
         multi_out.append(cname); multi_out.push('\t');
         multi_out.append(mpath); multi_out.push('\t');
         multi_out.append(hpath[..]); multi_out.push('\t');
@@ -1075,6 +1101,10 @@ fn run_lifecycle_hook(rt: const cri_runtime::RuntimeClient&, cfg: const AgentCon
                 net::close(fd);
                 return;
             }
+            if !tls_pki::http_path_safe(cur_path[..]) || !tls_pki::http_path_safe(cur_host[..]) {
+                net::close(fd);
+                return;
+            }
             var req_h: u8[>..] = [];
             format(req_h, "GET ", cur_path[..], " HTTP/1.1\r\nHost: ", cur_host[..], ":", cur_port, "\r\nConnection: close\r\n\r\n");
             let _ = net::write_all(fd, req_h[..]);
@@ -1131,6 +1161,22 @@ fn agent_backoff_clear(uid: const u8[:]) {
     }
 }
 
+fn agent_backoff_prune(live_uids_nl: const u8[:]) {
+    var w: i64 = 0;
+    for i in g_agent_bo_len {
+        let needle = str("\n", g_agent_bo_uids[i][..], "\n");
+        if find(live_uids_nl, needle[..]) >= 0 {
+            if w != i {
+                g_agent_bo_uids[w] = g_agent_bo_uids[i];
+                g_agent_bo_until[w] = g_agent_bo_until[i];
+                g_agent_bo_steps[w] = g_agent_bo_steps[i];
+            }
+            w += 1;
+        }
+    }
+    g_agent_bo_len = w;
+}
+
 fn resolve_remote_pull_auth(cfg: const AgentConfig&, pod: const workload_ctx::PodAggregate&, auth_pb: u8[>..]&) {
     auth_pb.clear();
     if pod.extra.len <= 2 || find(pod.extra[..], "\"imagePullSecrets\"") < 0 { return; }
@@ -1140,8 +1186,10 @@ fn resolve_remote_pull_auth(cfg: const AgentConfig&, pod: const workload_ctx::Po
     if !ips || !ips.first { return; }
     var cur .= ips.first;
     while cur {
-        let sname, ok = json::as_string(cur);
-        if ok && sname.len > 0 && safe_leaf(sname) && safe_leaf(pod.ns[..]) {
+        let obj_nm = pod_wire::field(cur, "name");
+        let str_nm, str_ok = json::as_string(cur);
+        let sname: const u8[:] = if obj_nm.len > 0 { obj_nm } else if str_ok { str_nm } else { "" };
+        if sname.len > 0 && safe_leaf(sname) && safe_leaf(pod.ns[..]) {
             var st: i32 = 0; var resp: u8[>..] = [];
             let spath = str("/api/v1/namespaces/", pod.ns[..], "/secrets/", sname);
             let err = agent_https_request(cfg, "GET", spath[..], "", st, resp, "X-Agent-Relay: 1\r\n");
@@ -1281,6 +1329,7 @@ fn sync_agent_once(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClient
             }
 
             if p_del.len > 0 || p_phase == "Terminating" {
+                let hook_t0_a = kboot_ddd::now_ms();
                 let pip_d = jstr(st, "podIP");
                 let ctrs_d = json::member(spec, "containers");
                 if ctrs_d && cid_raw.len > 0 {
@@ -1289,10 +1338,15 @@ fn sync_agent_once(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClient
                     while cd_i {
                         let pre_s = json::member(json::member(cd_i, "lifecycle"), "preStop");
                         if pre_s {
-                            var sc_cid: u8[>..] = [];
-                            let cnm_d = jstr(cd_i, "name");
-                            let h_cid: const u8[:] = if !is_first_d && cnm_d.len > 0 && cri_runtime::find_pod_container_id(rt, p_uid, cfg.node_name[..], node_uid, cnm_d, sc_cid) { sc_cid[..] } else { cid_raw[..] };
-                            run_lifecycle_hook(rt, cfg, p_uid, node_uid, h_cid, pip_d, pre_s);
+                            if is_first_d {
+                                run_lifecycle_hook(rt, cfg, p_uid, node_uid, cid_raw[..], pip_d, pre_s);
+                            } else {
+                                var sc_cid: u8[>..] = [];
+                                let cnm_d = jstr(cd_i, "name");
+                                if cnm_d.len > 0 && cri_runtime::find_pod_container_id(rt, p_uid, cfg.node_name[..], node_uid, cnm_d, sc_cid) {
+                                    run_lifecycle_hook(rt, cfg, p_uid, node_uid, sc_cid[..], pip_d, pre_s);
+                                }
+                            }
                         }
                         is_first_d = false;
                         cd_i .= cd_i.next;
@@ -1306,8 +1360,9 @@ fn sync_agent_once(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClient
                         if pre_s {
                             var ic_cid: u8[>..] = [];
                             let inm_d = jstr(id_i, "name");
-                            let h_cid: const u8[:] = if inm_d.len > 0 && cri_runtime::find_pod_container_id(rt, p_uid, cfg.node_name[..], node_uid, inm_d, ic_cid) { ic_cid[..] } else { cid_raw[..] };
-                            run_lifecycle_hook(rt, cfg, p_uid, node_uid, h_cid, pip_d, pre_s);
+                            if inm_d.len > 0 && cri_runtime::find_pod_container_id(rt, p_uid, cfg.node_name[..], node_uid, inm_d, ic_cid) {
+                                run_lifecycle_hook(rt, cfg, p_uid, node_uid, ic_cid[..], pip_d, pre_s);
+                            }
                         }
                         id_i .= id_i.next;
                     }
@@ -1317,7 +1372,9 @@ fn sync_agent_once(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClient
                 if sgok_a && sgv_a >= 0 { sg_a = sgv_a; }
                 let dgv_a, dgok_a = json::as_i64(json::member(meta, "deletionGracePeriodSeconds"));
                 if dgok_a && dgv_a >= 0 { dg_a = dgv_a; }
-                let grace_a = workload_ctx::effective_grace_period_sec(sg_a, dg_a);
+                let grace_raw_a = workload_ctx::effective_grace_period_sec(sg_a, dg_a);
+                let hook_el_a = (kboot_ddd::now_ms() - hook_t0_a) / 1000;
+                let grace_a: i64 = if grace_raw_a <= 0 { 0 } else if hook_el_a >= grace_raw_a { 1 } else { grace_raw_a - hook_el_a };
                 let rm_ok = cri_runtime::cleanup_pod(rt,cfg.node_name[..],node_uid,p_uid,grace_a);
                 if rm_ok && retire_identity(rt.receipt_dir[..],p_uid) {
                     var fpath: u8[>..] = [];
@@ -1397,49 +1454,59 @@ fn sync_agent_once(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClient
                     if !recovered && find(pod.extra[..], "\"subPathExpr\"") >= 0 && (find(pod.extra[..], "`") >= 0 || find(pod.env_json[..], "`") >= 0 || find(pod.env_json[..], ":\"..\"") >= 0 || find(pod.env_json[..], "../") >= 0 || find(pod.extra[..], "\"subPathExpr\":\"..") >= 0 || find(pod.extra[..], "../") >= 0) {
                         item .= item.next; continue;
                     }
-                    if !recovered && pod.host_port > 0 {
+                    if !recovered && (pod.host_port > 0 || find(pod.extra[..], "\"hostPort\"") >= 0) {
                         var hp_busy = false;
-                        let my_ctrs = json::member(spec, "containers");
-                        let my_ports = if my_ctrs && my_ctrs.first { json::member(my_ctrs.first, "ports") } else { null };
                         var chk_it .= items.first;
-                        while chk_it {
+                        while chk_it && !hp_busy {
                             let cm = json::member(chk_it, "metadata");
                             let cst = json::member(chk_it, "status");
                             let csp = json::member(chk_it, "spec");
                             if jstr(cm, "uid") != p_uid && jstr(cm, "deletionTimestamp").len == 0 && jstr(cst, "phase") == "Running" && jstr(csp, "nodeName") == node_name {
-                                let ccs = json::member(csp, "containers");
-                                if ccs && ccs.first {
-                                    let cps = json::member(ccs.first, "ports");
-                                    if cps {
-                                        var cpi .= cps.first;
-                                        while cpi {
-                                            let ohp, ohpok = json::as_i64(json::member(cpi, "hostPort"));
-                                            if ohpok && ohp > 0 {
-                                                let ohip = jstr(cpi, "hostIP");
-                                                let opr_r = jstr(cpi, "protocol");
-                                                let opr: const u8[:] = if opr_r.len > 0 { opr_r } else { "TCP" };
-                                                if my_ports && my_ports.first {
-                                                    var mpi .= my_ports.first;
-                                                    while mpi {
-                                                        let mhp, mhpok = json::as_i64(json::member(mpi, "hostPort"));
-                                                        let mhip = jstr(mpi, "hostIP");
-                                                        let mpr_r = jstr(mpi, "protocol");
-                                                        let mpr: const u8[:] = if mpr_r.len > 0 { mpr_r } else { "TCP" };
-                                                        let ip_ov = mhip.len == 0 || mhip == "0.0.0.0" || ohip.len == 0 || ohip == "0.0.0.0" || mhip == ohip;
-                                                        if mhpok && mhp == ohp && mpr == opr && ip_ov { hp_busy = true; break; }
-                                                        mpi .= mpi.next;
+                                // Compare all containers + initContainers hostPorts (including `::` IPv6 wildcard).
+                                let list_keys = ["containers", "initContainers"];
+                                for lk1 in list_keys {
+                                    let ocl = json::member(csp, lk1);
+                                    if !ocl { continue; }
+                                    var oc .= ocl.first;
+                                    while oc && !hp_busy {
+                                        let cps = json::member(oc, "ports");
+                                        if cps {
+                                            var cpi .= cps.first;
+                                            while cpi && !hp_busy {
+                                                let ohp, ohpok = json::as_i64(json::member(cpi, "hostPort"));
+                                                if ohpok && ohp > 0 {
+                                                    let ohip = jstr(cpi, "hostIP");
+                                                    let opr_r = jstr(cpi, "protocol");
+                                                    let opr: const u8[:] = if opr_r.len > 0 { opr_r } else { "TCP" };
+                                                    for lk2 in list_keys {
+                                                        let mcl = json::member(spec, lk2);
+                                                        if !mcl { continue; }
+                                                        var mc .= mcl.first;
+                                                        while mc && !hp_busy {
+                                                            let mps = json::member(mc, "ports");
+                                                            if mps {
+                                                                var mpi .= mps.first;
+                                                                while mpi {
+                                                                    let mhp, mhpok = json::as_i64(json::member(mpi, "hostPort"));
+                                                                    let mhip = jstr(mpi, "hostIP");
+                                                                    let mpr_r = jstr(mpi, "protocol");
+                                                                    let mpr: const u8[:] = if mpr_r.len > 0 { mpr_r } else { "TCP" };
+                                                                    let ip_ov = mhip.len == 0 || mhip == "0.0.0.0" || mhip == "::" || ohip.len == 0 || ohip == "0.0.0.0" || ohip == "::" || mhip == ohip;
+                                                                    if mhpok && mhp == ohp && mpr == opr && ip_ov { hp_busy = true; break; }
+                                                                    mpi .= mpi.next;
+                                                                }
+                                                            }
+                                                            mc .= mc.next;
+                                                        }
                                                     }
-                                                } else if ohp == pod.host_port {
-                                                    hp_busy = true;
                                                 }
-                                                if hp_busy { break; }
+                                                cpi .= cpi.next;
                                             }
-                                            cpi .= cpi.next;
                                         }
+                                        oc .= oc.next;
                                     }
                                 }
                             }
-                            if hp_busy { break; }
                             chk_it .= chk_it.next;
                         }
                         if hp_busy {
@@ -1489,10 +1556,15 @@ fn sync_agent_once(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClient
                                 while cp_i {
                                     let post_s = json::member(json::member(cp_i, "lifecycle"), "postStart");
                                     if post_s {
-                                        var sc_cid: u8[>..] = [];
-                                        let cnm_p = jstr(cp_i, "name");
-                                        let h_cid: const u8[:] = if !is_first_p && cnm_p.len > 0 && cri_runtime::find_pod_container_id(rt, p_uid, cfg.node_name[..], node_uid, cnm_p, sc_cid) { sc_cid[..] } else { kst.id[..] };
-                                        run_lifecycle_hook(rt, cfg, p_uid, node_uid, h_cid, kst.ip_address[..], post_s);
+                                        if is_first_p {
+                                            run_lifecycle_hook(rt, cfg, p_uid, node_uid, kst.id[..], kst.ip_address[..], post_s);
+                                        } else {
+                                            var sc_cid: u8[>..] = [];
+                                            let cnm_p = jstr(cp_i, "name");
+                                            if cnm_p.len > 0 && cri_runtime::find_pod_container_id(rt, p_uid, cfg.node_name[..], node_uid, cnm_p, sc_cid) {
+                                                run_lifecycle_hook(rt, cfg, p_uid, node_uid, sc_cid[..], kst.ip_address[..], post_s);
+                                            }
+                                        }
                                     }
                                     is_first_p = false;
                                     cp_i .= cp_i.next;
@@ -1506,8 +1578,9 @@ fn sync_agent_once(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClient
                                     if post_s {
                                         var ic_cid: u8[>..] = [];
                                         let inm_p = jstr(ip_i, "name");
-                                        let h_cid: const u8[:] = if inm_p.len > 0 && cri_runtime::find_pod_container_id(rt, p_uid, cfg.node_name[..], node_uid, inm_p, ic_cid) { ic_cid[..] } else { kst.id[..] };
-                                        run_lifecycle_hook(rt, cfg, p_uid, node_uid, h_cid, kst.ip_address[..], post_s);
+                                        if inm_p.len > 0 && cri_runtime::find_pod_container_id(rt, p_uid, cfg.node_name[..], node_uid, inm_p, ic_cid) {
+                                            run_lifecycle_hook(rt, cfg, p_uid, node_uid, ic_cid[..], kst.ip_address[..], post_s);
+                                        }
                                     }
                                     ip_i .= ip_i.next;
                                 }
@@ -1557,11 +1630,19 @@ fn sync_agent_once(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClient
                 } else {
                     write_stderr(str("k3s agent: pod_wire rejected ", p_ns, "/", p_name, "\n"));
                 }
+            } else if p_phase == "Failed" && cid_raw.len > 0 && find(jstr(st, "message"), "deadline") >= 0 {
+                // Clean up containers on Worker Agent when activeDeadlineSeconds marks a Pod Failed.
+                if cri_runtime::cleanup_pod(rt, cfg.node_name[..], node_uid, p_uid, 1) {
+                    ops += 1;
+                }
             } else if p_phase == "Running" && cid_raw.len > 0 {
                 // Launch any newly-added ephemeralContainers inside this running Pod's sandbox.
                 let ephem_c = json::member(spec, "ephemeralContainers");
                 if ephem_c && ephem_c.first {
+                    var epod_sec = workload_ctx::PodSecurityPosture { .. };
+                    let _ = pod_wire::read_context(json::member(spec, "securityContext"), true, epod_sec);
                     var epod = workload_ctx::PodAggregate {
+                        security: epod_sec,
                         meta: kboot_ddd::aggregate_reconstitute(p_uid, ver_n, 0, 0, 0),
                         ns: kboot_ddd::clip(p_ns, 63),
                         name: kboot_ddd::clip(p_name, 253),
@@ -1572,8 +1653,12 @@ fn sync_agent_once(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClient
                     while ec_i {
                         let ecn = jstr(ec_i, "name");
                         if ecn.len > 0 {
+                            var ec_sec = epod_sec;
+                            let ec_sc_ok = pod_wire::read_context(json::member(ec_i, "securityContext"), false, ec_sec);
+                            let ec_esc = (!epod_sec.privileged && ec_sec.privileged) ||
+                                         (epod_sec.run_as_non_root && ec_sec.uid == 0 && !ec_sec.run_as_non_root);
                             var ec_cid: u8[>..] = [];
-                            if !cri_runtime::find_pod_container_id(rt, p_uid, cfg.node_name[..], node_uid, ecn, ec_cid) {
+                            if ec_sc_ok && !ec_esc && !cri_runtime::find_pod_container_id(rt, p_uid, cfg.node_name[..], node_uid, ecn, ec_cid) {
                                 let _ = cri_runtime::start_ephemeral_container(rt, epod, cid_raw[..], ec_i, cfg.node_ip[..]);
                             }
                         }
@@ -1616,6 +1701,7 @@ fn sync_agent_once(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClient
                             meta: kboot_ddd::aggregate_reconstitute(p_uid, ver_n, 0, 0, 0),
                             ns: kboot_ddd::clip(p_ns, 63),
                             name: kboot_ddd::clip(p_name, 253),
+                            image: rc.image,
                             host_port: rc.host,
                             phase: kboot_ddd::clip("Running", 15),
                             node_name: cfg.node_name,
@@ -1629,6 +1715,119 @@ fn sync_agent_once(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClient
                         }
                     }
                     let new_ph,code,obs_msg2 = runtime_ctx::observation(exists,kst,jstr(st,"podIP"));
+                    // Execute Startup/Readiness/Liveness probes locally on Worker Agent (non-blocking periodSeconds).
+                    if new_ph.len == 0 && exists && rc_ok && rc.extra.len > 2 &&
+                       (find(rc.extra[..], "\"startupProbe\"") >= 0 || find(rc.extra[..], "\"readinessProbe\"") >= 0 || find(rc.extra[..], "\"livenessProbe\"") >= 0) {
+                        var pn_a: json::Node[>..] = []; var pb_a: u8[>..] = [];
+                        let ex_a, pe_a = json::parse(rc.extra[..], pn_a, pb_a);
+                        if pe_a.len == 0 && ex_a {
+                            var ppod = workload_ctx::PodAggregate {
+                                meta: kboot_ddd::aggregate_reconstitute(p_uid, ver_n, 0, 0, 0),
+                                ns: kboot_ddd::clip(p_ns, 63),
+                                name: kboot_ddd::clip(p_name, 253),
+                                node_name: cfg.node_name,
+                                node_uid: kboot_ddd::clip(node_uid, 63),
+                                runtime_container_id: kboot_ddd::clip(cid_raw[..], 127),
+                                pod_ip: kboot_ddd::clip(jstr(st, "podIP"), 31),
+                                extra: rc.extra,
+                            };
+                            var cur_rdy = true;
+                            if cstats && cstats.first {
+                                let rv_c, rok_c = json::as_bool(json::member(cstats.first, "ready"));
+                                if rok_c { cur_rdy = rv_c; }
+                            }
+                            let pslot_a = kubelet_service::probe_state_slot(p_uid, cid_raw[..], sync_now_ms);
+                            let started_a = kubelet_service::g_probe_states[pslot_a].started_at_ms;
+                            var probe_done = false;
+                            let sp_a = json::member(ex_a, "startupProbe");
+                            if sp_a && !kubelet_service::g_probe_states[pslot_a].startup_passed {
+                                let sd_s, sd_ok = json::as_i64(json::member(sp_a, "initialDelaySeconds"));
+                                let sd_ms = if sd_ok && sd_s > 0 { sd_s * 1000 } else { 0 };
+                                let sft_v, sft_ok = json::as_i64(json::member(sp_a, "failureThreshold"));
+                                let sft: i64 = if sft_ok && sft_v >= 1 { sft_v } else { 30 };
+                                let sper_ms = kubelet_service::probe_period_ms(sp_a);
+                                if sync_now_ms - started_a >= sd_ms && (kubelet_service::g_probe_states[pslot_a].last_startup_ms == 0 || sync_now_ms - kubelet_service::g_probe_states[pslot_a].last_startup_ms >= sper_ms) {
+                                    kubelet_service::g_probe_states[pslot_a].last_startup_ms = sync_now_ms;
+                                    if kubelet_service::eval_probe(rt, ppod, ex_a, sp_a) {
+                                        kubelet_service::g_probe_states[pslot_a].startup_passed = true;
+                                        kubelet_service::g_probe_states[pslot_a].startup_fails = 0;
+                                    } else {
+                                        kubelet_service::g_probe_states[pslot_a].startup_fails += 1;
+                                        if kubelet_service::g_probe_states[pslot_a].startup_fails >= sft {
+                                            kubelet_service::g_probe_states[pslot_a].startup_fails = 0;
+                                            let _ = cri_runtime::cleanup_pod(rt, cfg.node_name[..], node_uid, p_uid, 1);
+                                            var spath_p: u8[>..] = []; format(spath_p, "/api/v1/namespaces/", p_ns, "/pods/", p_name, "/status");
+                                            var sbody_p: u8[>..] = []; sbody_p.append(assignment[..]); sbody_p.append(",\"probeRestart\":true}");
+                                            var pst_p: i32 = 0; var presp_p: u8[>..] = [];
+                                            let _ = agent_https_request(cfg, "PUT", spath_p[..], sbody_p[..], pst_p, presp_p, "X-Agent-Relay: 1\r\n");
+                                            ops += 1;
+                                        }
+                                    }
+                                }
+                                probe_done = true;
+                            }
+                            if !probe_done {
+                                let rp_a = json::member(ex_a, "readinessProbe");
+                                if rp_a {
+                                    let rd_s, rd_ok = json::as_i64(json::member(rp_a, "initialDelaySeconds"));
+                                    let rd_ms = if rd_ok && rd_s > 0 { rd_s * 1000 } else { 0 };
+                                    let rper_ms = kubelet_service::probe_period_ms(rp_a);
+                                    let rst_v, rst_ok = json::as_i64(json::member(rp_a, "successThreshold"));
+                                    let rst: i64 = if rst_ok && rst_v >= 1 { rst_v } else { 1 };
+                                    let rft_v, rft_ok = json::as_i64(json::member(rp_a, "failureThreshold"));
+                                    let rft: i64 = if rft_ok && rft_v >= 1 { rft_v } else { 1 };
+                                    var send_rdy: i32 = -1;
+                                    if sync_now_ms - started_a < rd_ms {
+                                        if cur_rdy { send_rdy = 0; }
+                                    } else if kubelet_service::g_probe_states[pslot_a].last_ready_ms == 0 || sync_now_ms - kubelet_service::g_probe_states[pslot_a].last_ready_ms >= rper_ms {
+                                        kubelet_service::g_probe_states[pslot_a].last_ready_ms = sync_now_ms;
+                                        if kubelet_service::eval_probe(rt, ppod, ex_a, rp_a) {
+                                            kubelet_service::g_probe_states[pslot_a].ready_fails = 0;
+                                            kubelet_service::g_probe_states[pslot_a].ready_succs += 1;
+                                            if kubelet_service::g_probe_states[pslot_a].ready_succs >= rst && !cur_rdy { send_rdy = 1; }
+                                        } else {
+                                            kubelet_service::g_probe_states[pslot_a].ready_succs = 0;
+                                            kubelet_service::g_probe_states[pslot_a].ready_fails += 1;
+                                            if kubelet_service::g_probe_states[pslot_a].ready_fails >= rft && cur_rdy { send_rdy = 0; }
+                                        }
+                                    }
+                                    if send_rdy >= 0 {
+                                        var spath_p: u8[>..] = []; format(spath_p, "/api/v1/namespaces/", p_ns, "/pods/", p_name, "/status");
+                                        var sbody_p: u8[>..] = []; sbody_p.append(assignment[..]);
+                                        sbody_p.append(if send_rdy == 1 { ",\"probeReady\":true}" } else { ",\"probeReady\":false}" });
+                                        var pst_p: i32 = 0; var presp_p: u8[>..] = [];
+                                        let _ = agent_https_request(cfg, "PUT", spath_p[..], sbody_p[..], pst_p, presp_p, "X-Agent-Relay: 1\r\n");
+                                        ops += 1;
+                                    }
+                                }
+                                let lp_a = json::member(ex_a, "livenessProbe");
+                                if lp_a {
+                                    let ld_s, ld_ok = json::as_i64(json::member(lp_a, "initialDelaySeconds"));
+                                    let ld_ms = if ld_ok && ld_s > 0 { ld_s * 1000 } else { 0 };
+                                    let lft_v, lft_ok = json::as_i64(json::member(lp_a, "failureThreshold"));
+                                    let lft: i64 = if lft_ok && lft_v >= 1 { lft_v } else { 3 };
+                                    let lper_ms = kubelet_service::probe_period_ms(lp_a);
+                                    if sync_now_ms - started_a >= ld_ms && (kubelet_service::g_probe_states[pslot_a].last_live_ms == 0 || sync_now_ms - kubelet_service::g_probe_states[pslot_a].last_live_ms >= lper_ms) {
+                                        kubelet_service::g_probe_states[pslot_a].last_live_ms = sync_now_ms;
+                                        if kubelet_service::eval_probe(rt, ppod, ex_a, lp_a) {
+                                            kubelet_service::g_probe_states[pslot_a].live_fails = 0;
+                                        } else {
+                                            kubelet_service::g_probe_states[pslot_a].live_fails += 1;
+                                            if kubelet_service::g_probe_states[pslot_a].live_fails >= lft {
+                                                kubelet_service::g_probe_states[pslot_a].live_fails = 0;
+                                                let _ = cri_runtime::cleanup_pod(rt, cfg.node_name[..], node_uid, p_uid, 1);
+                                                var spath_p: u8[>..] = []; format(spath_p, "/api/v1/namespaces/", p_ns, "/pods/", p_name, "/status");
+                                                var sbody_p: u8[>..] = []; sbody_p.append(assignment[..]); sbody_p.append(",\"probeRestart\":true}");
+                                                var pst_p: i32 = 0; var presp_p: u8[>..] = [];
+                                                let _ = agent_https_request(cfg, "PUT", spath_p[..], sbody_p[..], pst_p, presp_p, "X-Agent-Relay: 1\r\n");
+                                                ops += 1;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if new_ph.len > 0 {
                         var log_msg2: u8[>..] = [];
                         let ctrs_m = json::member(spec, "containers");
@@ -1677,6 +1876,7 @@ fn sync_agent_once(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClient
     }
     }
     ops += gc_agent_orphans(rt, cfg.node_name[..], node_uid, live_uids_nl[..]);
+    agent_backoff_prune(live_uids_nl[..]);
     return ops;
 }
 
@@ -1708,7 +1908,7 @@ struct AgentOverlayTarget {
     has_netpol: bool = false,
     session_affinity: bool = false,
     backend_count: i64 = 0,
-    backends: AgentBackend[16] = [AgentBackend { .. }; 16],
+    backends: AgentBackend[64] = [AgentBackend { .. }; 64],
     fd: i64 = 0,
 }
 
@@ -1724,9 +1924,10 @@ struct AgentLbTarget {
     kubelet_port: i32 = 0,
     etp: u8[..15] = "Cluster",
     lb_ranges: u8[..511] = "[]",
+    has_netpol: bool = true,
     session_affinity: bool = false,
     backend_count: i64 = 0,
-    backends: AgentBackend[16] = [AgentBackend { .. }; 16],
+    backends: AgentBackend[64] = [AgentBackend { .. }; 64],
     fd: i64 = 0,
     fd6: i64 = 0,
 }
@@ -1752,9 +1953,32 @@ fn overlay_allowed(cfg: const AgentConfig&, source: const u8[:], uid: const u8[:
     return !kboot_ddd::is_err(err) && code == 200 && response[..] == "{\"allowed\":true}";
 }
 
-thread_fn agent_overlay_conn_thread(cfd: i64, rt: cri_runtime::RuntimeClient, cfg: AgentConfig,
-                                    tgt: AgentOverlayTarget, rr_seq: i64) {
-    defer net::close(cfd);
+var g_agent_mux_ch: channel::Channel<node_relay::PlainMuxPair> = channel::Channel<node_relay::PlainMuxPair> { .. };
+
+struct AgentDialJob {
+    kind: i32 = 0, // 1 = overlay, 2 = lb, 3 = tcp_fwd
+    cfd: i64 = 0,
+    rr_seq: i64 = 0,
+    ov: AgentOverlayTarget = AgentOverlayTarget { .. },
+    lb: AgentLbTarget = AgentLbTarget { .. },
+    dst_host: u8[..127] = "",
+    dst_port: i32 = 0,
+}
+
+struct AgentUdpJob {
+    fd: i64 = 0,
+    uport: i32 = 0,
+    rr_seq: i64 = 0,
+    upeer: u8[..63] = "",
+    payload: u8[..4096] = "",
+    tgt: AgentOverlayTarget = AgentOverlayTarget { .. },
+}
+
+fn handle_agent_overlay_conn(cfd: i64, rt: const cri_runtime::RuntimeClient&, cfg: const AgentConfig&,
+                             tgt: const AgentOverlayTarget&, rr_seq: i64,
+                             mux_ch: channel::Channel<node_relay::PlainMuxPair>) {
+    var own_cfd = true;
+    defer if own_cfd { net::close(cfd); };
     var src_ip: u8[>..] = [];
     if tgt.send_src {
         var line: u8[>..] = [];
@@ -1785,13 +2009,21 @@ thread_fn agent_overlay_conn_thread(cfd: i64, rt: cri_runtime::RuntimeClient, cf
         if ufd > 0 { break; }
     }
     if ufd <= 0 { return; }
+    if mux_ch.id != 0 && channel::try_send<node_relay::PlainMuxPair>(mux_ch, node_relay::PlainMuxPair { a: cfd, b: ufd, .. }) == 1 {
+        own_cfd = false;
+        return;
+    }
     defer net::close(ufd);
     node_relay::pump_pair(cfd, ufd);
 }
 
-thread_fn agent_lb_conn_thread(cfd: i64, rt: cri_runtime::RuntimeClient, local_node: u8[],
-                               secret: u8[], tgt: AgentLbTarget, rr_seq: i64) {
-    defer net::close(cfd);
+fn handle_agent_lb_conn(cfd: i64, rt: const cri_runtime::RuntimeClient&, cfg: const AgentConfig&,
+                        tgt: const AgentLbTarget&, rr_seq: i64,
+                        mux_ch: channel::Channel<node_relay::PlainMuxPair>) {
+    var own_cfd = true;
+    defer if own_cfd { net::close(cfd); };
+    let local_node = cfg.node_name[..];
+    let secret = cfg.relay_secret[..];
     var peer_ip: u8[>..] = []; var peer_port: i32 = 0;
     let got_peer = net::peer_addr(cfd, peer_ip, peer_port);
     if tgt.lb_ranges.len >= 4 && tgt.lb_ranges[..] != "[]" {
@@ -1828,6 +2060,7 @@ thread_fn agent_lb_conn_thread(cfd: i64, rt: cri_runtime::RuntimeClient, local_n
         };
         if tgt.backend_count > 0 { b = tgt.backends[bi]; }
         let dial_p = if b.port_override > 0 { b.port_override } else { tgt.target_port };
+        if tgt.has_netpol && !overlay_allowed(cfg, eff_src, b.pod_uid[..], dial_p, false) { return; }
         if b.node_name[..] == local_node[..] {
             ufd = cri_runtime::dial_pod_tcp(rt, b.cid[..], b.pod_uid[..], b.node_name[..], b.pod_ip[..], dial_p, b.node_uid[..], eff_src);
         } else if b.kubelet_port > 0 && secret.len > 0 {
@@ -1836,15 +2069,102 @@ thread_fn agent_lb_conn_thread(cfd: i64, rt: cri_runtime::RuntimeClient, local_n
         if ufd > 0 { break; }
     }
     if ufd <= 0 {
-        let _ = net::write_all(cfd, "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 23\r\nConnection: close\r\n\r\nk3s proxy: no endpoints\n");
+        // Binary L4 safety: ONLY write HTTP 503 if client actually sent an HTTP verb.
+        if net_services::client_sent_http_verb(cfd) {
+            let _ = net::write_all(cfd, "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 23\r\nConnection: close\r\n\r\nk3s proxy: no endpoints\n");
+        }
+        return;
+    }
+    if mux_ch.id != 0 && channel::try_send<node_relay::PlainMuxPair>(mux_ch, node_relay::PlainMuxPair { a: cfd, b: ufd, .. }) == 1 {
+        own_cfd = false;
         return;
     }
     defer net::close(ufd);
     node_relay::pump_pair(cfd, ufd);
 }
 
+thread_fn agent_dial_worker_thread(dch: channel::ByteChannel, mux_ch: channel::Channel<node_relay::PlainMuxPair>,
+                                   rt: cri_runtime::RuntimeClient, cfg: AgentConfig) {
+    var raw: u8[>..] = [];
+    loop {
+        raw.clear();
+        if !channel::recv_async(dch, raw).join() { return; }
+        let jobs, ok = from_bytes<AgentDialJob[>..]>(raw[..]);
+        if !ok || jobs.len != 1 { continue; }
+        for j in jobs {
+            if j.kind == 1 {
+                handle_agent_overlay_conn(j.cfd, rt, cfg, j.ov, j.rr_seq, mux_ch);
+            } else if j.kind == 2 {
+                handle_agent_lb_conn(j.cfd, rt, cfg, j.lb, j.rr_seq, mux_ch);
+            } else if j.kind == 3 {
+                let ufd = net::connect_tcp(j.dst_host[..], j.dst_port, 5000);
+                if ufd > 0 {
+                    if mux_ch.id == 0 || channel::try_send<node_relay::PlainMuxPair>(mux_ch, node_relay::PlainMuxPair { a: j.cfd, b: ufd, .. }) != 1 {
+                        node_relay::pump_pair(j.cfd, ufd);
+                        net::close(ufd);
+                        net::close(j.cfd);
+                    }
+                } else {
+                    net::close(j.cfd);
+                }
+            } else if j.cfd > 0 {
+                net::close(j.cfd);
+            }
+        }
+    }
+}
+
+thread_fn agent_udp_worker_thread(uch: channel::ByteChannel, rt: cri_runtime::RuntimeClient, cfg: AgentConfig) {
+    var raw: u8[>..] = [];
+    var ureply: u8[>..] = [];
+    loop {
+        raw.clear();
+        if !channel::recv_async(uch, raw).join() { return; }
+        let jobs, ok = from_bytes<AgentUdpJob[>..]>(raw[..]);
+        if !ok || jobs.len != 1 { continue; }
+        for job in jobs {
+            let tgt = job.tgt;
+            // Parse optional `SRC <pod_ip>\n` header prepended by krun udpsrc overlay bridge.
+            var eff_src: u8[..63] = job.upeer;
+            var body_off: i64 = 0;
+            if job.payload.len > 5 && starts_with(job.payload[..], "SRC ") {
+                let nl = find(job.payload[..], "\n");
+                if nl > 4 && nl < 64 {
+                    eff_src = kboot_ddd::clip(job.payload[4..nl], 63);
+                    body_off = nl + 1;
+                }
+            }
+            let pl = job.payload[body_off..];
+            let bcnt = if tgt.backend_count > 0 { tgt.backend_count } else { 1 };
+            let start_idx: i64 = if bcnt <= 1 { 0 }
+                else if tgt.session_affinity && eff_src.len > 0 { hash_ip_pick(eff_src[..], bcnt) }
+                else { ((job.rr_seq % bcnt) + bcnt) % bcnt };
+            ureply.clear();
+            var ok_u = false;
+            for step in bcnt {
+                let bi = (start_idx + step) % bcnt;
+                var b = AgentBackend {
+                    cid: tgt.cid, pod_uid: tgt.pod_uid, pod_ip: tgt.pod_ip,
+                    node_name: tgt.node_name, node_uid: tgt.node_uid, node_ip: tgt.node_ip,
+                    kubelet_port: tgt.kubelet_port,
+                };
+                if tgt.backend_count > 0 { b = tgt.backends[bi]; }
+                let udp_p = if b.port_override > 0 { b.port_override } else { tgt.target_port };
+                if tgt.has_netpol && !overlay_allowed(cfg, eff_src[..], b.pod_uid[..], udp_p, true) { break; }
+                if b.node_name[..] == cfg.node_name[..] {
+                    ok_u = cri_runtime::udp_pod_roundtrip(rt, b.cid[..], b.pod_uid[..], b.node_name[..], b.pod_ip[..], udp_p, pl, ureply, b.node_uid[..]);
+                } else if b.kubelet_port > 0 && cfg.relay_secret.len > 0 {
+                    ok_u = node_relay::remote_udp_pod_roundtrip(b.node_ip[..], b.kubelet_port, cfg.relay_secret[..], b.cid[..], b.pod_uid[..], b.node_name[..], b.pod_ip[..], udp_p, b.node_uid[..], pl, ureply, eff_src[..]);
+                }
+                if ok_u { break; }
+            }
+            if ok_u { let _ = net::sendto(job.fd, ureply[..], job.upeer[..], job.uport); }
+        }
+    }
+}
+
 fn push_agent_overlay(list: AgentOverlayTarget[>..]&, item: AgentOverlayTarget) {
-    if list.len >= 200 || item.vip.len == 0 || item.vport <= 0 || item.target_port <= 0 { return; }
+    if list.len >= 2048 || item.vip.len == 0 || item.vport <= 0 || item.target_port <= 0 { return; }
     for i in list.len {
         if list[i].vip[..] == item.vip[..] && list[i].vport == item.vport && list[i].is_udp == item.is_udp { return; }
     }
@@ -1870,7 +2190,7 @@ fn serialize_ranges_json(node: json::Node?, out: u8[>..]&) {
 }
 
 fn sync_agent_overlay(cfg: const AgentConfig&, active: AgentOverlayTarget[>..]&, last_manifest: u8[>..]&,
-                      lb_active: AgentLbTarget[>..]&) {
+                      lb_active: AgentLbTarget[>..]&, ing80_bound: bool = false, ing443_bound: bool = false) {
     if cfg.routes_file.len == 0 { return; }
     var st: i32 = 0; var resp: u8[>..] = [];
     let err = agent_https_request(cfg, "GET", "/_k3s/overlay/topology", "", st, resp, "", 4000);
@@ -1955,9 +2275,9 @@ fn sync_agent_overlay(cfg: const AgentConfig&, active: AgentOverlayTarget[>..]&,
             serialize_ranges_json(json::member(sc, "lbSourceRanges"), lbsr_buf);
             let eps = json::member(sc, "endpoints");
             if cip.len > 0 && eps {
-                var int_b: AgentBackend[16] = [AgentBackend { .. }; 16];
+                var int_b: AgentBackend[64] = [AgentBackend { .. }; 64];
                 var int_cnt: i64 = 0;
-                var ext_b: AgentBackend[16] = [AgentBackend { .. }; 16];
+                var ext_b: AgentBackend[64] = [AgentBackend { .. }; 64];
                 var ext_cnt: i64 = 0;
                 var ep = eps.first;
                 while ep {
@@ -1973,8 +2293,8 @@ fn sync_agent_overlay(cfg: const AgentConfig&, active: AgentOverlayTarget[>..]&,
                                 node_name: all_pods[i].node_name, node_uid: all_pods[i].node_uid,
                                 node_ip: all_pods[i].node_ip, kubelet_port: all_pods[i].kubelet_port,
                             };
-                            if (itp != "Local" || is_loc) && int_cnt < 16 { int_b[int_cnt] = bk; int_cnt += 1; }
-                            if (etp != "Local" || is_loc) && ext_cnt < 16 { ext_b[ext_cnt] = bk; ext_cnt += 1; }
+                            if (itp != "Local" || is_loc) && int_cnt < 64 { int_b[int_cnt] = bk; int_cnt += 1; }
+                            if (etp != "Local" || is_loc) && ext_cnt < 64 { ext_b[ext_cnt] = bk; ext_cnt += 1; }
                             if !is_loc && tp0 > 0 {
                                 var p_t = all_pods[i];
                                 p_t.vport = tp0 as! i32;
@@ -2046,8 +2366,8 @@ fn sync_agent_overlay(cfg: const AgentConfig&, active: AgentOverlayTarget[>..]&,
                                             node_ip: all_pods[ai].node_ip, kubelet_port: all_pods[ai].kubelet_port,
                                             port_override: res_p as! i32,
                                         };
-                                        if (itp != "Local" || is_loc2) && eff_int_cnt < 16 { eff_int_b[eff_int_cnt] = bk2; eff_int_cnt += 1; }
-                                        if (etp != "Local" || is_loc2) && eff_ext_cnt < 16 { eff_ext_b[eff_ext_cnt] = bk2; eff_ext_cnt += 1; }
+                                        if (itp != "Local" || is_loc2) && eff_int_cnt < 64 { eff_int_b[eff_int_cnt] = bk2; eff_int_cnt += 1; }
+                                        if (etp != "Local" || is_loc2) && eff_ext_cnt < 64 { eff_ext_b[eff_ext_cnt] = bk2; eff_ext_cnt += 1; }
                                         break;
                                     }
                                 }
@@ -2075,13 +2395,15 @@ fn sync_agent_overlay(cfg: const AgentConfig&, active: AgentOverlayTarget[>..]&,
                                     vip: eff_int_b[bi].pod_ip, vport: btp, target_port: btp,
                                     cid: eff_int_b[bi].cid, pod_uid: eff_int_b[bi].pod_uid, pod_ip: eff_int_b[bi].pod_ip,
                                     node_name: eff_int_b[bi].node_name, node_uid: eff_int_b[bi].node_uid,
-                                    node_ip: eff_int_b[bi].node_ip, kubelet_port: eff_int_b[bi].kubelet_port, ..
+                                    node_ip: eff_int_b[bi].node_ip, kubelet_port: eff_int_b[bi].kubelet_port,
+                                    send_src: !is_u, is_udp: is_u, has_netpol: has_netpol, ..
                                 };
                                 push_agent_overlay(wanted, pt);
                             }
                         }
                     }
-                    if stype == "LoadBalancer" && sp != 80 && sp != 443 && sp != 6443 && lb_wanted.len < 32 && eff_ext_cnt > 0 {
+                    let port_taken = sp == cfg.server_port || (sp == 80 && ing80_bound) || (sp == 443 && ing443_bound);
+                    if stype == "LoadBalancer" && !port_taken && lb_wanted.len < 256 && eff_ext_cnt > 0 {
                         let first_etp: i32 = if eff_ext_b[0].port_override > 0 { eff_ext_b[0].port_override } else { tp as! i32 };
                         lb_wanted.push(AgentLbTarget {
                             port: sp as! i32, target_port: first_etp,
@@ -2090,11 +2412,12 @@ fn sync_agent_overlay(cfg: const AgentConfig&, active: AgentOverlayTarget[>..]&,
                             node_ip: eff_ext_b[0].node_ip, kubelet_port: eff_ext_b[0].kubelet_port,
                             etp: kboot_ddd::clip(if etp.len > 0 { etp } else { "Cluster" }, 15),
                             lb_ranges: kboot_ddd::clip(lbsr_buf[..], 511),
+                            has_netpol: has_netpol,
                             session_affinity: saff, backend_count: eff_ext_cnt, backends: eff_ext_b,
                             fd: 0, fd6: 0,
                         });
                     }
-                    if np >= 30000 && np <= 32767 && lb_wanted.len < 32 && eff_ext_cnt > 0 {
+                    if np >= 30000 && np <= 32767 && lb_wanted.len < 256 && eff_ext_cnt > 0 {
                         let first_etp2: i32 = if eff_ext_b[0].port_override > 0 { eff_ext_b[0].port_override } else { tp as! i32 };
                         lb_wanted.push(AgentLbTarget {
                             port: np as! i32, target_port: first_etp2,
@@ -2103,6 +2426,7 @@ fn sync_agent_overlay(cfg: const AgentConfig&, active: AgentOverlayTarget[>..]&,
                             node_ip: eff_ext_b[0].node_ip, kubelet_port: eff_ext_b[0].kubelet_port,
                             etp: kboot_ddd::clip(if etp.len > 0 { etp } else { "Cluster" }, 15),
                             lb_ranges: "[]",
+                            has_netpol: has_netpol,
                             session_affinity: saff, backend_count: eff_ext_cnt, backends: eff_ext_b,
                             fd: 0, fd6: 0,
                         });
@@ -2169,7 +2493,7 @@ fn sync_agent_overlay(cfg: const AgentConfig&, active: AgentOverlayTarget[>..]&,
     var manifest: u8[>..] = [];
     for i in active.len {
         if active[i].is_udp {
-            format(manifest, active[i].vip[..], " ", active[i].vport, " 127.0.0.1 ", active[i].listen_port, " udp\n");
+            format(manifest, active[i].vip[..], " ", active[i].vport, " 127.0.0.1 ", active[i].listen_port, " udpsrc\n");
         } else if active[i].send_src {
             format(manifest, active[i].vip[..], " ", active[i].vport, " 127.0.0.1 ", active[i].listen_port, " src\n");
         } else {
@@ -2302,6 +2626,35 @@ fn run_agent_forever(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClie
             thread_wait(sync_tid);
         }
     }
+    let mux_ch = channel::open<node_relay::PlainMuxPair>(256);
+    node_relay::init_client_dial_mux();
+    defer node_relay::stop_client_dial_mux();
+    var mux_tids: i64[2] = [-1; 2];
+    if mux_ch.id != 0 {
+        g_agent_mux_ch = mux_ch;
+        for mi in 2 { mux_tids[mi] = thread_spawn(node_relay::plain_relay_mux_thread, mux_ch); }
+    }
+    let dial_ch = channel::open_bytes(64, 65536);
+    var dial_tids: i64[8] = [-1; 8];
+    if dial_ch.id != 0 {
+        for di in 8 { dial_tids[di] = thread_spawn(agent_dial_worker_thread, dial_ch, mux_ch, rt, cfg); }
+    }
+    let udp_ch = channel::open_bytes(64, 65536);
+    var udp_tids: i64[2] = [-1; 2];
+    if udp_ch.id != 0 {
+        for ui in 2 { udp_tids[ui] = thread_spawn(agent_udp_worker_thread, udp_ch, rt, cfg); }
+    }
+    defer {
+        if dial_ch.id != 0 { channel::close(dial_ch); }
+        for di in 8 { if cluster_ctx::proxy_thread_started(dial_tids[di]) { thread_wait(dial_tids[di]); } }
+        if dial_ch.id != 0 { channel::release(dial_ch); }
+        if udp_ch.id != 0 { channel::close(udp_ch); }
+        for ui in 2 { if cluster_ctx::proxy_thread_started(udp_tids[ui]) { thread_wait(udp_tids[ui]); } }
+        if udp_ch.id != 0 { channel::release(udp_ch); }
+        if mux_ch.id != 0 { channel::close(mux_ch); }
+        for mi in 2 { if cluster_ctx::proxy_thread_started(mux_tids[mi]) { thread_wait(mux_tids[mi]); } }
+        if mux_ch.id != 0 { channel::release(mux_ch); g_agent_mux_ch = channel::Channel<node_relay::PlainMuxPair> { .. }; }
+    };
     var next_hb: i64 = 0;
     var last_hb_ok_ms: i64 = 0;
     while !tls_pki::shutdown_requested() {
@@ -2324,7 +2677,7 @@ fn run_agent_forever(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClie
                     var suid: u8[>..] = []; suid.append(node_uid[..]);
                     sync_tid = thread_spawn(agent_sync_thread, cfg, rt, suid[..]);
                 }
-                sync_agent_overlay(cfg, overlay, last_manifest, lb_active);
+                sync_agent_overlay(cfg, overlay, last_manifest, lb_active, ing80_fd > 0 || ing80_fd6 > 0, ing443_fd > 0 || ing443_fd6 > 0);
             } else if joined && last_hb_ok_ms > 0 && now - last_hb_ok_ms > 20000 && node_uid.len > 0 {
                 // Lease expired + control-plane evacuation threshold crossed: self-fence local sandboxes
                 // so partitioned worker pods cannot dual-run after being rescheduled onto healthy nodes.
@@ -2334,92 +2687,67 @@ fn run_agent_forever(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClie
             }
             next_hb = now + interval;
         }
-        if ing80_fd > 0 {
-            let c80 = net::accept(ing80_fd, 0);
-            if c80 > 0 {
-                var dh: u8[>..] = []; var dp: i32 = 80;
+        for ing_fd_i in 4 {
+            let ifd = if ing_fd_i == 0 { ing80_fd } else if ing_fd_i == 1 { ing80_fd6 } else if ing_fd_i == 2 { ing443_fd } else { ing443_fd6 };
+            let iport: i32 = if ing_fd_i < 2 { 80 } else { 443 };
+            if ifd <= 0 { continue; }
+            for _ in 32 {
+                let cfd_i = net::accept(ifd, 0);
+                if cfd_i <= 0 { break; }
+                var dh: u8[>..] = []; var dp: i32 = iport;
                 agent_current_cp(cfg, dh, dp);
-                let _ = thread_spawn(agent_tcp_fwd_thread, c80, dh[..], 80);
-            }
-        }
-        if ing80_fd6 > 0 {
-            let c80_6 = net::accept(ing80_fd6, 0);
-            if c80_6 > 0 {
-                var dh: u8[>..] = []; var dp: i32 = 80;
-                agent_current_cp(cfg, dh, dp);
-                let _ = thread_spawn(agent_tcp_fwd_thread, c80_6, dh[..], 80);
-            }
-        }
-        if ing443_fd > 0 {
-            let c443 = net::accept(ing443_fd, 0);
-            if c443 > 0 {
-                var dh: u8[>..] = []; var dp: i32 = 443;
-                agent_current_cp(cfg, dh, dp);
-                let _ = thread_spawn(agent_tcp_fwd_thread, c443, dh[..], 443);
-            }
-        }
-        if ing443_fd6 > 0 {
-            let c443_6 = net::accept(ing443_fd6, 0);
-            if c443_6 > 0 {
-                var dh: u8[>..] = []; var dp: i32 = 443;
-                agent_current_cp(cfg, dh, dp);
-                let _ = thread_spawn(agent_tcp_fwd_thread, c443_6, dh[..], 443);
+                let dj = AgentDialJob { kind: 3, cfd: cfd_i, dst_host: kboot_ddd::clip(dh[..], 127), dst_port: iport, .. };
+                let raw_dj = to_bytes([dj]);
+                if dial_ch.id == 0 || channel::try_send(dial_ch, raw_dj[..]) != 1 { net::close(cfd_i); }
             }
         }
         for i in overlay.len {
             if overlay[i].is_udp {
-                var upkt: u8[>..] = []; var upeer: u8[>..] = []; var uport: i32 = 0;
-                if net::recvfrom(overlay[i].fd, upkt, 4096, upeer, uport, 0) > 0 {
+                for _ in 32 {
+                    var upkt: u8[>..] = []; var upeer: u8[>..] = []; var uport: i32 = 0;
+                    if net::recvfrom(overlay[i].fd, upkt, 4096, upeer, uport, 0) <= 0 { break; }
                     agent_rr += 1;
-                    let tgt = overlay[i];
-                    let bcnt = if tgt.backend_count > 0 { tgt.backend_count } else { 1 };
-                    let start_idx = ((agent_rr % bcnt) + bcnt) % bcnt;
-                    var ureply: u8[>..] = [];
-                    var ok_u = false;
-                    for step in bcnt {
-                        let bi = (start_idx + step) % bcnt;
-                        var b = AgentBackend {
-                            cid: tgt.cid, pod_uid: tgt.pod_uid, pod_ip: tgt.pod_ip,
-                            node_name: tgt.node_name, node_uid: tgt.node_uid, node_ip: tgt.node_ip,
-                            kubelet_port: tgt.kubelet_port,
+                    if udp_ch.id != 0 {
+                        let uj = AgentUdpJob {
+                            fd: overlay[i].fd, uport: uport, rr_seq: agent_rr,
+                            upeer: kboot_ddd::clip(upeer[..], 63),
+                            payload: kboot_ddd::clip(upkt[..], 4096),
+                            tgt: overlay[i],
                         };
-                        if tgt.backend_count > 0 { b = tgt.backends[bi]; }
-                        let udp_p = if b.port_override > 0 { b.port_override } else { tgt.target_port };
-                        if tgt.has_netpol && !overlay_allowed(cfg,upeer[..],b.pod_uid[..],udp_p,true) { break; }
-                        if b.node_name[..] == cfg.node_name[..] {
-                            ok_u = cri_runtime::udp_pod_roundtrip(rt, b.cid[..], b.pod_uid[..], b.node_name[..], b.pod_ip[..], udp_p, upkt[..], ureply, b.node_uid[..]);
-                        } else if b.kubelet_port > 0 && cfg.relay_secret.len > 0 {
-                            ok_u = node_relay::remote_udp_pod_roundtrip(b.node_ip[..], b.kubelet_port, cfg.relay_secret[..], b.cid[..], b.pod_uid[..], b.node_name[..], b.pod_ip[..], udp_p, b.node_uid[..], upkt[..], ureply);
-                        }
-                        if ok_u { break; }
+                        let raw_uj = to_bytes([uj]);
+                        let _ = channel::try_send(udp_ch, raw_uj[..]);
                     }
-                    if ok_u { let _ = net::sendto_some(overlay[i].fd, ureply[..], upeer[..], uport); }
                 }
                 continue;
             }
-            let cfd = net::accept(overlay[i].fd, 0);
-            if cfd > 0 {
+            for _ in 32 {
+                let cfd = net::accept(overlay[i].fd, 0);
+                if cfd <= 0 { break; }
                 agent_rr += 1;
-                let _ = thread_spawn(agent_overlay_conn_thread, cfd, rt, cfg, overlay[i], agent_rr);
+                let dj = AgentDialJob { kind: 1, cfd: cfd, rr_seq: agent_rr, ov: overlay[i], .. };
+                let raw_dj = to_bytes([dj]);
+                if dial_ch.id == 0 || channel::try_send(dial_ch, raw_dj[..]) != 1 { net::close(cfd); }
             }
         }
         for i in lb_active.len {
             if lb_active[i].fd > 0 {
-                let lcfd = net::accept(lb_active[i].fd, 0);
-                if lcfd > 0 {
+                for _ in 32 {
+                    let lcfd = net::accept(lb_active[i].fd, 0);
+                    if lcfd <= 0 { break; }
                     agent_rr += 1;
-                    var ln: u8[>..] = []; ln.append(cfg.node_name[..]);
-                    var rs: u8[>..] = []; rs.append(cfg.relay_secret[..]);
-                    let _ = thread_spawn(agent_lb_conn_thread, lcfd, rt, ln[..], rs[..], lb_active[i], agent_rr);
+                    let dj = AgentDialJob { kind: 2, cfd: lcfd, rr_seq: agent_rr, lb: lb_active[i], .. };
+                    let raw_dj = to_bytes([dj]);
+                    if dial_ch.id == 0 || channel::try_send(dial_ch, raw_dj[..]) != 1 { net::close(lcfd); }
                 }
             }
             if lb_active[i].fd6 > 0 {
-                let lcfd6 = net::accept(lb_active[i].fd6, 0);
-                if lcfd6 > 0 {
+                for _ in 32 {
+                    let lcfd6 = net::accept(lb_active[i].fd6, 0);
+                    if lcfd6 <= 0 { break; }
                     agent_rr += 1;
-                    var ln: u8[>..] = []; ln.append(cfg.node_name[..]);
-                    var rs: u8[>..] = []; rs.append(cfg.relay_secret[..]);
-                    let _ = thread_spawn(agent_lb_conn_thread, lcfd6, rt, ln[..], rs[..], lb_active[i], agent_rr);
+                    let dj = AgentDialJob { kind: 2, cfd: lcfd6, rr_seq: agent_rr, lb: lb_active[i], .. };
+                    let raw_dj = to_bytes([dj]);
+                    if dial_ch.id == 0 || channel::try_send(dial_ch, raw_dj[..]) != 1 { net::close(lcfd6); }
                 }
             }
         }

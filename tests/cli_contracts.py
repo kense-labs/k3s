@@ -121,8 +121,9 @@ def online_rotation(root, conn, path, headers):
             response = conn.getresponse()
             data = json.loads(response.read())
             assert response.status == 200, (i,response.status)
-            versions[name] += 1
-            assert int(data["metadata"]["resourceVersion"]) == versions[name]
+            new_rv = int(data["metadata"]["resourceVersion"])
+            assert new_rv > versions[name], (name, versions[name], new_rv)
+            versions[name] = new_rv
             conn.request("GET",path,headers=headers)
             response = conn.getresponse()
             assert response.status == 200 and len(json.loads(response.read())["items"]) == 2

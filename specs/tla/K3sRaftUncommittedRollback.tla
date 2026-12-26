@@ -65,7 +65,7 @@ FollowerStage(l, f) ==
     /\ term[f] <= term[l]
     /\ stagedIdx[l] > commitIdx[l]
     /\ (stagedIdx[f] /= stagedIdx[l] \/ stagedTerm[f] /= stagedTerm[l])
-    /\ stagedIdx[l] >= commitIdx[f]
+    /\ stagedIdx[l] > commitIdx[f]
     /\ term' = [term EXCEPT ![f] = term[l]]
     /\ role' = [role EXCEPT ![f] = "follower"]
     /\ stagedIdx' = [stagedIdx EXCEPT ![f] = stagedIdx[l]]
@@ -80,7 +80,7 @@ LeaderCommitQuorum(l) ==
     /\ stagedTerm[l] = term[l]
     /\ LET idx == stagedIdx[l]
            t == stagedTerm[l]
-           holders == {s \in Servers : stagedIdx[s] >= idx /\ stagedTerm[s] = t}
+           holders == {s \in Servers : (stagedIdx[s] >= idx /\ stagedTerm[s] = t) \/ commitIdx[s] >= idx}
        IN
         /\ Quorum(holders)
         /\ commitIdx' = [commitIdx EXCEPT ![l] = idx]
@@ -97,7 +97,7 @@ LeaderRollbackMinority(l) ==
     /\ stagedOrigin[l] = "self"
     /\ LET idx == stagedIdx[l]
            t == stagedTerm[l]
-           holders == {s \in Servers : stagedIdx[s] >= idx /\ stagedTerm[s] = t}
+           holders == {s \in Servers : (stagedIdx[s] >= idx /\ stagedTerm[s] = t) \/ commitIdx[s] >= idx}
        IN
         /\ ~Quorum(holders)
         /\ stagedIdx' = [stagedIdx EXCEPT ![l] = commitIdx[l]]
@@ -114,8 +114,8 @@ FollowerApplyCommitted(l, f) ==
     /\ commitIdx[f] < commitIdx[l]
     /\ term' = [term EXCEPT ![f] = term[l]]
     /\ role' = [role EXCEPT ![f] = "follower"]
-    /\ stagedIdx' = [stagedIdx EXCEPT ![f] = IF commitIdx[l] > stagedIdx[f] THEN commitIdx[l] ELSE stagedIdx[f]]
-    /\ stagedTerm' = [stagedTerm EXCEPT ![f] = IF commitIdx[l] > stagedIdx[f] THEN commitTerm[l] ELSE stagedTerm[f]]
+    /\ stagedIdx' = [stagedIdx EXCEPT ![f] = IF commitIdx[l] >= stagedIdx[f] THEN commitIdx[l] ELSE stagedIdx[f]]
+    /\ stagedTerm' = [stagedTerm EXCEPT ![f] = IF commitIdx[l] >= stagedIdx[f] THEN commitTerm[l] ELSE stagedTerm[f]]
     /\ stagedOrigin' = [stagedOrigin EXCEPT ![f] = IF commitIdx[l] >= stagedIdx[f] THEN "none" ELSE stagedOrigin[f]]
     /\ commitIdx' = [commitIdx EXCEPT ![f] = commitIdx[l]]
     /\ commitTerm' = [commitTerm EXCEPT ![f] = commitTerm[l]]
@@ -139,6 +139,38 @@ ElectNewLeader(c, V) ==
         /\ stagedOrigin' = [stagedOrigin EXCEPT ![c] = IF stagedIdx[c] > commitIdx[c] THEN "inherited" ELSE "none"]
     /\ UNCHANGED <<stagedIdx, commitIdx, commitTerm, committedEver>>
 
+\* Phase 2 AppendEntries (no snapshot payload): Follower applies local .raft-staged.db ONLY
+\* when (stagedIdx, stagedTerm) exactly match leader's committed (commitIdx, commitTerm).
+FollowerApplyStagedPhase2(l, f) ==
+    /\ role[l] = "leader"
+    /\ f /= l
+    /\ term[f] <= term[l]
+    /\ commitIdx[f] < commitIdx[l]
+    /\ stagedIdx[f] = commitIdx[l]
+    /\ stagedTerm[f] = commitTerm[l]
+    /\ term' = [term EXCEPT ![f] = term[l]]
+    /\ role' = [role EXCEPT ![f] = "follower"]
+    /\ stagedOrigin' = [stagedOrigin EXCEPT ![f] = "none"]
+    /\ commitIdx' = [commitIdx EXCEPT ![f] = commitIdx[l]]
+    /\ commitTerm' = [commitTerm EXCEPT ![f] = commitTerm[l]]
+    /\ UNCHANGED <<stagedIdx, stagedTerm, committedEver>>
+
+\* Concurrent /sync snapshot pull: serves ONLY leader's committed snapshot (never uncommitted
+\* stagedIdx) and updates follower monotonically under g_meta_mutex.
+FollowerSyncSnapshot(l, f) ==
+    /\ role[l] = "leader"
+    /\ f /= l
+    /\ (term[l] > term[f] \/ (term[l] = term[f] /\ commitIdx[l] > commitIdx[f]))
+    /\ commitIdx[l] > 0
+    /\ term' = [term EXCEPT ![f] = term[l]]
+    /\ role' = [role EXCEPT ![f] = "follower"]
+    /\ stagedIdx' = [stagedIdx EXCEPT ![f] = IF commitIdx[l] >= stagedIdx[f] THEN commitIdx[l] ELSE stagedIdx[f]]
+    /\ stagedTerm' = [stagedTerm EXCEPT ![f] = IF commitIdx[l] >= stagedIdx[f] THEN commitTerm[l] ELSE stagedTerm[f]]
+    /\ stagedOrigin' = [stagedOrigin EXCEPT ![f] = IF commitIdx[l] >= stagedIdx[f] THEN "none" ELSE stagedOrigin[f]]
+    /\ commitIdx' = [commitIdx EXCEPT ![f] = commitIdx[l]]
+    /\ commitTerm' = [commitTerm EXCEPT ![f] = commitTerm[l]]
+    /\ UNCHANGED <<committedEver>>
+
 Done ==
     /\ \A s \in Servers : commitIdx[s] = MaxIdx
     /\ UNCHANGED vars
@@ -149,6 +181,8 @@ Next ==
     \/ \E l \in Servers : LeaderCommitQuorum(l)
     \/ \E l \in Servers : LeaderRollbackMinority(l)
     \/ \E l, f \in Servers : FollowerApplyCommitted(l, f)
+    \/ \E l, f \in Servers : FollowerApplyStagedPhase2(l, f)
+    \/ \E l, f \in Servers : FollowerSyncSnapshot(l, f)
     \/ \E c \in Servers, V \in SUBSET Servers : ElectNewLeader(c, V)
     \/ Done
 
@@ -169,6 +203,11 @@ CommittedDurablyHeldByQuorum ==
 NoDuplicateLeaderPerTerm ==
     \A s1, s2 \in Servers :
         (role[s1] = "leader" /\ role[s2] = "leader" /\ term[s1] = term[s2]) => s1 = s2
+
+\* 5. Phase 2 / Sync safety: committed entry term never mismatches matching staged term.
+NoCrossTermStagedApply ==
+    \A s \in Servers :
+        commitIdx[s] > 0 => (stagedIdx[s] = commitIdx[s] => stagedTerm[s] = commitTerm[s])
 
 Spec == Init /\ [][Next]_vars
 ====

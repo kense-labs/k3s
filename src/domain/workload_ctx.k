@@ -32,6 +32,8 @@ struct PodSecurityPosture {
     unconfined_seccomp: bool = false,
     unmasked_proc: bool = false,
     unsafe_sysctls: bool = false,
+    restricted_unsafe_caps: bool = false,
+    sub_restricted_violation: bool = false,
 }
 
 @kboot_ddd::Policy("pod", "pod_security_admission")
@@ -43,6 +45,9 @@ fn spec_pod_security(ns_level: const u8[:], posture: const PodSecurityPosture&) 
         return kboot_ddd::spec_fail("hostNetwork is forbidden in baseline and restricted namespaces");
     }
     if ns_level != "privileged" {
+        if posture.has_host_path {
+            return kboot_ddd::spec_fail("hostPath volumes are forbidden in baseline and restricted namespaces");
+        }
         if posture.unsafe_caps {
             return kboot_ddd::spec_fail("non-baseline Linux capabilities are forbidden in baseline and restricted namespaces");
         }
@@ -57,11 +62,14 @@ fn spec_pod_security(ns_level: const u8[:], posture: const PodSecurityPosture&) 
         }
     }
     if ns_level == "restricted" {
-        if posture.has_host_path {
-            return kboot_ddd::spec_fail("hostPath volumes are forbidden in restricted namespaces");
-        }
         if posture.has_host_port {
             return kboot_ddd::spec_fail("hostPort is forbidden in restricted namespaces");
+        }
+        if posture.restricted_unsafe_caps {
+            return kboot_ddd::spec_fail("restricted namespaces only allow NET_BIND_SERVICE and require dropping ALL capabilities when configured");
+        }
+        if posture.sub_restricted_violation {
+            return kboot_ddd::spec_fail("sidecar and init containers must satisfy restricted PodSecurity policy");
         }
     }
     if posture.uid < -1 || posture.uid > 2147483647 || posture.gid < -1 || posture.gid > 2147483647 ||
@@ -157,6 +165,8 @@ struct PodAggregate {
     pod_ip6: u8[..63] = "",
     owner_name: u8[..63] = "",
     ready: i64 = 1,
+    rv: i64 = 0,
+    managed_fields_json: u8[..4095] = "[]",
 }
 
 fn pod_create(ns: const cluster_ctx::NamespaceAggregate&, name: const u8[:],
@@ -233,16 +243,26 @@ fn pod_create(ns: const cluster_ctx::NamespaceAggregate&, name: const u8[:],
 fn pod_schedule(pod: PodAggregate&, node: const cluster_ctx::NodeAggregate&,
                 active_pods_on_node: i64, now_ms: i64,
                 events: kboot_ddd::EventCollector&,
-                corr: const kboot_ddd::CorrelationContext&) -> kboot_ddd::DomainError {
+                corr: const kboot_ddd::CorrelationContext&,
+                allow_unschedulable: bool = false) -> kboot_ddd::DomainError {
     if pod.deletion_timestamp_ms > 0 || pod.phase[..] == "Terminating" {
         return kboot_ddd::err_invariant("pod_terminating", "cannot schedule a terminating pod");
     }
     if pod.phase[..] != "Pending" || pod.node_name.len > 0 {
         return kboot_ddd::err_conflict("already_scheduled", "pod is already bound to a node");
     }
-    let ns_ok = cluster_ctx::spec_node_schedulable(node, active_pods_on_node, now_ms);
-    if !ns_ok.satisfied {
-        return kboot_ddd::err_invariant("node_unschedulable", ns_ok.reason[..]);
+    if allow_unschedulable {
+        if !node.ready || now_ms > node.lease_expires_at_ms {
+            return kboot_ddd::err_invariant("node_unschedulable", "node is NotReady or lease expired");
+        }
+        if active_pods_on_node >= node.capacity_pods {
+            return kboot_ddd::err_invariant("node_unschedulable", "node pod capacity exhausted");
+        }
+    } else {
+        let ns_ok = cluster_ctx::spec_node_schedulable(node, active_pods_on_node, now_ms);
+        if !ns_ok.satisfied {
+            return kboot_ddd::err_invariant("node_unschedulable", ns_ok.reason[..]);
+        }
     }
     pod.node_name = node.name;
     pod.node_uid = node.meta.id;
@@ -687,12 +707,44 @@ fn host_path_overlaps(path: const u8[:], sensitive: const u8[:]) -> bool {
     return host_path_overlap_gate(host_path_matches_prefix(path, sensitive), host_path_matches_prefix(sensitive, path));
 }
 
-fn host_path_allowed(path: const u8[:], blocked_root: const u8[:] = "") -> bool {
-    if path.len == 0 || contains(path, 0) { return false; }
+// Pure single-byte containment gate for CRI mount descriptor fields (forbids NUL, control chars < 0x20 including \t/\n/\r, and DEL 0x7f).
+fn mount_byte_safe(b: u8) -> bool
+    ensures no_ctrl: b >= 32 || !result
+    ensures no_del: b != 127 || !result
+    ensures exact: result == (b >= 32 && b != 127)
+{
+    return b >= 32 && b != 127;
+}
+
+fn mount_field_safe(s: const u8[:]) -> bool {
+    if s.len == 0 { return false; }
+    for i in s.len {
+        if !mount_byte_safe(s[i]) { return false; }
+    }
+    return true;
+}
+
+fn host_path_in_allow_list(path: const u8[:], allow_prefixes: const u8[:]) -> bool {
+    if allow_prefixes.len == 0 { return true; }
+    var pos: i64 = 0;
+    while pos < allow_prefixes.len {
+        var end = pos;
+        while end < allow_prefixes.len && allow_prefixes[end] != ',' { end += 1; }
+        let pfx = trim(allow_prefixes[pos..end]);
+        if pfx.len > 1 && pfx[0] == '/' && host_path_matches_prefix(path, pfx) { return true; }
+        pos = end + 1;
+    }
+    return false;
+}
+
+fn host_path_allowed(path: const u8[:], blocked_root: const u8[:] = "", allow_prefixes: const u8[:] = "") -> bool {
+    if !mount_field_safe(path) { return false; }
     let is_abs = path[0] == '/';
     let has_dotdot = find(path, "/../") >= 0 || ends_with(path, "/..") || path == "..";
     let is_root = path == "/";
     let sens = host_path_overlaps(path, "/var/lib/rancher/k3s") ||
+               host_path_overlaps(path, "/var/lib/kubelet") ||
+               host_path_overlaps(path, "/var/spool/cron") ||
                host_path_overlaps(path, "/etc/rancher/k3s") ||
                host_path_overlaps(path, "/etc/kubernetes") ||
                host_path_overlaps(path, "/etc/ssh") ||
@@ -700,13 +752,22 @@ fn host_path_allowed(path: const u8[:], blocked_root: const u8[:] = "") -> bool 
                host_path_overlaps(path, "/etc/shadow") ||
                host_path_overlaps(path, "/etc/gshadow") ||
                host_path_overlaps(path, "/etc/sudoers") ||
+               host_path_overlaps(path, "/etc/sudoers.d") ||
+               host_path_overlaps(path, "/etc/cron.d") ||
+               host_path_overlaps(path, "/etc/ld.so.preload") ||
+               host_path_overlaps(path, "/etc/systemd") ||
+               host_path_overlaps(path, "/usr") ||
+               host_path_overlaps(path, "/home") ||
                host_path_overlaps(path, "/proc") ||
                host_path_overlaps(path, "/sys") ||
                host_path_overlaps(path, "/dev") ||
                host_path_overlaps(path, "/root") ||
                host_path_overlaps(path, "/run") ||
                host_path_overlaps(path, "/var/run") ||
-               (blocked_root.len > 0 && host_path_overlaps(path, blocked_root));
+               host_path_overlaps(path, "/tmp/k3s-storage") ||
+               starts_with(path, "/tmp/knix-pod-") ||
+               (blocked_root.len > 0 && host_path_overlaps(path, blocked_root)) ||
+               !host_path_in_allow_list(path, allow_prefixes);
     return host_path_policy_ok(is_abs, has_dotdot, is_root, sens);
 }
 

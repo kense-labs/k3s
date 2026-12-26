@@ -1,0 +1,3 @@
+K_VERIFY_LOCK_V1
+FN	cluster_ctx::relay_node_grant_matches	none	1d121980e14c43b0f6b6899f815ba21359ad8ca3d4f39e43a80ff49a28f15142	flags=none|ens:requires_node_role=(cluster_ctx::is_node_role || !cluster_ctx::result)|ens:requires_bound_identity=(cluster_ctx::has_bound_node || !cluster_ctx::result)|ens:requires_match=((cluster_ctx::name_matches && cluster_ctx::uid_matches) || !cluster_ctx::result)|ens:exact=(cluster_ctx::result == (((cluster_ctx::is_node_role && cluster_ctx::has_bound_node) && cluster_ctx::name_matches) && cluster_ctx::uid_matches))
+BUNDLE_SHA256	4b01947c7f7631414357b01961052f3dfd49ab078e9d208ac2362aa51d4d9c2e

@@ -127,12 +127,17 @@ fn configmap_update(cm: ConfigMapAggregate&, data_json: const u8[:], immutable: 
 @kboot_ddd::Aggregate("Secret", "configuration")
 struct SecretAggregate {
     labels_json: u8[..511] = "{}",
+    annotations_json: u8[..4095] = "{}",
+    finalizers_json: u8[..511] = "[]",
+    owner_refs_json: u8[..2047] = "[]",
+    managed_fields_json: u8[..4095] = "[]",
     meta: kboot_ddd::AggregateMeta = kboot_ddd::AggregateMeta { .. },
     ns: u8[..63] = "default",
     name: u8[..253] = "",
     secret_type: u8[..127] = "Opaque",
     encrypted_blob: u8[..255] = "",
     key_id: u8[..31] = "k1",
+    rv: i64 = 0,
     immutable: bool = false,
 }
 

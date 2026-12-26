@@ -374,25 +374,35 @@ fn container_config(pod: const workload_ctx::PodAggregate&, cm: const u8[:], sec
             while me < bind.len && bind[me] != '\n' { me += 1; }
             let line = bind[mp..me];
             mp = me + 1;
-            var t1: i64 = -1; var t2: i64 = -1; var t3: i64 = -1;
+            if line.len == 0 { continue; }
+            var t1: i64 = -1; var t2: i64 = -1; var t3: i64 = -1; var extra_tab = false;
             for ti in line.len {
                 if line[ti] == '\t' {
                     if t1 < 0 { t1 = ti; }
                     else if t2 < 0 { t2 = ti; }
-                    else if t3 < 0 { t3 = ti; break; }
+                    else if t3 < 0 { t3 = ti; }
+                    else { extra_tab = true; break; }
                 }
             }
-            if t1 > 0 && t2 > t1 + 1 && t3 > t2 + 1 && t3 + 1 < line.len {
-                let target_c = line[..t1];
-                if target_c == "*" || target_c == pod.container_name[..] {
-                    var mount: u8[>..] = [];
-                    krun_cri::pb_write_string_field(mount, 1, line[t1 + 1..t2]);
-                    krun_cri::pb_write_string_field(mount, 2, line[t2 + 1..t3]);
-                    if readonly || line[t3 + 1] == '1' {
-                        krun_cri::pb_write_bool_field(mount, 3, true);
-                    }
-                    krun_cri::pb_write_submsg_always(msg, 7, mount[..]);
+            if extra_tab || t1 <= 0 || t2 <= t1 + 1 || t3 <= t2 + 1 || t3 + 2 != line.len { return false; }
+            let target_c = line[..t1];
+            let dst_p = line[t1 + 1..t2];
+            let src_p = line[t2 + 1..t3];
+            let ro_c = line[t3 + 1];
+            if (ro_c != '0' && ro_c != '1') ||
+               !workload_ctx::mount_field_safe(target_c) ||
+               !workload_ctx::mount_field_safe(dst_p) ||
+               !workload_ctx::mount_field_safe(src_p) {
+                return false;
+            }
+            if target_c == "*" || target_c == pod.container_name[..] {
+                var mount: u8[>..] = [];
+                krun_cri::pb_write_string_field(mount, 1, dst_p);
+                krun_cri::pb_write_string_field(mount, 2, src_p);
+                if readonly || ro_c == '1' {
+                    krun_cri::pb_write_bool_field(mount, 3, true);
                 }
+                krun_cri::pb_write_submsg_always(msg, 7, mount[..]);
             }
         }
     } else if bind.len > 0 && pod.mount_path.len > 0 {
@@ -696,6 +706,37 @@ fn sandbox_config(pod: const workload_ctx::PodAggregate&, msg: u8[>..]&, cluster
                     pi .= pi.next;
                 }
             }
+            // Emit hostPorts declared on sidecars and initContainers (native sidecars) as well.
+            let sub_lists = ["sidecars", "initContainers"];
+            for lk in sub_lists {
+                let slist = json::member(pr, lk);
+                if !slist { continue; }
+                var sci .= slist.first;
+                while sci {
+                    let spn = json::member(sci, "ports");
+                    if spn && spn.first {
+                        var pi .= spn.first;
+                        while pi {
+                            let cp_v, cpok = json::as_i64(json::member(pi, "containerPort"));
+                            let hp_v, hpok = json::as_i64(json::member(pi, "hostPort"));
+                            if cpok && cp_v > 0 && hpok && hp_v > 0 {
+                                let proto_s = pod_wire::field(pi, "protocol");
+                                let hip_s = pod_wire::field(pi, "hostIP");
+                                let proto_i: i64 = if proto_s == "UDP" { 1 } else if proto_s == "SCTP" { 2 } else { 0 };
+                                var port: u8[>..] = [];
+                                if proto_i > 0 { krun_cri::pb_write_int64_field(port, 1, proto_i); }
+                                krun_cri::pb_write_int64_field(port, 2, cp_v);
+                                krun_cri::pb_write_int64_field(port, 3, hp_v);
+                                if hip_s.len > 0 { krun_cri::pb_write_string_field(port, 4, hip_s); }
+                                krun_cri::pb_write_submsg_always(msg, 5, port[..]);
+                                emitted_port = true;
+                            }
+                            pi .= pi.next;
+                        }
+                    }
+                    sci .= sci.next;
+                }
+            }
         }
     }
     if !emitted_port && pod.host_port > 0 && pod.container_port > 0 {
@@ -817,7 +858,8 @@ fn lock_receipts(rt: const RuntimeClient&, start_lock: kboot_orm::Db&) -> bool {
 }
 
 fn ensure_image_local(rt: const RuntimeClient&, img_ref: const u8[:],
-                      policy: const u8[:] = "IfNotPresent", refresh: bool = false) -> bool {
+                      policy: const u8[:] = "IfNotPresent", refresh: bool = false,
+                      pull_auth: const u8[:] = "") -> bool {
     if img_ref.len == 0 || (policy.len > 0 && policy != "Always" && policy != "Never" &&
                            policy != "IfNotPresent") { return false; }
     let always = policy == "Always";
@@ -834,21 +876,92 @@ fn ensure_image_local(rt: const RuntimeClient&, img_ref: const u8[:],
         }
     }
     if !workload_ctx::pull_volume_image(refresh,always,never,present) { return refresh || present; }
+    var pull_req: u8[>..] = [];
+    if req.len == 0 {
+        krun_cri::pb_write_string_field(image, 1, img_ref);
+        krun_cri::pb_write_submsg_always(req, 1, image[..]);
+    }
+    pull_req.append(req[..]);
+    if pull_auth.len > 0 { krun_cri::pb_write_submsg_always(pull_req, 2, pull_auth); }
     resp.clear(); err.clear();
-    if rpc(rt,"PullImage",req[..],resp,err) != 0 || !value(resp[..],1,image,true) { return false; }
+    if rpc(rt,"PullImage",pull_req[..],resp,err) != 0 || !value(resp[..],1,image,true) { return false; }
     resp.clear(); err.clear();
     return rpc(rt,"ImageStatus",req[..],resp,err) == 0 && value(resp[..],1,image,true);
+}
+
+fn eval_sub_startup_probe(rt: const RuntimeClient&, cid: const u8[:], pod: const workload_ctx::PodAggregate&,
+                          sc: json::Node?, probe: json::Node?) -> bool {
+    guard probe else { return true; }
+    let ex_p = json::member(probe, "exec");
+    if ex_p {
+        let cmd_n = json::member(ex_p, "command");
+        if !cmd_n || !cmd_n.first { return false; }
+        var cmd_j: u8[>..] = [];
+        pod_wire::append_raw_json(cmd_n, cmd_j, 0);
+        if cmd_j.len < 2 || cmd_j[0] != '[' { return false; }
+        var ob: u8[>..] = []; var eb: u8[>..] = []; var ec: i64 = 1;
+        let lerr = exec_container_argv(rt, cid, pod.meta.id[..], pod.node_name[..], cmd_j[..], ob, eb, ec, pod.node_uid[..]);
+        return !kboot_ddd::is_err(lerr) && ec == 0;
+    }
+    let ts = json::member(probe, "tcpSocket");
+    let hg = json::member(probe, "httpGet");
+    let pnode = if ts { json::member(ts, "port") } else if hg { json::member(hg, "port") } else { null };
+    var port: i64 = 0;
+    if pnode {
+        let pv, pok = json::as_i64(pnode);
+        if pok && pv >= 1 && pv <= 65535 { port = pv; }
+        else {
+            let pnm, sok = json::as_string(pnode);
+            let cports = if sok && pnm.len > 0 && sc { json::member(sc, "ports") } else { null };
+            if cports {
+                var pi .= cports.first;
+                while pi {
+                    if pod_wire::field(pi, "name") == pnm {
+                        let cp, cpok = json::as_i64(json::member(pi, "containerPort"));
+                        if cpok && cp >= 1 && cp <= 65535 { port = cp; break; }
+                    }
+                    pi .= pi.next;
+                }
+            }
+        }
+    }
+    if port < 1 || port > 65535 { return false; }
+    let fd = dial_pod_tcp(rt, cid, pod.meta.id[..], pod.node_name[..], pod.pod_ip[..], port as! i32, pod.node_uid[..]);
+    if fd <= 0 { return false; }
+    defer net::close(fd);
+    if ts { return true; }
+    if hg {
+        let raw_path = pod_wire::field(hg, "path");
+        let path: const u8[:] = if raw_path.len > 0 { raw_path } else { "/" };
+        let to_s, to_ok = json::as_i64(json::member(probe, "timeoutSeconds"));
+        let to_ms: i32 = if to_ok && to_s > 0 && to_s <= 60 { (to_s * 1000) as! i32 } else { 1500 };
+        let _ = net::set_timeout(fd, to_ms, to_ms);
+        var req: u8[>..] = [];
+        format(req, "GET ", path, " HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        if !net::write_all(fd, req[..]) { return false; }
+        var resp: u8[>..] = [];
+        let n = net::read(fd, resp, 512);
+        if n < 12 || !starts_with(resp[..], "HTTP/") { return false; }
+        let sp = find(resp[..], " ");
+        if sp < 0 || sp + 4 > resp.len { return false; }
+        let code, cok = parse_int(resp[sp + 1..sp + 4]);
+        return cok && code >= 200 && code < 400;
+    }
+    return true;
 }
 
 fn run_sub_container(rt: const RuntimeClient&, sid: const u8[:], sandbox: const u8[:],
                      base_pod: const workload_ctx::PodAggregate&, sc: json::Node?,
                      cm: const u8[:], secret: const u8[:], bind: const u8[:], node_ip: const u8[:],
-                     readonly: bool, sa_dir: const u8[:], wait_exit: bool, exit_code_out: i64&) -> bool {
+                     readonly: bool, sa_dir: const u8[:], wait_exit: bool, exit_code_out: i64&,
+                     pull_auth: const u8[:] = "") -> bool {
     exit_code_out = -1;
     guard sc else { return false; }
     let img = pod_wire::field(sc, "image");
     let nm = pod_wire::field(sc, "name");
-    if img.len == 0 || !ensure_image_local(rt, img) { return false; }
+    let ipp_raw = pod_wire::field(sc, "imagePullPolicy");
+    let ipp: const u8[:] = if ipp_raw.len > 0 { ipp_raw } else { "IfNotPresent" };
+    if img.len == 0 || !ensure_image_local(rt, img, ipp, false, pull_auth) { return false; }
     var cmd: u8[>..] = []; var args: u8[>..] = []; var env: u8[>..] = [];
     if !pod_wire::serialize_str_array(json::member(sc, "command"), cmd) { return false; }
     if !pod_wire::serialize_str_array(json::member(sc, "args"), args) { return false; }
@@ -859,6 +972,47 @@ fn run_sub_container(rt: const RuntimeClient&, sid: const u8[:], sandbox: const 
     sub.command = kboot_ddd::clip(cmd[..], 4095);
     sub.args = kboot_ddd::clip(args[..], 4095);
     sub.env_json = kboot_ddd::clip(env[..], 1023);
+    // Apply per-container securityContext (overlays Pod-level securityContext without leaking primary container settings).
+    let sc_sec = json::member(sc, "securityContext");
+    if sc_sec {
+        if !pod_wire::read_context(sc_sec, false, sub.security) { return false; }
+    }
+    // Scope `sub.extra` resources + terminationMessagePath to THIS sub-container so cgroup limits match the container spec.
+    {
+        var sex: u8[>..] = [];
+        sex.push('{');
+        var sf = true;
+        if base_pod.extra.len > 2 && base_pod.extra[0] == '{' {
+            var bxn: json::Node[>..] = []; var bxb: u8[>..] = [];
+            let bxr, bxe = json::parse(base_pod.extra[..], bxn, bxb);
+            if bxe.len == 0 && bxr {
+                var bf .= bxr.first;
+                while bf {
+                    if bf.key == "hostAliases" || bf.key == "hostname" || bf.key == "subdomain" ||
+                       bf.key == "hostNetwork" || bf.key == "serviceAccountName" || bf.key == "dnsPolicy" {
+                        if !sf { sex.push(','); } sf = false;
+                        json::format_string(sex, bf.key); sex.push(':');
+                        pod_wire::append_raw_json(bf, sex, 0);
+                    }
+                    bf .= bf.next;
+                }
+            }
+        }
+        let sc_res = json::member(sc, "resources");
+        if sc_res && sc_res.first {
+            if !sf { sex.push(','); } sf = false;
+            sex.append("\"resources\":");
+            pod_wire::append_raw_json(sc_res, sex, 0);
+        }
+        let sc_tm = pod_wire::field(sc, "terminationMessagePath");
+        if sc_tm.len > 0 {
+            if !sf { sex.push(','); } sf = false;
+            sex.append("\"terminationMessagePath\":");
+            json::format_string(sex, sc_tm);
+        }
+        sex.push('}');
+        sub.extra = kboot_ddd::clip(sex[..], 65535);
+    }
     if !wait_exit {
         let stdin_v, stdin_ok = json::as_bool(json::member(sc, "stdin"));
         if stdin_ok && stdin_v && sub.args.len == 0 &&
@@ -889,14 +1043,61 @@ fn run_sub_container(rt: const RuntimeClient&, sid: const u8[:], sandbox: const 
     req.clear(); resp.clear(); err.clear();
     krun_cri::pb_write_string_field(req, 1, sc_cid[..]);
     if rpc(rt, "StartContainer", req[..], resp, err) != 0 { return false; }
-    if !wait_exit { return true; }
+    if !wait_exit {
+        // Native sidecar (`initContainers[].restartPolicy: Always`) startupProbe gate:
+        // block subsequent initContainers and main containers until startupProbe succeeds.
+        let sp = json::member(sc, "startupProbe");
+        if pod_wire::field(sc, "restartPolicy") == "Always" && sp {
+            let id_s, id_ok = json::as_i64(json::member(sp, "initialDelaySeconds"));
+            let delay_ms: i64 = if id_ok && id_s > 0 { id_s * 1000 } else { 0 };
+            let ps_v, ps_ok = json::as_i64(json::member(sp, "periodSeconds"));
+            let period_ms: i64 = if ps_ok && ps_v >= 1 { ps_v * 1000 } else { 500 };
+            let ft_v, ft_ok = json::as_i64(json::member(sp, "failureThreshold"));
+            let ft: i64 = if ft_ok && ft_v >= 1 { ft_v } else { 30 };
+            let t0 = kboot_ddd::now_ms();
+            if delay_ms > 0 { sleep_ms(if delay_ms > 60000 { 60000 } else { delay_ms }); }
+            var fails: i64 = 0;
+            while fails < ft {
+                var st = runtime_ctx::ContainerState { .. };
+                let ex, ierr = inspect_container(rt, sc_cid[..], base_pod.meta.id[..], base_pod.node_name[..], st, base_pod.node_uid[..]);
+                if kboot_ddd::is_err(ierr) || !ex || (!st.running && st.status[..] == "exited") {
+                    exit_code_out = if ex { st.exit_code } else { 1 };
+                    return false;
+                }
+                if eval_sub_startup_probe(rt, sc_cid[..], sub, sc, sp) { return true; }
+                fails += 1;
+                if fails >= ft { break; }
+                let _ = t0;
+                sleep_ms(if period_ms > 10000 { 10000 } else { period_ms });
+            }
+            let _ = stop_container(rt, sc_cid[..], 1);
+            return false;
+        }
+        return true;
+    }
+    // Wait for initContainer completion without an arbitrary 30s timeout; honor Pod activeDeadlineSeconds if configured.
+    var deadline_ms: i64 = 0;
+    if base_pod.extra.len > 2 && find(base_pod.extra[..], "\"activeDeadlineSeconds\"") >= 0 {
+        var dn: json::Node[>..] = []; var dbuf: u8[>..] = [];
+        let dr, de = json::parse(base_pod.extra[..], dn, dbuf);
+        if de.len == 0 && dr {
+            let ad, aok = json::as_i64(json::member(dr, "activeDeadlineSeconds"));
+            if aok && ad > 0 { deadline_ms = kboot_ddd::now_ms() + ad * 1000; }
+        }
+    }
     var init_ok = false;
-    for _ in 600 {
+    loop {
         var st = runtime_ctx::ContainerState { .. };
         let ex, ierr = inspect_container(rt, sc_cid[..], base_pod.meta.id[..], base_pod.node_name[..], st, base_pod.node_uid[..]);
-        if !kboot_ddd::is_err(ierr) && ex && !st.running && st.status[..] == "exited" {
+        if kboot_ddd::is_err(ierr) || !ex { break; }
+        if !st.running && st.status[..] == "exited" {
             exit_code_out = st.exit_code;
             init_ok = st.exit_code == 0;
+            break;
+        }
+        if deadline_ms > 0 && kboot_ddd::now_ms() >= deadline_ms {
+            let _ = stop_container(rt, sc_cid[..], 1);
+            exit_code_out = 137;
             break;
         }
         sleep_ms(50);
@@ -906,7 +1107,8 @@ fn run_sub_container(rt: const RuntimeClient&, sid: const u8[:], sandbox: const 
 
 fn create_pod_container(rt: const RuntimeClient&, pod: const workload_ctx::PodAggregate&, cm: const u8[:],
                         secret: const u8[:], bind: const u8[:], node_ip: const u8[:], readonly: bool,
-                        sid: u8[>..]&, cid: u8[>..]&, sa_dir: const u8[:] = "", batch_locked: bool = false) -> i64 {
+                        sid: u8[>..]&, cid: u8[>..]&, sa_dir: const u8[:] = "", batch_locked: bool = false,
+                        pull_auth: const u8[:] = "") -> i64 {
     var config: u8[>..] = []; var sandbox: u8[>..] = [];
     var receipt: u8[>..] = [];
     receipt_path(rt,pod.node_uid[..],pod.meta.id[..],receipt);
@@ -981,7 +1183,7 @@ fn create_pod_container(rt: const RuntimeClient&, pod: const workload_ctx::PodAg
                 while ic {
                     var init_ec: i64 = -1;
                     let is_sidecar_init = pod_wire::field(ic, "restartPolicy") == "Always";
-                    if !run_sub_container(rt, sid[..], sandbox[..], assigned, ic, cm, secret, bind, node_ip, readonly, sa_dir, !is_sidecar_init, init_ec) {
+                    if !run_sub_container(rt, sid[..], sandbox[..], assigned, ic, cm, secret, bind, node_ip, readonly, sa_dir, !is_sidecar_init, init_ec, pull_auth) {
                         if init_ec > 0 {
                             if receipt.len > 0 { let _ = delete_file(receipt[..]); }
                             let clamped_ec = if init_ec > 999 { 999 } else { init_ec };
@@ -1032,7 +1234,7 @@ fn launch_container(rt: const RuntimeClient&, pod: const workload_ctx::PodAggreg
 // One outstanding pull per server. The worker owns no DB or Pod state;
 // only a fresh reconciliation can create a sandbox after ImageStatus succeeds.
 struct PullSlot { available: bool }
-struct PullRequest { image: u8[..255] = "" }
+struct PullRequest { image: u8[..255] = "", pull_auth: u8[..2047] = "" }
 
 thread_fn pull_worker(path: u8[]) {
     let client = RuntimeClient { socket_path: kboot_ddd::clip(path[..],255), .. };
@@ -1044,7 +1246,9 @@ thread_fn pull_worker(path: u8[]) {
         var resp: u8[>..] = []; var err: u8[>..] = [];
         krun_cri::pb_write_string_field(image,1,job.image[..]);
         krun_cri::pb_write_submsg_always(req,1,image[..]);
+        if job.pull_auth.len > 0 { krun_cri::pb_write_submsg_always(req, 2, job.pull_auth[..]); }
         let _ = rpc(client,"PullImage",req[..],resp,err);
+        let _ = trim_memory();
     }
 }
 
@@ -1118,8 +1322,15 @@ fn prepare_pod_container(rt: const RuntimeClient&, pod: const workload_ctx::PodA
         krun_cri::pb_write_submsg_always(req,1,image[..]);
         pull_req.append(req[..]);
         if pull_auth.len > 0 { krun_cri::pb_write_submsg_always(pull_req, 2, pull_auth); }
-        if pull_policy[..] == "Always" && !rt.background_pull {
-            let _ = rpc(rt,"PullImage",pull_req[..],resp,err);
+        if pull_policy[..] == "Always" {
+            if rt.background_pull {
+                let _, available = qpoll<PullSlot>();
+                if available { qput(PullRequest { image: pod.image, pull_auth: kboot_ddd::clip(pull_auth, 2047) }); }
+                resp.clear(); err.clear();
+                if rpc(rt,"ImageStatus",req[..],resp,err) != 0 || !value(resp[..],1,image) { return -1; }
+            } else {
+                if rpc(rt,"PullImage",pull_req[..],resp,err) != 0 { st.image_rejected = true; return -1; }
+            }
         }
         resp.clear(); err.clear();
         if rpc(rt,"ImageStatus",req[..],resp,err) != 0 { return -1; }
@@ -1127,7 +1338,7 @@ fn prepare_pod_container(rt: const RuntimeClient&, pod: const workload_ctx::PodA
             if pull_policy[..] == "Never" { st.image_rejected = true; return -1; }
             if rt.background_pull {
                 let _, available = qpoll<PullSlot>();
-                if available { qput(PullRequest { image: pod.image }); }
+                if available { qput(PullRequest { image: pod.image, pull_auth: kboot_ddd::clip(pull_auth, 2047) }); }
                 return -1;
             }
             if rpc(rt,"PullImage",pull_req[..],resp,err) != 0 { st.image_rejected = true; return -1; }
@@ -1135,7 +1346,7 @@ fn prepare_pod_container(rt: const RuntimeClient&, pod: const workload_ctx::PodA
     }
     var cleanup = true;
     defer { if cleanup && sid.len > 0 { let _ = remove_sandbox(rt,sid[..]); } }
-    let crc = create_pod_container(rt,pod,cm,secret,bind,node_ip,false,sid,cid,sa_dir,batch_locked);
+    let crc = create_pod_container(rt,pod,cm,secret,bind,node_ip,false,sid,cid,sa_dir,batch_locked,pull_auth);
     if crc <= -1000 {
         let raw_if = -(crc + 1000);
         let f_idx = raw_if / 1000;
@@ -1159,7 +1370,8 @@ fn prepare_pod_container(rt: const RuntimeClient&, pod: const workload_ctx::PodA
 fn finish_pod_launch(rt: const RuntimeClient&, pod: const workload_ctx::PodAggregate&,
                      sid: const u8[:], cid: const u8[:], cm: const u8[:],
                      secret: const u8[:], bind: const u8[:], node_ip: const u8[:],
-                     st: runtime_ctx::ContainerState&, sa_dir: const u8[:] = "") -> bool {
+                     st: runtime_ctx::ContainerState&, sa_dir: const u8[:] = "",
+                     pull_auth: const u8[:] = "") -> bool {
     var cleanup = true;
     defer { if cleanup && sid.len > 0 { let _ = remove_sandbox(rt,sid); } }
     if launch_container(rt,pod,sid[..],cid[..],st,cleanup) != 0 {
@@ -1180,7 +1392,7 @@ fn finish_pod_launch(rt: const RuntimeClient&, pod: const workload_ctx::PodAggre
                 var sc .= sidecars.first;
                 while sc {
                     var sc_ec: i64 = 0;
-                    if !run_sub_container(rt, sid, sbox[..], sc_pod, sc, cm, secret, bind, node_ip, false, sa_dir, false, sc_ec) {
+                    if !run_sub_container(rt, sid, sbox[..], sc_pod, sc, cm, secret, bind, node_ip, false, sa_dir, false, sc_ec, pull_auth) {
                         print("k3s cri: sidecar failed for ", pod.ns[..], "/", pod.name[..], "\n");
                         cleanup = true;
                         return false;
@@ -1200,7 +1412,7 @@ fn start_pod(rt: const RuntimeClient&, pod: const workload_ctx::PodAggregate&, c
     let rc = prepare_pod_container(rt, pod, cm, secret, bind, node_ip, sid, cid, st, sa_dir, pull_auth);
     if rc == 1 { return true; }
     if rc != 0 { return false; }
-    return finish_pod_launch(rt, pod, sid[..], cid[..], cm, secret, bind, node_ip, st, sa_dir);
+    return finish_pod_launch(rt, pod, sid[..], cid[..], cm, secret, bind, node_ip, st, sa_dir, pull_auth);
 }
 
 fn start_ephemeral_container(rt: const RuntimeClient&, pod: const workload_ctx::PodAggregate&,
@@ -1556,15 +1768,33 @@ fn list_owned(rt: const RuntimeClient&, node: const u8[:], node_uid: const u8[:]
     return true;
 }
 
+thread_fn stop_container_worker(rt: RuntimeClient, cid: u8[..127], grace_sec: i64) {
+    let _ = stop_container(rt, cid[..], grace_sec);
+}
+
 fn cleanup_pod(rt: const RuntimeClient&, node: const u8[:], node_uid: const u8[:], uid: const u8[:], grace_sec: i64 = 0) -> bool {
     if uid.len == 0 { return false; }
     // Run graceful StopContainer BEFORE acquiring .k3s-start.db lock so a 30s grace period
-    // never blocks concurrent Pod starts on the same node.
+    // never blocks concurrent Pod starts on the same node. Stop multi-containers concurrently!
     if grace_sec > 0 {
         var ctrs: WorkerContainer[>..] = [];
         if worker_inventory(rt, node, node_uid, ctrs, uid) {
-            for ci in ctrs.len {
-                let _ = stop_container(rt, ctrs[ci].cid[..], grace_sec);
+            if ctrs.len == 1 {
+                let _ = stop_container(rt, ctrs[0].cid[..], grace_sec);
+            } else if ctrs.len > 1 {
+                var ci: i64 = 0;
+                while ci < ctrs.len {
+                    var tids: i64[8] = [-1; 8];
+                    var spawned: i64 = 0;
+                    while ci < ctrs.len && spawned < 8 {
+                        let cid_c = ctrs[ci].cid;
+                        let tid = thread_spawn(stop_container_worker, rt, cid_c, grace_sec);
+                        if tid >= 0 { tids[spawned] = tid; spawned += 1; }
+                        else { let _ = stop_container(rt, cid_c[..], grace_sec); }
+                        ci += 1;
+                    }
+                    for w in spawned { let _ = thread_wait(tids[w]); }
+                }
             }
         }
     }
@@ -1583,11 +1813,28 @@ fn cleanup_pod(rt: const RuntimeClient&, node: const u8[:], node_uid: const u8[:
 
 fn read_container_log(st: const runtime_ctx::ContainerState&, out: u8[>..]&) -> kboot_ddd::DomainError {
     var raw: u8[>..] = [];
-    if st.log_path.len == 0 || !os::read_file(st.log_path[..],raw) {
+    if st.log_path.len == 0 {
         return kboot_ddd::err_infra("cri_logs","container log unavailable on this node");
     }
+    let fsize = stat_size(st.log_path[..], false);
+    if fsize < 0 || !os::read_file(st.log_path[..],raw) {
+        return kboot_ddd::err_infra("cri_logs","container log unavailable on this node");
+    }
+    // Bound in-memory tail to 4 MiB and rotate oversized >16 MiB container logs to prevent soak OOM/disk exhaustion.
+    let max_raw_tail: i64 = 4194304;
+    var p: i64 = if raw.len > max_raw_tail { raw.len - max_raw_tail } else { 0 };
+    if p > 0 {
+        while p < raw.len && raw[p] != 10 { p += 1; }
+        if p < raw.len { p += 1; }
+    }
+    if raw.len > 16777216 {
+        let keep_off = if raw.len > 1048576 { raw.len - 1048576 } else { 0 };
+        var kstart = keep_off;
+        while kstart < raw.len && raw[kstart] != 10 { kstart += 1; }
+        if kstart < raw.len { kstart += 1; }
+        let _ = write_file_atomic(st.log_path[..], raw[kstart..]);
+    }
     out.clear();
-    var p: i64 = 0;
     while p < raw.len {
         var e = p;
         while e < raw.len && raw[e] != 10 { e += 1; }

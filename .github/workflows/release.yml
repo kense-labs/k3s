@@ -41,7 +41,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: kense-labs/krun
-          ref: a7f274e21ab0580dfcf375fb66990540fe28d3ef
+          ref: f8e72b31187001655bb6deae21d2cad341a21b82
           path: krun
           persist-credentials: false
       - uses: actions/checkout@v4
@@ -110,7 +110,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: kense-labs/krun
-          ref: a7f274e21ab0580dfcf375fb66990540fe28d3ef
+          ref: f8e72b31187001655bb6deae21d2cad341a21b82
           path: krun
           persist-credentials: false
       - uses: actions/checkout@v4

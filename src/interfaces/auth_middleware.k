@@ -105,6 +105,73 @@ fn verify_bootstrap_secret(db: const kboot_orm::Db&, tok: const u8[:], now_sec: 
     return true;
 }
 
+fn verify_raft_fwd_mac(admin_token: const u8[:], req: const kboot_http::RequestSync&, now_sec: i64) -> bool {
+    if admin_token.len == 0 || kboot_http::req_header(req, "X-Raft-Forwarded") != "1" { return false; }
+    let fmac = trim(kboot_http::req_header(req, "X-Raft-Fwd-Mac"));
+    let fts_s = trim(kboot_http::req_header(req, "X-Raft-Fwd-Ts"));
+    let fts, ts_ok = parse_int(fts_s);
+    if fmac.len == 0 || !ts_ok || now_sec - fts < -30 || now_sec - fts > 30 { return false; }
+    let fcn = trim(kboot_http::req_header(req, "X-Raft-Client-CN"));
+    let forg = trim(kboot_http::req_header(req, "X-Raft-Client-Org"));
+    let fimp_u = trim(kboot_http::req_header(req, "Impersonate-User"));
+    let fimp_g = trim(kboot_http::req_header(req, "Impersonate-Group"));
+    let eff_q: const u8[:] = if req.long_query.len > 0 { req.long_query[..] } else { req.query[..] };
+    var full_target: u8[>..] = [];
+    full_target.append(req.path[..]);
+    if eff_q.len > 0 { full_target.push('?'); full_target.append(eff_q); }
+    var bhash: u8[>..] = [];
+    kboot_auth::sha256_hex(req.body[..], bhash);
+    var mac_in: u8[>..] = [];
+    format(mac_in, "k3s-raft-fwd-v2\n", fts, "\n", req.method[..], "\n", full_target[..], "\n", bhash[..], "\n", fcn, "\n", forg, "\n", fimp_u, "\n", fimp_g);
+    var expected_mac: u8[>..] = [];
+    kboot_auth::hmac_sha256_hex(admin_token, mac_in[..], expected_mac);
+    return ct_str_eq(fmac, expected_mac[..]);
+}
+
+fn is_api_audience(aud: const u8[:]) -> bool {
+    return aud == "https://kubernetes.default.svc.cluster.local" ||
+           aud == "https://kubernetes.default.svc" ||
+           aud == "kubernetes" || aud == "k3s";
+}
+
+fn jwt_audience_matches_api(root: json::Node?, has_aud_out: bool&) -> bool {
+    has_aud_out = false;
+    let an = json::member(root, "aud");
+    if !an { return true; }
+    has_aud_out = true;
+    let s, sok = json::as_string(an);
+    if sok { return is_api_audience(s); }
+    var it .= an.first;
+    while it {
+        let av, aok = json::as_string(it);
+        if aok && is_api_audience(av) { return true; }
+        it .= it.next;
+    }
+    return false;
+}
+
+fn has_unsupported_impersonate_header(req: const kboot_http::RequestSync&) -> bool {
+    if trim(kboot_http::req_header(req, "Impersonate-Uid")).len > 0 { return true; }
+    var p: i64 = 0;
+    let raw = req.raw_hdrs[..];
+    while p < raw.len {
+        var e = p;
+        while e < raw.len && raw[e] != '\n' { e += 1; }
+        let line = raw[p..e];
+        let col = find(line, ":");
+        if col >= 18 {
+            var low: u8[>..] = [];
+            for i in 18 {
+                let c = line[i];
+                low.push(if c >= 'A' && c <= 'Z' { (c + 32) as! u8 } else { c });
+            }
+            if low[..] == "impersonate-extra-" { return true; }
+        }
+        p = e + 1;
+    }
+    return false;
+}
+
 fn authenticate_full(db: const kboot_orm::Db&, req: const kboot_http::RequestSync&,
                      admin_token: const u8[:], jwt_secret: const u8[:],
                      tls_internal_secret: const u8[:], now_sec: i64) -> AuthIdentity {
@@ -127,20 +194,12 @@ fn authenticate_full(db: const kboot_orm::Db&, req: const kboot_http::RequestSyn
         }
     }
 
-    // 1b. Raft Follower-forwarded mTLS identity authenticated by cluster_secret HMAC (never escalated to system:masters).
+    // 1b. Raft Follower-forwarded mTLS identity authenticated by cluster_secret v2 HMAC (ts + body SHA-256 + impersonation).
     if admin_token.len > 0 && kboot_http::req_header(req, "X-Raft-Forwarded") == "1" {
-        let fmac = trim(kboot_http::req_header(req, "X-Raft-Fwd-Mac"));
-        if fmac.len > 0 {
-            let fcn = trim(kboot_http::req_header(req, "X-Raft-Client-CN"));
+        let fcn = trim(kboot_http::req_header(req, "X-Raft-Client-CN"));
+        if fcn.len > 0 {
             let forg = trim(kboot_http::req_header(req, "X-Raft-Client-Org"));
-            var full_target: u8[>..] = [];
-            full_target.append(req.path[..]);
-            if req.query.len > 0 { full_target.push('?'); full_target.append(req.query[..]); }
-            var mac_in: u8[>..] = [];
-            format(mac_in, "k3s-raft-fwd-v1\n", req.method[..], "\n", full_target[..], "\n", fcn, "\n", forg);
-            var expected_mac: u8[>..] = [];
-            kboot_auth::hmac_sha256_hex(admin_token, mac_in[..], expected_mac);
-            if fcn.len > 0 && ct_str_eq(fmac, expected_mac[..]) {
+            if verify_raft_fwd_mac(admin_token, req, now_sec) {
                 var fmid = AuthIdentity {
                     authenticated: true,
                     subject: kboot_ddd::clip(fcn, 127),
@@ -205,19 +264,30 @@ fn authenticate_full(db: const kboot_orm::Db&, req: const kboot_http::RequestSyn
                     return AuthIdentity { .. };
                 }
                 if iss == "k8s/sa" {
-                    // Verify ServiceAccount (and optional bound Pod UID) still exists to enforce revocation on deletion.
+                    // Verify ServiceAccount UID, API audience, and optional bound Pod UID to enforce revocation on recreate/delete.
                     let sa_ns = pod_identity::field(root, "ns");
                     if sa_ns.len == 0 || !starts_with(sub, "system:serviceaccount:") { return AuthIdentity { .. }; }
                     let pfx = str("system:serviceaccount:", sa_ns, ":");
                     if !starts_with(sub, pfx[..]) || sub.len <= pfx.len { return AuthIdentity { .. }; }
                     let sa_nm = sub[pfx.len..];
-                    let st_sa, es = kboot_orm::db_prepare(db, "SELECT 1 FROM k3s_service_accounts WHERE namespace=? AND name=?");
+                    let st_sa, es = kboot_orm::db_prepare(db, "SELECT id FROM k3s_service_accounts WHERE namespace=? AND name=?");
                     if kboot_ddd::is_err(es) { return AuthIdentity { .. }; }
                     let _ = kboot_orm::sqlite_bind_text(st_sa, 1, sa_ns);
                     let _ = kboot_orm::sqlite_bind_text(st_sa, 2, sa_nm);
-                    let sa_ok = kboot_orm::sqlite_step(st_sa) == kboot_orm::SQLITE_ROW;
+                    var db_sa_id: u8[>..] = [];
+                    var sa_ok = false;
+                    if kboot_orm::sqlite_step(st_sa) == kboot_orm::SQLITE_ROW {
+                        sa_ok = true;
+                        let _ = kboot_orm::sqlite_col_text(st_sa, 0, db_sa_id);
+                    }
                     kboot_orm::sqlite_finalize(st_sa);
                     if !sa_ok { return AuthIdentity { .. }; }
+                    let tok_sau = pod_identity::field(root, "saUID");
+                    var has_aud = false;
+                    let aud_ok = jwt_audience_matches_api(root, has_aud);
+                    if !enterprise_ctx::sa_token_audience_ok(has_aud, aud_ok, tok_sau.len > 0, tok_sau == db_sa_id[..]) {
+                        return AuthIdentity { .. };
+                    }
                     let bound_pu = pod_identity::field(root, "pu");
                     if bound_pu.len > 0 {
                         let st_p, ep = kboot_orm::db_prepare(db, "SELECT 1 FROM k3s_pods WHERE id=? AND deletion_timestamp_ms=0");
@@ -243,9 +313,14 @@ fn authenticate_full(db: const kboot_orm::Db&, req: const kboot_http::RequestSyn
 }
 
 fn apply_impersonation(db: const kboot_orm::Db&, req: const kboot_http::RequestSync&, id: AuthIdentity&) {
+    if !id.authenticated { return; }
+    if has_unsupported_impersonate_header(req) {
+        id.impersonation_denied = true;
+        return;
+    }
     let imp_u = trim(kboot_http::req_header(req, "Impersonate-User"));
     let imp_g = trim(kboot_http::req_header(req, "Impersonate-Group"));
-    if (imp_u.len == 0 && imp_g.len == 0) || !id.authenticated { return; }
+    if imp_u.len == 0 && imp_g.len == 0 { return; }
     let is_adm = id.role[..] == "system:masters" || id.role[..] == "admin";
     let user_ok = imp_u.len > 0 && (is_adm ||
         enterprise_service::authorize_dynamic_rbac(db, id.subject[..], "IMPERSONATE", "users", "", id.role[..], imp_u, "", ""));

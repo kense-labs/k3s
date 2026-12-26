@@ -673,7 +673,7 @@ metadata:
 rules:
 - apiGroups: [""]
   resources: ["nodes"]
-  verbs: ["get"]
+  verbs: ["get", "list"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -1383,13 +1383,13 @@ spec:
         api_json(p_https, "PATCH", "/api/v1/namespaces/auto-ns/configmaps/auto-cm", tok,
                  [123], content_type="application/json-patch+json", expected=(422,), ca_path=ca)
         api_json(p_https, "PATCH", "/api/v1/namespaces/auto-ns/secrets/auto-sec", tok,
-                 [{"op": "add", "path": "/stringData/k2", "value": "v2"}],
+                 [{"op": "add", "path": "/stringData", "value": {"k2": "v2"}}],
                  content_type="application/json-patch+json", ca_path=ca)
         sts_pod = "/api/v1/namespaces/auto-ns/pods/web-sts-0"
         _, before_patch = api_json(p_https, "GET", sts_pod, tok, ca_path=ca)
         _, patched = api_json(p_https, "PATCH", "/api/v1/namespaces/auto-ns/pods/web-sts-0", tok,
                  [{"op": "add", "path": "/metadata/labels/patched", "value": "yes"},
-                  {"op": "add", "path": "/metadata/annotations/ann1", "value": "v1"},
+                  {"op": "add", "path": "/metadata/annotations", "value": {"ann1": "v1"}},
                   {"op": "replace", "path": "/metadata/labels/patched", "value": "yes2"},
                   {"op": "remove", "path": "/metadata/labels/patched"}],
                  content_type="application/json-patch+json", ca_path=ca)
@@ -1567,6 +1567,7 @@ spec:
         api_json(p_https, "PUT", "/apis/apiregistration.k8s.io/v1/apiservices/v1beta1.custom.example.com", tok,
                  {"metadata": {"name": "v1beta1.custom.example.com"}, "spec": {"group": "custom.example.com", "version": "v1beta1", "groupPriorityMinimum": 200, "versionPriority": 20}}, ca_path=ca)
         for dpath in [
+            "/apis/apps/v1/namespaces/default/daemonsets/m-ds",
             "/apis/batch/v1/namespaces/default/jobs/m-job",
             "/apis/apps/v1/namespaces/auto-ns/statefulsets/web-sts",
             "/apis/apps/v1/namespaces/auto-ns/deployments/hpa-dep",
@@ -2747,7 +2748,7 @@ def run_block5_m20_m25_parity(tmp: Path, demo_tar: Path, tag: str):
         }, ca_path=ca)
         wait_until(lambda: api_req(np_nodeport, "GET", "/", None, tls=False)[0] == 200, "np-edge /0 allows 127.0.0.1", timeout=10.0)
         api_json(p_https, "DELETE", "/apis/networking.k8s.io/v1/namespaces/m22-ns/networkpolicies/np-edge", tok, ca_path=ca)
-        # 4) Policy with empty podSelector peer ({}) matches any peer (hits enterprise_ctx:612,613,615)
+        # 4) Policy with same-namespace podSelector ({}) must block non-Pod external caller 127.0.0.1
         api_json(p_https, "POST", "/apis/networking.k8s.io/v1/namespaces/m22-ns/networkpolicies", tok, {
             "metadata": {"name": "np-podsel"},
             "spec": {
@@ -2755,8 +2756,9 @@ def run_block5_m20_m25_parity(tmp: Path, demo_tar: Path, tag: str):
                 "ingress": [{"from": [{"podSelector": {}}], "ports": [{"protocol": "TCP", "port": 8080}]}],
             },
         }, ca_path=ca)
-        wait_until(lambda: api_req(np_nodeport, "GET", "/", None, tls=False)[0] == 200, "np-podsel allows 127.0.0.1", timeout=10.0)
+        wait_until(lambda: api_req(np_nodeport, "GET", "/", None, tls=False)[0] == 502, "np-podsel blocks non-Pod 127.0.0.1", timeout=10.0)
         api_json(p_https, "DELETE", "/apis/networking.k8s.io/v1/namespaces/m22-ns/networkpolicies/np-podsel", tok, ca_path=ca)
+        wait_until(lambda: api_req(np_nodeport, "GET", "/", None, tls=False)[0] == 200, "np-podsel deleted restores 127.0.0.1", timeout=10.0)
         api_json(p_https, "DELETE", "/api/v1/namespaces/m22-ns/services/np-svc", tok, ca_path=ca)
         api_json(p_https, "DELETE", "/api/v1/namespaces/m22-ns/pods/np-target", tok, expected=(200, 202, 204), ca_path=ca)
         wait_until(lambda: api_req(p_https, "GET", "/api/v1/namespaces/m22-ns/pods/np-target", tok, ca_path=ca)[0] == 404,
@@ -2825,7 +2827,8 @@ def run_block5_m20_m25_parity(tmp: Path, demo_tar: Path, tag: str):
                 "names": {"plural": "widgets", "kind": "Widget"},
                 "versions": [{
                     "name": "v1", "served": True, "storage": True,
-                    "schema": {"openAPIV3Schema": {"type": "object", "properties": {"spec": {"type": "object", "required": ["size"]}}}},
+                    "subresources": {"status": {}, "scale": {"specReplicasPath": ".spec.replicas", "statusReplicasPath": ".status.replicas"}},
+                    "schema": {"openAPIV3Schema": {"type": "object", "properties": {"spec": {"type": "object", "required": ["size"]}, "status": {"type": "object", "x-kubernetes-preserve-unknown-fields": True}}}},
                 }],
             },
         }, ca_path=ca)
@@ -2921,18 +2924,19 @@ def run_block5_m20_m25_parity(tmp: Path, demo_tar: Path, tag: str):
         wht = threading.Thread(target=_wh_srv, daemon=True)
         wht.start()
         try:
+            wh_ca_b64 = base64.b64encode(ca.read_bytes()).decode()
             api_json(p_https, "POST", "/apis/admissionregistration.k8s.io/v1/mutatingwebhookconfigurations", tok, {
                 "metadata": {"name": "mut-pods"},
                 "webhooks": [{"name": "mut-pods.example.test", "failurePolicy": "Fail",
                               "sideEffects": "None", "admissionReviewVersions": ["v1"],
-                              "clientConfig": {"url": f"https://127.0.0.1:{wh_port}/mutate"},
+                              "clientConfig": {"url": f"https://127.0.0.1:{wh_port}/mutate", "caBundle": wh_ca_b64},
                               "rules": [{"operations": ["CREATE", "UPDATE", "DELETE"], "apiGroups": [""], "apiVersions": ["v1"], "resources": ["pods"]}]}],
             }, ca_path=ca)
             api_json(p_https, "POST", "/apis/admissionregistration.k8s.io/v1/validatingwebhookconfigurations", tok, {
                 "metadata": {"name": "val-cms"},
                 "webhooks": [{"name": "val-cms.example.test", "failurePolicy": "Fail",
                               "sideEffects": "None", "admissionReviewVersions": ["v1"],
-                              "clientConfig": {"url": f"https://127.0.0.1:{wh_port}/validate"},
+                              "clientConfig": {"url": f"https://127.0.0.1:{wh_port}/validate", "caBundle": wh_ca_b64},
                               "rules": [{"operations": ["CREATE", "UPDATE", "DELETE"], "apiGroups": [""], "apiVersions": ["v1"], "resources": ["configmaps"]}]}],
             }, ca_path=ca)
             api_json(p_https, "GET", "/apis/admissionregistration.k8s.io/v1/mutatingwebhookconfigurations", tok, ca_path=ca)
@@ -2967,23 +2971,23 @@ def run_block5_m20_m25_parity(tmp: Path, demo_tar: Path, tag: str):
                      {"metadata": {"name": "forbidden-cm"}, "data": {"a": "1"}}, expected=(403,), ca_path=ca)
             # Test Ignore vs Fail failurePolicy on unreachable port, bad URL, and bad JSON response
             dead_p = free_port()
+            # Empty-host malformed webhook URL is rejected fail-closed at registration time (422)
             api_json(p_https, "POST", "/apis/admissionregistration.k8s.io/v1/validatingwebhookconfigurations", tok, {
                 "metadata": {"name": "badurl-wh"},
                 "webhooks": [{"name": "badurl-wh.example.test", "failurePolicy": "Ignore",
                               "sideEffects": "None", "admissionReviewVersions": ["v1"],
                               "clientConfig": {"url": "https://"},
                               "rules": [{"operations": ["CREATE", "UPDATE", "DELETE"], "apiGroups": [""], "apiVersions": ["v1"], "resources": ["configmaps"]}]}],
-            }, ca_path=ca)
+            }, expected=(422,), ca_path=ca)
             api_json(p_https, "POST", "/apis/admissionregistration.k8s.io/v1/validatingwebhookconfigurations", tok, {
                 "metadata": {"name": "ign-wh"},
                 "webhooks": [{"name": "ign-wh.example.test", "failurePolicy": "Ignore",
                               "sideEffects": "None", "admissionReviewVersions": ["v1"],
-                              "clientConfig": {"url": f"https://127.0.0.1:{dead_p}/v"},
+                              "clientConfig": {"url": f"https://127.0.0.1:{dead_p}/v", "caBundle": wh_ca_b64},
                               "rules": [{"operations": ["CREATE", "UPDATE", "DELETE"], "apiGroups": [""], "apiVersions": ["v1"], "resources": ["configmaps"]}]}],
             }, ca_path=ca)
             api_json(p_https, "POST", "/api/v1/namespaces/m22-ns/configmaps", tok,
                      {"metadata": {"name": "ign-ok"}, "data": {"a": "1"}}, expected=(201,), ca_path=ca)
-            api_json(p_https, "DELETE", "/apis/admissionregistration.k8s.io/v1/validatingwebhookconfigurations/badurl-wh", tok, ca_path=ca)
             api_json(p_https, "DELETE", "/apis/admissionregistration.k8s.io/v1/validatingwebhookconfigurations/ign-wh", tok, ca_path=ca)
             api_json(p_https, "POST", "/apis/admissionregistration.k8s.io/v1/validatingwebhookconfigurations", tok, {
                 "metadata": {"name": "fail-wh"},
@@ -2999,7 +3003,7 @@ def run_block5_m20_m25_parity(tmp: Path, demo_tar: Path, tag: str):
                 "metadata": {"name": "badj-wh"},
                 "webhooks": [{"name": "badj-wh.example.test", "failurePolicy": "Fail",
                               "sideEffects": "None", "admissionReviewVersions": ["v1"],
-                              "clientConfig": {"url": f"https://127.0.0.1:{wh_port}/badjson"},
+                              "clientConfig": {"url": f"https://127.0.0.1:{wh_port}/badjson", "caBundle": wh_ca_b64},
                               "rules": [{"operations": ["CREATE", "UPDATE", "DELETE"], "apiGroups": [""], "apiVersions": ["v1"], "resources": ["configmaps"]}]}],
             }, ca_path=ca)
             api_json(p_https, "POST", "/api/v1/namespaces/m22-ns/configmaps", tok,
@@ -3492,22 +3496,22 @@ def run_block5_m20_m25_parity(tmp: Path, demo_tar: Path, tag: str):
         api_json(p_https, "DELETE", "/apis/autoscaling/v2/namespaces/m22-ns/horizontalpodautoscalers/hpa-live", tok, ca_path=ca)
         api_json(p_https, "DELETE", "/apis/apps/v1/namespaces/m22-ns/deployments/dep-rec", tok, expected=(200, 202, 204), ca_path=ca)
 
-        # M29: K3s native helm.cattle.io/v1 HelmChart reconciler (inline chartContent -> ConfigMap + Deployed status!)
-        api_json(p_https, "POST", "/apis/helm.cattle.io/v1/namespaces/m22-ns/helmcharts", tok, {
+        # M29: K3s native helm.cattle.io/v1 HelmChart reconciler (kube-system scoped per Wave F P0-2)
+        api_json(p_https, "POST", "/apis/helm.cattle.io/v1/namespaces/kube-system/helmcharts", tok, {
             "metadata": {"name": "demo-chart"},
             "spec": {
-                "targetNamespace": "m22-ns",
+                "targetNamespace": "kube-system",
                 "chartContent": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: helm-deployed-cm\ndata:\n  chart: ok\n",
             },
         }, ca_path=ca)
         api_json(p_https, "POST", "/k3s/reconcile", tok, expected=(200,), ca_path=ca)
-        _, h_cm = api_json(p_https, "GET", "/api/v1/namespaces/m22-ns/configmaps/helm-deployed-cm", tok, ca_path=ca)
+        _, h_cm = api_json(p_https, "GET", "/api/v1/namespaces/kube-system/configmaps/helm-deployed-cm", tok, ca_path=ca)
         assert h_cm["data"].get("chart") == "ok", f"HelmChart ConfigMap not deployed: {h_cm}"
-        _, hc_st = api_json(p_https, "GET", "/apis/helm.cattle.io/v1/namespaces/m22-ns/helmcharts/demo-chart", tok, ca_path=ca)
+        _, hc_st = api_json(p_https, "GET", "/apis/helm.cattle.io/v1/namespaces/kube-system/helmcharts/demo-chart", tok, ca_path=ca)
         assert hc_st.get("status", {}).get("phase") == "Deployed", f"HelmChart status not Deployed: {hc_st}"
         api_json(p_https, "POST", "/k3s/reconcile", tok, expected=(200,), ca_path=ca)
-        api_json(p_https, "DELETE", "/apis/helm.cattle.io/v1/namespaces/m22-ns/helmcharts/demo-chart", tok, ca_path=ca)
-        api_json(p_https, "DELETE", "/api/v1/namespaces/m22-ns/configmaps/helm-deployed-cm", tok, ca_path=ca)
+        api_json(p_https, "DELETE", "/apis/helm.cattle.io/v1/namespaces/kube-system/helmcharts/demo-chart", tok, ca_path=ca)
+        api_json(p_https, "DELETE", "/api/v1/namespaces/kube-system/configmaps/helm-deployed-cm", tok, ca_path=ca)
 
         # StatefulSet volumeClaimTemplates + updateStrategy.rollingUpdate.partition
         api_json(p_https, "POST", "/apis/apps/v1/namespaces/m22-ns/statefulsets", tok, {
@@ -3539,18 +3543,25 @@ def run_block5_m20_m25_parity(tmp: Path, demo_tar: Path, tag: str):
 
         # CronJob comma-list schedule + live concurrencyPolicy Forbid & Replace reconciliation!
         for cj_nm, pol in [("cj-forbid", "Forbid"), ("cj-replace", "Replace")]:
-            api_json(p_https, "POST", "/apis/batch/v1/namespaces/m22-ns/jobs", tok, {
-                "metadata": {"name": f"{cj_nm}-active"},
-                "spec": {"template": {"spec": {"containers": [{"name": "c", "image": tag, "command": ["/bin/hello"]}]}}},
-            }, ca_path=ca)
-            api_json(p_https, "POST", "/apis/batch/v1/namespaces/m22-ns/cronjobs", tok, {
+            _, cj_obj = api_json(p_https, "POST", "/apis/batch/v1/namespaces/m22-ns/cronjobs", tok, {
                 "metadata": {"name": cj_nm},
                 "spec": {
                     "schedule": "0-59 0-11,12-23 * * *",
                     "concurrencyPolicy": pol,
+                    "suspend": True,
                     "jobTemplate": {"spec": {"template": {"spec": {"containers": [{"name": "c", "image": tag, "command": ["/bin/hello"]}]}}}},
                 },
             }, ca_path=ca)
+            cj_uid = cj_obj["metadata"]["uid"]
+            api_json(p_https, "POST", "/apis/batch/v1/namespaces/m22-ns/jobs", tok, {
+                "metadata": {
+                    "name": f"{cj_nm}-active",
+                    "ownerReferences": [{"apiVersion": "batch/v1", "kind": "CronJob", "name": cj_nm, "uid": cj_uid, "controller": True}],
+                },
+                "spec": {"template": {"spec": {"containers": [{"name": "c", "image": tag, "command": ["/bin/hello"]}]}}},
+            }, ca_path=ca)
+            api_json(p_https, "PATCH", f"/apis/batch/v1/namespaces/m22-ns/cronjobs/{cj_nm}", tok,
+                     {"spec": {"suspend": False}}, content_type="application/merge-patch+json", ca_path=ca)
             api_json(p_https, "POST", "/k3s/reconcile", tok, expected=(200,), ca_path=ca)
             _, jl = api_json(p_https, "GET", "/apis/batch/v1/namespaces/m22-ns/jobs", tok, ca_path=ca)
             jnames = [j["metadata"]["name"] for j in jl["items"] if j["metadata"]["name"].startswith(cj_nm + "-")]

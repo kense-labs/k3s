@@ -71,6 +71,7 @@ fn csv_contains_or_star(csv: const u8[:], token: const u8[:]) -> bool {
 }
 
 fn http_method_to_verb(method: const u8[:], is_list: bool) -> const u8[:] {
+    if method == "WATCH" { return "watch"; }
     if method == "IMPERSONATE" { return "impersonate"; }
     if method == "ESCALATE" { return "escalate"; }
     if method == "BIND" { return "bind"; }
@@ -168,36 +169,35 @@ fn rbac_role_allows(role: const RbacRoleAggregate&, method: const u8[:],
         }
     }
     let collection = req_name.len == 0 && req_path.len > 0 && resource.len > 0;
-    let v_get = if collection && method == "DELETE" { "deletecollection" }
+    let v_get = if method == "WATCH" { "watch" }
+                else if collection && method == "DELETE" { "deletecollection" }
                 else if collection && method == "GET" { "list" } else { http_method_to_verb(method, false) };
-    let v_list = if resource == "secrets" || req_name.len > 0 { v_get } else { http_method_to_verb(method, true) };
+    let v_list = if method == "WATCH" || resource == "secrets" || req_name.len > 0 { v_get } else { http_method_to_verb(method, true) };
     if role.rules_json.len > 0 {
         var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
         let rules, err = json::parse(role.rules_json[..], nodes, buf);
-        if err.len == 0 && rules {
-            var cur = rules.first;
-            while cur {
-                let verb_arr = json::member(cur, "verbs");
-                let verb_ok = json_array_matches_or_star(verb_arr, v_get) ||
-                              json_array_matches_or_star(verb_arr, v_list) ||
-                              (resource != "secrets" && req_name.len == 0 && method == "GET" && json_array_matches_or_star(verb_arr, "watch"));
-                let nru_arr = json::member(cur, "nonResourceURLs");
-                if verb_ok && nru_arr && rbac_non_resource_gate(resource.len > 0, req_path.len > 0, json_array_matches_or_star(nru_arr, req_path)) {
-                    return true;
-                }
-                let res_arr = json::member(cur, "resources");
-                let ag_arr = json::member(cur, "apiGroups");
-                let rn_arr = json::member(cur, "resourceNames");
-                let res_ok = json_array_matches_or_star(res_arr, resource);
-                // Explicit empty `apiGroups: []` matches NOTHING (fail-closed); only omitted `apiGroups` falls back.
-                let has_ag = ag_arr != null;
-                let ag_ok = rbac_group_allowed(has_ag, json_array_matches_group(ag_arr, api_group));
-                let rn_ok = !rn_arr || !rn_arr.first || (req_name.len > 0 && json_array_matches_or_star(rn_arr, req_name));
-                if res_ok && ag_ok && rn_ok && verb_ok { return true; }
-                cur .= cur.next;
+        if err.len != 0 || !rules { return false; }
+        var cur = rules.first;
+        while cur {
+            let verb_arr = json::member(cur, "verbs");
+            let verb_ok = json_array_matches_or_star(verb_arr, v_get) ||
+                          json_array_matches_or_star(verb_arr, v_list);
+            let nru_arr = json::member(cur, "nonResourceURLs");
+            if verb_ok && nru_arr && rbac_non_resource_gate(resource.len > 0, req_path.len > 0, json_array_matches_or_star(nru_arr, req_path)) {
+                return true;
             }
-            return false;
+            let res_arr = json::member(cur, "resources");
+            let ag_arr = json::member(cur, "apiGroups");
+            let rn_arr = json::member(cur, "resourceNames");
+            let res_ok = json_array_matches_or_star(res_arr, resource);
+            // Explicit empty `apiGroups: []` matches NOTHING (fail-closed); only omitted `apiGroups` falls back.
+            let has_ag = ag_arr != null;
+            let ag_ok = rbac_group_allowed(has_ag, json_array_matches_group(ag_arr, api_group));
+            let rn_ok = !rn_arr || !rn_arr.first || (req_name.len > 0 && json_array_matches_or_star(rn_arr, req_name));
+            if res_ok && ag_ok && rn_ok && verb_ok { return true; }
+            cur .= cur.next;
         }
+        return false;
     }
     if !csv_contains_or_star(role.resources_csv[..], resource) { return false; }
     return csv_contains_or_star(role.verbs_csv[..], v_get) || csv_contains_or_star(role.verbs_csv[..], v_list);
@@ -1160,4 +1160,55 @@ fn ingress_path_matches(is_exact: bool, rule_len: i64, req_len: i64,
     if is_exact { return req_len == rule_len; }
     if rule_len == 0 || rule_is_root { return true; }
     return req_len == rule_len || rule_ends_slash || next_is_slash;
+}
+
+// RBAC roleRef.kind gate: reject empty/ambiguous kinds and forbid ClusterRoleBinding -> Role.
+fn rbac_bind_kind_valid(is_cluster_binding: bool, is_cluster_role_kind: bool, is_role_kind: bool) -> bool
+    ensures rejects_empty: (is_cluster_role_kind || is_role_kind) || !result
+    ensures rejects_both: !(is_cluster_role_kind && is_role_kind) || !result
+    ensures cluster_only_cluster_role: !is_cluster_binding || !is_role_kind || !result
+    ensures exact: result == ((is_cluster_role_kind && !is_role_kind) || (!is_cluster_binding && is_role_kind && !is_cluster_role_kind))
+{
+    if is_cluster_role_kind && is_role_kind { return false; }
+    if is_cluster_role_kind { return true; }
+    return !is_cluster_binding && is_role_kind;
+}
+
+// Subresource write scoping gate: /status and /approval writes MUST NOT mutate spec or metadata labels/annotations.
+fn subresource_write_scoped(is_status_sub: bool, is_approval_sub: bool, mutates_spec: bool, mutates_meta_labels: bool) -> bool
+    ensures status_blocks_spec: !is_status_sub || !mutates_spec || !result
+    ensures status_blocks_meta: !is_status_sub || !mutates_meta_labels || !result
+    ensures approval_blocks_spec: !is_approval_sub || !mutates_spec || !result
+    ensures approval_blocks_meta: !is_approval_sub || !mutates_meta_labels || !result
+    ensures exact: result == (!(is_status_sub || is_approval_sub) || (!mutates_spec && !mutates_meta_labels))
+{
+    if is_status_sub || is_approval_sub {
+        return !mutates_spec && !mutates_meta_labels;
+    }
+    return true;
+}
+
+// ServiceAccount JWT audience & UID revocation gate: non-API audiences and recreated SA UIDs must fail closed.
+fn sa_token_audience_ok(has_aud: bool, aud_matches_api: bool, has_sa_uid: bool, sa_uid_matches: bool) -> bool
+    ensures aud_must_match: !has_aud || aud_matches_api || !result
+    ensures uid_must_match: !has_sa_uid || sa_uid_matches || !result
+    ensures exact: result == ((!has_aud || aud_matches_api) && (!has_sa_uid || sa_uid_matches))
+{
+    if has_aud && !aud_matches_api { return false; }
+    if has_sa_uid && !sa_uid_matches { return false; }
+    return true;
+}
+
+// Outbound webhook & CRD conversion SSRF gate over resolved canonical IP properties.
+fn webhook_ip_allowed(is_https: bool, is_loopback: bool, is_link_local: bool, is_metadata: bool, is_unspec: bool, allow_loopback: bool) -> bool
+    ensures requires_https: is_https || !result
+    ensures blocks_link_local: !is_link_local || !result
+    ensures blocks_metadata: !is_metadata || !result
+    ensures blocks_unspec: !is_unspec || !result
+    ensures loopback_gated: !is_loopback || allow_loopback || !result
+    ensures exact: result == (is_https && !is_link_local && !is_metadata && !is_unspec && (!is_loopback || allow_loopback))
+{
+    if !is_https || is_link_local || is_metadata || is_unspec { return false; }
+    if is_loopback && !allow_loopback { return false; }
+    return true;
 }

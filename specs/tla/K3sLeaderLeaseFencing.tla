@@ -40,7 +40,6 @@ RenewLease(l, Q) ==
     /\ l \in Q
     /\ Quorum(Q)
     /\ \A q \in Q : term[q] <= term[l]
-    /\ \A o \in Servers : (o /= l) => ~HasValidLease(o)
     /\ nowTick < MaxTick
     /\ term' = [s \in Servers |-> IF s \in Q THEN term[l] ELSE term[s]]
     /\ role' = [s \in Servers |-> IF s \in Q /\ s /= l THEN "follower" ELSE role[s]]
@@ -64,7 +63,8 @@ AdvanceClock ==
         /\ reconciling' = [s \in Servers |-> reconciling[s] /\ role[s] = "leader" /\ nt < leaseUntil[s]]
     /\ UNCHANGED <<term, role, leaseUntil>>
 
-\* New leader election succeeds only after any prior leader's lease has expired (election timeout > lease duration).
+\* New leader election succeeds only after any prior leader's lease has expired (election guard > lease window)
+\* and newly elected leader starts with leaseUntil=0 until it confirms a quorum round in its new term.
 ElectLeader(c, Q) ==
     /\ Q \subseteq Servers
     /\ c \in Q
@@ -75,7 +75,7 @@ ElectLeader(c, Q) ==
         /\ \A q \in Q : term[q] < nt
         /\ term' = [s \in Servers |-> IF s \in Q THEN nt ELSE term[s]]
         /\ role' = [s \in Servers |-> IF s = c THEN "leader" ELSE IF s \in Q THEN "follower" ELSE role[s]]
-        /\ leaseUntil' = [s \in Servers |-> IF s = c THEN nowTick + 1 ELSE IF s \in Q THEN 0 ELSE leaseUntil[s]]
+        /\ leaseUntil' = [s \in Servers |-> IF s \in Q THEN 0 ELSE leaseUntil[s]]
         /\ reconciling' = [s \in Servers |-> IF s \in Q THEN FALSE ELSE reconciling[s]]
     /\ UNCHANGED <<nowTick>>
 
@@ -112,6 +112,9 @@ NoSplitBrainReconcile ==
 
 ReconcileRequiresValidLease ==
     \A s \in Servers : reconciling[s] => HasValidLease(s)
+
+LeaseStrictlyBounded ==
+    \A s \in Servers : HasValidLease(s) => leaseUntil[s] <= nowTick + 1
 
 Spec == Init /\ [][Next]_vars
 ====

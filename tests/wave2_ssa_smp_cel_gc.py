@@ -116,7 +116,7 @@ def test_ssa_conflicts_and_force(base: str, token: str, ctx: ssl.SSLContext):
     assert st == 200, f"mgr-a SSA failed: {st} {r1}"
     assert r1["data"]["k1"] == "from-a" and r1["data"]["init"] == "v0", f"unexpected data: {r1}"
     mfs = r1["metadata"].get("managedFields", [])
-    assert any(m.get("manager") == "mgr-a" and "f:data.k1" in m.get("fieldsV1", {}) for m in mfs), f"missing mgr-a managedFields: {mfs}"
+    assert any(m.get("manager") == "mgr-a" and ("f:data.k1" in m.get("fieldsV1", {}) or "f:k1" in m.get("fieldsV1", {}).get("f:data", {})) for m in mfs), f"missing mgr-a managedFields: {mfs}"
 
     # Manager B applies disjoint data.k2 via JSON SSA -> succeeds cleanly
     st, r2 = api_req(

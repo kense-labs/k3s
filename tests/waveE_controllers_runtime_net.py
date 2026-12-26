@@ -747,10 +747,10 @@ def main():
                 },
             })
             assert st == 201, (st, body)
-            # Exact host api.wavee.local beats wildcard *.wavee.local (which has 0 endpoints -> 404) -> routes to svc-exact-502 (502)!
+            # Exact host api.wavee.local beats wildcard *.wavee.local (which has 0 endpoints -> 503) -> routes to svc-exact-502 (502)!
             assert raw_http_status(ing_port, "api.wavee.local", "/hello") == 502
-            # Wildcard host foo.wavee.local matches *.wavee.local -> 404 (not exact); foo.wildok.local matches *.wildok.local -> 502!
-            assert raw_http_status(ing_port, "foo.wavee.local", "/hello") == 404
+            # Wildcard host foo.wavee.local matches *.wavee.local -> 503 (matched route, 0 endpoints); foo.wildok.local matches *.wildok.local -> 502!
+            assert raw_http_status(ing_port, "foo.wavee.local", "/hello") == 503
             assert raw_http_status(ing_port, "foo.wildok.local", "/hello") == 502
             # Unmatched host without defaultBackend -> 404
             assert raw_http_status(ing_port, "unknown.other.local", "/hello") == 404

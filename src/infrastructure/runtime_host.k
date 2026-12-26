@@ -10,12 +10,22 @@ import build.runtime.memory_abi;
 // Set the server's policy after spawning the gateway, before worker heaps
 // are touched. Never change the host or re-enable THP disabled by a parent.
 fn configure_worker_memory() {
+    // Bound glibc per-thread arena multiplication and enable aggressive heap trimming on Linux.
+    let M_TRIM_THRESHOLD: i32 = -1;
+    let M_ARENA_MAX: i32 = -8;
+    let _ = memory_abi::set_malloc_option(M_ARENA_MAX, 4);
+    let _ = memory_abi::set_malloc_option(M_TRIM_THRESHOLD, 131072);
     let PR_SET_THP_DISABLE: i32 = 41;
     var policy: u8[>..] = [];
     if env("K3S_THP_POLICY",policy) && policy[..] == "inherit" { return; }
     if memory_abi::set_process_option(PR_SET_THP_DISABLE,1,0,0,0) != 0 {
         write_stderr("warn: unable to disable transparent huge pages for server workers\n");
     }
+}
+
+fn trim_heap_memory() {
+    let _ = trim_memory();
+    let _ = memory_abi::release_heap_pages(0);
 }
 
 // The K runtime already reports canonical architecture names (arm64, amd64).

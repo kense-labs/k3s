@@ -113,3 +113,31 @@ fn raft_follower_commit_bound(staged_idx: i64, leader_commit: i64, current_commi
     if leader_commit > staged_idx { return staged_idx; }
     return leader_commit;
 }
+
+// Phase 2 staged-apply safety gate: a follower may only apply `.raft-staged.db` when the
+// staged file exists, its content digest matches, and its (staged_index, staged_term)
+// match the leader's committed (commit_idx, commit_term) — preventing cross-term stale apply.
+fn staged_apply_term_match(staged_idx: i64, staged_term: i64, commit_idx: i64, commit_term: i64,
+                           hash_matches: bool, has_file: bool) -> bool
+    ensures requires_file: has_file || !result
+    ensures requires_hash: hash_matches || !result
+    ensures requires_index_match: !result || (staged_idx > 0 && staged_idx == commit_idx)
+    ensures requires_term_match: !result || (staged_term > 0 && staged_term == commit_term)
+    ensures exact: result == (has_file && hash_matches && staged_idx > 0 && staged_idx == commit_idx && staged_term > 0 && staged_term == commit_term)
+{
+    if !has_file || !hash_matches { return false; }
+    if staged_idx <= 0 || staged_term <= 0 { return false; }
+    return staged_idx == commit_idx && staged_term == commit_term;
+}
+
+// Monotonic leader lease window invariant: lease duration plus worst-case clock drift margin
+// must stay strictly below the follower election guard so dual active leases are impossible.
+fn lease_window_safe(lease_ms: i64, election_guard_ms: i64, max_skew_ms: i64) -> bool
+    ensures positive: !result || (lease_ms > 0 && election_guard_ms > 0 && max_skew_ms >= 0)
+    ensures strict_margin: !result || (lease_ms <= 9223372036854775807 - max_skew_ms && lease_ms + max_skew_ms < election_guard_ms)
+    ensures exact: result == (lease_ms > 0 && election_guard_ms > 0 && max_skew_ms >= 0 && lease_ms <= 9223372036854775807 - max_skew_ms && lease_ms + max_skew_ms < election_guard_ms)
+{
+    if lease_ms <= 0 || election_guard_ms <= 0 || max_skew_ms < 0 { return false; }
+    if lease_ms > 9223372036854775807 - max_skew_ms { return false; }
+    return lease_ms + max_skew_ms < election_guard_ms;
+}

@@ -366,7 +366,8 @@ fn doc_matches_field_selector(doc_json: const u8[:], ns: const u8[:], name: cons
 
 fn record_watch_event_checked(db: const kboot_orm::Db&, rv: i64, gvk_key: const u8[:],
                               ns: const u8[:], name: const u8[:], ev_type: const u8[:], obj_json: const u8[:]) -> bool {
-    let st, err = kboot_orm::db_prepare(db, "INSERT OR REPLACE INTO k3s_watch_events (rv, gvk_key, namespace, name, ev_type, obj_json) VALUES (?, ?, ?, ?, ?, ?)");
+    if starts_with(gvk_key, "_internal/") { return true; }
+    let st, err = kboot_orm::db_prepare(db, "INSERT INTO k3s_watch_events (rv, gvk_key, namespace, name, ev_type, obj_json) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(rv, gvk_key, namespace, name) DO UPDATE SET ev_type=excluded.ev_type, obj_json=excluded.obj_json");
     if kboot_ddd::is_err(err) { return false; }
     defer kboot_orm::sqlite_finalize(st);
     if kboot_orm::sqlite_bind_int(st, 1, rv) != 0 ||
@@ -691,35 +692,82 @@ fn qry_list_json(db: const kboot_orm::Db&, gvk_key: const u8[:], api_ver: const 
         let _ = kboot_orm::db_exec(db, "BEGIN");
     }
     defer { if own_read_tx { let _ = kboot_orm::db_exec(db, "COMMIT"); } }
-    let sql: const u8[:] = if ns.len > 0 {
-        "SELECT namespace, name, body_json FROM k3s_generic_docs WHERE gvk_key=? AND namespace=? ORDER BY name ASC"
-    } else {
-        "SELECT namespace, name, body_json FROM k3s_generic_docs WHERE gvk_key=? ORDER BY namespace ASC, name ASC"
-    };
-    let stmt, err = kboot_orm::db_prepare(db, sql);
-    if kboot_ddd::is_err(err) { return err; }
-    defer kboot_orm::sqlite_finalize(stmt);
-    let _ = kboot_orm::sqlite_bind_text(stmt, 1, gvk_key);
-    if ns.len > 0 { let _ = kboot_orm::sqlite_bind_text(stmt, 2, ns); }
     var matched_docs: u8[>..] = [];
     var matched_count: i64 = 0;
     var emitted: i64 = 0;
     var has_more = false;
     var row_ns: u8[>..] = []; var row_nm: u8[>..] = []; var row_doc: u8[>..] = [];
-    while kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_ROW {
-        col_s(stmt, 0, row_ns); col_s(stmt, 1, row_nm); col_s(stmt, 2, row_doc);
-        if !doc_matches_field_selector(row_doc[..], row_ns[..], row_nm[..], field_sel) { continue; }
-        if !doc_matches_label_selector(row_doc[..], label_sel) { continue; }
-        let idx = matched_count;
-        matched_count += 1;
-        if idx < cont_offset { continue; }
-        if limit_n > 0 && emitted >= limit_n {
-            has_more = true;
-            continue;
+    // Push LIMIT/OFFSET down to SQLite when no post-filter selector is active.
+    if label_sel.len == 0 && field_sel.len == 0 && limit_n > 0 {
+        let sql_p: const u8[:] = if ns.len > 0 {
+            "SELECT namespace, name, body_json FROM k3s_generic_docs WHERE gvk_key=? AND namespace=? ORDER BY name ASC LIMIT ? OFFSET ?"
+        } else {
+            "SELECT namespace, name, body_json FROM k3s_generic_docs WHERE gvk_key=? ORDER BY namespace ASC, name ASC LIMIT ? OFFSET ?"
+        };
+        let pst, perr = kboot_orm::db_prepare(db, sql_p);
+        if kboot_ddd::is_err(perr) { return perr; }
+        defer kboot_orm::sqlite_finalize(pst);
+        let _ = kboot_orm::sqlite_bind_text(pst, 1, gvk_key);
+        if ns.len > 0 {
+            let _ = kboot_orm::sqlite_bind_text(pst, 2, ns);
+            let _ = kboot_orm::sqlite_bind_int(pst, 3, limit_n + 1);
+            let _ = kboot_orm::sqlite_bind_int(pst, 4, cont_offset);
+        } else {
+            let _ = kboot_orm::sqlite_bind_int(pst, 2, limit_n + 1);
+            let _ = kboot_orm::sqlite_bind_int(pst, 3, cont_offset);
         }
-        if emitted > 0 { matched_docs.push(','); }
-        matched_docs.append(row_doc[..]);
-        emitted += 1;
+        while kboot_orm::sqlite_step(pst) == kboot_orm::SQLITE_ROW {
+            col_s(pst, 2, row_doc);
+            if emitted >= limit_n {
+                has_more = true;
+                break;
+            }
+            if emitted > 0 { matched_docs.push(','); }
+            matched_docs.append(row_doc[..]);
+            emitted += 1;
+        }
+        if has_more {
+            let csql: const u8[:] = if ns.len > 0 {
+                "SELECT COUNT(*) FROM k3s_generic_docs WHERE gvk_key=? AND namespace=?"
+            } else {
+                "SELECT COUNT(*) FROM k3s_generic_docs WHERE gvk_key=?"
+            };
+            let cst, cerr = kboot_orm::db_prepare(db, csql);
+            if !kboot_ddd::is_err(cerr) {
+                defer kboot_orm::sqlite_finalize(cst);
+                let _ = kboot_orm::sqlite_bind_text(cst, 1, gvk_key);
+                if ns.len > 0 { let _ = kboot_orm::sqlite_bind_text(cst, 2, ns); }
+                if kboot_orm::sqlite_step(cst) == kboot_orm::SQLITE_ROW {
+                    matched_count = kboot_orm::sqlite_col_int(cst, 0);
+                }
+            }
+        }
+    } else {
+        let sql: const u8[:] = if ns.len > 0 {
+            "SELECT namespace, name, body_json FROM k3s_generic_docs WHERE gvk_key=? AND namespace=? ORDER BY name ASC"
+        } else {
+            "SELECT namespace, name, body_json FROM k3s_generic_docs WHERE gvk_key=? ORDER BY namespace ASC, name ASC"
+        };
+        let stmt, err = kboot_orm::db_prepare(db, sql);
+        if kboot_ddd::is_err(err) { return err; }
+        defer kboot_orm::sqlite_finalize(stmt);
+        let _ = kboot_orm::sqlite_bind_text(stmt, 1, gvk_key);
+        if ns.len > 0 { let _ = kboot_orm::sqlite_bind_text(stmt, 2, ns); }
+        while kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_ROW {
+            col_s(stmt, 0, row_ns); col_s(stmt, 1, row_nm); col_s(stmt, 2, row_doc);
+            if !doc_matches_field_selector(row_doc[..], row_ns[..], row_nm[..], field_sel) { continue; }
+            if !doc_matches_label_selector(row_doc[..], label_sel) { continue; }
+            let idx = matched_count;
+            matched_count += 1;
+            if idx < cont_offset { continue; }
+            if limit_n > 0 && emitted >= limit_n {
+                has_more = true;
+                continue;
+            }
+            if emitted > 0 { matched_docs.push(','); }
+            matched_docs.append(row_doc[..]);
+            emitted += 1;
+        }
     }
     let rv = if fixed_rv > 0 { fixed_rv } else { schema::current_rv(db) };
     out_json.append("{\"apiVersion\":"); json::format_string(out_json, api_ver);

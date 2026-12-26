@@ -57,8 +57,10 @@ fn query_param_val(query: const u8[:], key: const u8[:], out: u8[>..]&) -> bool 
 
 fn smp_merge_key(field_name: const u8[:], patch_arr: json::Node?) -> const u8[:] {
     if field_name == "volumeMounts" { return "mountPath"; }
-    if field_name == "tolerations" { return "key"; }
+    // Kubernetes PodSpec.tolerations is an atomic list (never keyed by "key").
     if field_name == "hostAliases" { return "ip"; }
+    if field_name == "conditions" { return "type"; }
+    if field_name == "taints" { return "taint_key_effect"; }
     if field_name == "ports" {
         if patch_arr {
             var it .= patch_arr.first;
@@ -84,13 +86,30 @@ fn smp_merge_key(field_name: const u8[:], patch_arr: json::Node?) -> const u8[:]
 fn smp_item_key_str(item: json::Node?, key_name: const u8[:], out: u8[..127]&) -> bool {
     out = "";
     if !object(item) || key_name.len == 0 { return false; }
+    if key_name == "taint_key_effect" {
+        let tk, ok1 = json::as_string(json::member(item, "key"));
+        if !ok1 { return false; }
+        let ef, ok2 = json::as_string(json::member(item, "effect"));
+        out = kboot_ddd::clip(str(tk, "/", if ok2 { ef } else { "" })[..], 127);
+        return true;
+    }
     let m = json::member(item, key_name);
     guard m else { return false; }
+    var base_k: u8[..95] = "";
     match m.val {
-        Str s => { out = kboot_ddd::clip(s.s, 127); return true; },
-        Int n => { out = kboot_ddd::clip(str(n.v)[..], 127); return true; },
+        Str s => { base_k = kboot_ddd::clip(s.s, 95); },
+        Int n => { base_k = kboot_ddd::clip(str(n.v)[..], 95); },
         _ => { return false; },
     }
+    // Composite (port/containerPort, protocol) key for K8s ports list (defaults protocol to TCP).
+    if key_name == "containerPort" || key_name == "port" {
+        let pr, pok = json::as_string(json::member(item, "protocol"));
+        let proto: const u8[:] = if pok && pr.len > 0 { pr } else { "TCP" };
+        out = kboot_ddd::clip(str(base_k[..], "/", proto)[..], 127);
+        return true;
+    }
+    out = kboot_ddd::clip(base_k[..], 127);
+    return true;
 }
 
 fn smp_is_directive(node: json::Node?, want: const u8[:]) -> bool {
@@ -101,8 +120,25 @@ fn smp_is_directive(node: json::Node?, want: const u8[:]) -> bool {
     return ok && s == want;
 }
 
+fn smp_in_order_list(order_arr: json::Node?, mkey: const u8[:], item: json::Node?) -> bool {
+    if !order_arr || !item { return false; }
+    var ikey: u8[..127] = "";
+    var okey: u8[..127] = "";
+    let has_ik = mkey.len > 0 && smp_item_key_str(item, mkey, ikey);
+    var oi .= order_arr.first;
+    while oi {
+        if has_ik && smp_item_key_str(oi, mkey, okey) {
+            if okey[..] == ikey[..] { return true; }
+        } else if same_value(oi, item, 0) {
+            return true;
+        }
+        oi .= oi.next;
+    }
+    return false;
+}
+
 recursive fn strategic_merge_nodes(base: json::Node?, patch: json::Node?, field_name: const u8[:],
-                                   out: u8[>..]&, depth: i32) {
+                                   out: u8[>..]&, depth: i32, ord_dir: json::Node? = null) {
     if depth > 24 { serialize_json_node(patch, out, 0); return; }
     if !patch { serialize_json_node(base, out, depth); return; }
     var p_is_arr = false;
@@ -135,10 +171,47 @@ recursive fn strategic_merge_nodes(base: json::Node?, patch: json::Node?, field_
         out.push('[');
         var first = true;
         guard base else { out.push(']'); return; }
-        var bi .= base.first;
         var bkey: u8[..127] = "";
         var pkey: u8[..127] = "";
+        var okey: u8[..127] = "";
+        if ord_dir {
+            var oi .= ord_dir.first;
+            while oi {
+                if smp_item_key_str(oi, mkey, okey) {
+                    var bm: json::Node? = null;
+                    var pm_m: json::Node? = null;
+                    var bi_o .= base.first;
+                    while bi_o {
+                        if smp_item_key_str(bi_o, mkey, bkey) && bkey[..] == okey[..] { bm .= bi_o; break; }
+                        bi_o .= bi_o.next;
+                    }
+                    var pi_o .= patch.first;
+                    while pi_o {
+                        if smp_item_key_str(pi_o, mkey, pkey) && pkey[..] == okey[..] { pm_m .= pi_o; break; }
+                        pi_o .= pi_o.next;
+                    }
+                    if bm && pm_m {
+                        if !smp_is_directive(pm_m, "delete") {
+                            if !first { out.push(','); }
+                            first = false;
+                            strategic_merge_nodes(bm, pm_m, "", out, depth + 1);
+                        }
+                    } else if bm {
+                        if !first { out.push(','); }
+                        first = false;
+                        serialize_json_node(bm, out, depth + 1);
+                    } else if pm_m && !smp_is_directive(pm_m, "replace") && !smp_is_directive(pm_m, "delete") {
+                        if !first { out.push(','); }
+                        first = false;
+                        strategic_merge_nodes(null, pm_m, "", out, depth + 1);
+                    }
+                }
+                oi .= oi.next;
+            }
+        }
+        var bi .= base.first;
         while bi {
+            if ord_dir && smp_in_order_list(ord_dir, mkey, bi) { bi .= bi.next; continue; }
             var matched: json::Node? = null;
             if smp_item_key_str(bi, mkey, bkey) {
                 var pi .= patch.first;
@@ -165,7 +238,8 @@ recursive fn strategic_merge_nodes(base: json::Node?, patch: json::Node?, field_
         }
         var pi2 .= patch.first;
         while pi2 {
-            if smp_is_directive(pi2, "replace") || smp_is_directive(pi2, "delete") {
+            if smp_is_directive(pi2, "replace") || smp_is_directive(pi2, "delete") ||
+               (ord_dir && smp_in_order_list(ord_dir, mkey, pi2)) {
                 pi2 .= pi2.next;
                 continue;
             }
@@ -215,14 +289,45 @@ recursive fn strategic_merge_nodes(base: json::Node?, patch: json::Node?, field_
     var bf .= base.first;
     while bf {
         let pm = json::member(patch, bf.key);
+        let del_dir = smp_find_dir(patch, "$deleteFromPrimitiveList/", bf.key);
+        let ord_dir = smp_find_dir(patch, "$setElementOrder/", bf.key);
         if pm {
             if !is_null(pm) && !smp_is_directive(pm, "delete") {
                 if !first { out.push(','); }
                 first = false;
                 json::format_string(out, bf.key);
                 out.push(':');
-                strategic_merge_nodes(bf, pm, bf.key, out, depth + 1);
+                strategic_merge_nodes(bf, pm, bf.key, out, depth + 1, ord_dir);
             }
+        } else if del_dir {
+            if !first { out.push(','); }
+            first = false;
+            json::format_string(out, bf.key);
+            out.push(':');
+            out.push('[');
+            var af = true;
+            var bi .= bf.first;
+            while bi {
+                var drop = false;
+                var di .= del_dir.first;
+                while di {
+                    if same_value(bi, di, 0) { drop = true; break; }
+                    di .= di.next;
+                }
+                if !drop {
+                    if !af { out.push(','); }
+                    af = false;
+                    serialize_json_node(bi, out, depth + 1);
+                }
+                bi .= bi.next;
+            }
+            out.push(']');
+        } else if ord_dir {
+            if !first { out.push(','); }
+            first = false;
+            json::format_string(out, bf.key);
+            out.push(':');
+            smp_apply_set_order(bf, ord_dir, bf.key, out, depth + 1);
         } else {
             if !first { out.push(','); }
             first = false;
@@ -234,7 +339,8 @@ recursive fn strategic_merge_nodes(base: json::Node?, patch: json::Node?, field_
     }
     var pf2 .= patch.first;
     while pf2 {
-        if pf2.key != "$patch" && !json::member(base, pf2.key) && !is_null(pf2) && !smp_is_directive(pf2, "delete") {
+        let is_dir_key = pf2.key == "$patch" || starts_with(pf2.key, "$deleteFromPrimitiveList/") || starts_with(pf2.key, "$setElementOrder/");
+        if !is_dir_key && !json::member(base, pf2.key) && !is_null(pf2) && !smp_is_directive(pf2, "delete") {
             if !first { out.push(','); }
             first = false;
             json::format_string(out, pf2.key);
@@ -244,6 +350,62 @@ recursive fn strategic_merge_nodes(base: json::Node?, patch: json::Node?, field_
         pf2 .= pf2.next;
     }
     out.push('}');
+}
+
+fn smp_find_dir(patch: json::Node?, pfx: const u8[:], field: const u8[:]) -> json::Node? {
+    if !patch { return null; }
+    var f .= patch.first;
+    while f {
+        if f.key.len == pfx.len + field.len && starts_with(f.key, pfx) && f.key[pfx.len..] == field {
+            return f;
+        }
+        f .= f.next;
+    }
+    return null;
+}
+
+fn smp_apply_set_order(arr: json::Node?, order_arr: json::Node?, field_name: const u8[:],
+                       out: u8[>..]&, depth: i32) {
+    guard arr else { out.append("[]"); return; }
+    guard order_arr else { serialize_json_node(arr, out, depth); return; }
+    let mkey = smp_merge_key(field_name, arr);
+    out.push('[');
+    var first = true;
+    var emitted: bool[64] = [false; 64];
+    var oi .= order_arr.first;
+    var okey: u8[..127] = "";
+    var akey: u8[..127] = "";
+    while oi {
+        var ai .= arr.first;
+        var aidx: i64 = 0;
+        while ai {
+            let match_el = if mkey.len > 0 && smp_item_key_str(oi, mkey, okey) && smp_item_key_str(ai, mkey, akey) {
+                okey[..] == akey[..]
+            } else {
+                same_value(oi, ai, 0)
+            };
+            if match_el && (aidx >= 64 || !emitted[aidx]) {
+                if aidx < 64 { emitted[aidx] = true; }
+                if !first { out.push(','); }
+                first = false;
+                serialize_json_node(ai, out, depth);
+                break;
+            }
+            ai .= ai.next; aidx += 1;
+        }
+        oi .= oi.next;
+    }
+    var ai2 .= arr.first;
+    var aidx2: i64 = 0;
+    while ai2 {
+        if aidx2 >= 64 || !emitted[aidx2] {
+            if !first { out.push(','); }
+            first = false;
+            serialize_json_node(ai2, out, depth);
+        }
+        ai2 .= ai2.next; aidx2 += 1;
+    }
+    out.push(']');
 }
 
 fn ssa_skip_top_or_meta(prefix: const u8[:], key: const u8[:]) -> bool {
@@ -392,8 +554,128 @@ recursive fn ssa_prune_node(node: json::Node?, prefix: const u8[:],
             }
             out.push('}');
         },
+        Arr => {
+            out.push('[');
+            var first = true;
+            var it .= node.first;
+            var ik: u8[..127] = "";
+            while it {
+                if !first { out.push(','); }
+                first = false;
+                if object(it) && smp_item_key_str(it, "name", ik) {
+                    let next_p: u8[..511] = kboot_ddd::clip(str(prefix, "[name=", ik[..], "]")[..], 511);
+                    ssa_prune_node(it, next_p[..], prune_paths, out, depth + 1);
+                } else {
+                    generic_store::write_json(it, out, depth);
+                }
+                it .= it.next;
+            }
+            out.push(']');
+        },
         _ => { generic_store::write_json(node, out, depth); },
     }
+}
+
+// Walk both standard nested Kubernetes FieldsV1 trees and legacy flat "f:a.b" entries into canonical paths.
+recursive fn ssa_fv1_collect_paths(node: json::Node?, prefix: const u8[:],
+                                   out: u8[..511][>..]&, depth: i32) {
+    if !node || depth > 16 || out.len >= 4096 { return; }
+    var f .= node.first;
+    while f {
+        var next_p: u8[..511] = "";
+        if starts_with(f.key, "f:") {
+            let raw_seg = f.key[2..];
+            // Legacy flat format had no children and already-escaped dot paths at root.
+            if prefix.len == 0 && !f.first && (find(raw_seg, ".") >= 0 || find(raw_seg, "[name=") >= 0) {
+                next_p = kboot_ddd::clip(raw_seg, 511);
+            } else {
+                var esc_k: u8[..511] = "";
+                ssa_escape_seg(raw_seg, esc_k);
+                if prefix.len > 0 { next_p = kboot_ddd::clip(str(prefix, ".", esc_k[..])[..], 511); }
+                else { next_p = esc_k; }
+            }
+        } else if starts_with(f.key, "k:") {
+            var kn: json::Node[>..] = []; var kb: u8[>..] = [];
+            let kr, ke = json::parse(f.key[2..], kn, kb);
+            if ke.len == 0 && kr {
+                let nm_v, nm_ok = json::as_string(json::member(kr, "name"));
+                if nm_ok {
+                    next_p = kboot_ddd::clip(str(prefix, "[name=", nm_v, "]")[..], 511);
+                }
+            }
+        }
+        if next_p.len > 0 {
+            if f.first {
+                ssa_fv1_collect_paths(f, next_p[..], out, depth + 1);
+            } else {
+                out.push(next_p);
+            }
+        }
+        f .= f.next;
+    }
+}
+
+// Encode a single canonical SSA leaf path (e.g. "spec.containers[name=app].image") as a nested FieldsV1 JSON object.
+fn ssa_path_to_fv1_json(path: const u8[:], out: u8[>..]&) {
+    out.clear();
+    var opens: i64 = 0;
+    var p: i64 = 0;
+    while p < path.len {
+        var seg: u8[>..] = [];
+        var e = p;
+        while e < path.len {
+            if path[e] == '\\' && e + 1 < path.len { seg.push(path[e + 1]); e += 2; continue; }
+            if path[e] == '.' || path[e] == '[' { break; }
+            seg.push(path[e]);
+            e += 1;
+        }
+        if seg.len > 0 {
+            out.push('{');
+            var fk: u8[>..] = [];
+            fk.append("f:"); fk.append(seg[..]);
+            json::format_string(out, fk[..]);
+            out.push(':');
+            opens += 1;
+        }
+        if e < path.len && path[e] == '[' {
+            let rb = find(path[e..], "]");
+            if rb >= 7 && starts_with(path[e..], "[name=") {
+                let want = path[e + 6..e + rb];
+                out.push('{');
+                var kk: u8[>..] = [];
+                kk.append("k:{\"name\":"); json::format_string(kk, want); kk.push('}');
+                json::format_string(out, kk[..]);
+                out.push(':');
+                opens += 1;
+                p = e + rb + 1;
+                if p < path.len && path[p] == '.' { p += 1; }
+                continue;
+            }
+        }
+        p = e + 1;
+    }
+    out.append("{}");
+    for _ in opens { out.push('}'); }
+}
+
+fn ssa_emit_nested_fv1(paths: const u8[..511][:], out: u8[>..]&) {
+    var acc: u8[>..] = [];
+    acc.append("{}");
+    var one: u8[>..] = [];
+    for i in paths.len {
+        if paths[i].len == 0 { continue; }
+        ssa_path_to_fv1_json(paths[i][..], one);
+        var an: json::Node[>..] = []; var ab: u8[>..] = [];
+        var bn: json::Node[>..] = []; var bb: u8[>..] = [];
+        let ar, ae = json::parse(acc[..], an, ab);
+        let br, be = json::parse(one[..], bn, bb);
+        if ae.len == 0 && ar && be.len == 0 && br {
+            var merged: u8[>..] = [];
+            generic_store::merge_json_nodes(ar, br, merged, 0);
+            acc.clear(); acc.append(merged[..]);
+        }
+    }
+    out.append(acc[..]);
 }
 
 fn ssa_find_owner(cur_root: json::Node?, path: const u8[:], field_manager: const u8[:], owner_out: u8[>..]&) -> bool {
@@ -401,20 +683,22 @@ fn ssa_find_owner(cur_root: json::Node?, path: const u8[:], field_manager: const
     let meta = json::member(cur_root, "metadata");
     let mfs = if meta { json::member(meta, "managedFields") } else { null };
     if !mfs { return false; }
-    var fkey: u8[>..] = [];
-    format(fkey, "f:", path);
     var self_owned = false;
     var entry .= mfs.first;
     while entry {
         let fv1 = json::member(entry, "fieldsV1");
-        if fv1 && json::member(fv1, fkey[..]) {
-            let mgr, ok = json::as_string(json::member(entry, "manager"));
-            if ok && mgr.len > 0 {
-                if mgr != field_manager {
-                    owner_out.append(mgr);
-                    return true;
+        if fv1 {
+            var owned: u8[..511][>..] = [];
+            ssa_fv1_collect_paths(fv1, "", owned, 0);
+            if ssa_path_in_list(owned[..], path) {
+                let mgr, ok = json::as_string(json::member(entry, "manager"));
+                if ok && mgr.len > 0 {
+                    if mgr != field_manager {
+                        owner_out.append(mgr);
+                        return true;
+                    }
+                    self_owned = true;
                 }
-                self_owned = true;
             }
         }
         entry .= entry.next;
@@ -466,9 +750,10 @@ fn ssa_apply_document(cur_json: const u8[:], apply_json: const u8[:],
             let pmgr, pmok = json::as_string(json::member(pe, "manager"));
             let pfv1 = json::member(pe, "fieldsV1");
             if pmok && pmgr == field_manager && pfv1 && object(pfv1) {
-                var pkf .= pfv1.first;
-                while pkf {
-                    let p_only = if starts_with(pkf.key, "f:") { pkf.key[2..] } else { pkf.key };
+                var prev_paths: u8[..511][>..] = [];
+                ssa_fv1_collect_paths(pfv1, "", prev_paths, 0);
+                for pi in prev_paths.len {
+                    let p_only = prev_paths[pi][..];
                     if p_only.len > 0 && !ssa_path_in_list(apply_paths[..], p_only) {
                         var other_o: u8[>..] = [];
                         let has_other = ssa_find_owner(croot, p_only, field_manager, other_o) && other_o[..] != field_manager;
@@ -476,7 +761,6 @@ fn ssa_apply_document(cur_json: const u8[:], apply_json: const u8[:],
                             prune_paths.push(kboot_ddd::clip(p_only, 511));
                         }
                     }
-                    pkf .= pkf.next;
                 }
             }
             pe .= pe.next;
@@ -509,26 +793,21 @@ fn ssa_apply_document(cur_json: const u8[:], apply_json: const u8[:],
             let mgr, mok = json::as_string(json::member(entry, "manager"));
             let fv1 = json::member(entry, "fieldsV1");
             if mok && mgr.len > 0 && mgr != field_manager && fv1 && object(fv1) {
-                var kept: u8[>..] = [];
-                var fk_first = true;
-                var kf .= fv1.first;
-                while kf {
-                    let p_only = if starts_with(kf.key, "f:") { kf.key[2..] } else { kf.key };
-                    if !force || !ssa_path_in_list(apply_paths[..], p_only) {
-                        if !fk_first { kept.push(','); }
-                        fk_first = false;
-                        json::format_string(kept, kf.key);
-                        kept.append(":{}");
+                var other_all: u8[..511][>..] = [];
+                ssa_fv1_collect_paths(fv1, "", other_all, 0);
+                var kept_paths: u8[..511][>..] = [];
+                for oi in other_all.len {
+                    if !force || !ssa_path_in_list(apply_paths[..], other_all[oi][..]) {
+                        kept_paths.push(other_all[oi]);
                     }
-                    kf .= kf.next;
                 }
-                if kept.len > 0 {
+                if kept_paths.len > 0 {
                     if !first_m { mf_json.push(','); }
                     first_m = false;
                     mf_json.append("{\"manager\":"); json::format_string(mf_json, mgr);
-                    mf_json.append(",\"operation\":\"Apply\",\"fieldsType\":\"FieldsV1\",\"fieldsV1\":{");
-                    mf_json.append(kept[..]);
-                    mf_json.append("}}");
+                    mf_json.append(",\"operation\":\"Apply\",\"fieldsType\":\"FieldsV1\",\"fieldsV1\":");
+                    ssa_emit_nested_fv1(kept_paths[..], mf_json);
+                    mf_json.push('}');
                 }
             }
             entry .= entry.next;
@@ -536,15 +815,9 @@ fn ssa_apply_document(cur_json: const u8[:], apply_json: const u8[:],
     }
     if !first_m { mf_json.push(','); }
     mf_json.append("{\"manager\":"); json::format_string(mf_json, field_manager);
-    mf_json.append(",\"operation\":\"Apply\",\"fieldsType\":\"FieldsV1\",\"fieldsV1\":{");
-    for i in apply_paths.len {
-        if i > 0 { mf_json.push(','); }
-        var fk: u8[>..] = [];
-        format(fk, "f:", apply_paths[i][..]);
-        json::format_string(mf_json, fk[..]);
-        mf_json.append(":{}");
-    }
-    mf_json.append("}}]}}");
+    mf_json.append(",\"operation\":\"Apply\",\"fieldsType\":\"FieldsV1\",\"fieldsV1\":");
+    ssa_emit_nested_fv1(apply_paths[..], mf_json);
+    mf_json.append("}]}}");
 
     var mn: json::Node[>..] = []; var mb: u8[>..] = [];
     var fn_: json::Node[>..] = []; var fb_: u8[>..] = [];
@@ -688,23 +961,11 @@ recursive fn apply_json_patch_node(node: json::Node?, segs: const u8[..127][:], 
                 f .= f.next;
             }
             if !found {
-                if op != "add" { return false; }
+                // RFC 6902 §4.1: "add" requires parent object to already exist (never auto-vivify missing parents).
+                if op != "add" || !is_last { return false; }
                 if !first { out.push(','); }
                 json::format_string(out, seg); out.push(':');
-                if is_last {
-                    out.append(val_s);
-                } else {
-                    // Auto-create intermediate objects for deep add paths
-                    var d = depth + 1;
-                    while d < segs.len - 1 {
-                        out.push('{'); json::format_string(out, segs[d][..]); out.push(':');
-                        d += 1;
-                    }
-                    out.push('{'); json::format_string(out, segs[segs.len - 1][..]); out.push(':');
-                    out.append(val_s);
-                    var c = depth + 1;
-                    while c < segs.len { out.push('}'); c += 1; }
-                }
+                out.append(val_s);
             }
             out.push('}');
             return true;
@@ -718,6 +979,8 @@ recursive fn apply_json_patch_node(node: json::Node?, segs: const u8[..127][:], 
                 if !is_last || op != "add" { return false; }
                 target_idx = count;
             } else {
+                // RFC 6901 §4: array index MUST NOT have leading zeros (except "0").
+                if seg.len == 0 || (seg.len > 1 && seg[0] == '0') { return false; }
                 let idx_v, ok = parse_int(seg);
                 if !ok || idx_v < 0 { return false; }
                 target_idx = idx_v;
@@ -771,23 +1034,54 @@ recursive fn apply_json_patch_node(node: json::Node?, segs: const u8[..127][:], 
     }
 }
 
-fn apply_json_patch_single(doc_json: const u8[:], op: const u8[:], ptr: const u8[:],
-                           val_s: const u8[:], out: u8[>..]&) -> bool {
-    out.clear();
-    if ptr.len < 2 || ptr[0] != '/' { return false; }
-    var segs: u8[..127][>..] = [];
+fn json_patch_parse_ptr(ptr: const u8[:], segs: u8[..127][>..]&) -> bool {
+    segs.clear();
+    if ptr.len < 1 || ptr[0] != '/' { return false; }
     var pos: i64 = 1;
     while pos <= ptr.len {
         var end = pos;
         while end < ptr.len && ptr[end] != '/' { end += 1; }
         var decoded: u8[>..] = [];
         unescape_json_ptr_token(ptr[pos..end], decoded);
-        if decoded.len == 0 || decoded.len > 127 { return false; }
+        if decoded.len > 127 { return false; }
         segs.push(kboot_ddd::clip(decoded[..], 127));
         if end >= ptr.len { break; }
         pos = end + 1;
     }
-    if segs.len < 1 || segs.len > 16 { return false; }
+    return segs.len >= 1 && segs.len <= 16;
+}
+
+fn json_patch_resolve(root: json::Node?, segs: const u8[..127][:]) -> json::Node? {
+    var cur: json::Node? = null;
+    cur .= root;
+    for d in segs.len {
+        let seg = segs[d][..];
+        var next_n: json::Node? = null;
+        guard cur else { return null; }
+        match cur.val {
+            Obj => { next_n .= json::member(cur, seg); },
+            Arr => {
+                if seg.len == 0 || (seg.len > 1 && seg[0] == '0') { return null; }
+                let idx_v, ok = parse_int(seg);
+                if !ok || idx_v < 0 { return null; }
+                var it .= cur.first;
+                var ci: i64 = 0;
+                while it && ci < idx_v { it .= it.next; ci += 1; }
+                next_n .= it;
+            },
+            _ => { return null; },
+        }
+        if !next_n { return null; }
+        cur .= next_n;
+    }
+    return cur;
+}
+
+fn apply_json_patch_single(doc_json: const u8[:], op: const u8[:], ptr: const u8[:],
+                           val_s: const u8[:], out: u8[>..]&) -> bool {
+    out.clear();
+    var segs: u8[..127][>..] = [];
+    if !json_patch_parse_ptr(ptr, segs) { return false; }
     if op != "remove" && val_s.len == 0 { return false; }
     var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
     let root, err = json::parse(doc_json, nodes, buf);
@@ -796,54 +1090,39 @@ fn apply_json_patch_single(doc_json: const u8[:], op: const u8[:], ptr: const u8
     return apply_json_patch_node(root, segs[..], 0, op, val_s, out);
 }
 
-fn json_patch_test(doc_json: const u8[:], ptr: const u8[:], val_s: const u8[:]) -> bool {
-    if ptr.len < 2 || ptr[0] != '/' { return false; }
+fn json_patch_extract_str(doc_json: const u8[:], ptr: const u8[:], out: u8[>..]&) -> bool {
+    out.clear();
     var segs: u8[..127][>..] = [];
-    var pos: i64 = 1;
-    while pos <= ptr.len {
-        var end = pos;
-        while end < ptr.len && ptr[end] != '/' { end += 1; }
-        var decoded: u8[>..] = [];
-        unescape_json_ptr_token(ptr[pos..end], decoded);
-        if decoded.len == 0 || decoded.len > 127 { return false; }
-        segs.push(kboot_ddd::clip(decoded[..], 127));
-        if end >= ptr.len { break; }
-        pos = end + 1;
-    }
-    if segs.len < 1 || segs.len > 16 { return false; }
+    if !json_patch_parse_ptr(ptr, segs) { return false; }
     var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
     let root, err = json::parse(doc_json, nodes, buf);
     guard root else { return false; }
     if err.len > 0 { return false; }
-    var cur: json::Node? = null;
-    cur .= root;
-    for d in segs.len {
-        let seg = segs[d][..];
-        var next_n: json::Node? = null;
-        guard cur else { return false; }
-        match cur.val {
-            Obj => { next_n .= json::member(cur, seg); },
-            Arr => {
-                let idx_v, ok = parse_int(seg);
-                if !ok || idx_v < 0 { return false; }
-                var it .= cur.first;
-                var ci: i64 = 0;
-                while it && ci < idx_v { it .= it.next; ci += 1; }
-                next_n .= it;
-            },
-            _ => { return false; },
-        }
-        if !next_n { return false; }
-        cur .= next_n;
-    }
-    var actual: u8[>..] = [];
-    serialize_json_node(cur, actual, 0);
-    return actual[..] == val_s;
+    let target = json_patch_resolve(root, segs[..]);
+    if !target { return false; }
+    serialize_json_node(target, out, 0);
+    return true;
+}
+
+fn json_patch_test(doc_json: const u8[:], ptr: const u8[:], val_s: const u8[:]) -> bool {
+    var segs: u8[..127][>..] = [];
+    if !json_patch_parse_ptr(ptr, segs) { return false; }
+    var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
+    let root, err = json::parse(doc_json, nodes, buf);
+    guard root else { return false; }
+    if err.len > 0 { return false; }
+    let cur = json_patch_resolve(root, segs[..]);
+    if !cur { return false; }
+    var vnodes: json::Node[>..] = []; var vbuf: u8[>..] = [];
+    let exp_n, verr = json::parse(val_s, vnodes, vbuf);
+    if verr.len > 0 || !exp_n { return false; }
+    return same_value(cur, exp_n, 0);
 }
 
 struct JsonPatchOp {
     op: u8[..15] = "",
     path: u8[..255] = "",
+    from_path: u8[..255] = "",
     val_json: u8[..32767] = "",
 }
 
@@ -860,9 +1139,14 @@ fn apply_json_patch(current_json: const u8[:], patch_body: const u8[:], out_json
             if ops_list.len >= 64 || !object(item) { return false; }
             let op, ok1 = json::as_string(json::member(item, "op"));
             let path, ok2 = json::as_string(json::member(item, "path"));
-            if !ok1 || !ok2 || (op != "add" && op != "replace" && op != "remove" && op != "test") || path.len > 255 { return false; }
+            if !ok1 || !ok2 || (op != "add" && op != "replace" && op != "remove" && op != "test" && op != "move" && op != "copy") || path.len > 255 { return false; }
+            var from_s: u8[..255] = "";
             var vj: u8[>..] = [];
-            if op != "remove" {
+            if op == "move" || op == "copy" {
+                let fp, okf = json::as_string(json::member(item, "from"));
+                if !okf || fp.len == 0 || fp.len > 255 { return false; }
+                from_s = kboot_ddd::clip(fp, 255);
+            } else if op != "remove" {
                 let vn = json::member(item, "value");
                 if !vn { return false; }
                 serialize_json_node(vn, vj, 0);
@@ -871,6 +1155,7 @@ fn apply_json_patch(current_json: const u8[:], patch_body: const u8[:], out_json
             ops_list.push(JsonPatchOp {
                 op: kboot_ddd::clip(op, 15),
                 path: kboot_ddd::clip(path, 255),
+                from_path: from_s,
                 val_json: kboot_ddd::clip(vj[..], 32767),
             });
             item .= item.next;
@@ -881,13 +1166,35 @@ fn apply_json_patch(current_json: const u8[:], patch_body: const u8[:], out_json
     cur_doc.append(current_json);
     var next_doc: u8[>..] = [];
     for i in ops_list.len {
-        if ops_list[i].op[..] == "test" {
+        let cur_op = ops_list[i].op[..];
+        if cur_op == "test" {
             if !json_patch_test(cur_doc[..], ops_list[i].path[..], ops_list[i].val_json[..]) {
                 return false;
             }
             continue;
         }
-        if !apply_json_patch_single(cur_doc[..], ops_list[i].op[..], ops_list[i].path[..], ops_list[i].val_json[..], next_doc) {
+        if cur_op == "copy" {
+            var copied: u8[>..] = [];
+            if !json_patch_extract_str(cur_doc[..], ops_list[i].from_path[..], copied) { return false; }
+            if !apply_json_patch_single(cur_doc[..], "add", ops_list[i].path[..], copied[..], next_doc) { return false; }
+            cur_doc.clear(); cur_doc.append(next_doc[..]);
+            continue;
+        }
+        if cur_op == "move" {
+            let fp = ops_list[i].from_path[..];
+            let tp = ops_list[i].path[..];
+            // RFC 6902 §4.4: "from" location MUST NOT be a proper prefix of "path".
+            if tp.len > fp.len && starts_with(tp, fp) && tp[fp.len] == '/' { return false; }
+            var moved: u8[>..] = [];
+            if !json_patch_extract_str(cur_doc[..], fp, moved) { return false; }
+            if fp == tp { continue; }
+            var mid_doc: u8[>..] = [];
+            if !apply_json_patch_single(cur_doc[..], "remove", fp, "", mid_doc) { return false; }
+            if !apply_json_patch_single(mid_doc[..], "add", tp, moved[..], next_doc) { return false; }
+            cur_doc.clear(); cur_doc.append(next_doc[..]);
+            continue;
+        }
+        if !apply_json_patch_single(cur_doc[..], cur_op, ops_list[i].path[..], ops_list[i].val_json[..], next_doc) {
             return false;
         }
         cur_doc.clear();
@@ -1139,7 +1446,7 @@ fn validate_update_fields(root: json::Node?, kind: const u8[:]) -> kboot_ddd::Do
 fn metadata_update(req: const kboot_http::RequestSync&, db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                    resource: apiserver_service::MetaResource, ns: const u8[:], name: const u8[:], actor: const u8[:],
                    current: const u8[:], meta: kboot_ddd::AggregateMeta&,
-                   labels: u8[..511]&, annotations: u8[..4095]&) -> kboot_ddd::DomainError {
+                   labels: u8[..511]&, annotations: u8[..4095]&, global_rv: i64 = 0) -> kboot_ddd::DomainError {
     var eff_body: u8[>..] = [];
     var is_jp = false;
     let p_err = prepare_patch_body(req, current, eff_body, is_jp);
@@ -1147,7 +1454,7 @@ fn metadata_update(req: const kboot_http::RequestSync&, db: const kboot_orm::Db&
     var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
     let root, err = json::parse(eff_body[..],nodes,buf);
     if err.len > 0 || !root { return kboot_ddd::err_validation("body","invalid update"); }
-    let pre = check_identity(req,root,ns,name,meta,true);
+    let pre = check_identity(req,root,ns,name,meta,true,global_rv);
     if kboot_ddd::is_err(pre) { return pre; }
     var doc: json::Node[>..] = []; var prior: u8[>..] = [];
     let old, invalid = json::parse(current,doc,prior);
@@ -1185,7 +1492,12 @@ fn metadata_update(req: const kboot_http::RequestSync&, db: const kboot_orm::Db&
         field .= field.next;
     }
     let attrs = json::member(root,"metadata");
-    if !attrs { return kboot_ddd::err_validation("metadata","metadata required"); }
+    if !attrs {
+        if req.method[..] == "PATCH" && (kind == "Service" || kind == "Ingress") && json::member(root, "spec") {
+            return kboot_ddd::ok_err();
+        }
+        return kboot_ddd::err_validation("metadata","metadata required");
+    }
     var f .= attrs.first;
     while f {
         if f.key != "labels" && f.key != "annotations" && f.key != "resourceVersion" && f.key != "uid" &&
@@ -1203,7 +1515,7 @@ fn metadata_update(req: const kboot_http::RequestSync&, db: const kboot_orm::Db&
         return kboot_ddd::err_validation("metadata","invalid labels or annotations");
     }
     let corr = kboot_ddd::correlation_new("user",actor,ns);
-    let failure = apiserver_service::cmd_write_metadata(db,hub,resource,meta,next_labels[..],next_annotations[..],corr);
+    let failure = apiserver_service::cmd_write_metadata(db,hub,resource,meta,next_labels[..],next_annotations[..],corr,ns,name);
     if kboot_ddd::is_err(failure) { return failure; }
     labels = kboot_ddd::clip(next_labels[..],511);
     annotations = kboot_ddd::clip(next_annotations[..],4095);
@@ -1265,6 +1577,13 @@ fn parse_taints_array(taints: json::Node?, out: u8[>..]&) -> bool {
         out.append("{\"key\":"); json::format_string(out, k);
         out.append(",\"value\":"); json::format_string(out, v[..]);
         out.append(",\"effect\":"); json::format_string(out, eff);
+        if eff == "NoExecute" {
+            let ta_n = json::member(item, "timeAdded");
+            let ta_s, ta_ok = json::as_string(ta_n);
+            let now_ts = k8s_format::timestamp(kboot_ddd::now_ms());
+            let eff_ta: const u8[:] = if ta_ok && ta_s.len >= 19 { ta_s } else { now_ts[..] };
+            out.append(",\"timeAdded\":"); json::format_string(out, eff_ta);
+        }
         out.push('}');
         if out.len > 510 { return false; }
         item .= item.next;

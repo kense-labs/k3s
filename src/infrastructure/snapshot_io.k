@@ -687,6 +687,10 @@ fn s3_request(cfg: const S3Config&, method: const u8[:], obj_key: const u8[:],
         }
         for _ in 65536 {
             if !crypto_tls::receive(fd, ch, raw) { break; }
+            if raw.len > 268435456 {
+                let _ = crypto_tls::shutdown(fd, ch);
+                return kboot_ddd::err_infra("s3_resp", "S3 response exceeds 256 MiB limit");
+            }
         }
         let _ = crypto_tls::shutdown(fd, ch);
     } else {
@@ -701,6 +705,9 @@ fn s3_request(cfg: const S3Config&, method: const u8[:], obj_key: const u8[:],
             chunk.clear();
             let r = net::read(fd, chunk, 16384);
             if r <= 0 { break; }
+            if raw.len + chunk.len > 268435456 {
+                return kboot_ddd::err_infra("s3_resp", "S3 response exceeds 256 MiB limit");
+            }
             raw.append(chunk[..]);
         }
     }
@@ -714,7 +721,9 @@ fn s3_request(cfg: const S3Config&, method: const u8[:], obj_key: const u8[:],
     let body_raw = raw[hend + 4..];
     let clen = tls_pki::parse_content_length(raw[..hend]);
     if find(raw[..hend], "chunked") >= 0 || find(raw[..hend], "Chunked") >= 0 {
-        tls_pki::decode_chunked_body(body_raw, resp_out);
+        if !tls_pki::decode_chunked_body_checked(body_raw, resp_out) {
+            return kboot_ddd::err_infra("s3_resp", "truncated or malformed chunked S3 response");
+        }
     } else if clen >= 0 {
         if body_raw.len < clen {
             return kboot_ddd::err_infra("s3_resp", "truncated S3 HTTP response body");
@@ -782,41 +791,65 @@ fn s3_list(cfg: const S3Config&, prefix_filter: const u8[:], keys_out: u8[..255]
     s3_join_key(cfg.folder[..], prefix_filter, pfx);
     var esc_pfx: u8[>..] = [];
     s3_uri_escape(pfx[..], false, esc_pfx);
-    var q: u8[>..] = [];
-    if esc_pfx.len > 0 { format(q, "list-type=2&prefix=", esc_pfx[..]); }
-    else { q.append("list-type=2"); }
-    var status: i32 = 0; var xml: u8[>..] = [];
-    let err = s3_request(cfg, "GET", "", q[..], "", status, xml);
-    if kboot_ddd::is_err(err) { return err; }
-    if status < 200 || status >= 300 {
-        return kboot_ddd::err_infra("s3_list", str("S3 ListObjectsV2 failed with HTTP ", status)[..]);
-    }
-    let body = xml[..];
-    var pos: i64 = 0;
-    while pos < body.len {
-        let ks = find(body[pos..], "<Key>");
-        if ks < 0 { break; }
-        let k_start = pos + ks + 5;
-        let ke = find(body[k_start..], "</Key>");
-        if ke < 0 { break; }
-        let key_s = body[k_start..k_start + ke];
-        pos = k_start + ke + 6;
-        var sz: i64 = 0;
-        let ss = find(body[pos..], "<Size>");
-        let next_k = find(body[pos..], "<Key>");
-        if ss >= 0 && (next_k < 0 || ss < next_k) {
-            let s_start = pos + ss + 6;
-            let se = find(body[s_start..], "</Size>");
-            if se >= 0 {
-                let sv, ok = parse_int(body[s_start..s_start + se]);
-                if ok { sz = sv; }
-                pos = s_start + se + 7;
+    var cont_tok: u8[>..] = [];
+    for _ in 16 {
+        var q: u8[>..] = [];
+        if cont_tok.len > 0 {
+            var esc_ct: u8[>..] = [];
+            s3_uri_escape(cont_tok[..], false, esc_ct);
+            if esc_pfx.len > 0 {
+                format(q, "continuation-token=", esc_ct[..], "&list-type=2&prefix=", esc_pfx[..]);
+            } else {
+                format(q, "continuation-token=", esc_ct[..], "&list-type=2");
+            }
+        } else if esc_pfx.len > 0 {
+            format(q, "list-type=2&prefix=", esc_pfx[..]);
+        } else {
+            q.append("list-type=2");
+        }
+        var status: i32 = 0; var xml: u8[>..] = [];
+        let err = s3_request(cfg, "GET", "", q[..], "", status, xml);
+        if kboot_ddd::is_err(err) { return err; }
+        if status < 200 || status >= 300 {
+            return kboot_ddd::err_infra("s3_list", str("S3 ListObjectsV2 failed with HTTP ", status)[..]);
+        }
+        let body = xml[..];
+        var pos: i64 = 0;
+        while pos < body.len {
+            let ks = find(body[pos..], "<Key>");
+            if ks < 0 { break; }
+            let k_start = pos + ks + 5;
+            let ke = find(body[k_start..], "</Key>");
+            if ke < 0 { break; }
+            let key_s = body[k_start..k_start + ke];
+            pos = k_start + ke + 6;
+            var sz: i64 = 0;
+            let ss = find(body[pos..], "<Size>");
+            let next_k = find(body[pos..], "<Key>");
+            if ss >= 0 && (next_k < 0 || ss < next_k) {
+                let s_start = pos + ss + 6;
+                let se = find(body[s_start..], "</Size>");
+                if se >= 0 {
+                    let sv, ok = parse_int(body[s_start..s_start + se]);
+                    if ok { sz = sv; }
+                    pos = s_start + se + 7;
+                }
+            }
+            if key_s.len > 0 {
+                keys_out.push(kboot_ddd::clip(key_s, 255));
+                sizes_out.push(sz);
             }
         }
-        if key_s.len > 0 {
-            keys_out.push(kboot_ddd::clip(key_s, 255));
-            sizes_out.push(sz);
+        cont_tok.clear();
+        if find(body, "<IsTruncated>true</IsTruncated>") >= 0 {
+            let ts = find(body, "<NextContinuationToken>");
+            if ts >= 0 {
+                let t_start = ts + 23;
+                let te = find(body[t_start..], "</NextContinuationToken>");
+                if te > 0 { cont_tok.append(body[t_start..t_start + te]); }
+            }
         }
+        if cont_tok.len == 0 { break; }
     }
     return kboot_ddd::ok_err();
 }

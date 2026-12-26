@@ -9,6 +9,7 @@ import kboot_ddd;
 import kboot_orm;
 import src.domain.cluster_ctx;
 import src.domain.config_ctx;
+import src.domain.enterprise_ctx;
 import src.domain.workload_ctx;
 import src.infrastructure.cri_runtime;
 import src.infrastructure.pod_wire;
@@ -128,9 +129,11 @@ fn put(dir: const u8[:], name: const u8[:], value: const u8[:], overwrite: bool 
 
 fn remove_stale_files(dir: const u8[:], keep_nl: const u8[:]) {
     if stat_kind(dir, false) != 2 { return; }
+    var root_real: u8[>..] = [];
+    if !realpath(dir, root_real) || root_real.len == 0 { return; }
     var qdirs: u8[..511][>..] = [];
     var qrels: u8[..255][>..] = [];
-    qdirs.push(kboot_ddd::clip(dir, 511));
+    qdirs.push(kboot_ddd::clip(root_real[..], 511));
     qrels.push("");
     var qi: i64 = 0;
     while qi < qdirs.len && qi < 512 {
@@ -144,18 +147,21 @@ fn remove_stale_files(dir: const u8[:], keep_nl: const u8[:]) {
             var end = pos;
             while end < entries.len && entries[end] != '\n' { end += 1; }
             let name = entries[pos..end];
-            if name.len > 0 && name != "." && name != ".." && !contains(name, 47) {
+            if name.len > 0 && name != "." && name != ".." && !starts_with(name, "..") && !contains(name, 47) {
                 let child = str(cur_dir, "/", name);
                 let rel = if cur_rel.len > 0 { str(cur_rel, "/", name) } else { str(name) };
                 let ck = stat_kind(child[..], false);
-                if ck == 1 {
+                if ck == 1 || ck == 3 {
                     let needle = str("\n", rel[..], "\n");
                     if find(keep_nl, needle[..]) < 0 {
                         let _ = delete_file(child[..]);
                     }
                 } else if ck == 2 && qdirs.len < 512 {
-                    qdirs.push(kboot_ddd::clip(child[..], 511));
-                    qrels.push(kboot_ddd::clip(rel[..], 255));
+                    var creal: u8[>..] = [];
+                    if realpath(child[..], creal) && workload_ctx::host_path_matches_prefix(creal[..], root_real[..]) {
+                        qdirs.push(kboot_ddd::clip(child[..], 511));
+                        qrels.push(kboot_ddd::clip(rel[..], 255));
+                    }
                 }
             }
             pos = end + 1;
@@ -166,6 +172,96 @@ fn remove_stale_files(dir: const u8[:], keep_nl: const u8[:]) {
         let _ = delete_dir(qdirs[ri][..]);
         ri -= 1;
     }
+}
+
+// Kubernetes AtomicWriter `..data` symlink swap: stages a generation dir `..<ts>_<nonce>`,
+// atomically swaps `..data` symlink, refreshes top-level symlinks `<entry> -> ..data/<entry>`,
+// and deletes stale symlinks + superseded `..ts_` directories.
+fn publish_atomic_data(dir: const u8[:], stage_name: const u8[:], top_entries_nl: const u8[:]) -> bool {
+    let data_link = str(dir, "/..data");
+    var prev_target: u8[>..] = [];
+    let had_prev = readlink(data_link[..], prev_target);
+    let tmp_link = str(dir, "/..data_tmp");
+    let _ = delete_file(tmp_link[..]);
+    if !symlink(stage_name, tmp_link[..]) || !rename_file(tmp_link[..], data_link[..]) {
+        let _ = delete_file(tmp_link[..]);
+        return false;
+    }
+    // Create/refresh top-level `<entry> -> ..data/<entry>` symlinks atomically.
+    var pos: i64 = 0;
+    while pos < top_entries_nl.len {
+        var end = pos;
+        while end < top_entries_nl.len && top_entries_nl[end] != '\n' { end += 1; }
+        let entry = top_entries_nl[pos..end];
+        pos = end + 1;
+        if entry.len == 0 || starts_with(entry, "..") || contains(entry, 47) { continue; }
+        let want_tgt = str("..data/", entry);
+        let dst = str(dir, "/", entry);
+        var cur_tgt: u8[>..] = [];
+        if readlink(dst[..], cur_tgt) && cur_tgt[..] == want_tgt[..] { continue; }
+        let tmp_e = str(dir, "/..tmp_", entry);
+        let _ = delete_file(tmp_e[..]);
+        if !symlink(want_tgt[..], tmp_e[..]) || !rename_file(tmp_e[..], dst[..]) {
+            let _ = delete_file(tmp_e[..]);
+            return false;
+        }
+    }
+    // Remove stale top-level entries not present in top_entries_nl (excluding `..*` metadata).
+    var ents: u8[>..] = [];
+    if list_dir(dir, ents) {
+        var ep: i64 = 0;
+        while ep < ents.len {
+            var ee = ep;
+            while ee < ents.len && ents[ee] != '\n' { ee += 1; }
+            let nm = ents[ep..ee];
+            ep = ee + 1;
+            if nm.len == 0 || nm == "." || nm == ".." || starts_with(nm, "..") { continue; }
+            let needle = str("\n", nm, "\n");
+            if find(top_entries_nl, needle[..]) < 0 {
+                let child = str(dir, "/", nm);
+                let ck = stat_kind(child[..], false);
+                if ck == 1 || ck == 3 { let _ = delete_file(child[..]); }
+                else if ck == 2 { let _ = controller_service::remove_volume_tree(child[..]); }
+            }
+        }
+    }
+    if had_prev && prev_target.len > 0 && starts_with(prev_target[..], "..ts_") && prev_target[..] != stage_name {
+        let _ = controller_service::remove_volume_tree(str(dir, "/", prev_target[..])[..]);
+    }
+    return true;
+}
+
+fn collect_top_entries(keep_nl: const u8[:], top_nl: u8[>..]&) {
+    top_nl.clear();
+    top_nl.push('\n');
+    var pos: i64 = 0;
+    while pos < keep_nl.len {
+        var end = pos;
+        while end < keep_nl.len && keep_nl[end] != '\n' { end += 1; }
+        let rel = keep_nl[pos..end];
+        pos = end + 1;
+        if rel.len == 0 { continue; }
+        let sl = find(rel, "/");
+        let top = if sl > 0 { rel[..sl] } else { rel };
+        if top.len > 0 && !starts_with(top, "..") {
+            let needle = str("\n", top, "\n");
+            if find(top_nl[..], needle[..]) < 0 {
+                top_nl.append(top);
+                top_nl.push('\n');
+            }
+        }
+    }
+}
+
+fn make_atomic_stage(dir: const u8[:], stage_name_out: u8[>..]&, stage_dir_out: u8[>..]&) -> bool {
+    stage_name_out.clear(); stage_dir_out.clear();
+    var nonce: u8[8] = [0; 8];
+    if !random_bytes(nonce[..]) { return false; }
+    var hex: u8[>..] = []; kboot_auth::hex_encode(nonce[..], hex);
+    format(stage_name_out, "..ts_", kboot_ddd::now_ms(), "_", hex[..]);
+    format(stage_dir_out, dir, "/", stage_name_out[..]);
+    if !make_dir(stage_dir_out[..]) || !chmod(stage_dir_out[..], 493) { return false; }
+    return true;
 }
 
 fn lookup_kv_value(data: json::Node?, key: const u8[:], is_cm: bool, sec_b64: bool, val_out: u8[>..]&) -> bool {
@@ -208,7 +304,7 @@ fn materialize_kv(keep: u8[>..]&, db: const kboot_orm::Db&, ns: const u8[:], nam
     if sub_path.len > 0 {
         let out_name: const u8[:] = if sub_target_name.len > 0 { sub_target_name } else { sub_path };
         let items = json::member(source, "items");
-        if items && array(items) {
+        if items && array(items) && items.first {
             var it .= items.first;
             while it {
                 if pod_wire::field(it, "path") == sub_path {
@@ -220,6 +316,8 @@ fn materialize_kv(keep: u8[>..]&, db: const kboot_orm::Db&, ns: const u8[:], nam
                 }
                 it .= it.next;
             }
+            // Security: when `items:` restricts projected keys, never fall back to exposing undeclared keys via subPath!
+            return false;
         }
         var value: u8[>..] = [];
         if lookup_kv_value(data, sub_path, is_cm, sec_b64, value) { return put(dir, out_name, value[..], overwrite, fmode); }
@@ -307,18 +405,44 @@ fn materialize(db: const kboot_orm::Db&, ns: const u8[:], source: json::Node?, d
                sub_path: const u8[:] = "", overwrite: bool = false, sub_target_name: const u8[:] = "",
                fallback_mode: i32 = 420) -> bool {
     var keep: u8[>..] = []; keep.push('\n');
-    if !collect_configmap(keep, db, ns, source, dir, sub_path, overwrite, sub_target_name, fallback_mode) { return false; }
-    if overwrite && sub_path.len == 0 { remove_stale_files(dir, keep[..]); }
-    return true;
+    if sub_path.len == 0 {
+        var st_nm: u8[>..] = []; var st_dir: u8[>..] = [];
+        if !make_atomic_stage(dir, st_nm, st_dir) { return false; }
+        if !collect_configmap(keep, db, ns, source, st_dir[..], "", true, "", fallback_mode) {
+            let _ = controller_service::remove_volume_tree(st_dir[..]);
+            return false;
+        }
+        var top_nl: u8[>..] = [];
+        collect_top_entries(keep[..], top_nl);
+        if !publish_atomic_data(dir, st_nm[..], top_nl[..]) {
+            let _ = controller_service::remove_volume_tree(st_dir[..]);
+            return false;
+        }
+        return true;
+    }
+    return collect_configmap(keep, db, ns, source, dir, sub_path, overwrite, sub_target_name, fallback_mode);
 }
 
 fn materialize_secret(db: const kboot_orm::Db&, ns: const u8[:], source: json::Node?, dir: const u8[:],
                       name_key: const u8[:], sub_path: const u8[:] = "", overwrite: bool = false, sub_target_name: const u8[:] = "",
                       fallback_mode: i32 = 420) -> bool {
     var keep: u8[>..] = []; keep.push('\n');
-    if !collect_secret(keep, db, ns, source, dir, name_key, sub_path, overwrite, sub_target_name, fallback_mode) { return false; }
-    if overwrite && sub_path.len == 0 { remove_stale_files(dir, keep[..]); }
-    return true;
+    if sub_path.len == 0 {
+        var st_nm: u8[>..] = []; var st_dir: u8[>..] = [];
+        if !make_atomic_stage(dir, st_nm, st_dir) { return false; }
+        if !collect_secret(keep, db, ns, source, st_dir[..], name_key, "", true, "", fallback_mode) {
+            let _ = controller_service::remove_volume_tree(st_dir[..]);
+            return false;
+        }
+        var top_nl: u8[>..] = [];
+        collect_top_entries(keep[..], top_nl);
+        if !publish_atomic_data(dir, st_nm[..], top_nl[..]) {
+            let _ = controller_service::remove_volume_tree(st_dir[..]);
+            return false;
+        }
+        return true;
+    }
+    return collect_secret(keep, db, ns, source, dir, name_key, sub_path, overwrite, sub_target_name, fallback_mode);
 }
 
 fn materialize_downward(pod: const workload_ctx::PodAggregate&, dapi: json::Node?, dir: const u8[:], overwrite: bool,
@@ -444,8 +568,8 @@ fn materialize_pod_cert(db: const kboot_orm::Db&, pod: const workload_ctx::PodAg
         let nm_s = pod_wire::field(json::member(cr, "metadata"), "name");
         if nm_s.len == 0 { return false; }
         pcr_nm.append(nm_s);
-        let _ = write_file(nm_f[..], pcr_nm[..]);
-        let _ = write_file(ky_f[..], key_pem[..]);
+        let _ = tls_pki::write_secret_file_atomic(nm_f[..], pcr_nm[..]);
+        let _ = tls_pki::write_secret_file_atomic(ky_f[..], key_pem[..]);
     }
     var gdoc: u8[>..] = [];
     let found, _ = generic_store::qry_get(db, "certificates.k8s.io/v1/podcertificaterequests", pod.ns[..], pcr_nm[..], gdoc);
@@ -475,7 +599,11 @@ fn materialize_projected(db: const kboot_orm::Db&, pod: const workload_ctx::PodA
     let srcs = json::member(proj, "sources");
     if !srcs || !array(srcs) { return false; }
     let fmode = mode_or_default(json::member(proj, "defaultMode"), 420);
-    // Sources share a directory. Only prune after every source has contributed.
+    var st_nm: u8[>..] = []; var st_dir: u8[>..] = [];
+    let use_atomic = sub_path.len == 0;
+    if use_atomic && !make_atomic_stage(dir, st_nm, st_dir) { return false; }
+    let target_dir: const u8[:] = if use_atomic { st_dir[..] } else { dir };
+    let eff_ow = if use_atomic { true } else { overwrite };
     var keep: u8[>..] = []; keep.push('\n');
     var s .= srcs.first;
     while s {
@@ -485,32 +613,66 @@ fn materialize_projected(db: const kboot_orm::Db&, pod: const workload_ctx::PodA
         let ctb = json::member(s, "clusterTrustBundle");
         let pcert = json::member(s, "podCertificate");
         let psat = json::member(s, "serviceAccountToken");
-        if cm && !collect_configmap(keep, db, pod.ns[..], cm, dir, sub_path, overwrite, sub_target_name, fmode) { return false; }
-        if sec && !collect_secret(keep, db, pod.ns[..], sec, dir, "name", sub_path, overwrite, sub_target_name, fmode) { return false; }
-        if dapi && !materialize_downward(pod, dapi, dir, overwrite, sub_path, sub_target_name, fmode) { return false; }
-        if ctb && !materialize_ctb(db, ctb, dir, overwrite, fmode, sub_path, sub_target_name) { return false; }
-        if pcert && !materialize_pod_cert(db, pod, pcert, dir, overwrite, fmode) { return false; }
+        if cm && !collect_configmap(keep, db, pod.ns[..], cm, target_dir, sub_path, eff_ow, sub_target_name, fmode) {
+            if use_atomic { let _ = controller_service::remove_volume_tree(st_dir[..]); }
+            return false;
+        }
+        if sec && !collect_secret(keep, db, pod.ns[..], sec, target_dir, "name", sub_path, eff_ow, sub_target_name, fmode) {
+            if use_atomic { let _ = controller_service::remove_volume_tree(st_dir[..]); }
+            return false;
+        }
+        if dapi && !materialize_downward(pod, dapi, target_dir, eff_ow, sub_path, sub_target_name, fmode) {
+            if use_atomic { let _ = controller_service::remove_volume_tree(st_dir[..]); }
+            return false;
+        }
+        if ctb && !materialize_ctb(db, ctb, target_dir, eff_ow, fmode, sub_path, sub_target_name) {
+            if use_atomic { let _ = controller_service::remove_volume_tree(st_dir[..]); }
+            return false;
+        }
+        if pcert && !materialize_pod_cert(db, pod, pcert, target_dir, eff_ow, fmode) {
+            if use_atomic { let _ = controller_service::remove_volume_tree(st_dir[..]); }
+            return false;
+        }
         if psat {
             let spath = pod_wire::field(psat, "path");
-            if spath.len == 0 { return false; }
+            if spath.len == 0 {
+                if use_atomic { let _ = controller_service::remove_volume_tree(st_dir[..]); }
+                return false;
+            }
             if sub_path.len == 0 || spath == sub_path {
                 let aud_s = pod_wire::field(psat, "audience");
                 let exp_v, exp_ok = json::as_i64(json::member(psat, "expirationSeconds"));
-                let exp_s: i64 = if exp_ok && exp_v > 0 { exp_v } else { 3600 };
-                var sa_nm: u8[..63] = "default";
-                if pod.extra.len > 2 {
-                    var sn2: json::Node[>..] = []; var sb2: u8[>..] = [];
-                    let sr2, se2 = json::parse(pod.extra[..], sn2, sb2);
-                    if se2.len == 0 && sr2 {
-                        let sname = pod_wire::field(sr2, "serviceAccountName");
-                        if sname.len > 0 { sa_nm = kboot_ddd::clip(sname, 63); }
+                let exp_s: i64 = workload_ctx::projection_lifetime(if exp_ok && exp_v > 0 { exp_v } else { 3600 });
+                let out_name: const u8[:] = if sub_path.len > 0 && sub_target_name.len > 0 { sub_target_name } else { spath };
+                let existing_path = str(dir, "/", out_name);
+                let now_sec = kboot_ddd::now_ms() / 1000;
+                let written = stat_mtime(existing_path[..], true);
+                var tok: u8[>..] = [];
+                var reuse_ok = false;
+                if overwrite && written > 0 && written <= now_sec && (now_sec - written) < (exp_s * 2) / 3 {
+                    if read_file(existing_path[..], tok) && tok.len > 0 { reuse_ok = true; }
+                }
+                if !reuse_ok {
+                    tok.clear();
+                    var sa_nm: u8[..63] = "default";
+                    if pod.extra.len > 2 {
+                        var sn2: json::Node[>..] = []; var sb2: u8[>..] = [];
+                        let sr2, se2 = json::parse(pod.extra[..], sn2, sb2);
+                        if se2.len == 0 && sr2 {
+                            let sname = pod_wire::field(sr2, "serviceAccountName");
+                            if sname.len > 0 { sa_nm = kboot_ddd::clip(sname, 63); }
+                        }
+                    }
+                    let terr = enterprise_service::cmd_mint_sa_token(db, jwt_secret, pod.ns[..], sa_nm[..], exp_s, tok, pod.name[..], pod.meta.id[..], pod.node_name[..], pod.node_uid[..], aud_s);
+                    if kboot_ddd::is_err(terr) || tok.len == 0 {
+                        if use_atomic { let _ = controller_service::remove_volume_tree(st_dir[..]); }
+                        return false;
                     }
                 }
-                var tok: u8[>..] = [];
-                let terr = enterprise_service::cmd_mint_sa_token(db, jwt_secret, pod.ns[..], sa_nm[..], exp_s, tok, pod.name[..], pod.meta.id[..], pod.node_name[..], pod.node_uid[..], aud_s);
-                if kboot_ddd::is_err(terr) || tok.len == 0 { return false; }
-                let out_name: const u8[:] = if sub_path.len > 0 && sub_target_name.len > 0 { sub_target_name } else { spath };
-                if !put(dir, out_name, tok[..], overwrite, fmode) { return false; }
+                if !put(target_dir, out_name, tok[..], eff_ow, fmode) {
+                    if use_atomic { let _ = controller_service::remove_volume_tree(st_dir[..]); }
+                    return false;
+                }
             }
         }
         if dapi {
@@ -532,7 +694,14 @@ fn materialize_projected(db: const kboot_orm::Db&, pod: const workload_ctx::PodA
         }
         s .= s.next;
     }
-    if overwrite && sub_path.len == 0 { remove_stale_files(dir, keep[..]); }
+    if use_atomic {
+        var top_nl: u8[>..] = [];
+        collect_top_entries(keep[..], top_nl);
+        if !publish_atomic_data(dir, st_nm[..], top_nl[..]) {
+            let _ = controller_service::remove_volume_tree(st_dir[..]);
+            return false;
+        }
+    }
     return true;
 }
 
@@ -651,6 +820,7 @@ fn populate(db: const kboot_orm::Db&, pod: const workload_ctx::PodAggregate&, vo
             if !safe_host_path(hp, parent_dir(root)) { return false; }
             let hpt = pod_wire::field(hp_n, "type");
             if stat_kind(hp, false) == 0 {
+                if !host_path_create_allowed(hp) { return false; }
                 if hpt == "FileOrCreate" { let _ = write_file_atomic(hp, ""); let _ = chmod(hp, 416); }
                 else if hpt == "DirectoryOrCreate" { let _ = make_dir_all(hp); let _ = chmod(hp, 488); }
             }
@@ -711,6 +881,28 @@ fn safe_subpath_under(vol_root: const u8[:], sp: const u8[:], out: u8[>..]&) -> 
     return true;
 }
 
+var g_allow_host_path_prefix: u8[..1023] = "";
+
+fn set_allow_host_path_prefix(pfx: const u8[:]) {
+    g_allow_host_path_prefix = kboot_ddd::clip(pfx, 1023);
+}
+
+fn effective_allow_host_path_prefix(out: u8[>..]&) {
+    out.clear();
+    if g_allow_host_path_prefix.len > 0 {
+        out.append(g_allow_host_path_prefix[..]);
+        return;
+    }
+    let _ = env("K3S_ALLOW_HOST_PATH_PREFIX", out);
+}
+
+fn host_path_create_allowed(hp: const u8[:]) -> bool {
+    var allow_pfx: u8[>..] = [];
+    effective_allow_host_path_prefix(allow_pfx);
+    if allow_pfx.len == 0 { return false; }
+    return workload_ctx::host_path_in_allow_list(hp, allow_pfx[..]);
+}
+
 // Validate hostPath against domain policy AND canonicalize existing path/nearest parent to block symlink escapes.
 fn safe_host_path(hp: const u8[:], blocked_root: const u8[:] = "") -> bool {
     var blocked_real: u8[>..] = [];
@@ -718,13 +910,15 @@ fn safe_host_path(hp: const u8[:], blocked_root: const u8[:] = "") -> bool {
         blocked_real.clear();
         blocked_real.append(blocked_root);
     }
-    if !workload_ctx::host_path_allowed(hp, blocked_real[..]) { return false; }
+    var allow_pfx: u8[>..] = [];
+    effective_allow_host_path_prefix(allow_pfx);
+    if !workload_ctx::host_path_allowed(hp, blocked_real[..], allow_pfx[..]) { return false; }
     var probe: u8[>..] = [];
     probe.append(hp);
     var resolved: u8[>..] = [];
     while probe.len > 1 {
         if realpath(probe[..], resolved) {
-            return workload_ctx::host_path_allowed(resolved[..], blocked_real[..]);
+            return workload_ctx::host_path_allowed(resolved[..], blocked_real[..], allow_pfx[..]);
         }
         var ls: i64 = probe.len - 1;
         while ls > 0 && probe[ls] != '/' { ls -= 1; }
@@ -831,6 +1025,7 @@ fn project_multi_mount_list(db: const kboot_orm::Db&, pod: const workload_ctx::P
         var hpath: u8[>..] = [];
         var is_rw_vol = false;
         let ed_n = json::member(v, "emptyDir");
+        let pvc_n = json::member(v, "persistentVolumeClaim");
         let hp_n = json::member(v, "hostPath");
         let img_n = json::member(v, "image");
         let cm_n = json::member(v, "configMap");
@@ -846,19 +1041,36 @@ fn project_multi_mount_list(db: const kboot_orm::Db&, pod: const workload_ctx::P
                 let _ = chmod(vol_root[..], 511);
             }
             if !safe_subpath_under(vol_root[..], sp, hpath) { return false; }
+        } else if pvc_n {
+            let cname = pod_wire::field(pvc_n, "claimName");
+            if cname.len == 0 { return false; }
+            var pvc = enterprise_ctx::PvcAggregate { .. };
+            let ok_pvc, perr_pvc = enterprise_service::qry_get_pvc(db, pod.ns[..], cname, pvc);
+            if kboot_ddd::is_err(perr_pvc) || !ok_pvc || pvc.phase[..] != "Bound" || pvc.host_path.len == 0 {
+                return false;
+            }
+            if stat_kind(pvc.host_path[..], false) != 2 { return false; }
+            let pvc_ro, pvc_ro_ok = json::as_bool(json::member(pvc_n, "readOnly"));
+            is_rw_vol = !(pvc_ro_ok && pvc_ro);
+            if !safe_subpath_under(pvc.host_path[..], sp, hpath) { return false; }
         } else if hp_n {
             let hp = pod_wire::field(hp_n, "path");
             if !safe_host_path(hp, parent_dir(parent)) { return false; }
             let hpt = pod_wire::field(hp_n, "type");
             if stat_kind(hp, false) == 0 {
+                if !host_path_create_allowed(hp) { return false; }
                 if hpt == "FileOrCreate" { let _ = write_file_atomic(hp, ""); let _ = chmod(hp, 416); }
                 else if hpt == "DirectoryOrCreate" || hpt.len == 0 { let _ = make_dir_all(hp); let _ = chmod(hp, 488); }
             }
             is_rw_vol = true;
-            hpath.append(hp);
+            if sp.len > 0 {
+                if !safe_subpath_under(hp, sp, hpath) { return false; }
+            } else {
+                hpath.append(hp);
+            }
         } else if img_n {
             let iref = pod_wire::field(img_n, "reference");
-            if iref.len == 0 { return false; }
+            if !workload_ctx::image_ref_valid(iref) || !workload_ctx::mount_field_safe(iref) { return false; }
             hpath.append("image://");
             hpath.append(iref);
         } else {
@@ -886,6 +1098,9 @@ fn project_multi_mount_list(db: const kboot_orm::Db&, pod: const workload_ctx::P
         }
         let ro_v, ro_ok = json::as_bool(json::member(m, "readOnly"));
         let ro_flag: u8 = if (ro_ok && ro_v) || !is_rw_vol { '1' } else { '0' };
+        if !workload_ctx::mount_field_safe(cname) || !workload_ctx::mount_field_safe(mpath) || !workload_ctx::mount_field_safe(hpath[..]) {
+            return false;
+        }
         multi.append(cname); multi.push('\t');
         multi.append(mpath); multi.push('\t');
         multi.append(hpath[..]); multi.push('\t');
@@ -1012,11 +1227,13 @@ fn project(db: const kboot_orm::Db&, data_dir: const u8[:], pod: workload_ctx::P
     }
     var has_non_sa_vol = false;
     var has_img_vol = false;
+    var has_pvc_vol = false;
     if volumes {
         var iv_p .= volumes.first;
         while iv_p {
             if pod_wire::field(iv_p, "name") != "kube-api-access-k3s" { has_non_sa_vol = true; }
             if json::member(iv_p, "image") { has_img_vol = true; }
+            if json::member(iv_p, "persistentVolumeClaim") { has_pvc_vol = true; }
             iv_p .= iv_p.next;
         }
     }
@@ -1029,8 +1246,8 @@ fn project(db: const kboot_orm::Db&, data_dir: const u8[:], pod: workload_ctx::P
         }
     }
     if (!has_non_sa_vol && !has_non_sa_mnt && !has_sctls && !has_init_mounts && !has_sc_mounts) { return true; }
-    if bind.len > 0 || pod.pvc_name.len > 0 { return false; }
-    if has_sctls || has_init_mounts || has_sc_mounts || has_img_vol {
+    if bind.len > 0 || (pod.pvc_name.len > 0 && !has_pvc_vol) { return false; }
+    if has_sctls || has_init_mounts || has_sc_mounts || has_img_vol || has_pvc_vol {
         return project_multi_emptydir(db, data_dir, pod, spec, volumes, mounts, bind, jwt_secret);
     }
     if !array(volumes) || !mounts || !array(mounts) || !mounts.first { return false; }
@@ -1087,6 +1304,7 @@ fn project(db: const kboot_orm::Db&, data_dir: const u8[:], pod: workload_ctx::P
                     if !safe_host_path(hp, data_dir) { return false; }
                     let hpt = pod_wire::field(hp_n, "type");
                     if stat_kind(hp, false) == 0 {
+                        if !host_path_create_allowed(hp) { return false; }
                         if hpt == "FileOrCreate" { let _ = write_file_atomic(hp, ""); let _ = chmod(hp, 416); }
                         else if hpt == "DirectoryOrCreate" || hpt.len == 0 { let _ = make_dir_all(hp); let _ = chmod(hp, 488); }
                     }
@@ -1208,7 +1426,7 @@ fn sa_private_dir(data_dir: const u8[:], pod: const workload_ctx::PodAggregate&,
     return true;
 }
 
-fn project_sa(data_dir: const u8[:], ca_cert_path: const u8[:], jwt_secret: const u8[:],
+fn project_sa(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path: const u8[:], jwt_secret: const u8[:],
               pod: const workload_ctx::PodAggregate&, sa_dir_out: u8[>..]&, cached_ca: const u8[:] = "") -> bool {
     sa_dir_out.clear();
     if data_dir.len == 0 || ca_cert_path.len == 0 || jwt_secret.len == 0 { return true; }
@@ -1234,17 +1452,28 @@ fn project_sa(data_dir: const u8[:], ca_cert_path: const u8[:], jwt_secret: cons
     var parent: u8[>..] = [];
     if !sa_private_dir(data_dir, pod, parent) { return false; }
     if stat_kind(parent[..], false) == 0 && !make_dir(parent[..]) { return false; }
-    if stat_kind(parent[..], false) != 2 || !chmod(parent[..], 493) { return false; }
+    if stat_kind(parent[..], false) != 2 || !chmod(parent[..], 448) { return false; }
     let root = str(parent[..], "/snapshot");
     if stat_kind(root[..], false) == 0 {
         let now_sec = kboot_ddd::now_ms() / 1000;
         let exp_sec = now_sec + 86400;
         let sub = str("system:serviceaccount:", pod.ns[..], ":", sa_name[..]);
+        var sa_uid: u8[>..] = [];
+        let st_sa, es_sa = kboot_orm::db_prepare(db, "SELECT id FROM k3s_service_accounts WHERE namespace=? AND name=?");
+        if !kboot_ddd::is_err(es_sa) {
+            let _ = kboot_orm::sqlite_bind_text(st_sa, 1, pod.ns[..]);
+            let _ = kboot_orm::sqlite_bind_text(st_sa, 2, sa_name[..]);
+            if kboot_orm::sqlite_step(st_sa) == kboot_orm::SQLITE_ROW {
+                let _ = kboot_orm::sqlite_col_text(st_sa, 0, sa_uid);
+            }
+            kboot_orm::sqlite_finalize(st_sa);
+        }
         var payload: u8[>..] = [];
-        payload.append("{\"iss\":\"k8s/sa\",\"sub\":");
+        payload.append("{\"iss\":\"k8s/sa\",\"aud\":\"https://kubernetes.default.svc.cluster.local\",\"sub\":");
         json::format_string(payload, sub[..]);
         payload.append(",\"role\":\"serviceaccount\",\"ns\":");
         json::format_string(payload, pod.ns[..]);
+        if sa_uid.len > 0 { payload.append(",\"saUID\":"); json::format_string(payload, sa_uid[..]); }
         if pod.meta.id.len > 0 { payload.append(",\"pu\":"); json::format_string(payload, pod.meta.id[..]); }
         format(payload, ",\"iat\":", now_sec, ",\"exp\":", exp_sec, "}");
         var tok: u8[>..] = [];
@@ -1257,8 +1486,9 @@ fn project_sa(data_dir: const u8[:], ca_cert_path: const u8[:], jwt_secret: cons
         var ca_pem: u8[>..] = [];
         let have_ca = if cached_ca.len > 0 { true } else { read_file(ca_cert_path, ca_pem) && ca_pem.len > 0 };
         let ca_bytes: const u8[:] = if cached_ca.len > 0 { cached_ca } else { ca_pem[..] };
+        let tok_mode: i32 = if pod.security.uid > 0 { 420 } else { 384 };
         let ok = have_ca &&
-                 write_file(str(stage[..], "/token")[..], tok[..]) && chmod(str(stage[..], "/token")[..], 420) &&
+                 write_file(str(stage[..], "/token")[..], tok[..]) && chmod(str(stage[..], "/token")[..], tok_mode) &&
                  write_file(str(stage[..], "/ca.crt")[..], ca_bytes) && chmod(str(stage[..], "/ca.crt")[..], 420) &&
                  write_file(str(stage[..], "/namespace")[..], pod.ns[..]) && chmod(str(stage[..], "/namespace")[..], 420) &&
                  chmod(stage[..], 493) && rename_file(stage[..], root[..]);
@@ -1270,6 +1500,54 @@ fn project_sa(data_dir: const u8[:], ca_cert_path: const u8[:], jwt_secret: cons
     if stat_kind(root[..], false) != 2 { return false; }
     sa_dir_out.append(root[..]);
     return true;
+}
+
+// Refresh default ServiceAccount token when >=80% of its 24h TTL has elapsed.
+fn refresh_sa(db: const kboot_orm::Db&, data_dir: const u8[:], jwt_secret: const u8[:],
+              pod: const workload_ctx::PodAggregate&) {
+    if data_dir.len == 0 || jwt_secret.len == 0 { return; }
+    var parent: u8[>..] = [];
+    if !sa_private_dir(data_dir, pod, parent) { return; }
+    let tok_path = str(parent[..], "/snapshot/token");
+    if stat_kind(tok_path[..], false) != 1 { return; }
+    let now_sec = kboot_ddd::now_ms() / 1000;
+    let mtime = stat_mtime(tok_path[..], false);
+    if mtime > 0 && mtime <= now_sec && (now_sec - mtime) < (86400 * 4) / 5 { return; }
+    var sa_name: u8[..63] = "default";
+    if pod.extra.len > 2 {
+        var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
+        let spec, err = json::parse(pod.extra[..], nodes, buf);
+        if err.len == 0 && spec {
+            let sn = pod_wire::field(spec, "serviceAccountName");
+            if sn.len > 0 { sa_name = kboot_ddd::clip(sn, 63); }
+        }
+    }
+    let exp_sec = now_sec + 86400;
+    let sub = str("system:serviceaccount:", pod.ns[..], ":", sa_name[..]);
+    var sa_uid: u8[>..] = [];
+    let st_sa, es_sa = kboot_orm::db_prepare(db, "SELECT id FROM k3s_service_accounts WHERE namespace=? AND name=?");
+    if !kboot_ddd::is_err(es_sa) {
+        let _ = kboot_orm::sqlite_bind_text(st_sa, 1, pod.ns[..]);
+        let _ = kboot_orm::sqlite_bind_text(st_sa, 2, sa_name[..]);
+        if kboot_orm::sqlite_step(st_sa) == kboot_orm::SQLITE_ROW {
+            let _ = kboot_orm::sqlite_col_text(st_sa, 0, sa_uid);
+        }
+        kboot_orm::sqlite_finalize(st_sa);
+    }
+    var payload: u8[>..] = [];
+    payload.append("{\"iss\":\"k8s/sa\",\"aud\":\"https://kubernetes.default.svc.cluster.local\",\"sub\":");
+    json::format_string(payload, sub[..]);
+    payload.append(",\"role\":\"serviceaccount\",\"ns\":");
+    json::format_string(payload, pod.ns[..]);
+    if sa_uid.len > 0 { payload.append(",\"saUID\":"); json::format_string(payload, sa_uid[..]); }
+    if pod.meta.id.len > 0 { payload.append(",\"pu\":"); json::format_string(payload, pod.meta.id[..]); }
+    format(payload, ",\"iat\":", now_sec, ",\"exp\":", exp_sec, "}");
+    var tok: u8[>..] = [];
+    kboot_auth::jwt_sign_hs256(payload[..], jwt_secret, tok);
+    let tok_mode: i32 = if pod.security.uid > 0 { 420 } else { 384 };
+    if write_file_atomic(tok_path[..], tok[..]) {
+        let _ = chmod(tok_path[..], tok_mode);
+    }
 }
 
 fn retire_sa(data_dir: const u8[:], pod: const workload_ctx::PodAggregate&) -> bool {

@@ -256,7 +256,7 @@ def node_capacity():
     require(orm_src, 'fn db_begin(db: const Db&) -> kboot_ddd::DomainError { if sqlite_tx_begin_raw(db.handle) != SQLITE_OK {')
     require(create, "let load, count_err = qry_count_node_pods(db,target_node);"
                     "if kboot_ddd::is_err(count_err) { return count_err; }"
-                    "let binding = workload_ctx::pod_schedule(pod,current,load,kboot_ddd::now_ms(),events,corr);"
+                    "let binding = workload_ctx::pod_schedule(pod,current,load,kboot_ddd::now_ms(),events,corr,daemonset_version != 0);"
                     "if kboot_ddd::is_err(binding) { return binding; }")
     schema_src = (src/"infrastructure/schema.k").read_text()
     require(schema_src, "fn tx_begin(db: const kboot_orm::Db&) -> bool, kboot_ddd::DomainError {"
@@ -492,7 +492,7 @@ def pod_name():
     require(router, 'annotations[..], req_node_uid[..], 0, cname)')
     require((ROOT.parent/"domain/cluster_ctx.k").read_text(), "if s.len == 0 || s.len > 63")
     require((ROOT.parent/"infrastructure/schema.k").read_text(),
-            "ADD COLUMN container_name TEXT NOT NULL DEFAULT 'main'")
+            'ensure_column(db, "k3s_pods", "container_name", "TEXT NOT NULL DEFAULT \'main\'")')
     select = re.search(r'POD_SELECT_COLS: .*? = "SELECT (.*?) FROM k3s_pods', app)[1].split(", ")
     columns, values = re.search(r'INSERT INTO k3s_pods \((.*?)\) VALUES \((.*?)\)', app).groups()
     slot = columns.split(", ").index("container_name")
@@ -792,7 +792,8 @@ def scheduler_preemption_safety():
     require(sched, "if vpri >= pod_pri { continue; }")
     require(sched, "if pdb_rem[pi] <= 0 { pdb_ok = false; break; }")
     require(sched, "if !pdb_ok { continue; }")
-    require(sched, "if victims.len > 0 && pod_fits_resources(free_cpu, req_cpu, cap_cpu, free_mem, req_mem, cap_mem)")
+    require(sched, "if victims.len > 0 && free_load < nodes[ni].capacity_pods &&")
+    require(sched, "pod_fits_resources(free_cpu, req_cpu, cap_cpu, free_mem, req_mem, cap_mem) &&")
     model = """
 (set-logic QF_LIA)
 (declare-const pPri Int)

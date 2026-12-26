@@ -118,6 +118,14 @@ fn reply_bad_request(resp: kboot_http::ResponseSync&, msg: const u8[:]) {
     kboot_http::resp_json(resp, 400, out[..]);
 }
 
+fn reply_cr_validation_err(resp: kboot_http::ResponseSync&, err: const kboot_ddd::DomainError&) {
+    if err.field[..] == "fieldValidation" {
+        reply_bad_request(resp, err.message[..]);
+    } else {
+        reply_err(resp, err);
+    }
+}
+
 fn reply_auth(resp: kboot_http::ResponseSync&, code: i32, msg: const u8[:]) {
     var out: u8[>..] = [];
     k8s_format::format_k8s_status(code, if code == 401 { "Unauthorized" } else { "Forbidden" }, msg, out);
@@ -167,7 +175,9 @@ fn check_auth(db: const kboot_orm::Db&, req: const kboot_http::RequestSync&, res
     let param_nm = kboot_http::req_param(req, "name");
     let req_name: const u8[:] = if explicit_name.len > 0 { explicit_name } else { param_nm };
     let api_grp = extract_api_group_from_path(req.path[..]);
-    if !auth_middleware::authorize_full(db, id, req.method[..], resource, req_ns, req_name, api_grp, req.path[..]) ||
+    let is_watch_req = req.method[..] == "GET" && (find(req.query[..], "watch=true") >= 0 || find(req.query[..], "watch=1") >= 0);
+    let eff_method: const u8[:] = if is_watch_req { "WATCH" } else { req.method[..] };
+    if !auth_middleware::authorize_full(db, id, eff_method, resource, req_ns, req_name, api_grp, req.path[..]) ||
        (id.role[..] == "system:nodes" && resource == "pods" && req.path[..] != "/api/v1/pods" && req.path[..] != "/internal/agent/http-hook" && req.path[..] != "/_k3s/overlay/topology" && req.path[..] != "/_k3s/overlay/allow") {
         let _ = record_access(resp,audit_log,id,req,resource,403);
         reply_auth(resp, 403, "RBAC policy denied access to resource");
@@ -206,18 +216,150 @@ fn reply_worker_error(resp: kboot_http::ResponseSync&, code: i32) {
     else { reply_auth(resp,403,"wrong node identity"); }
 }
 
-fn webhook_ssrf_blocked_host(host: const u8[:]) -> bool {
-    if host.len == 0 || host == "0.0.0.0" || host == "::" ||
-       starts_with(host, "169.254.") || starts_with(host, "fe80:") || starts_with(host, "FE80:") ||
-       starts_with(host, "fd00:ec2::") || host == "100.100.100.200" ||
-       host == "metadata.google.internal" || host == "metadata.azure.internal" {
-        return true;
-    }
+fn ip_str_is_loopback(ip: const u8[:]) -> bool {
+    return ip == "localhost" || ip == "::1" || starts_with(ip, "127.") || starts_with(ip, "::ffff:127.") || starts_with(ip, "::FFFF:127.");
+}
+
+fn ip_str_is_link_local(ip: const u8[:]) -> bool {
+    return starts_with(ip, "169.254.") || starts_with(ip, "::ffff:169.254.") || starts_with(ip, "::FFFF:169.254.") ||
+           starts_with(ip, "fe8") || starts_with(ip, "fe9") || starts_with(ip, "fea") || starts_with(ip, "feb") ||
+           starts_with(ip, "FE8") || starts_with(ip, "FE9") || starts_with(ip, "FEA") || starts_with(ip, "FEB");
+}
+
+fn ip_str_is_metadata(ip: const u8[:]) -> bool {
+    return ip == "100.100.100.200" || ip == "::ffff:100.100.100.200" ||
+           starts_with(ip, "fd00:ec2::") || starts_with(ip, "FD00:EC2::") ||
+           ip == "metadata.google.internal" || ip == "metadata.azure.internal" || ip == "metadata";
+}
+
+fn ip_str_is_unspec(ip: const u8[:]) -> bool {
+    return ip.len == 0 || ip == "0.0.0.0" || ip == "::" || starts_with(ip, "0.") ||
+           ip == "::ffff:0.0.0.0" || starts_with(ip, "::ffff:0.");
+}
+
+fn webhook_allow_loopback() -> bool {
     var deny_lo: u8[>..] = [];
-    if env("K3S_WEBHOOK_DENY_LOOPBACK", deny_lo) && deny_lo[..] == "1" {
-        if host == "localhost" || host == "::1" || starts_with(host, "127.") { return true; }
+    return !(env("K3S_WEBHOOK_DENY_LOOPBACK", deny_lo) && deny_lo[..] == "1");
+}
+
+fn webhook_ip_literal_ok(ip: const u8[:], is_https: bool) -> bool {
+    let allow_lo = webhook_allow_loopback();
+    return enterprise_ctx::webhook_ip_allowed(
+        is_https,
+        ip_str_is_loopback(ip),
+        ip_str_is_link_local(ip),
+        ip_str_is_metadata(ip),
+        ip_str_is_unspec(ip),
+        allow_lo,
+    );
+}
+
+fn webhook_ssrf_blocked_host(host: const u8[:], is_https: bool = true) -> bool {
+    if !webhook_ip_literal_ok(host, is_https) { return true; }
+    // Resolve host via DNS and verify every returned canonical IP (blocks DNS rebinding/alias SSRF).
+    var resolved: u8[>..] = [];
+    if net::resolve(host, resolved) && resolved.len > 0 {
+        var pos: i64 = 0;
+        while pos < resolved.len {
+            var end = pos;
+            while end < resolved.len && resolved[end] != '\n' { end += 1; }
+            let ip = trim(resolved[pos..end]);
+            if ip.len > 0 && !webhook_ip_literal_ok(ip, is_https) { return true; }
+            pos = end + 1;
+        }
     }
     return false;
+}
+
+// Resolve a webhook/conversion HTTPS target host and return a verified numeric IP literal for connect_ip (immune to DNS rebinding).
+fn webhook_resolve_safe_ip(host: const u8[:], is_https: bool, ip_out: u8[>..]&) -> bool {
+    ip_out.clear();
+    if !webhook_ip_literal_ok(host, is_https) { return false; }
+    var resolved: u8[>..] = [];
+    if !net::resolve(host, resolved) || resolved.len == 0 { return false; }
+    var pos: i64 = 0;
+    while pos < resolved.len {
+        var end = pos;
+        while end < resolved.len && resolved[end] != '\n' { end += 1; }
+        let ip = trim(resolved[pos..end]);
+        if ip.len > 0 {
+            if !webhook_ip_literal_ok(ip, is_https) { ip_out.clear(); return false; }
+            if ip_out.len == 0 { ip_out.append(ip); }
+        }
+        pos = end + 1;
+    }
+    return ip_out.len > 0;
+}
+
+// Restrict /status and /approval subresource writes strictly to `.status` (or `.status.conditions` for `/approval`).
+fn scope_subresource_write(cur_json: const u8[:], eff_json: const u8[:], is_merge: bool,
+                           is_status: bool, is_approval: bool, out_json: u8[>..]&) -> bool {
+    out_json.clear();
+    if !enterprise_ctx::subresource_write_scoped(is_status, is_approval, false, false) { return false; }
+    if !is_status && !is_approval {
+        out_json.append(eff_json);
+        return true;
+    }
+    var cn: json::Node[>..] = []; var cb: u8[>..] = [];
+    var pn: json::Node[>..] = []; var pb: u8[>..] = [];
+    let cr, ce = json::parse(cur_json, cn, cb);
+    let pr, pe = json::parse(eff_json, pn, pb);
+    if ce.len != 0 || pe.len != 0 || !cr || !pr { return false; }
+    let st_n = json::member(pr, "status");
+    if !st_n {
+        out_json.append(cur_json);
+        return true;
+    }
+    var st_wrap: u8[>..] = [];
+    if is_approval {
+        let cond_n = json::member(st_n, "conditions");
+        if !cond_n {
+            out_json.append(cur_json);
+            return true;
+        }
+        st_wrap.append("{\"status\":{\"conditions\":");
+        generic_store::write_json(cond_n, st_wrap, 0);
+        st_wrap.append("}}");
+    } else {
+        st_wrap.append("{\"status\":");
+        generic_store::write_json(st_n, st_wrap, 0);
+        st_wrap.push('}');
+    }
+    var wn: json::Node[>..] = []; var wb: u8[>..] = [];
+    let wr, we = json::parse(st_wrap[..], wn, wb);
+    if we.len != 0 || !wr { return false; }
+    if is_merge {
+        generic_store::merge_json_nodes(cr, wr, out_json, 0);
+    } else {
+        // PUT /status: replace `.status` wholesale while preserving every non-status field from cur_json verbatim.
+        out_json.push('{');
+        var first = true;
+        var f .= cr.first;
+        while f {
+            if f.key != "status" {
+                if !first { out_json.push(','); }
+                first = false;
+                json::format_string(out_json, f.key); out_json.push(':');
+                generic_store::write_json(f, out_json, 0);
+            }
+            f .= f.next;
+        }
+        if !first { out_json.push(','); }
+        if is_approval {
+            var tmp_m: u8[>..] = [];
+            generic_store::merge_json_nodes(cr, wr, tmp_m, 0);
+            var tn: json::Node[>..] = []; var tb: u8[>..] = [];
+            let tr, te = json::parse(tmp_m[..], tn, tb);
+            let m_st = if te.len == 0 && tr { json::member(tr, "status") } else { null };
+            out_json.append("\"status\":");
+            if m_st { generic_store::write_json(m_st, out_json, 0); } else { out_json.append("{}"); }
+        } else {
+            out_json.append("\"status\":");
+            generic_store::write_json(st_n, out_json, 0);
+        }
+        out_json.push('}');
+    }
+    return out_json.len > 2;
 }
 
 fn webhook_default_api_group(resource: const u8[:]) -> const u8[:] {
@@ -544,11 +686,12 @@ fn call_webhook_endpoint(db: const kboot_orm::Db&, rt: const cri_runtime::Runtim
         fd = net_services::connect_service(rt, db, t.svc_ns[..], t.svc_name[..], kboot_ddd::now_ms(), pip, dial_port, "", str(t.port)[..], local_node, relay_secret);
         format(sni, t.svc_name[..], ".", t.svc_ns[..], ".svc");
     } else {
-        if webhook_ssrf_blocked_host(t.host[..]) {
+        var safe_ip: u8[>..] = [];
+        if !webhook_resolve_safe_ip(t.host[..], true, safe_ip) {
             if t.fp[..] == "Ignore" { return kboot_ddd::ok_err(); }
             return kboot_ddd::err_forbidden("admission webhook host blocked by SSRF policy");
         }
-        fd = net::connect_tcp(t.host[..], t.port, t.timeout_ms);
+        fd = net::connect_ip(safe_ip[..], t.port, t.timeout_ms);
         sni.append(t.host[..]);
     }
     if fd <= 0 {
@@ -697,19 +840,25 @@ fn cel_resolve_str_attr(lhs: const u8[:], ob_root: json::Node?, ns: const u8[:],
     return false;
 }
 
-recursive fn cel_eval_match_expr(expr: const u8[:], ob_root: json::Node?, ns: const u8[:], operation: const u8[:]) -> bool {
+recursive fn cel_eval_match_expr_checked(expr: const u8[:], ob_root: json::Node?, ns: const u8[:], operation: const u8[:],
+                                         err_out: bool&, depth: i32 = 0) -> bool {
+    if depth > 16 { err_out = true; return false; }
     let t = trim(expr);
     if t.len == 0 || t == "true" { return true; }
     if t == "false" { return false; }
     let and_pos = find(t, "&&");
     if and_pos > 0 {
-        return cel_eval_match_expr(t[..and_pos], ob_root, ns, operation) &&
-               cel_eval_match_expr(t[and_pos + 2..], ob_root, ns, operation);
+        let l = cel_eval_match_expr_checked(t[..and_pos], ob_root, ns, operation, err_out, depth + 1);
+        if err_out { return false; }
+        if !l { return false; }
+        return cel_eval_match_expr_checked(t[and_pos + 2..], ob_root, ns, operation, err_out, depth + 1);
     }
     let or_pos = find(t, "||");
     if or_pos > 0 {
-        return cel_eval_match_expr(t[..or_pos], ob_root, ns, operation) ||
-               cel_eval_match_expr(t[or_pos + 2..], ob_root, ns, operation);
+        let l = cel_eval_match_expr_checked(t[..or_pos], ob_root, ns, operation, err_out, depth + 1);
+        if err_out { return false; }
+        if l { return true; }
+        return cel_eval_match_expr_checked(t[or_pos + 2..], ob_root, ns, operation, err_out, depth + 1);
     }
     var neg = false;
     var core = t;
@@ -750,17 +899,30 @@ recursive fn cel_eval_match_expr(expr: const u8[:], ob_root: json::Node?, ns: co
             return if neg { !res } else { res };
         }
     }
-    // Fail closed on unsupported CEL expressions so policies cannot be silently bypassed.
+    // Tri-state fail-closed: unsupported CEL expression signals an evaluation error instead of silent false.
+    err_out = true;
     return false;
 }
 
-fn webhook_match_conditions_ok(w: json::Node?, ob_root: json::Node?, ns: const u8[:], operation: const u8[:]) -> bool {
+fn cel_eval_match_expr(expr: const u8[:], ob_root: json::Node?, ns: const u8[:], operation: const u8[:]) -> bool {
+    var cerr = false;
+    let res = cel_eval_match_expr_checked(expr, ob_root, ns, operation, cerr, 0);
+    return !cerr && res;
+}
+
+fn webhook_match_conditions_ok(w: json::Node?, ob_root: json::Node?, ns: const u8[:], operation: const u8[:], err_out: bool&) -> bool {
+    err_out = false;
     let mcs = json::member(w, "matchConditions");
     if !mcs || !mcs.first { return true; }
     var mc .= mcs.first;
     while mc {
         let ex = jstr(mc, "expression");
-        if ex.len > 0 && !cel_eval_match_expr(ex, ob_root, ns, operation) { return false; }
+        if ex.len > 0 {
+            var cerr = false;
+            let matched = cel_eval_match_expr_checked(ex, ob_root, ns, operation, cerr, 0);
+            if cerr { err_out = true; return false; }
+            if !matched { return false; }
+        }
         mc .= mc.next;
     }
     return true;
@@ -812,11 +974,18 @@ fn collect_webhook_targets(db: const kboot_orm::Db&, resource: const u8[:], ns: 
                 if !webhook_matches_rules(w, resource, operation) { w .= w.next; continue; }
                 if ns.len > 0 && !label_selector_node_matches(json::member(w, "namespaceSelector"), ns_labels, ns) { w .= w.next; continue; }
                 if !label_selector_node_matches(json::member(w, "objectSelector"), ob_labels) { w .= w.next; continue; }
-                if !webhook_match_conditions_ok(w, ob_root, ns, operation) { w .= w.next; continue; }
-                let se_raw = jstr(w, "sideEffects");
-                if dry_run && (se_raw == "Some" || se_raw == "Unknown") { w .= w.next; continue; }
                 let fp_raw = jstr(w, "failurePolicy");
                 let fp: const u8[:] = if fp_raw == "Ignore" { "Ignore" } else { "Fail" };
+                var mc_err = false;
+                if !webhook_match_conditions_ok(w, ob_root, ns, operation, mc_err) {
+                    if mc_err && fp != "Ignore" {
+                        return kboot_ddd::err_forbidden(str("admission webhook ", jstr(w, "name"), " matchCondition evaluation error")[..]);
+                    }
+                    w .= w.next;
+                    continue;
+                }
+                let se_raw = jstr(w, "sideEffects");
+                if dry_run && (se_raw == "Some" || se_raw == "Unknown") { w .= w.next; continue; }
                 let timeout_s = jint(w, "timeoutSeconds", 10);
                 let timeout_ms: i32 = if timeout_s < 1 { 3000 } else if timeout_s > 30 { 30000 } else { (timeout_s * 1000) as i32 };
                 let cc = json::member(w, "clientConfig");
@@ -1073,6 +1242,137 @@ fn evaluate_mutating_admission_policies(db: const kboot_orm::Db&, resource: cons
     return kboot_ddd::ok_err();
 }
 
+fn cr_eval_dot_path(root: json::Node?, dot_path: const u8[:]) -> json::Node? {
+    if !root || dot_path.len == 0 { return null; }
+    var p = dot_path;
+    if p.len > 0 && p[0] == '$' { p = p[1..]; }
+    if p.len > 0 && p[0] == '.' { p = p[1..]; }
+    var cur: json::Node? = null;
+    cur .= root;
+    var i: i64 = 0;
+    while i < p.len {
+        if !cur { break; }
+        var e = i;
+        while e < p.len && p[e] != '.' { e += 1; }
+        let seg = p[i..e];
+        if seg.len > 0 {
+            cur .= json::member(cur, seg);
+        }
+        i = if e < p.len { e + 1 } else { p.len };
+    }
+    return cur;
+}
+
+fn format_cr_table(db: const kboot_orm::Db&, crd: const enterprise_ctx::CrdAggregate&, ver: const u8[:],
+                   item_jsons: const u8[:], item_starts: const i64[:], item_ends: const i64[:],
+                   rv: i64, out: u8[>..]&) {
+    var col_names: u8[..63][>..] = [];
+    var col_types: u8[..31][>..] = [];
+    var col_paths: u8[..127][>..] = [];
+    {
+        var cdoc: u8[>..] = [];
+        let has_c, _ = generic_store::qry_get(db, "apiextensions.k8s.io/v1/customresourcedefinitions", "", crd.name[..], cdoc);
+        if has_c && cdoc.len > 2 {
+            var cn: json::Node[>..] = []; var cb: u8[>..] = [];
+            let cr, ce = json::parse(cdoc[..], cn, cb);
+            let vers = if ce.len == 0 && cr { json::member(json::member(cr, "spec"), "versions") } else { null };
+            var target_v: json::Node? = null;
+            if vers {
+                var vi .= vers.first;
+                while vi {
+                    if jstr(vi, "name") == ver { target_v .= vi; break; }
+                    if !target_v { target_v .= vi; }
+                    vi .= vi.next;
+                }
+            }
+            let apc = if target_v { json::member(target_v, "additionalPrinterColumns") } else { null };
+            if apc {
+                var ci .= apc.first;
+                while ci && col_names.len < 16 {
+                    let cn_s = jstr(ci, "name");
+                    let ct_s = jstr(ci, "type");
+                    let cp_s = jstr(ci, "jsonPath");
+                    if cn_s.len > 0 && cp_s.len > 0 {
+                        col_names.push(kboot_ddd::clip(cn_s, 63));
+                        col_types.push(kboot_ddd::clip(if ct_s.len > 0 { ct_s } else { "string" }, 31));
+                        col_paths.push(kboot_ddd::clip(cp_s, 127));
+                    }
+                    ci .= ci.next;
+                }
+            }
+        }
+    }
+    var has_age = false;
+    for ci in col_names.len { if col_names[ci][..] == "Age" { has_age = true; break; } }
+    format(out, "{\"kind\":\"Table\",\"apiVersion\":\"meta.k8s.io/v1\",\"metadata\":{\"resourceVersion\":\"", rv, "\"},\"columnDefinitions\":[{\"name\":\"Name\",\"type\":\"string\",\"format\":\"name\",\"priority\":0}");
+    for ci in col_names.len {
+        out.append(",{\"name\":"); json::format_string(out, col_names[ci][..]);
+        out.append(",\"type\":"); json::format_string(out, col_types[ci][..]);
+        out.append(",\"priority\":0}");
+    }
+    if !has_age {
+        out.append(",{\"name\":\"Age\",\"type\":\"string\",\"priority\":0}");
+    }
+    out.append("],\"rows\":[");
+    for i in item_starts.len {
+        if i > 0 { out.push(','); }
+        let doc = item_jsons[item_starts[i]..item_ends[i]];
+        var dn: json::Node[>..] = []; var dbuf: u8[>..] = [];
+        let dr, de = json::parse(doc, dn, dbuf);
+        let nm = if de.len == 0 && dr { jstr(json::member(dr, "metadata"), "name") } else { "" };
+        out.append("{\"cells\":[");
+        json::format_string(out, nm);
+        for ci in col_paths.len {
+            out.push(',');
+            let val_n = if de.len == 0 && dr { cr_eval_dot_path(dr, col_paths[ci][..]) } else { null };
+            if !val_n {
+                out.append("\"\"");
+            } else {
+                match val_n.val {
+                    Str s => { json::format_string(out, s.s); },
+                    Int x => { format(out, x.v); },
+                    Num f => { format(out, f.v); },
+                    Bool b => { out.append(if b.v { "true" } else { "false" }); },
+                    Null => { out.append("\"\""); },
+                    _ => { generic_store::write_json(val_n, out, 0); },
+                }
+            }
+        }
+        if !has_age {
+            let cts = if de.len == 0 && dr { jstr(json::member(dr, "metadata"), "creationTimestamp") } else { "" };
+            out.push(',');
+            json::format_string(out, if cts.len > 0 { cts } else { "0s" });
+        }
+        out.append("],\"object\":");
+        out.append(doc);
+        out.push('}');
+    }
+    out.append("]}");
+}
+
+fn cr_resolve_name_and_create(db: const kboot_orm::Db&, crd: const enterprise_ctx::CrdAggregate&,
+                              ns: const u8[:], eff_cr: const u8[:], root: json::Node?,
+                              obj_out: enterprise_ctx::CustomObjectAggregate&) -> kboot_ddd::DomainError {
+    let meta_n = json::member(root, "metadata");
+    let explicit_nm = jstr(meta_n, "name");
+    let gen_nm = jstr(meta_n, "generateName");
+    if explicit_nm.len > 0 || gen_nm.len == 0 {
+        let nm = kboot_ddd::clip(explicit_nm, 253);
+        return enterprise_service::cmd_create_custom_object(db, crd, ns, nm[..], eff_cr, obj_out);
+    }
+    for _ in 5 {
+        var cand: u8[>..] = [];
+        if !generic_store::resolve_name(meta_n, cand) {
+            return kboot_ddd::err_validation("name", "metadata.name or metadata.generateName is required");
+        }
+        let err = enterprise_service::cmd_create_custom_object(db, crd, ns, cand[..], eff_cr, obj_out);
+        if !kboot_ddd::is_err(err) || err.code[..] != "conflict" {
+            return err;
+        }
+    }
+    return kboot_ddd::err_conflict(crd.plural[..], gen_nm);
+}
+
 fn format_converted_custom_obj(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClient&,
                                local_node: const u8[:], relay_secret: const u8[:],
                                crd: const enterprise_ctx::CrdAggregate&, want_ver: const u8[:],
@@ -1100,12 +1400,17 @@ fn format_converted_custom_obj(db: const kboot_orm::Db&, rt: const cri_runtime::
                 var host: u8[>..] = []; var port: i32 = 443; var path_s: u8[>..] = [];
                 var fd: i64 = -1; var sni: u8[>..] = [];
                 let url_s = jstr(cc, "url");
-                if url_s.len > 0 && tls_pki::parse_https_url(url_s, host, port) {
-                    let body_u = if starts_with(url_s, "https://") { url_s[8..] } else { url_s };
-                    let sl = find(body_u, "/");
-                    path_s.append(if sl >= 0 { body_u[sl..] } else { "/" });
-                    fd = net::connect_tcp(host[..], port, 5000);
-                    sni.append(host[..]);
+                if url_s.len > 0 {
+                    if starts_with(url_s, "https://") && tls_pki::parse_https_url(url_s, host, port) {
+                        var conv_ip: u8[>..] = [];
+                        if webhook_resolve_safe_ip(host[..], true, conv_ip) {
+                            let body_u = url_s[8..];
+                            let sl = find(body_u, "/");
+                            path_s.append(if sl >= 0 { body_u[sl..] } else { "/" });
+                            fd = net::connect_ip(conv_ip[..], port, 5000);
+                            sni.append(host[..]);
+                        }
+                    }
                 } else {
                     let svc = json::member(cc, "service");
                     if svc {
@@ -1298,35 +1603,109 @@ fn cel_char_class_match(pat: const u8[:], p_start: i64, p_end: i64, ch: u8) -> b
     return if neg { !matched } else { matched };
 }
 
-recursive fn cel_regex_here(pat: const u8[:], pi: i64, txt: const u8[:], ti: i64, depth: i32, steps: i64&) -> bool {
-    steps += 1;
-    if !enterprise_ctx::cel_eval_budget_ok(depth, steps) { return false; }
-    if pi >= pat.len { return true; }
-    if pat[pi] == '$' && pi + 1 == pat.len { return ti == txt.len; }
-    var atom_end = pi + 1;
-    var is_class = false;
-    var cls_start: i64 = 0;
-    var cls_end: i64 = 0;
-    var is_esc = false;
-    if pat[pi] == '\\' && pi + 1 < pat.len {
-        is_esc = true;
-        atom_end = pi + 2;
-    } else if pat[pi] == '[' {
-        var rb = pi + 1;
-        while rb < pat.len && pat[rb] != ']' { rb += 1; }
-        if rb < pat.len {
-            is_class = true;
-            cls_start = pi + 1;
-            cls_end = rb;
-            atom_end = rb + 1;
+recursive fn cel_regex_here(pat: const u8[:], pi_in: i64, txt: const u8[:], ti_in: i64, depth: i32, steps: i64&) -> bool {
+    var pi = pi_in;
+    var ti = ti_in;
+    // Consume non-quantified literal/class/dot atoms iteratively so patterns >15 chars never exhaust recursion depth.
+    while true {
+        steps += 1;
+        if !enterprise_ctx::cel_eval_budget_ok(depth, steps) { return false; }
+        if pi >= pat.len { return true; }
+        if pat[pi] == '$' && pi + 1 == pat.len { return ti == txt.len; }
+        var atom_end = pi + 1;
+        var is_class = false;
+        var cls_start: i64 = 0;
+        var cls_end: i64 = 0;
+        var is_esc = false;
+        if pat[pi] == '\\' && pi + 1 < pat.len {
+            is_esc = true;
+            atom_end = pi + 2;
+        } else if pat[pi] == '[' {
+            var rb = pi + 1;
+            while rb < pat.len && pat[rb] != ']' { rb += 1; }
+            if rb < pat.len {
+                is_class = true;
+                cls_start = pi + 1;
+                cls_end = rb;
+                atom_end = rb + 1;
+            }
         }
-    }
-    let quant: u8 = if atom_end < pat.len && (pat[atom_end] == '*' || pat[atom_end] == '+' || pat[atom_end] == '?') { pat[atom_end] } else { 0 };
-    let next_pi = if quant != 0 { atom_end + 1 } else { atom_end };
-    if quant == '*' || quant == '?' {
-        if cel_regex_here(pat, next_pi, txt, ti, depth + 1, steps) { return true; }
-    }
-    if ti < txt.len {
+        var quant: u8 = 0;
+        var next_pi = atom_end;
+        var rep_min: i64 = 1;
+        var rep_max: i64 = 1;
+        var has_brace = false;
+        if atom_end < pat.len && (pat[atom_end] == '*' || pat[atom_end] == '+' || pat[atom_end] == '?') {
+            quant = pat[atom_end];
+            next_pi = atom_end + 1;
+        } else if atom_end < pat.len && pat[atom_end] == '{' {
+            var bc = atom_end + 1;
+            var comma: i64 = -1;
+            while bc < pat.len && pat[bc] != '}' {
+                if pat[bc] == ',' && comma < 0 { comma = bc; }
+                bc += 1;
+            }
+            if bc < pat.len && bc > atom_end + 1 {
+                let s1 = pat[atom_end + 1..if comma >= 0 { comma } else { bc }];
+                let v1, ok1 = parse_int(s1);
+                if ok1 && v1 >= 0 && v1 <= 256 {
+                    if comma < 0 {
+                        rep_min = v1; rep_max = v1; has_brace = true; next_pi = bc + 1;
+                    } else if comma + 1 == bc {
+                        rep_min = v1; rep_max = 1000000; has_brace = true; next_pi = bc + 1;
+                    } else {
+                        let v2, ok2 = parse_int(pat[comma + 1..bc]);
+                        if ok2 && v2 >= v1 && v2 <= 256 {
+                            rep_min = v1; rep_max = v2; has_brace = true; next_pi = bc + 1;
+                        }
+                    }
+                }
+            }
+        }
+        if has_brace {
+            var cnt: i64 = 0;
+            while cnt < rep_min {
+                if ti >= txt.len { return false; }
+                let ch_b = txt[ti];
+                var mb = false;
+                if is_class { mb = cel_char_class_match(pat, cls_start, cls_end, ch_b); }
+                else if is_esc {
+                    let ec = pat[pi + 1];
+                    if ec == 'd' { mb = ch_b >= '0' && ch_b <= '9'; }
+                    else if ec == 'w' { mb = (ch_b >= 'a' && ch_b <= 'z') || (ch_b >= 'A' && ch_b <= 'Z') || (ch_b >= '0' && ch_b <= '9') || ch_b == '_'; }
+                    else if ec == 's' { mb = ch_b == ' ' || ch_b == '\t' || ch_b == '\n' || ch_b == '\r'; }
+                    else { mb = ch_b == ec; }
+                } else if pat[pi] == '.' { mb = true; }
+                else { mb = ch_b == pat[pi]; }
+                if !mb { return false; }
+                ti += 1;
+                cnt += 1;
+            }
+            while cnt < rep_max {
+                if cel_regex_here(pat, next_pi, txt, ti, depth + 1, steps) { return true; }
+                if ti >= txt.len { return false; }
+                let ch_b = txt[ti];
+                var mb = false;
+                if is_class { mb = cel_char_class_match(pat, cls_start, cls_end, ch_b); }
+                else if is_esc {
+                    let ec = pat[pi + 1];
+                    if ec == 'd' { mb = ch_b >= '0' && ch_b <= '9'; }
+                    else if ec == 'w' { mb = (ch_b >= 'a' && ch_b <= 'z') || (ch_b >= 'A' && ch_b <= 'Z') || (ch_b >= '0' && ch_b <= '9') || ch_b == '_'; }
+                    else if ec == 's' { mb = ch_b == ' ' || ch_b == '\t' || ch_b == '\n' || ch_b == '\r'; }
+                    else { mb = ch_b == ec; }
+                } else if pat[pi] == '.' { mb = true; }
+                else { mb = ch_b == pat[pi]; }
+                if !mb { return false; }
+                ti += 1;
+                cnt += 1;
+            }
+            pi = next_pi;
+            continue;
+        }
+        if quant == '*' || quant == '?' {
+            if cel_regex_here(pat, next_pi, txt, ti, depth + 1, steps) { return true; }
+        }
+        if ti >= txt.len { return false; }
         let ch = txt[ti];
         var m = false;
         if is_class { m = cel_char_class_match(pat, cls_start, cls_end, ch); }
@@ -1338,13 +1717,15 @@ recursive fn cel_regex_here(pat: const u8[:], pi: i64, txt: const u8[:], ti: i64
             else { m = ch == ec; }
         } else if pat[pi] == '.' { m = true; }
         else { m = ch == pat[pi]; }
-        if m {
-            if quant == '*' || quant == '+' {
-                if cel_regex_here(pat, pi, txt, ti + 1, depth + 1, steps) { return true; }
-                return cel_regex_here(pat, next_pi, txt, ti + 1, depth + 1, steps);
-            }
-            return cel_regex_here(pat, next_pi, txt, ti + 1, depth + 1, steps);
+        if !m { return false; }
+        if quant == '*' || quant == '+' {
+            // Greedy/iterative advancement: try consuming another match via quantifier, or advancing past it.
+            if cel_regex_here(pat, next_pi, txt, ti + 1, depth + 1, steps) { return true; }
+            ti += 1;
+            continue;
         }
+        pi = next_pi;
+        ti += 1;
     }
     return false;
 }
@@ -1789,7 +2170,10 @@ recursive fn vap_eval_bool(expr_in: const u8[:], ob_root: json::Node?, ns_root: 
     if vap_eval_atom(t, ob_root, ns_root, ns, operation, params_root, vars, ak, aiv, abv, asv, depth + 1, old_root, iter_var, iter_node) && ak == 2 {
         return abv;
     }
-    return cel_eval_match_expr(t, ob_root, ns, operation);
+    var cerr = false;
+    let fallback_v = cel_eval_match_expr_checked(t, ob_root, ns, operation, cerr, depth + 1);
+    if cerr { steps = 1000000; return false; }
+    return fallback_v;
 }
 
 fn evaluate_validating_admission_policies(db: const kboot_orm::Db&, resource: const u8[:], ns: const u8[:],
@@ -1912,6 +2296,8 @@ fn evaluate_validating_admission_policies(db: const kboot_orm::Db&, resource: co
             if pr_pe.len == 0 && pr_p { params_root .= pr_p; }
         }
         let mcs = json::member(pspec, "matchConditions");
+        let vap_fp_raw = jstr(pspec, "failurePolicy");
+        let vap_fail_closed = vap_fp_raw != "Ignore";
         var mc_ok = true;
         if mcs && mcs.first {
             var empty_vars: VapVar[>..] = [];
@@ -1919,8 +2305,15 @@ fn evaluate_validating_admission_policies(db: const kboot_orm::Db&, resource: co
             while mci {
                 let mce = jstr(mci, "expression");
                 var mc_steps: i64 = 0;
-                if mce.len > 0 && !vap_eval_bool(mce, ob_root, ns_root, ns, operation, params_root, empty_vars[..], old_root, "", null, 0, mc_steps) {
-                    mc_ok = false; break;
+                if mce.len > 0 {
+                    let matched = vap_eval_bool(mce, ob_root, ns_root, ns, operation, params_root, empty_vars[..], old_root, "", null, 0, mc_steps);
+                    if mc_steps >= 1000000 {
+                        if vap_fail_closed {
+                            return kboot_ddd::err_validation("validatingadmissionpolicy", str("ValidatingAdmissionPolicy '", pname_buf[..], "' matchCondition evaluation failed")[..]);
+                        }
+                        mc_ok = false; break;
+                    }
+                    if !matched { mc_ok = false; break; }
                 }
                 mci .= mci.next;
             }
@@ -2679,6 +3072,31 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         }
         let worker_code = check_worker(id,jstr(root,"nodeName"),req,"pods/status",audit_log);
         if worker_code != 200 { reply_worker_error(resp,worker_code); return true; }
+        let prst_v, prst_ok = json::as_bool(json::member(root, "probeRestart"));
+        let prdy_v, prdy_ok = json::as_bool(json::member(root, "probeReady"));
+        if (prst_ok && prst_v) || prdy_ok {
+            var cur_p = workload_ctx::PodAggregate { .. };
+            let pf, pe = apiserver_service::qry_get_pod(db, ns, name, cur_p);
+            if kboot_ddd::is_err(pe) { reply_err(resp, pe); return true; }
+            if !pf { reply_err(resp, kboot_ddd::err_not_found("pod", name)); return true; }
+            let eff_nuid: const u8[:] = if id.role[..] == "system:nodes" { id.node_uid[..] } else { jstr(root, "nodeUID") };
+            if !apiserver_service::matches_pod_assignment(cur_p, jstr(root, "uid"), jstr(root, "nodeName"), jint(root, "expectedVersion", 0), eff_nuid) {
+                reply_err(resp, kboot_ddd::err_concurrency("stale pod assignment")); return true;
+            }
+            if prst_ok && prst_v {
+                let _ = apiserver_service::cmd_restart_pod_liveness(db, cur_p.meta.id[..], kboot_ddd::now_ms());
+                enterprise_service::emit_k8s_event(db, ns, "Pod", name, "Unhealthy", "Container probe failed on worker", "Warning");
+            } else if prdy_ok {
+                let _ = apiserver_service::cmd_set_pod_ready(db, cur_p.meta.id[..], if prdy_v { 1 } else { 0 }, kboot_ddd::now_ms());
+                let _ = controller_service::reconcile_endpoints(db, kboot_ddd::now_ms());
+            }
+            let _ = kboot_realtime::hub_publish(hub, "pods", "MODIFIED", "{}");
+            let _, _ = apiserver_service::qry_get_pod(db, ns, name, cur_p);
+            var out_p: u8[>..] = [];
+            k8s_format::format_pod(cur_p, out_p);
+            kboot_http::resp_json(resp, 200, out_p[..]);
+            return true;
+        }
         let ph = jstr(root, "phase");
         let cid = jstr(root, "containerID");
         let ip_field = json::member(root,"podIP");
@@ -3099,8 +3517,15 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         if perr.len > 0 { reply_err(resp, kboot_ddd::err_validation("body", perr)); return true; }
         var nm = jstr(json::member(root, "metadata"), "name");
         if nm.len == 0 { nm = jstr(root, "name"); }
-        let rname = jstr(json::member(root, "roleRef"), "name");
-        let rkind = jstr(json::member(root, "roleRef"), "kind");
+        let rref_n = json::member(root, "roleRef");
+        let rname = jstr(rref_n, "name");
+        let rkind_n = json::member(rref_n, "kind");
+        let rkind_raw = jstr(rref_n, "kind");
+        let rkind: const u8[:] = if is_cluster && !rkind_n { "ClusterRole" } else { rkind_raw };
+        if !enterprise_ctx::rbac_bind_kind_valid(is_cluster, rkind == "ClusterRole", rkind == "Role") {
+            reply_err(resp, kboot_ddd::err_validation("roleRef.kind", "roleRef.kind must be ClusterRole (or Role for namespaced RoleBinding)"));
+            return true;
+        }
         // RBAC bind-escalation prevention: non-admins must hold `bind` on target role/clusterrole.
         if id.role[..] != "system:masters" && id.role[..] != "admin" {
             let bind_res: const u8[:] = if is_cluster || rkind == "ClusterRole" { "clusterroles" } else { "roles" };
@@ -3224,7 +3649,7 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         let ns = kboot_http::req_param(req, "ns");
         let name = kboot_http::req_param(req, "name");
         var id = auth_middleware::AuthIdentity { .. };
-        if !check_auth(db, req, resp, admin_tok, jwt_sec, tls_sec, audit_log, "daemonsets", ns, id) { return true; }
+        if !check_auth(db, req, resp, admin_tok, jwt_sec, tls_sec, audit_log, "daemonsets/status", ns, id) { return true; }
         var items: enterprise_ctx::DaemonSetAggregate[>..] = [];
         let read_err = enterprise_service::qry_list_daemonsets(db, ns, items, name);
         if kboot_ddd::is_err(read_err) { reply_err(resp, read_err); return true; }
@@ -3285,6 +3710,10 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         var eff_b: u8[>..] = []; var is_jp = false;
         let perr = api_write::prepare_patch_body(req, cur_ds[..], eff_b, is_jp);
         if kboot_ddd::is_err(perr) { reply_err(resp, perr); return true; }
+        var adm_ds_u: u8[>..] = [];
+        let aerr_ds_u = evaluate_admission_webhooks(db, rt, local_node, relay_secret, "daemonsets", ns, eff_b[..], adm_ds_u, "UPDATE", cur_ds[..]);
+        if kboot_ddd::is_err(aerr_ds_u) { reply_err(resp, aerr_ds_u); return true; }
+        eff_b.clear(); eff_b.append(adm_ds_u[..]);
         var input_nodes: json::Node[>..] = []; var input_buf: u8[>..] = [];
         let input_doc, input_err = json::parse(eff_b[..], input_nodes, input_buf);
         if input_err.len > 0 || !input_doc { reply_err(resp, kboot_ddd::err_validation("body", "invalid DaemonSet")); return true; }
@@ -3318,7 +3747,17 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         var new_env: u8[>..] = []; new_env.append(items[0].env_json[..]);
         var new_extra: u8[>..] = [];
         var c_upd = pod_wire::Container { .. };
-        if tpl_spec && pod_wire::container(tpl_spec, c_upd) {
+        if tpl_spec {
+            if !pod_wire::container(tpl_spec, c_upd) {
+                reply_err(resp, kboot_ddd::err_validation("spec.template", "invalid or unsupported container"));
+                return true;
+            }
+            var ns_agg = cluster_ctx::NamespaceAggregate { .. };
+            let nsf, _ = apiserver_service::qry_get_namespace(db, ns, ns_agg);
+            if nsf {
+                let psa = workload_ctx::spec_pod_security(ns_agg.psa_enforce[..], c_upd.security);
+                if !psa.satisfied { reply_err(resp, kboot_ddd::err_forbidden(psa.reason[..])); return true; }
+            }
             new_img.clear(); new_img.append(c_upd.image[..]);
             new_cmd.clear(); new_cmd.append(c_upd.command[..]);
             new_args.clear(); new_args.append(c_upd.args[..]);
@@ -3393,8 +3832,11 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         let ns = kboot_http::req_param(req, "ns");
         var id = auth_middleware::AuthIdentity { .. };
         if !check_auth(db, req, resp, admin_tok, jwt_sec, tls_sec, audit_log, "daemonsets", ns, id) { return true; }
+        var adm_ds_c: u8[>..] = [];
+        let aerr_ds_c = evaluate_admission_webhooks(db, rt, local_node, relay_secret, "daemonsets", ns, req.body[..], adm_ds_c, "CREATE");
+        if kboot_ddd::is_err(aerr_ds_c) { reply_err(resp, aerr_ds_c); return true; }
         var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
-        let root, perr = json::parse(req.body[..], nodes, buf);
+        let root, perr = json::parse(adm_ds_c[..], nodes, buf);
         if perr.len > 0 { reply_err(resp, kboot_ddd::err_validation("body", perr)); return true; }
         let nm = jstr(json::member(root, "metadata"), "name");
         let spec = json::member(root, "spec");
@@ -3549,8 +3991,11 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         let ns = kboot_http::req_param(req, "ns");
         var id = auth_middleware::AuthIdentity { .. };
         if !check_auth(db, req, resp, admin_tok, jwt_sec, tls_sec, audit_log, "statefulsets", ns, id) { return true; }
+        var adm_sts_c: u8[>..] = [];
+        let aerr_sts_c = evaluate_admission_webhooks(db, rt, local_node, relay_secret, "statefulsets", ns, req.body[..], adm_sts_c, "CREATE");
+        if kboot_ddd::is_err(aerr_sts_c) { reply_err(resp, aerr_sts_c); return true; }
         var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
-        let root, perr = json::parse(req.body[..], nodes, buf);
+        let root, perr = json::parse(adm_sts_c[..], nodes, buf);
         if perr.len > 0 { reply_err(resp, kboot_ddd::err_validation("body", perr)); return true; }
         let nm = jstr(json::member(root, "metadata"), "name");
         let spec = json::member(root, "spec");
@@ -3572,8 +4017,9 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         }
         var vct_nm: u8[..63] = ""; var vct_mp: u8[..127] = ""; var vct_mb: i64 = 64;
         let vcts = json::member(spec, "volumeClaimTemplates");
-        if vcts && vcts.first {
-            let vn = jstr(json::member(vcts.first, "metadata"), "name");
+        let vct0 .= if vcts { vcts.first } else { null };
+        if vct0 {
+            let vn = jstr(json::member(vct0, "metadata"), "name");
             if vn.len > 0 {
                 if vn.len + 1 + nm.len + 2 > 63 {
                     reply_err(resp, kboot_ddd::err_validation("volumeClaimTemplates", "generated PVC name (<claim>-<sts>-0) exceeds 63-byte DNS label limit"));
@@ -3581,23 +4027,40 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                 }
                 vct_nm = kboot_ddd::clip(vn, 63);
             }
+            let vct_req = json::member(json::member(json::member(vct0, "spec"), "resources"), "requests");
+            let parsed_mb = storage_mib(json::member(vct_req, "storage"));
+            if parsed_mb > 0 { vct_mb = parsed_mb; }
             let tctrs = json::member(tpl_spec, "containers");
-            if tctrs && tctrs.first {
-                let vms = json::member(tctrs.first, "volumeMounts");
-                if vms && vms.first {
-                    let mp = jstr(vms.first, "mountPath");
-                    if mp.len > 0 { vct_mp = kboot_ddd::clip(mp, 127); }
+            let tc0_v .= if tctrs { tctrs.first } else { null };
+            if tc0_v {
+                let vms = json::member(tc0_v, "volumeMounts");
+                if vms {
+                    var vm_i .= vms.first;
+                    while vm_i {
+                        if jstr(vm_i, "name") == vct_nm[..] {
+                            let mp = jstr(vm_i, "mountPath");
+                            if mp.len > 0 { vct_mp = kboot_ddd::clip(mp, 127); break; }
+                        }
+                        vm_i .= vm_i.next;
+                    }
+                    if vct_mp.len == 0 && vms.first {
+                        let mp = jstr(vms.first, "mountPath");
+                        if mp.len > 0 { vct_mp = kboot_ddd::clip(mp, 127); }
+                    }
                 }
             }
         }
         let sts_ustrat = jstr(json::member(spec, "updateStrategy"), "type");
+        let sts_pmp = jstr(spec, "podManagementPolicy");
+        let sts_ret = json::member(spec, "persistentVolumeClaimRetentionPolicy");
         let part = jint(json::member(json::member(spec, "updateStrategy"), "rollingUpdate"), "partition", 0);
         var sts = enterprise_ctx::StatefulSetAggregate { .. };
         let err = enterprise_service::cmd_create_statefulset(db, ns, nm, svc_name, replicas, c.image[..], c.command[..], c.args[..], c.env[..], sk[..], sv[..], c.port, c.security, sts, vct_nm[..], vct_mp[..], vct_mb, part);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return true; }
         let tpl_lbls = json::member(json::member(json::member(spec, "template"), "metadata"), "labels");
         let tpl_node = jstr(tpl_spec, "nodeName");
-        if c.extra.len > 2 || (tpl_lbls && tpl_lbls.first) || c.host > 0 || tpl_node.len > 0 || sts_ustrat == "OnDelete" {
+        let has_vcts = vcts && vcts.first != null;
+        if c.extra.len > 2 || (tpl_lbls && tpl_lbls.first) || c.host > 0 || tpl_node.len > 0 || sts_ustrat == "OnDelete" || sts_pmp == "Parallel" || sts_ret || has_vcts {
             var sx_doc: u8[>..] = []; var sx_out: u8[>..] = [];
             sx_doc.append("{\"metadata\":{\"name\":"); json::format_string(sx_doc, nm);
             sx_doc.append(",\"namespace\":"); json::format_string(sx_doc, ns);
@@ -3606,6 +4069,30 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
             if c.host > 0 { format(sx_doc, ",\"hostPort\":", c.host); }
             if tpl_node.len > 0 { sx_doc.append(",\"nodeName\":"); json::format_string(sx_doc, tpl_node); }
             if sts_ustrat == "OnDelete" { sx_doc.append(",\"updateStrategy\":\"OnDelete\""); }
+            if sts_pmp == "Parallel" { sx_doc.append(",\"podManagementPolicy\":\"Parallel\""); }
+            if sts_ret { sx_doc.append(",\"pvcRetention\":"); generic_store::write_json(sts_ret, sx_doc, 0); }
+            if vcts && vcts.first {
+                sx_doc.append(",\"vcts\":[");
+                var vi .= vcts.first; var vf = true;
+                while vi {
+                    let vn_i = jstr(json::member(vi, "metadata"), "name");
+                    let vsp_i = json::member(vi, "spec");
+                    let vsc_i = jstr(vsp_i, "storageClassName");
+                    let vmb_i = storage_mib(json::member(json::member(json::member(vsp_i, "resources"), "requests"), "storage"));
+                    if vn_i.len > 0 {
+                        if !vf { sx_doc.push(','); } vf = false;
+                        sx_doc.append("{\"name\":"); json::format_string(sx_doc, vn_i);
+                        sx_doc.append(",\"storageClass\":"); json::format_string(sx_doc, if vsc_i.len > 0 { vsc_i } else { "local-path" });
+                        format(sx_doc, ",\"storageMb\":", if vmb_i > 0 { vmb_i } else { 64 }, "}");
+                    }
+                    vi .= vi.next;
+                }
+                sx_doc.push(']');
+                let tctrs2 = json::member(tpl_spec, "containers");
+                let tc0_v2 .= if tctrs2 { tctrs2.first } else { null };
+                let vms2 = if tc0_v2 { json::member(tc0_v2, "volumeMounts") } else { null };
+                if vms2 && vms2.first { sx_doc.append(",\"vctMounts\":"); generic_store::write_json(vms2, sx_doc, 0); }
+            }
             if tpl_lbls && tpl_lbls.first {
                 sx_doc.append(",\"templateLabels\":");
                 generic_store::write_json(tpl_lbls, sx_doc, 0);
@@ -3648,6 +4135,10 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         var eff_b: u8[>..] = []; var is_jp = false;
         let prep_err = api_write::prepare_patch_body(req, cur_sts_j[..], eff_b, is_jp);
         if kboot_ddd::is_err(prep_err) { reply_err(resp, prep_err); return true; }
+        var adm_sts_u: u8[>..] = [];
+        let aerr_sts_u = evaluate_admission_webhooks(db, rt, local_node, relay_secret, "statefulsets", ns, eff_b[..], adm_sts_u, "UPDATE", cur_sts_j[..]);
+        if kboot_ddd::is_err(aerr_sts_u) { reply_err(resp, aerr_sts_u); return true; }
+        eff_b.clear(); eff_b.append(adm_sts_u[..]);
         var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
         let root, perr = json::parse(eff_b[..], nodes, buf);
         if perr.len > 0 { reply_err(resp, kboot_ddd::err_validation("body", perr)); return true; }
@@ -3676,6 +4167,12 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
             new_img_b.append(jstr(tctrs.first, "image"));
             var pc = pod_wire::Container { .. };
             if pod_wire::container(tpl_spec, pc) {
+                var ns_agg_s = cluster_ctx::NamespaceAggregate { .. };
+                let nsfs, _ = apiserver_service::qry_get_namespace(db, ns, ns_agg_s);
+                if nsfs {
+                    let psa_s = workload_ctx::spec_pod_security(ns_agg_s.psa_enforce[..], pc.security);
+                    if !psa_s.satisfied { reply_err(resp, kboot_ddd::err_forbidden(psa_s.reason[..])); return true; }
+                }
                 has_tpl = true;
                 new_cmd_b.append(pc.command[..]);
                 new_args_b.append(pc.args[..]);
@@ -3742,9 +4239,13 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
             var eff: u8[>..] = []; var is_jp = false;
             let perr = api_write::prepare_patch_body(req, cur_s[..], eff, is_jp);
             if kboot_ddd::is_err(perr) { reply_err(resp, perr); return true; }
+            var scoped_st: u8[>..] = [];
+            if !scope_subresource_write(cur_s[..], eff[..], req.method[..] == "PATCH" && !is_jp, true, false, scoped_st) {
+                reply_err(resp, kboot_ddd::err_validation("status", "invalid status payload")); return true;
+            }
             var out_ov: u8[>..] = [];
-            if has_sov { let _ = generic_store::cmd_update(db, "_internal/sts-status", "apps/v1", "StatefulSet", ns, name, eff[..], req.method[..] == "PATCH" && !is_jp, out_ov); }
-            else { let _ = generic_store::cmd_create(db, "_internal/sts-status", "apps/v1", "StatefulSet", ns, eff[..], out_ov); }
+            if has_sov { let _ = generic_store::cmd_update(db, "_internal/sts-status", "apps/v1", "StatefulSet", ns, name, scoped_st[..], false, out_ov); }
+            else { let _ = generic_store::cmd_create(db, "_internal/sts-status", "apps/v1", "StatefulSet", ns, scoped_st[..], out_ov); }
             let rv_s, _ = schema::next_rv(db);
             let ust_s, uerr_s = kboot_orm::db_prepare(db, "UPDATE k3s_statefulsets SET rv=?, updated_at_ms=? WHERE namespace=? AND name=?");
             if !kboot_ddd::is_err(uerr_s) {
@@ -3939,8 +4440,9 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
        kboot_http::match_route("PATCH", "/apis/batch/v1/namespaces/{ns}/jobs/{name}/status", req) {
         let ns = kboot_http::req_param(req, "ns");
         let name = kboot_http::req_param(req, "name");
+        let is_job_status = ends_with(req.path[..], "/status");
         var id = auth_middleware::AuthIdentity { .. };
-        if !check_auth(db, req, resp, admin_tok, jwt_sec, tls_sec, audit_log, "jobs", ns, id) { return true; }
+        if !check_auth(db, req, resp, admin_tok, jwt_sec, tls_sec, audit_log, if is_job_status { "jobs/status" } else { "jobs" }, ns, id) { return true; }
         var items: enterprise_ctx::JobAggregate[>..] = [];
         let lerr = enterprise_service::qry_list_jobs(db, ns, items);
         if kboot_ddd::is_err(lerr) { reply_err(resp, lerr); return true; }
@@ -3985,7 +4487,7 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         let jroot, jpe = json::parse(eff_b[..], jn, jb);
         if jpe.len > 0 || !jroot { reply_err(resp, kboot_ddd::err_validation("body", jpe)); return true; }
         let sp = json::member(jroot, "spec");
-        if sp {
+        if sp && !is_job_status {
             let sv, sok = json::as_bool(json::member(sp, "suspend"));
             if sok { cur_sus = sv; }
             let pv, pok = json::as_i64(json::member(sp, "parallelism"));
@@ -3994,15 +4496,17 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
             if cok && cv >= 0 { job.completions = cv; }
         }
         let jst_n = json::member(jroot, "status");
-        if jst_n && ends_with(req.path[..], "/status") {
+        if jst_n && is_job_status {
             let jsc_n = json::member(jst_n, "conditions");
             if jsc_n { sc_p.clear(); generic_store::write_json(jsc_n, sc_p, 0); }
         }
-        let jmeta_n = json::member(jroot, "metadata");
-        let jml_n = if jmeta_n { json::member(jmeta_n, "labels") } else { null };
-        let jma_n = if jmeta_n { json::member(jmeta_n, "annotations") } else { null };
-        if jml_n { ml_p.clear(); generic_store::write_json(jml_n, ml_p, 0); }
-        if jma_n { ma_p.clear(); generic_store::write_json(jma_n, ma_p, 0); }
+        if !is_job_status {
+            let jmeta_n = json::member(jroot, "metadata");
+            let jml_n = if jmeta_n { json::member(jmeta_n, "labels") } else { null };
+            let jma_n = if jmeta_n { json::member(jmeta_n, "annotations") } else { null };
+            if jml_n { ml_p.clear(); generic_store::write_json(jml_n, ml_p, 0); }
+            if jma_n { ma_p.clear(); generic_store::write_json(jma_n, ma_p, 0); }
+        }
         let rv_j, _ = schema::next_rv(db);
         let ust, uerr = kboot_orm::db_prepare(db, "UPDATE k3s_jobs SET parallelism=?, completions=?, rv=?, version=version+1, updated_at_ms=? WHERE id=?");
         if !kboot_ddd::is_err(uerr) {
@@ -4068,14 +4572,17 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         let j_meta_r = json::member(root, "metadata");
         let j_mlbls = if j_meta_r { json::member(j_meta_r, "labels") } else { null };
         let j_manns = if j_meta_r { json::member(j_meta_r, "annotations") } else { null };
+        let j_orefs = if j_meta_r { json::member(j_meta_r, "ownerReferences") } else { null };
+        let j_ouid = if j_orefs && j_orefs.first { jstr(j_orefs.first, "uid") } else { "" };
         var j_ml_s: u8[>..] = []; var j_ma_s: u8[>..] = [];
         if j_mlbls && j_mlbls.first { generic_store::write_json(j_mlbls, j_ml_s, 0); }
         if j_manns && j_manns.first { generic_store::write_json(j_manns, j_ma_s, 0); }
-        if is_sus || (j_tlbls && j_tlbls.first) || j_ml_s.len > 2 || j_ma_s.len > 2 || (j_rp.len > 0 && j_rp != "Never") || j_cmode == "Indexed" || j_blpi >= 0 || j_ads >= 0 || j_ttl >= 0 || has_spol || has_fpol || c.extra.len > 2 {
+        if is_sus || j_ouid.len > 0 || (j_tlbls && j_tlbls.first) || j_ml_s.len > 2 || j_ma_s.len > 2 || (j_rp.len > 0 && j_rp != "Never") || j_cmode == "Indexed" || j_blpi >= 0 || j_ads >= 0 || j_ttl >= 0 || has_spol || has_fpol || c.extra.len > 2 {
             var jm_doc: u8[>..] = [];
             jm_doc.append("{\"metadata\":{\"name\":"); json::format_string(jm_doc, job.name[..]);
             jm_doc.append(",\"namespace\":"); json::format_string(jm_doc, ns);
             jm_doc.append("},\"suspend\":"); jm_doc.append(if is_sus { "true" } else { "false" });
+            if j_ouid.len > 0 { jm_doc.append(",\"ownerUid\":"); json::format_string(jm_doc, j_ouid); }
             if j_rp.len > 0 { jm_doc.append(",\"restartPolicy\":"); json::format_string(jm_doc, j_rp); }
             if j_cmode.len > 0 { jm_doc.append(",\"completionMode\":"); json::format_string(jm_doc, j_cmode); }
             if j_blpi >= 0 { format(jm_doc, ",\"backoffLimitPerIndex\":", j_blpi); }
@@ -4241,8 +4748,9 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
        kboot_http::match_route("PATCH", "/apis/batch/v1/namespaces/{ns}/cronjobs/{name}/status", req) {
         let ns = kboot_http::req_param(req, "ns");
         let name = kboot_http::req_param(req, "name");
+        let is_cj_status = ends_with(req.path[..], "/status");
         var id = auth_middleware::AuthIdentity { .. };
-        if !check_auth(db, req, resp, admin_tok, jwt_sec, tls_sec, audit_log, "cronjobs", ns, id) { return true; }
+        if !check_auth(db, req, resp, admin_tok, jwt_sec, tls_sec, audit_log, if is_cj_status { "cronjobs/status" } else { "cronjobs" }, ns, id) { return true; }
         var items: enterprise_ctx::CronJobAggregate[>..] = [];
         let _ = enterprise_service::qry_list_cronjobs(db, ns, items);
         var base_cj: u8[>..] = [];
@@ -4271,7 +4779,11 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         if kboot_ddd::is_err(perr) { reply_err(resp, perr); return true; }
         let is_merge_cj = req.method[..] == "PATCH" && !is_jp;
         var merged_cj: u8[>..] = [];
-        if is_merge_cj {
+        if is_cj_status {
+            if !scope_subresource_write(cur_cj[..], eff[..], is_merge_cj, true, false, merged_cj) {
+                reply_err(resp, kboot_ddd::err_validation("status", "invalid status payload")); return true;
+            }
+        } else if is_merge_cj {
             var cn: json::Node[>..] = []; var cb: u8[>..] = [];
             var pn: json::Node[>..] = []; var pb: u8[>..] = [];
             let cr, ce = json::parse(cur_cj[..], cn, cb);
@@ -4298,14 +4810,37 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         if has_prev { let _ = generic_store::cmd_update(db, "_internal/cronjob-ov", "batch/v1", "CronJob", ns, name, merged_cj[..], false, out_ov); }
         else { let _ = generic_store::cmd_create(db, "_internal/cronjob-ov", "batch/v1", "CronJob", ns, merged_cj[..], out_ov); }
         let rv_c, _ = schema::next_rv(db);
-        let ust, uerr = kboot_orm::db_prepare(db, "UPDATE k3s_cronjobs SET rv=?, version=version+1, updated_at_ms=? WHERE namespace=? AND name=?");
-        if !kboot_ddd::is_err(uerr) {
-            let _ = kboot_orm::sqlite_bind_int(ust, 1, rv_c);
-            let _ = kboot_orm::sqlite_bind_int(ust, 2, kboot_ddd::now_ms());
-            let _ = kboot_orm::sqlite_bind_text(ust, 3, ns);
-            let _ = kboot_orm::sqlite_bind_text(ust, 4, name);
-            let _ = kboot_orm::sqlite_step(ust);
-            kboot_orm::sqlite_finalize(ust);
+        if !is_cj_status {
+            var fn2: json::Node[>..] = []; var fb2: u8[>..] = [];
+            let fr2, fe2 = json::parse(merged_cj[..], fn2, fb2);
+            let fsp = if fe2.len == 0 && fr2 { json::member(fr2, "spec") } else { null };
+            let fsched = jstr(fsp, "schedule");
+            let fcp = jstr(fsp, "concurrencyPolicy");
+            let fsus_v, fsus_ok = json::as_bool(json::member(fsp, "suspend"));
+            let ust, uerr = kboot_orm::db_prepare(db, "UPDATE k3s_cronjobs SET schedule=COALESCE(NULLIF(?,''),schedule), concurrency_policy=COALESCE(NULLIF(?,''),concurrency_policy), suspend=CASE WHEN ? >= 0 THEN ? ELSE suspend END, rv=?, version=version+1, updated_at_ms=? WHERE namespace=? AND name=?");
+            if !kboot_ddd::is_err(uerr) {
+                let sus_i: i64 = if fsus_ok { if fsus_v { 1 } else { 0 } } else { -1 };
+                let _ = kboot_orm::sqlite_bind_text(ust, 1, fsched);
+                let _ = kboot_orm::sqlite_bind_text(ust, 2, fcp);
+                let _ = kboot_orm::sqlite_bind_int(ust, 3, sus_i);
+                let _ = kboot_orm::sqlite_bind_int(ust, 4, sus_i);
+                let _ = kboot_orm::sqlite_bind_int(ust, 5, rv_c);
+                let _ = kboot_orm::sqlite_bind_int(ust, 6, kboot_ddd::now_ms());
+                let _ = kboot_orm::sqlite_bind_text(ust, 7, ns);
+                let _ = kboot_orm::sqlite_bind_text(ust, 8, name);
+                let _ = kboot_orm::sqlite_step(ust);
+                kboot_orm::sqlite_finalize(ust);
+            }
+        } else {
+            let ust, uerr = kboot_orm::db_prepare(db, "UPDATE k3s_cronjobs SET rv=?, version=version+1, updated_at_ms=? WHERE namespace=? AND name=?");
+            if !kboot_ddd::is_err(uerr) {
+                let _ = kboot_orm::sqlite_bind_int(ust, 1, rv_c);
+                let _ = kboot_orm::sqlite_bind_int(ust, 2, kboot_ddd::now_ms());
+                let _ = kboot_orm::sqlite_bind_text(ust, 3, ns);
+                let _ = kboot_orm::sqlite_bind_text(ust, 4, name);
+                let _ = kboot_orm::sqlite_step(ust);
+                kboot_orm::sqlite_finalize(ust);
+            }
         }
         kboot_http::resp_json(resp, 200, if out_ov.len > 2 { out_ov[..] } else { merged_cj[..] });
         return true;
@@ -4342,10 +4877,11 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         var c = pod_wire::Container { .. };
         let jt_n = json::member(spec, "jobTemplate");
         let jt_spec = json::member(jt_n, "spec");
-        if !pod_wire::container(json::member(json::member(jt_spec,"template"),"spec"),c) ||
-           c.cm.len > 0 || c.secret.len > 0 || c.host > 0 || c.port > 0 {
+        if !pod_wire::container(json::member(json::member(jt_spec,"template"),"spec"),c) {
             reply_err(resp,kboot_ddd::err_validation("spec.template","invalid or unsupported container")); return true;
         }
+        let cj_sds = jint(spec, "startingDeadlineSeconds", -1);
+        let cj_tz = jstr(spec, "timeZone");
         var cj = enterprise_ctx::CronJobAggregate { .. };
         let err = enterprise_service::cmd_create_cronjob(db, ns, nm, sched, c.image[..], c.command[..], c.args[..], cp_pol, c.security, cj, is_sus);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return true; }
@@ -4367,7 +4903,7 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         let need_ov = (cj_lbls && cj_lbls.first) || (cj_anns && cj_anns.first) ||
                       c.env.len > 2 || c.extra.len > 2 || jt_comp != 1 || jt_para != 1 ||
                       jt_bl != 1 || jt_ads >= 0 || jt_ttl >= 0 || cj_shl != 3 || cj_fhl != 1 ||
-                      jt_rp.len > 0 || (jt_tlbls && jt_tlbls.first);
+                      jt_rp.len > 0 || (jt_tlbls && jt_tlbls.first) || cj_sds >= 0 || cj_tz.len > 0;
         if need_ov {
             var ov_doc: u8[>..] = [];
             ov_doc.append("{\"metadata\":{\"name\":"); json::format_string(ov_doc, cj.name[..]);
@@ -4379,7 +4915,8 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
             format(ov_doc, cj_shl, ",\"failedJobsHistoryLimit\":", cj_fhl,
                    ",\"completions\":", jt_comp, ",\"parallelism\":", jt_para,
                    ",\"backoffLimit\":", jt_bl, ",\"activeDeadlineSeconds\":", jt_ads,
-                   ",\"ttlSecondsAfterFinished\":", jt_ttl);
+                   ",\"ttlSecondsAfterFinished\":", jt_ttl, ",\"startingDeadlineSeconds\":", cj_sds);
+            if cj_tz.len > 0 { ov_doc.append(",\"timeZone\":"); json::format_string(ov_doc, cj_tz); }
             if jt_rp.len > 0 { ov_doc.append(",\"restartPolicy\":"); json::format_string(ov_doc, jt_rp); }
             if c.env.len > 2 { ov_doc.append(",\"envJson\":"); json::format_string(ov_doc, c.env[..]); }
             if c.extra.len > 2 { ov_doc.append(",\"extra\":"); ov_doc.append(c.extra[..]); }
@@ -4457,19 +4994,7 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
             if kboot_ddd::is_err(ppe) { reply_err(resp, ppe); return true; }
             var pn: json::Node[>..] = []; var pb: u8[>..] = [];
             let pr, per = json::parse(eff[..], pn, pb);
-            if per.len == 0 && pr {
-                let pmeta = json::member(pr, "metadata");
-                if pmeta && (json::member(pmeta, "labels") || json::member(pmeta, "annotations")) {
-                    var nl: u8[>..] = []; var na: u8[>..] = [];
-                    let merge = req.method[..] == "PATCH" && !is_jp;
-                    if api_write::metadata_map(json::member(pmeta, "labels"), merge, pvc.labels_json[..], nl) &&
-                       api_write::metadata_map(json::member(pmeta, "annotations"), merge, pvc.annotations_json[..], na) {
-                        let corr = kboot_ddd::correlation_new("user", id.subject[..], ns);
-                        let _ = apiserver_service::cmd_write_metadata(db, hub, apiserver_service::MetaResource.Pvcs, pvc.meta, nl[..], na[..], corr);
-                        pvc.labels_json = kboot_ddd::clip(nl[..], 511);
-                        pvc.annotations_json = kboot_ddd::clip(na[..], 4095);
-                    }
-                }
+            if per.len == 0 && pr && enterprise_ctx::subresource_write_scoped(true, false, false, false) {
                 let st_n = json::member(pr, "status");
                 if st_n {
                     var st_doc: u8[>..] = [];
@@ -4556,6 +5081,8 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         if !api_write::metadata_maps(root,false,"{}","{}",meta_labels,annotations) {
             reply_err(resp,kboot_ddd::err_validation("metadata","invalid or oversized labels or annotations")); return true;
         }
+        let pvc_lr_err = enterprise_service::validate_pvc_limit_range(db, ns, cap_mb);
+        if kboot_ddd::is_err(pvc_lr_err) { reply_err(resp, pvc_lr_err); return true; }
         let err = enterprise_service::cmd_create_pvc(db, ns, nm, sc, cap_mb, pvc,meta_labels[..],annotations[..]);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return true; }
         var out: u8[>..] = [];
@@ -4641,19 +5168,7 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                     if kboot_ddd::is_err(ppe) { reply_err(resp, ppe); return true; }
                     var pn: json::Node[>..] = []; var pb: u8[>..] = [];
                     let pr, pe = json::parse(eff[..], pn, pb);
-                    if pe.len == 0 && pr {
-                        let pmeta = json::member(pr, "metadata");
-                        if pmeta && (json::member(pmeta, "labels") || json::member(pmeta, "annotations")) {
-                            var nl: u8[>..] = []; var na: u8[>..] = [];
-                            let merge = req.method[..] == "PATCH" && !is_jp;
-                            if api_write::metadata_map(json::member(pmeta, "labels"), merge, items[i].labels_json[..], nl) &&
-                               api_write::metadata_map(json::member(pmeta, "annotations"), merge, items[i].annotations_json[..], na) {
-                                let corr = kboot_ddd::correlation_new("user", id.subject[..], ns);
-                                let _ = apiserver_service::cmd_write_metadata(db, hub, apiserver_service::MetaResource.Ingresses, items[i].meta, nl[..], na[..], corr);
-                                items[i].labels_json = kboot_ddd::clip(nl[..], 511);
-                                items[i].annotations_json = kboot_ddd::clip(na[..], 4095);
-                            }
-                        }
+                    if pe.len == 0 && pr && enterprise_ctx::subresource_write_scoped(true, false, false, false) {
                         out.clear();
                         k8s_format::format_ingress(items[i], out);
                         let st_n = json::member(pr, "status");
@@ -4694,12 +5209,97 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
             if items[i].name[..] == name {
                 var out: u8[>..] = [];
                 k8s_format::format_ingress(items[i], out);
+                // Overlay full _internal/ingress-spec (multi-rule, defaultBackend, tls, ingressClassName).
+                var ig_spec_raw: u8[>..] = [];
+                let has_ig_spec, _ = generic_store::qry_get(db, "_internal/ingress-spec", ns, name, ig_spec_raw);
+                if has_ig_spec && ig_spec_raw.len > 2 {
+                    var on_i: json::Node[>..] = []; var ob_i: u8[>..] = [];
+                    var sn_i: json::Node[>..] = []; var sb_i: u8[>..] = [];
+                    let or_i, oe_i = json::parse(out[..], on_i, ob_i);
+                    let sr_i, se_i = json::parse(ig_spec_raw[..], sn_i, sb_i);
+                    let sp_i = if se_i.len == 0 && sr_i { json::member(sr_i, "spec") } else { null };
+                    if oe_i.len == 0 && or_i && sp_i && sp_i.first {
+                        var pw_i: u8[>..] = [];
+                        pw_i.append("{\"spec\":"); generic_store::write_json(sp_i, pw_i, 0); pw_i.push('}');
+                        var wn_i: json::Node[>..] = []; var wb_i: u8[>..] = [];
+                        let wr_i, we_i = json::parse(pw_i[..], wn_i, wb_i);
+                        if we_i.len == 0 && wr_i {
+                            var m_i: u8[>..] = [];
+                            generic_store::merge_json_nodes(or_i, wr_i, m_i, 0);
+                            out.clear(); out.append(m_i[..]);
+                        }
+                    }
+                }
                 if req.method[..] != "GET" {
                     let we = api_write::metadata_update(req,db,hub,apiserver_service::MetaResource.Ingresses,ns,name,id.subject[..],out[..],
                                                         items[i].meta,items[i].labels_json,items[i].annotations_json);
                     if kboot_ddd::is_err(we) { reply_err(resp,we); return true; }
+                    var eff_ig: u8[>..] = []; var is_jp_ig = false;
+                    let pe_ig = api_write::prepare_patch_body(req, out[..], eff_ig, is_jp_ig);
+                    if kboot_ddd::is_err(pe_ig) { reply_err(resp, pe_ig); return true; }
+                    var in_n: json::Node[>..] = []; var in_b: u8[>..] = [];
+                    let iroot, iperr = json::parse(eff_ig[..], in_n, in_b);
+                    let ispec = if iperr.len == 0 && iroot { json::member(iroot, "spec") } else { null };
+                    var merged_spec_doc: u8[>..] = [];
+                    if ispec && ispec.first {
+                        // Sync primary k3s_ingresses columns from updated spec
+                        var u_host: u8[..127] = ""; var u_pfx: u8[..127] = "/"; var u_svc: u8[..63] = ""; var u_sport: i64 = 0;
+                        let irules = json::member(ispec, "rules");
+                        let ir0 .= if irules { irules.first } else { null };
+                        if ir0 {
+                            let h0 = jstr(ir0, "host"); if h0.len > 0 { u_host = kboot_ddd::clip(h0, 127); }
+                            let ipaths = json::member(json::member(ir0, "http"), "paths");
+                            let ip0 .= if ipaths { ipaths.first } else { null };
+                            if ip0 {
+                                let pp0 = jstr(ip0, "path"); if pp0.len > 0 { u_pfx = kboot_ddd::clip(pp0, 127); }
+                                let bsvc0 = json::member(json::member(ip0, "backend"), "service");
+                                let sn0 = jstr(bsvc0, "name"); if sn0.len > 0 { u_svc = kboot_ddd::clip(sn0, 63); }
+                                u_sport = jint(json::member(bsvc0, "port"), "number", 0);
+                            }
+                        }
+                        if u_svc.len == 0 {
+                            let db_s0 = json::member(json::member(ispec, "defaultBackend"), "service");
+                            let dsn0 = jstr(db_s0, "name");
+                            if dsn0.len > 0 {
+                                u_svc = kboot_ddd::clip(dsn0, 63);
+                                u_sport = jint(json::member(db_s0, "port"), "number", 0);
+                            }
+                        }
+                        if u_svc.len == 0 { u_svc = items[i].service_name; }
+                        if u_sport <= 0 { u_sport = if items[i].service_port > 0 { items[i].service_port } else { 80 }; }
+                        let _ = enterprise_service::cmd_update_ingress(db, ns, name, u_host[..], u_pfx[..], u_svc[..], u_sport, items[i]);
+                        // Persist full merged Ingress doc into _internal/ingress-spec so data plane sees PUT/PATCH immediately.
+                        merged_spec_doc.append("{\"apiVersion\":\"networking.k8s.io/v1\",\"kind\":\"Ingress\",\"metadata\":{\"name\":");
+                        json::format_string(merged_spec_doc, name);
+                        merged_spec_doc.append(",\"namespace\":"); json::format_string(merged_spec_doc, ns);
+                        if items[i].annotations_json.len > 2 {
+                            merged_spec_doc.append(",\"annotations\":"); merged_spec_doc.append(items[i].annotations_json[..]);
+                        }
+                        merged_spec_doc.append("},\"spec\":");
+                        generic_store::write_json(ispec, merged_spec_doc, 0);
+                        merged_spec_doc.push('}');
+                        var ig_ov_u: u8[>..] = [];
+                        if has_ig_spec {
+                            let _ = generic_store::cmd_update(db, "_internal/ingress-spec", "networking.k8s.io/v1", "Ingress", ns, name, merged_spec_doc[..], false, ig_ov_u);
+                        } else {
+                            let _ = generic_store::cmd_create(db, "_internal/ingress-spec", "networking.k8s.io/v1", "Ingress", ns, merged_spec_doc[..], ig_ov_u);
+                        }
+                    }
                     out.clear();
                     k8s_format::format_ingress(items[i], out);
+                    if ispec && ispec.first {
+                        var on2: json::Node[>..] = []; var ob2: u8[>..] = [];
+                        let or2, oe2 = json::parse(out[..], on2, ob2);
+                        var pw2: u8[>..] = [];
+                        pw2.append("{\"spec\":"); generic_store::write_json(ispec, pw2, 0); pw2.push('}');
+                        var wn2: json::Node[>..] = []; var wb2: u8[>..] = [];
+                        let wr2, we2 = json::parse(pw2[..], wn2, wb2);
+                        if oe2.len == 0 && or2 && we2.len == 0 && wr2 {
+                            var m2: u8[>..] = [];
+                            generic_store::merge_json_nodes(or2, wr2, m2, 0);
+                            out.clear(); out.append(m2[..]);
+                        }
+                    }
                 }
                 kboot_http::resp_json(resp, 200, out[..]);
                 return true;
@@ -4998,12 +5598,16 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                     var eff: u8[>..] = []; var is_jp = false;
                     let pe = api_write::prepare_patch_body(req, cur[..], eff, is_jp);
                     if kboot_ddd::is_err(pe) { reply_err(resp, pe); return true; }
+                    var scoped_crd: u8[>..] = [];
+                    if !scope_subresource_write(cur[..], eff[..], req.method[..] == "PATCH" && !is_jp, true, false, scoped_crd) {
+                        reply_err(resp, kboot_ddd::err_validation("status", "invalid CRD status payload")); return true;
+                    }
                     var out: u8[>..] = [];
                     if gf {
-                        let uerr = generic_store::cmd_update(db, "apiextensions.k8s.io/v1/customresourcedefinitions", "apiextensions.k8s.io/v1", "CustomResourceDefinition", "", name, eff[..], req.method[..] == "PATCH" && !is_jp, out);
+                        let uerr = generic_store::cmd_update(db, "apiextensions.k8s.io/v1/customresourcedefinitions", "apiextensions.k8s.io/v1", "CustomResourceDefinition", "", name, scoped_crd[..], false, out);
                         if !kboot_ddd::is_err(uerr) { cur.clear(); cur.append(out[..]); }
                     } else {
-                        let _ = generic_store::cmd_create(db, "apiextensions.k8s.io/v1/customresourcedefinitions", "apiextensions.k8s.io/v1", "CustomResourceDefinition", "", eff[..], out);
+                        let _ = generic_store::cmd_create(db, "apiextensions.k8s.io/v1/customresourcedefinitions", "apiextensions.k8s.io/v1", "CustomResourceDefinition", "", scoped_crd[..], out);
                         if out.len > 2 { cur.clear(); cur.append(out[..]); }
                     }
                     let rv, _ = schema::next_rv(db);
@@ -5325,7 +5929,8 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         let ns = kboot_http::req_param(req, "ns");
         let name = kboot_http::req_param(req, "name");
         var id = auth_middleware::AuthIdentity { .. };
-        if !check_auth(db, req, resp, admin_tok, jwt_sec, tls_sec, audit_log, "poddisruptionbudgets", ns, id) { return true; }
+        let pdb_res: const u8[:] = if ends_with(req.path[..], "/status") { "poddisruptionbudgets/status" } else { "poddisruptionbudgets" };
+        if !check_auth(db, req, resp, admin_tok, jwt_sec, tls_sec, audit_log, pdb_res, ns, id) { return true; }
         var item = enterprise_service::PdbRecord { .. };
         let found, err = enterprise_service::qry_get_pdb(db, ns, name, item);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return true; }
@@ -6194,7 +6799,8 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
        kboot_http::match_route("GET", "/apis/apiregistration.k8s.io/v1/apiservices/{name}/status", req) {
         let name = kboot_http::req_param(req, "name");
         var id = auth_middleware::AuthIdentity { .. };
-        if !check_auth(db, req, resp, admin_tok, jwt_sec, tls_sec, audit_log, "apiservices", "", id) { return true; }
+        let as_res_g: const u8[:] = if ends_with(req.path[..], "/status") { "apiservices/status" } else { "apiservices" };
+        if !check_auth(db, req, resp, admin_tok, jwt_sec, tls_sec, audit_log, as_res_g, "", id) { return true; }
         var item = enterprise_service::ApiServiceRecord { .. };
         let found, err = enterprise_service::qry_get_api_service(db, name, item);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return true; }
@@ -6221,8 +6827,9 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
        kboot_http::match_route("PUT", "/apis/apiregistration.k8s.io/v1/apiservices/{name}/status", req) ||
        kboot_http::match_route("PATCH", "/apis/apiregistration.k8s.io/v1/apiservices/{name}/status", req) {
         let p_nm = kboot_http::req_param(req, "name");
+        let is_as_status = ends_with(req.path[..], "/status");
         var id = auth_middleware::AuthIdentity { .. };
-        if !check_auth(db, req, resp, admin_tok, jwt_sec, tls_sec, audit_log, "apiservices", "", id) { return true; }
+        if !check_auth(db, req, resp, admin_tok, jwt_sec, tls_sec, audit_log, if is_as_status { "apiservices/status" } else { "apiservices" }, "", id) { return true; }
         var cur_doc: u8[>..] = [];
         var prev_ov: u8[>..] = [];
         var has_prev_ov = false;
@@ -6259,6 +6866,21 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
             var prev_ov2: u8[>..] = [];
             let ov2, _ = generic_store::qry_get(db, "_internal/apiservice-ov", "", nm, prev_ov2);
             has_prev_ov = ov2;
+        }
+        if is_as_status {
+            if !has_ex { reply_err(resp, kboot_ddd::err_not_found("apiservice", nm)); return true; }
+            var scoped_as: u8[>..] = [];
+            if !scope_subresource_write(cur_doc[..], eff[..], req.method[..] == "PATCH" && !is_jp, true, false, scoped_as) {
+                reply_err(resp, kboot_ddd::err_validation("status", "invalid APIService status payload")); return true;
+            }
+            var out_ov_s: u8[>..] = [];
+            if has_prev_ov {
+                let _ = generic_store::cmd_update(db, "_internal/apiservice-ov", "apiregistration.k8s.io/v1", "APIService", "", existing.name[..], scoped_as[..], false, out_ov_s);
+            } else {
+                let _ = generic_store::cmd_create(db, "_internal/apiservice-ov", "apiregistration.k8s.io/v1", "APIService", "", scoped_as[..], out_ov_s);
+            }
+            kboot_http::resp_json(resp, 200, if out_ov_s.len > 2 { out_ov_s[..] } else { scoped_as[..] });
+            return true;
         }
         let spec = json::member(root, "spec");
         let svc = json::member(spec, "service");
@@ -6471,19 +7093,38 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         if !enterprise_service::qry_find_crd(db, grp, ver, pl, crd) { return false; }
         var id = auth_middleware::AuthIdentity { .. };
         if !check_auth(db, req, resp, admin_tok, jwt_sec, tls_sec, audit_log, pl, "", id) { return true; }
+        var lsel: u8[>..] = []; let _ = er_query_param(req.query[..], "labelSelector", lsel);
+        var fsel: u8[>..] = []; let _ = er_query_param(req.query[..], "fieldSelector", fsel);
         var items: enterprise_ctx::CustomObjectRow[>..] = [];
         var cr_payload: u8[>..] = [];
         let _ = enterprise_service::qry_list_custom_objects(db, grp, ver, pl, "", items, cr_payload);
-        var out: u8[>..] = [];
-        out.append("{\"apiVersion\":"); json::format_string(out, str(grp, "/", ver)[..]);
-        out.append(",\"kind\":"); json::format_string(out, str(crd.kind[..], "List")[..]);
-        format(out, ",\"metadata\":{\"resourceVersion\":\"", schema::current_rv(db), "\"},\"items\":[");
+        let rv_now = schema::current_rv(db);
+        var item_blob: u8[>..] = [];
+        var istarts: i64[>..] = [];
+        var iends: i64[>..] = [];
         for i in items.len {
-            if i > 0 { out.push(','); }
             let obj_i = enterprise_ctx::cr_from_row(items[i], cr_payload[..]);
-            format_converted_custom_obj(db, rt, local_node, relay_secret, crd, ver, obj_i, out);
+            var item_j: u8[>..] = [];
+            format_converted_custom_obj(db, rt, local_node, relay_secret, crd, ver, obj_i, item_j);
+            if lsel.len > 0 && !generic_store::doc_matches_label_selector(item_j[..], lsel[..]) { continue; }
+            if fsel.len > 0 && !generic_store::doc_matches_field_selector(item_j[..], items[i].ns[..], items[i].name[..], fsel[..]) { continue; }
+            istarts.push(item_blob.len);
+            item_blob.append(item_j[..]);
+            iends.push(item_blob.len);
         }
-        out.append("]}");
+        var out: u8[>..] = [];
+        if wants_table(req) {
+            format_cr_table(db, crd, ver, item_blob[..], istarts[..], iends[..], rv_now, out);
+        } else {
+            out.append("{\"apiVersion\":"); json::format_string(out, str(grp, "/", ver)[..]);
+            out.append(",\"kind\":"); json::format_string(out, str(crd.kind[..], "List")[..]);
+            format(out, ",\"metadata\":{\"resourceVersion\":\"", rv_now, "\"},\"items\":[");
+            for i in istarts.len {
+                if i > 0 { out.push(','); }
+                out.append(item_blob[istarts[i]..iends[i]]);
+            }
+            out.append("]}");
+        }
         kboot_http::resp_json(resp, 200, out[..]);
         return true;
     }
@@ -6492,6 +7133,7 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     if kboot_http::match_route("GET", "/apis/{group}/{ver}/namespaces/{ns}/{plural}/{name}/status", req) ||
        kboot_http::match_route("PUT", "/apis/{group}/{ver}/namespaces/{ns}/{plural}/{name}/status", req) ||
        kboot_http::match_route("PATCH", "/apis/{group}/{ver}/namespaces/{ns}/{plural}/{name}/status", req) ||
+       kboot_http::match_route("GET", "/apis/{group}/{ver}/{plural}/{name}/status", req) ||
        kboot_http::match_route("PUT", "/apis/{group}/{ver}/{plural}/{name}/status", req) ||
        kboot_http::match_route("PATCH", "/apis/{group}/{ver}/{plural}/{name}/status", req) {
         let grp = kboot_http::req_param(req, "group");
@@ -6501,8 +7143,15 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         let name = kboot_http::req_param(req, "name");
         var crd = enterprise_ctx::CrdAggregate { .. };
         if !enterprise_service::qry_find_crd(db, grp, ver, pl, crd) { return false; }
+        var has_st_sub = false; var has_sc_sub = false;
+        var sp_p: u8[>..] = []; var stp_p: u8[>..] = []; var lp_p: u8[>..] = [];
+        enterprise_service::crd_subresource_info(db, crd.name[..], ver, has_st_sub, has_sc_sub, sp_p, stp_p, lp_p);
+        if !has_st_sub {
+            reply_err(resp, kboot_ddd::err_not_found(str(pl, "/status")[..], name));
+            return true;
+        }
         var id = auth_middleware::AuthIdentity { .. };
-        if !check_auth(db, req, resp, admin_tok, jwt_sec, tls_sec, audit_log, pl, ns, id) { return true; }
+        if !check_auth(db, req, resp, admin_tok, jwt_sec, tls_sec, audit_log, str(pl, "/status")[..], ns, id) { return true; }
         var obj = enterprise_ctx::CustomObjectAggregate { .. };
         if req.method[..] == "GET" {
             let found, err = enterprise_service::qry_get_custom_object(db, grp, ver, pl, ns, name, obj);
@@ -6518,17 +7167,24 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                     if rvs.len > 0 { let p, pok = parse_int(rvs); if pok && p > 0 { exp_rv = p; } }
                 }
             }
-            let err = enterprise_service::cmd_update_custom_object_status(db, grp, ver, pl, ns, name, req.body[..], obj, exp_rv);
+            let is_patch_st = req.method[..] == "PATCH";
+            let err = enterprise_service::cmd_update_custom_object_status(db, grp, ver, pl, ns, name, req.body[..], obj, exp_rv, is_patch_st);
             if kboot_ddd::is_err(err) { reply_err(resp, err); return true; }
         }
         var out: u8[>..] = [];
-        k8s_format::format_custom_obj(obj, out);
+        format_converted_custom_obj(db, rt, local_node, relay_secret, crd, ver, obj, out);
+        if req.method[..] != "GET" {
+            record_cr_watch_events(db, rt, local_node, relay_secret, crd, grp, pl, ns, name, "MODIFIED", obj, out[..]);
+        }
         kboot_http::resp_json(resp, 200, out[..]);
         return true;
     }
     if kboot_http::match_route("GET", "/apis/{group}/{ver}/namespaces/{ns}/{plural}/{name}/scale", req) ||
        kboot_http::match_route("PUT", "/apis/{group}/{ver}/namespaces/{ns}/{plural}/{name}/scale", req) ||
-       kboot_http::match_route("PATCH", "/apis/{group}/{ver}/namespaces/{ns}/{plural}/{name}/scale", req) {
+       kboot_http::match_route("PATCH", "/apis/{group}/{ver}/namespaces/{ns}/{plural}/{name}/scale", req) ||
+       kboot_http::match_route("GET", "/apis/{group}/{ver}/{plural}/{name}/scale", req) ||
+       kboot_http::match_route("PUT", "/apis/{group}/{ver}/{plural}/{name}/scale", req) ||
+       kboot_http::match_route("PATCH", "/apis/{group}/{ver}/{plural}/{name}/scale", req) {
         let grp = kboot_http::req_param(req, "group");
         let ver = kboot_http::req_param(req, "ver");
         let ns = kboot_http::req_param(req, "ns");
@@ -6536,9 +7192,17 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         let name = kboot_http::req_param(req, "name");
         var crd = enterprise_ctx::CrdAggregate { .. };
         if !enterprise_service::qry_find_crd(db, grp, ver, pl, crd) { return false; }
+        var has_st_sub = false; var has_sc_sub = false;
+        var sp_p: u8[>..] = []; var stp_p: u8[>..] = []; var lp_p: u8[>..] = [];
+        enterprise_service::crd_subresource_info(db, crd.name[..], ver, has_st_sub, has_sc_sub, sp_p, stp_p, lp_p);
+        if !has_sc_sub {
+            reply_err(resp, kboot_ddd::err_not_found(str(pl, "/scale")[..], name));
+            return true;
+        }
         var id = auth_middleware::AuthIdentity { .. };
-        if !check_auth(db, req, resp, admin_tok, jwt_sec, tls_sec, audit_log, pl, ns, id) { return true; }
+        if !check_auth(db, req, resp, admin_tok, jwt_sec, tls_sec, audit_log, str(pl, "/scale")[..], ns, id) { return true; }
         var obj = enterprise_ctx::CustomObjectAggregate { .. };
+        let spec_rep_path: const u8[:] = if sp_p.len > 0 { sp_p[..] } else { ".spec.replicas" };
         if req.method[..] == "GET" {
             let found, err = enterprise_service::qry_get_custom_object(db, grp, ver, pl, ns, name, obj);
             if kboot_ddd::is_err(err) { reply_err(resp, err); return true; }
@@ -6548,18 +7212,45 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
             let root, perr = json::parse(req.body[..], nodes, buf);
             if perr.len > 0 { reply_err(resp, kboot_ddd::err_validation("body", perr)); return true; }
             let reps = jint(json::member(root, "spec"), "replicas", -1);
-            let err = enterprise_service::cmd_update_custom_object_scale(db, grp, ver, pl, ns, name, reps, obj);
+            let err = enterprise_service::cmd_update_custom_object_scale(db, grp, ver, pl, ns, name, reps, obj, spec_rep_path);
             if kboot_ddd::is_err(err) { reply_err(resp, err); return true; }
+            var full_j: u8[>..] = [];
+            format_converted_custom_obj(db, rt, local_node, relay_secret, crd, ver, obj, full_j);
+            record_cr_watch_events(db, rt, local_node, relay_secret, crd, grp, pl, ns, name, "MODIFIED", obj, full_j[..]);
         }
+        var full_cr: u8[>..] = [];
+        k8s_format::format_custom_obj(obj, full_cr);
         var sn: json::Node[>..] = []; var sb: u8[>..] = [];
-        let sroot, _ = json::parse(enterprise_ctx::cr_spec(obj), sn, sb);
-        let sspec = if sroot && json::member(sroot, "spec") { json::member(sroot, "spec") } else { sroot };
-        let cur_reps = jint(sspec, "replicas", 0);
+        let sroot, _ = json::parse(full_cr[..], sn, sb);
+        var cur_reps: i64 = 0;
+        let rep_n = cr_eval_dot_path(sroot, spec_rep_path);
+        let rv_i, rv_ok = schema_as_i64(rep_n);
+        if rv_ok { cur_reps = rv_i; }
+        else {
+            let sspec = if sroot && json::member(sroot, "spec") { json::member(sroot, "spec") } else { sroot };
+            cur_reps = jint(sspec, "replicas", 0);
+        }
+        var st_reps: i64 = cur_reps;
+        if stp_p.len > 0 {
+            let sr_n = cr_eval_dot_path(sroot, stp_p[..]);
+            let sr_i, sr_ok = schema_as_i64(sr_n);
+            if sr_ok { st_reps = sr_i; }
+        }
+        var sel_s: u8[>..] = [];
+        if lp_p.len > 0 {
+            let sl_n = cr_eval_dot_path(sroot, lp_p[..]);
+            let sl_v, sl_ok = json::as_string(sl_n);
+            if sl_ok && sl_v.len > 0 { sel_s.append(sl_v); }
+        }
         var out: u8[>..] = [];
         out.append("{\"apiVersion\":\"autoscaling/v1\",\"kind\":\"Scale\",\"metadata\":{\"name\":");
         json::format_string(out, name);
-        out.append(",\"namespace\":"); json::format_string(out, ns);
-        format(out, "},\"spec\":{\"replicas\":", cur_reps, "},\"status\":{\"replicas\":", cur_reps, "}}");
+        if ns.len > 0 { out.append(",\"namespace\":"); json::format_string(out, ns); }
+        format(out, ",\"resourceVersion\":\"", obj.meta.version, "\"},\"spec\":{\"replicas\":", cur_reps, "},\"status\":{\"replicas\":", st_reps);
+        if sel_s.len > 0 {
+            out.append(",\"selector\":"); json::format_string(out, sel_s[..]);
+        }
+        out.append("}}");
         kboot_http::resp_json(resp, 200, out[..]);
         return true;
     }
@@ -6576,19 +7267,18 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         let aerr = evaluate_admission_webhooks(db, rt, local_node, relay_secret, pl, "", req.body[..], adm_cr, "CREATE", "", er_req_is_dry_run(req));
         if kboot_ddd::is_err(aerr) { reply_err(resp, aerr); return true; }
         let fverr = check_cr_field_validation(db, req, adm_cr[..], crd);
-        if kboot_ddd::is_err(fverr) { reply_bad_request(resp, fverr.message[..]); return true; }
+        if kboot_ddd::is_err(fverr) { reply_cr_validation_err(resp, fverr); return true; }
         var pruned_cr: u8[>..] = [];
         prune_cr_doc_for_crd(db, crd, ver, adm_cr[..], pruned_cr);
         let eff_cr: const u8[:] = if pruned_cr.len > 2 { pruned_cr[..] } else { adm_cr[..] };
         var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
         let root, perr = json::parse(eff_cr, nodes, buf);
         if perr.len > 0 { reply_err(resp, kboot_ddd::err_validation("body", perr)); return true; }
-        let nm = kboot_ddd::clip(jstr(json::member(root, "metadata"), "name"), 253);
         var obj = enterprise_ctx::CustomObjectAggregate { .. };
-        let err = enterprise_service::cmd_create_custom_object(db, crd, "", nm[..], eff_cr, obj);
+        let err = cr_resolve_name_and_create(db, crd, "", eff_cr, root, obj);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return true; }
         var out: u8[>..] = [];
-        k8s_format::format_custom_obj(obj, out);
+        format_converted_custom_obj(db, rt, local_node, relay_secret, crd, ver, obj, out);
         record_cr_watch_events(db, rt, local_node, relay_secret, crd, grp, pl, "", obj.name[..], "ADDED", obj, out[..]);
         kboot_http::resp_json(resp, 201, out[..]);
         return true;
@@ -6613,7 +7303,7 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                 let perr = api_write::prepare_patch_body(req, "{}", eff_b, is_jp);
                 if kboot_ddd::is_err(perr) { reply_err(resp, perr); return true; }
                 let fverr = check_cr_field_validation(db, req, eff_b[..], crd);
-                if kboot_ddd::is_err(fverr) { reply_bad_request(resp, fverr.message[..]); return true; }
+                if kboot_ddd::is_err(fverr) { reply_cr_validation_err(resp, fverr); return true; }
                 var obj = enterprise_ctx::CustomObjectAggregate { .. };
                 let cerr = enterprise_service::cmd_create_custom_object(db, crd, "", name, eff_b[..], obj);
                 if kboot_ddd::is_err(cerr) { reply_err(resp, cerr); return true; }
@@ -6630,7 +7320,7 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         let perr = api_write::prepare_patch_body(req, cur_json[..], eff_b, is_jp);
         if kboot_ddd::is_err(perr) { reply_err(resp, perr); return true; }
         let fverr = check_cr_field_validation(db, req, eff_b[..], crd);
-        if kboot_ddd::is_err(fverr) { reply_bad_request(resp, fverr.message[..]); return true; }
+        if kboot_ddd::is_err(fverr) { reply_cr_validation_err(resp, fverr); return true; }
         var final_b: u8[>..] = [];
         if req.method[..] == "PATCH" && !is_jp {
             var cn: json::Node[>..] = []; var cb: u8[>..] = [];
@@ -6809,7 +7499,7 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                 let perr = api_write::prepare_patch_body(req, "{}", eff_b, is_jp);
                 if kboot_ddd::is_err(perr) { reply_err(resp, perr); return true; }
                 let fverr = check_cr_field_validation(db, req, eff_b[..], crd);
-                if kboot_ddd::is_err(fverr) { reply_bad_request(resp, fverr.message[..]); return true; }
+                if kboot_ddd::is_err(fverr) { reply_cr_validation_err(resp, fverr); return true; }
                 var obj = enterprise_ctx::CustomObjectAggregate { .. };
                 let cerr = enterprise_service::cmd_create_custom_object(db, crd, ns, name, eff_b[..], obj);
                 if kboot_ddd::is_err(cerr) { reply_err(resp, cerr); return true; }
@@ -6826,7 +7516,7 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         let perr = api_write::prepare_patch_body(req, cur_json[..], eff_b, is_jp);
         if kboot_ddd::is_err(perr) { reply_err(resp, perr); return true; }
         let fverr = check_cr_field_validation(db, req, eff_b[..], crd);
-        if kboot_ddd::is_err(fverr) { reply_bad_request(resp, fverr.message[..]); return true; }
+        if kboot_ddd::is_err(fverr) { reply_cr_validation_err(resp, fverr); return true; }
         var final_b: u8[>..] = [];
         if req.method[..] == "PATCH" && !is_jp {
             var cn: json::Node[>..] = []; var cb: u8[>..] = [];
@@ -6875,22 +7565,33 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         var items: enterprise_ctx::CustomObjectRow[>..] = [];
         var cr_payload: u8[>..] = [];
         let _ = enterprise_service::qry_list_custom_objects(db, grp, ver, pl, ns, items, cr_payload);
-        var out: u8[>..] = [];
-        out.append("{\"apiVersion\":"); json::format_string(out, str(grp, "/", ver)[..]);
-        out.append(",\"kind\":"); json::format_string(out, str(crd.kind[..], "List")[..]);
-        format(out, ",\"metadata\":{\"resourceVersion\":\"", schema::current_rv(db), "\"},\"items\":[");
-        var emitted_cr: i64 = 0;
+        let rv_now = schema::current_rv(db);
+        var item_blob: u8[>..] = [];
+        var istarts: i64[>..] = [];
+        var iends: i64[>..] = [];
         for i in items.len {
             let obj_i = enterprise_ctx::cr_from_row(items[i], cr_payload[..]);
             var item_j: u8[>..] = [];
             format_converted_custom_obj(db, rt, local_node, relay_secret, crd, ver, obj_i, item_j);
             if lsel.len > 0 && !generic_store::doc_matches_label_selector(item_j[..], lsel[..]) { continue; }
             if fsel.len > 0 && !generic_store::doc_matches_field_selector(item_j[..], items[i].ns[..], items[i].name[..], fsel[..]) { continue; }
-            if emitted_cr > 0 { out.push(','); }
-            out.append(item_j[..]);
-            emitted_cr += 1;
+            istarts.push(item_blob.len);
+            item_blob.append(item_j[..]);
+            iends.push(item_blob.len);
         }
-        out.append("]}");
+        var out: u8[>..] = [];
+        if wants_table(req) {
+            format_cr_table(db, crd, ver, item_blob[..], istarts[..], iends[..], rv_now, out);
+        } else {
+            out.append("{\"apiVersion\":"); json::format_string(out, str(grp, "/", ver)[..]);
+            out.append(",\"kind\":"); json::format_string(out, str(crd.kind[..], "List")[..]);
+            format(out, ",\"metadata\":{\"resourceVersion\":\"", rv_now, "\"},\"items\":[");
+            for i in istarts.len {
+                if i > 0 { out.push(','); }
+                out.append(item_blob[istarts[i]..iends[i]]);
+            }
+            out.append("]}");
+        }
         kboot_http::resp_json(resp, 200, out[..]);
         return true;
     }
@@ -6907,19 +7608,18 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         let aerr = evaluate_admission_webhooks(db, rt, local_node, relay_secret, pl, ns, req.body[..], adm_cr, "CREATE", "", er_req_is_dry_run(req));
         if kboot_ddd::is_err(aerr) { reply_err(resp, aerr); return true; }
         let fverr = check_cr_field_validation(db, req, adm_cr[..], crd);
-        if kboot_ddd::is_err(fverr) { reply_bad_request(resp, fverr.message[..]); return true; }
+        if kboot_ddd::is_err(fverr) { reply_cr_validation_err(resp, fverr); return true; }
         var pruned_cr: u8[>..] = [];
         prune_cr_doc_for_crd(db, crd, ver, adm_cr[..], pruned_cr);
         let eff_cr: const u8[:] = if pruned_cr.len > 2 { pruned_cr[..] } else { adm_cr[..] };
         var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
         let root, perr = json::parse(eff_cr, nodes, buf);
         if perr.len > 0 { reply_err(resp, kboot_ddd::err_validation("body", perr)); return true; }
-        let nm = kboot_ddd::clip(jstr(json::member(root, "metadata"), "name"), 253);
         var obj = enterprise_ctx::CustomObjectAggregate { .. };
-        let err = enterprise_service::cmd_create_custom_object(db, crd, ns, nm[..], eff_cr, obj);
+        let err = cr_resolve_name_and_create(db, crd, ns, eff_cr, root, obj);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return true; }
         var out: u8[>..] = [];
-        k8s_format::format_custom_obj(obj, out);
+        format_converted_custom_obj(db, rt, local_node, relay_secret, crd, ver, obj, out);
         record_cr_watch_events(db, rt, local_node, relay_secret, crd, grp, pl, ns, obj.name[..], "ADDED", obj, out[..]);
         kboot_http::resp_json(resp, 201, out[..]);
         return true;
@@ -7157,7 +7857,12 @@ fn prune_cr_doc_for_crd(db: const kboot_orm::Db&, crd: const enterprise_ctx::Crd
 }
 
 recursive fn check_schema_strict(obj: json::Node?, schema_n: json::Node?, path_pfx: const u8[:], is_ssa: bool, depth: i32, err_out: u8[>..]&) -> bool {
-    if !obj || !schema_n || depth > 8 { return true; }
+    if !obj || !schema_n { return true; }
+    if depth > 16 {
+        if err_out.len > 0 { err_out.append(", "); }
+        err_out.append("schema validation depth exceeded");
+        return false;
+    }
     let pres_v, pres_ok = json::as_bool(json::member(schema_n, "x-kubernetes-preserve-unknown-fields"));
     if pres_ok && pres_v { return true; }
     let emb_v, emb_ok = json::as_bool(json::member(schema_n, "x-kubernetes-embedded-resource"));
@@ -7285,12 +7990,23 @@ fn schema_as_f64(n: json::Node?) -> f64, bool {
     }
 }
 
-recursive fn check_schema_enum(obj: json::Node?, schema_n: json::Node?, depth: i32, err_out: u8[>..]&) -> bool {
-    if !obj || !schema_n || depth > 10 { return true; }
+recursive fn check_schema_enum(obj: json::Node?, schema_n: json::Node?, depth: i32, err_out: u8[>..]&, record_err: bool = true) -> bool {
+    if !obj || !schema_n { return true; }
+    if depth > 16 {
+        if record_err { err_out.append("Invalid value: schema nesting depth exceeded"); }
+        return false;
+    }
     let nullable_v, nullable_ok = json::as_bool(json::member(schema_n, "nullable"));
     let is_null_v = match obj.val { Null => true, _ => false };
     if is_null_v && nullable_ok && nullable_v { return true; }
     let int_or_str, ios_ok = json::as_bool(json::member(schema_n, "x-kubernetes-int-or-string"));
+    if ios_ok && int_or_str && !is_null_v {
+        let is_ok_ios = match obj.val { Int => true, Str => true, _ => false };
+        if !is_ok_ios {
+            if record_err { err_out.append("Invalid value: expected integer or string for x-kubernetes-int-or-string"); }
+            return false;
+        }
+    }
     let want_t = jstr(schema_n, "type");
     if want_t.len > 0 && !(ios_ok && int_or_str) && !is_null_v {
         var tok = true;
@@ -7308,7 +8024,7 @@ recursive fn check_schema_enum(obj: json::Node?, schema_n: json::Node?, depth: i
             match obj.val { Int => {}, Num => {}, _ => { tok = false; } }
         }
         if !tok {
-            format(err_out, "Invalid value: expected type ", want_t);
+            if record_err { format(err_out, "Invalid value: expected type ", want_t); }
             return false;
         }
     }
@@ -7317,37 +8033,62 @@ recursive fn check_schema_enum(obj: json::Node?, schema_n: json::Node?, depth: i
             let sv = s.s;
             let min_l, has_minl = schema_as_i64(json::member(schema_n, "minLength"));
             if has_minl && sv.len < min_l {
-                format(err_out, "Invalid value: string length ", sv.len, " < minLength ", min_l);
+                if record_err { format(err_out, "Invalid value: string length ", sv.len, " < minLength ", min_l); }
                 return false;
             }
             let max_l, has_maxl = schema_as_i64(json::member(schema_n, "maxLength"));
             if has_maxl && sv.len > max_l {
-                format(err_out, "Invalid value: string length ", sv.len, " > maxLength ", max_l);
+                if record_err { format(err_out, "Invalid value: string length ", sv.len, " > maxLength ", max_l); }
                 return false;
+            }
+            let pat = jstr(schema_n, "pattern");
+            if pat.len > 0 {
+                var rsteps: i64 = 0;
+                if !cel_regex_match(pat, sv, rsteps) {
+                    if record_err { format(err_out, "Invalid value: string does not match pattern ", pat); }
+                    return false;
+                }
             }
         },
         Int n => {
             let iv = n.v;
             let min_n, has_min = schema_as_i64(json::member(schema_n, "minimum"));
             if has_min && iv < min_n {
-                format(err_out, "Invalid value: ", iv, " < minimum ", min_n);
+                if record_err { format(err_out, "Invalid value: ", iv, " < minimum ", min_n); }
                 return false;
             } else if !has_min {
                 let min_f, has_minf = schema_as_f64(json::member(schema_n, "minimum"));
                 if has_minf && (iv as f64) < min_f {
-                    format(err_out, "Invalid value: ", iv, " < minimum");
+                    if record_err { format(err_out, "Invalid value: ", iv, " < minimum"); }
                     return false;
                 }
             }
             let max_n, has_max = schema_as_i64(json::member(schema_n, "maximum"));
             if has_max && iv > max_n {
-                format(err_out, "Invalid value: ", iv, " > maximum ", max_n);
+                if record_err { format(err_out, "Invalid value: ", iv, " > maximum ", max_n); }
                 return false;
             } else if !has_max {
                 let max_f, has_maxf = schema_as_f64(json::member(schema_n, "maximum"));
                 if has_maxf && (iv as f64) > max_f {
-                    format(err_out, "Invalid value: ", iv, " > maximum");
+                    if record_err { format(err_out, "Invalid value: ", iv, " > maximum"); }
                     return false;
+                }
+            }
+            let mult_i, has_mi = schema_as_i64(json::member(schema_n, "multipleOf"));
+            if has_mi && mult_i > 0 && (iv % mult_i) != 0 {
+                if record_err { format(err_out, "Invalid value: ", iv, " is not a multiple of ", mult_i); }
+                return false;
+            } else if !has_mi {
+                let mult_f, has_mf = schema_as_f64(json::member(schema_n, "multipleOf"));
+                if has_mf && mult_f > 0.0 {
+                    let q = (iv as f64) / mult_f;
+                    let r = ((q + (if q >= 0.0 { 0.5 } else { -0.5 })) as i64) as f64;
+                    var diff = q - r;
+                    if diff < 0.0 { diff = -diff; }
+                    if diff > 1e-6 {
+                        if record_err { format(err_out, "Invalid value: ", iv, " does not satisfy multipleOf"); }
+                        return false;
+                    }
                 }
             }
         },
@@ -7355,13 +8096,58 @@ recursive fn check_schema_enum(obj: json::Node?, schema_n: json::Node?, depth: i
             let fv = f.v;
             let min_f, has_minf = schema_as_f64(json::member(schema_n, "minimum"));
             if has_minf && fv < min_f {
-                err_out.append("Invalid value: number below minimum");
+                if record_err { err_out.append("Invalid value: number below minimum"); }
                 return false;
             }
             let max_f, has_maxf = schema_as_f64(json::member(schema_n, "maximum"));
             if has_maxf && fv > max_f {
-                err_out.append("Invalid value: number above maximum");
+                if record_err { err_out.append("Invalid value: number above maximum"); }
                 return false;
+            }
+            let mult_f, has_mf = schema_as_f64(json::member(schema_n, "multipleOf"));
+            if has_mf && mult_f > 0.0 {
+                let q = fv / mult_f;
+                let r = ((q + (if q >= 0.0 { 0.5 } else { -0.5 })) as i64) as f64;
+                var diff = q - r;
+                if diff < 0.0 { diff = -diff; }
+                if diff > 1e-6 {
+                    if record_err { err_out.append("Invalid value: number does not satisfy multipleOf"); }
+                    return false;
+                }
+            }
+        },
+        Arr => {
+            var arr_len: i64 = 0;
+            var ai_c .= obj.first;
+            while ai_c { arr_len += 1; ai_c .= ai_c.next; }
+            let min_i, has_mini = schema_as_i64(json::member(schema_n, "minItems"));
+            if has_mini && arr_len < min_i {
+                if record_err { format(err_out, "Invalid value: array length ", arr_len, " < minItems ", min_i); }
+                return false;
+            }
+            let max_i, has_maxi = schema_as_i64(json::member(schema_n, "maxItems"));
+            if has_maxi && arr_len > max_i {
+                if record_err { format(err_out, "Invalid value: array length ", arr_len, " > maxItems ", max_i); }
+                return false;
+            }
+            let uniq_v, uniq_ok = json::as_bool(json::member(schema_n, "uniqueItems"));
+            if uniq_ok && uniq_v && arr_len > 1 {
+                var ubuf: u8[>..] = [];
+                var us: i64[>..] = []; var ue: i64[>..] = [];
+                var ai_u .= obj.first;
+                while ai_u {
+                    let st = ubuf.len;
+                    generic_store::write_json(ai_u, ubuf, 0);
+                    let en = ubuf.len;
+                    for prev in us.len {
+                        if ubuf[us[prev]..ue[prev]] == ubuf[st..en] {
+                            if record_err { err_out.append("Invalid value: duplicate items violate uniqueItems"); }
+                            return false;
+                        }
+                    }
+                    us.push(st); ue.push(en);
+                    ai_u .= ai_u.next;
+                }
             }
         },
         Obj => {
@@ -7371,7 +8157,7 @@ recursive fn check_schema_enum(obj: json::Node?, schema_n: json::Node?, depth: i
                 while ri {
                     let rk, rkok = json::as_string(ri);
                     if rkok && rk.len > 0 && !json::member(obj, rk) {
-                        format(err_out, "Required value: missing required field \"", rk, "\"");
+                        if record_err { format(err_out, "Required value: missing required field \"", rk, "\""); }
                         return false;
                     }
                     ri .= ri.next;
@@ -7379,6 +8165,48 @@ recursive fn check_schema_enum(obj: json::Node?, schema_n: json::Node?, depth: i
             }
         },
         _ => {},
+    }
+    // OpenAPI v3 combinators: allOf, anyOf, oneOf, not
+    let all_n = json::member(schema_n, "allOf");
+    if all_n && all_n.first {
+        var si .= all_n.first;
+        while si {
+            if !check_schema_enum(obj, si, depth + 1, err_out, record_err) { return false; }
+            si .= si.next;
+        }
+    }
+    let any_n = json::member(schema_n, "anyOf");
+    if any_n && any_n.first {
+        var matched_any = false;
+        var si .= any_n.first;
+        while si {
+            if check_schema_enum(obj, si, depth + 1, err_out, false) { matched_any = true; break; }
+            si .= si.next;
+        }
+        if !matched_any {
+            if record_err { err_out.append("Invalid value: failed all anyOf sub-schemas"); }
+            return false;
+        }
+    }
+    let one_n = json::member(schema_n, "oneOf");
+    if one_n && one_n.first {
+        var matched_cnt: i64 = 0;
+        var si .= one_n.first;
+        while si {
+            if check_schema_enum(obj, si, depth + 1, err_out, false) { matched_cnt += 1; }
+            si .= si.next;
+        }
+        if matched_cnt != 1 {
+            if record_err { format(err_out, "Invalid value: expected exactly 1 matching oneOf sub-schema, matched ", matched_cnt); }
+            return false;
+        }
+    }
+    let not_n = json::member(schema_n, "not");
+    if not_n {
+        if check_schema_enum(obj, not_n, depth + 1, err_out, false) {
+            if record_err { err_out.append("Invalid value: matched forbidden not sub-schema"); }
+            return false;
+        }
     }
     let enum_n = json::member(schema_n, "enum");
     if enum_n && enum_n.first {
@@ -7393,7 +8221,7 @@ recursive fn check_schema_enum(obj: json::Node?, schema_n: json::Node?, depth: i
             ei .= ei.next;
         }
         if !matched {
-            format(err_out, "Unsupported value: ", actual_j[..]);
+            if record_err { format(err_out, "Unsupported value: ", actual_j[..]); }
             return false;
         }
     }
@@ -7404,7 +8232,7 @@ recursive fn check_schema_enum(obj: json::Node?, schema_n: json::Node?, depth: i
                 var f .= obj.first;
                 while f {
                     let ps = json::member(props, f.key);
-                    if ps && !check_schema_enum(f, ps, depth + 1, err_out) { return false; }
+                    if ps && !check_schema_enum(f, ps, depth + 1, err_out, record_err) { return false; }
                     f .= f.next;
                 }
             }
@@ -7415,7 +8243,7 @@ recursive fn check_schema_enum(obj: json::Node?, schema_n: json::Node?, depth: i
             if items_s {
                 var ai .= obj.first;
                 while ai {
-                    if !check_schema_enum(ai, items_s, depth + 1, err_out) { return false; }
+                    if !check_schema_enum(ai, items_s, depth + 1, err_out, record_err) { return false; }
                     ai .= ai.next;
                 }
             }
@@ -7940,7 +8768,19 @@ fn handle_builtin_generic(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub
             if kboot_ddd::is_err(werr) { reply_err(resp, werr); return true; }
         }
         var out: u8[>..] = [];
-        let err = generic_store::cmd_update(db, gvk[..], api_v[..], kind[..], ns[..], name[..], eff_b[..], m == "PATCH" && !is_jp, out);
+        var write_body: u8[>..] = [];
+        var write_merge = m == "PATCH" && !is_jp;
+        let is_st_sub = sub[..] == "status";
+        let is_ap_sub = sub[..] == "approval";
+        if is_st_sub || is_ap_sub {
+            if !scope_subresource_write(cur[..], eff_b[..], write_merge, is_st_sub, is_ap_sub, write_body) {
+                reply_err(resp, kboot_ddd::err_validation("subresource", "invalid subresource payload")); return true;
+            }
+            write_merge = false;
+        } else {
+            write_body.append(eff_b[..]);
+        }
+        let err = generic_store::cmd_update(db, gvk[..], api_v[..], kind[..], ns[..], name[..], write_body[..], write_merge, out);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return true; }
         if gvk[..] == "v1/resourcequotas" && ns.len > 0 && sub[..] != "status" {
             var qn: json::Node[>..] = []; var qb: u8[>..] = [];

@@ -205,9 +205,21 @@ fn read_context(node: json::Node?, pod: bool, security: workload_ctx::PodSecurit
                 while ac {
                     let cs, cok = json::as_string(ac);
                     if cok && !baseline_cap_allowed(cs) { security.unsafe_caps = true; }
+                    if cok && cs != "NET_BIND_SERVICE" { security.restricted_unsafe_caps = true; }
                     ac .= ac.next;
                 }
             }
+            let drops = json::member(item, "drop");
+            var drops_all = false;
+            if drops {
+                var dc .= drops.first;
+                while dc {
+                    let ds, dok = json::as_string(dc);
+                    if dok && ds == "ALL" { drops_all = true; break; }
+                    dc .= dc.next;
+                }
+            }
+            if !drops_all { security.restricted_unsafe_caps = true; }
         } else if key == "seccompProfile" {
             if !valid_seccomp_profile(item) { return false; }
             if field(item, "type") == "Unconfined" { security.unconfined_seccomp = true; }
@@ -614,6 +626,13 @@ fn valid_projected_vol(proj: json::Node?) -> bool {
 fn valid_empty_dir(ed: json::Node?) -> bool {
     guard ed else { return false; }
     match ed.val { Obj => {}, _ => { return false; }, }
+    let med = field(ed, "medium");
+    if med.len > 0 && med != "Memory" && med != "HugePages" && !starts_with(med, "HugePages-") { return false; }
+    let sl = json::member(ed, "sizeLimit");
+    if sl {
+        let sls, ok = json::as_string(sl);
+        if !ok || quantity(sls, false) <= 0 { return false; }
+    }
     return true;
 }
 
@@ -663,9 +682,11 @@ fn valid_volumes(volumes: json::Node?, mounts: json::Node?, allow_empty_dir: boo
         } else if has_csi {
             if !only(v,"name","csi") || field(has_csi,"driver").len == 0 { return false; }
         } else if has_hp {
-            if !only(v,"name","hostPath") || field(has_hp,"path").len == 0 { return false; }
+            let hp_p = field(has_hp,"path");
+            if !only(v,"name","hostPath") || !workload_ctx::mount_field_safe(hp_p) { return false; }
         } else if has_img {
-            if !only(v,"name","image") { return false; }
+            let iref = field(has_img,"reference");
+            if !only(v,"name","image") || !workload_ctx::image_ref_valid(iref) || !workload_ctx::mount_field_safe(iref) { return false; }
         } else {
             return false;
         }
@@ -674,11 +695,12 @@ fn valid_volumes(volumes: json::Node?, mounts: json::Node?, allow_empty_dir: boo
     if !mounts { return true; }
     var m .= mounts.first;
     while m {
-        if !mount_path(field(m,"mountPath")) || !unique_before(mounts,m,"mountPath") { return false; }
+        let mp = field(m,"mountPath");
+        if !workload_ctx::mount_field_safe(mp) || !mount_path(mp) || !unique_before(mounts,m,"mountPath") { return false; }
         let sp = json::member(m, "subPath");
         let spe = json::member(m, "subPathExpr");
-        if sp && !valid_rel_path(field(m, "subPath")) { return false; }
-        if spe && field(m, "subPathExpr").len == 0 { return false; }
+        if sp && (!workload_ctx::mount_field_safe(field(m, "subPath")) || !valid_rel_path(field(m, "subPath"))) { return false; }
+        if spe && !workload_ctx::mount_field_safe(field(m, "subPathExpr")) { return false; }
         var source .= volumes.first;
         while source && field(source,"name") != field(m,"name") { source .= source.next; }
         if !source { return false; }
@@ -940,6 +962,7 @@ fn container(spec: json::Node?, result: Container&, deployment: bool = false) ->
        !extract_env_array(json::member(c,"env"),env) ||
        !extract_sources(c,cm,sec) { return false; }
     var port: i64 = 0; var host: i64 = 0;
+    var any_host_port = false;
     let ports = json::member(c,"ports");
     if ports {
         if !valid_ports(ports) { return false; }
@@ -954,6 +977,12 @@ fn container(spec: json::Node?, result: Container&, deployment: bool = false) ->
                 if !valid || h < 0 || h > 65535 { return false; }
                 host = h;
             }
+        }
+        var pscan .= ports.first;
+        while pscan {
+            let hpi, hpi_ok = json::as_i64(json::member(pscan, "hostPort"));
+            if hpi_ok && hpi > 0 { any_host_port = true; }
+            pscan .= pscan.next;
         }
     }
     var security = workload_ctx::PodSecurityPosture { .. };
@@ -975,18 +1004,23 @@ fn container(spec: json::Node?, result: Container&, deployment: bool = false) ->
     let pod_sc = json::member(spec,"securityContext");
     let sctls_node = if pod_sc { json::member(pod_sc, "sysctls") } else { null };
     let context = json::member(c,"securityContext");
-    if host > 0 { security.has_host_port = true; }
+    if host > 0 || any_host_port { security.has_host_port = true; }
     if !read_context(pod_sc,true,security) ||
        !read_context(context,false,security,deployment) { return false; }
     // Validate securityContext & hostPort across all sidecar containers and initContainers (prevent PSA bypass).
     var sc_psa .= c.next;
     while sc_psa {
         var sub_sec = workload_ctx::PodSecurityPosture { .. };
-        if !read_context(json::member(sc_psa, "securityContext"), false, sub_sec, deployment) { return false; }
+        if !read_context(pod_sc, true, sub_sec) ||
+           !read_context(json::member(sc_psa, "securityContext"), false, sub_sec, deployment) { return false; }
         if sub_sec.privileged { security.privileged = true; }
         if sub_sec.unsafe_caps { security.unsafe_caps = true; }
+        if sub_sec.restricted_unsafe_caps { security.restricted_unsafe_caps = true; }
         if sub_sec.unconfined_seccomp { security.unconfined_seccomp = true; }
         if sub_sec.unmasked_proc { security.unmasked_proc = true; }
+        if !sub_sec.run_as_non_root || !sub_sec.deny_escalation || sub_sec.uid <= 0 {
+            security.sub_restricted_violation = true;
+        }
         let sp_ports = json::member(sc_psa, "ports");
         if sp_ports {
             var pi .= sp_ports.first;
@@ -1002,11 +1036,25 @@ fn container(spec: json::Node?, result: Container&, deployment: bool = false) ->
         var ic_psa .= init_c.first;
         while ic_psa {
             var sub_sec = workload_ctx::PodSecurityPosture { .. };
-            if !read_context(json::member(ic_psa, "securityContext"), false, sub_sec, deployment) { return false; }
+            if !read_context(pod_sc, true, sub_sec) ||
+               !read_context(json::member(ic_psa, "securityContext"), false, sub_sec, deployment) { return false; }
             if sub_sec.privileged { security.privileged = true; }
             if sub_sec.unsafe_caps { security.unsafe_caps = true; }
+            if sub_sec.restricted_unsafe_caps { security.restricted_unsafe_caps = true; }
             if sub_sec.unconfined_seccomp { security.unconfined_seccomp = true; }
             if sub_sec.unmasked_proc { security.unmasked_proc = true; }
+            if !sub_sec.run_as_non_root || !sub_sec.deny_escalation || sub_sec.uid <= 0 {
+                security.sub_restricted_violation = true;
+            }
+            let ic_ports = json::member(ic_psa, "ports");
+            if ic_ports {
+                var pi .= ic_ports.first;
+                while pi {
+                    let hpv, hpok = json::as_i64(json::member(pi, "hostPort"));
+                    if hpok && hpv > 0 { security.has_host_port = true; }
+                    pi .= pi.next;
+                }
+            }
             ic_psa .= ic_psa.next;
         }
     }
@@ -1072,9 +1120,24 @@ fn container(spec: json::Node?, result: Container&, deployment: bool = false) ->
             if json::member(vchk, "hostPath") { security.has_host_path = true; }
             vchk .= vchk.next;
         }
-        if !deployment && spec_vols.first && !json::member(spec_vols.first, "persistentVolumeClaim") {
-            if !valid_volumes(spec_vols, c_mounts, true) { return false; }
-            pod_non_pvc_vols = true;
+        let sv0 .= spec_vols.first;
+        if !deployment && sv0 {
+            // Retain volumes/volumeMounts in extra for multi-PVC, mixed PVC+ConfigMap/Secret/emptyDir,
+            // subPath/subPathExpr, sidecars, initContainers, or any non-PVC volume.
+            var has_sp = false;
+            if c_mounts {
+                var cm_i .= c_mounts.first;
+                while cm_i {
+                    if json::member(cm_i, "subPath") || json::member(cm_i, "subPathExpr") { has_sp = true; break; }
+                    cm_i .= cm_i.next;
+                }
+            }
+            let single_pvc_only = json::member(sv0, "persistentVolumeClaim") != null &&
+                                  !sv0.next && !c.next && !init_c && !has_sp;
+            if !single_pvc_only {
+                if !valid_volumes(spec_vols, c_mounts, true) { return false; }
+                pod_non_pvc_vols = true;
+            }
         }
         // Validate volumeMounts on sidecars and initContainers as well.
         var sc_vm .= c.next;

@@ -177,6 +177,18 @@ fn reconcile_deployments(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&
         var stale_indices: i64[>..] = [];
         var term_stale: i64 = 0;
         var ready_cnt: i64 = 0;
+        var min_ready_s: i64 = 0;
+        var prog_dl_s: i64 = 600;
+        if dep.extra.len > 2 && (find(dep.extra[..], "\"minReadySeconds\"") >= 0 || find(dep.extra[..], "\"progressDeadlineSeconds\"") >= 0) {
+            var mpn: json::Node[>..] = []; var mpb: u8[>..] = [];
+            let mpr, mpe = json::parse(dep.extra[..], mpn, mpb);
+            if mpe.len == 0 && mpr {
+                let mrv, mrok = json::as_i64(json::member(mpr, "minReadySeconds"));
+                if mrok && mrv > 0 { min_ready_s = mrv; }
+                let pdv, pdok = json::as_i64(json::member(mpr, "progressDeadlineSeconds"));
+                if pdok && pdv > 0 { prog_dl_s = pdv; }
+            }
+        }
         for pi in owned.len {
             let p = owned[pi];
             if p.deletion_timestamp_ms > 0 || p.phase[..] == "Terminating" {
@@ -193,8 +205,12 @@ fn reconcile_deployments(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&
                 stale_indices.push(pi);
             } else {
                 active_indices.push(pi);
-                if p.phase[..] == "Running" && p.ready != 0 { ready_cnt += 1; }
+                let min_rdy_ok = min_ready_s <= 0 || (now_ms - p.meta.updated_at_ms >= min_ready_s * 1000);
+                if p.phase[..] == "Running" && p.ready != 0 && min_rdy_ok { ready_cnt += 1; }
             }
+        }
+        if dep.replicas > 0 && ready_cnt < dep.replicas && prog_dl_s > 0 && (now_ms - dep.meta.updated_at_ms) >= prog_dl_s * 1000 {
+            enterprise_service::emit_k8s_event_once(db, dep.ns[..], "Deployment", dep.name[..], "ProgressDeadlineExceeded", "ReplicaSet has timed out progressing", "Warning", dep.meta.id[..]);
         }
         let is_paused = find(dep.extra[..], "\"paused\":true") >= 0;
         if is_paused {
@@ -619,13 +635,17 @@ fn reconcile_endpoints(db: const kboot_orm::Db&, now_ms: i64) -> i64 {
         var sm_nodes: json::Node[>..] = []; var sm_buf: u8[>..] = [];
         var full_sel: json::Node? = null;
         var no_selector = false;
+        var publish_not_ready = false;
         if has_smeta && smeta.len > 2 {
             let smr, sme = json::parse(smeta[..], sm_nodes, sm_buf);
             if sme.len == 0 && smr {
                 let nsv, nsok = json::as_bool(json::member(smr, "noSelector"));
                 if nsok && nsv { no_selector = true; }
-                let sn = json::member(json::member(smr, "spec"), "selector");
+                let sp_m = json::member(smr, "spec");
+                let sn = json::member(sp_m, "selector");
                 if sn && sn.first { full_sel .= sn; }
+                let pnr, pnrok = json::as_bool(json::member(sp_m, "publishNotReadyAddresses"));
+                if pnrok && pnr { publish_not_ready = true; }
             }
         }
         if no_selector && !(svc.ns[..] == "default" && svc.name[..] == "kubernetes") {
@@ -638,9 +658,13 @@ fn reconcile_endpoints(db: const kboot_orm::Db&, now_ms: i64) -> i64 {
             addrs.append("{\"ip\":\"127.0.0.1\"}");
             ac = 1;
         } else {
-            for pi in pods.len {
-                let p = pods[pi];
-                if p.ns[..] != svc.ns[..] {
+            let src_pods = if publish_not_ready { all_pods[..] } else { pods[..] };
+            for pi in src_pods.len {
+                let p = src_pods[pi];
+                if p.ns[..] != svc.ns[..] || p.pod_ip.len == 0 {
+                    continue;
+                }
+                if publish_not_ready && (p.deletion_timestamp_ms > 0 || p.phase[..] == "Succeeded" || p.phase[..] == "Failed") {
                     continue;
                 }
                 let matched = if full_sel { selector_map_matches(p.labels_json[..], full_sel) }
@@ -680,6 +704,7 @@ fn reconcile_endpoints(db: const kboot_orm::Db&, now_ms: i64) -> i64 {
                 if ap.ns[..] != svc.ns[..] || ap.pod_ip.len == 0 ||
                    ap.phase[..] == "Succeeded" || ap.phase[..] == "Failed" { continue; }
                 if ap.phase[..] == "Running" && ap.ready != 0 && ap.deletion_timestamp_ms == 0 { continue; }
+                if publish_not_ready && ap.deletion_timestamp_ms == 0 { continue; }
                 let m_nr = if full_sel { selector_map_matches(ap.labels_json[..], full_sel) }
                            else { label_matches(ap.labels_json[..], svc.selector_key[..], svc.selector_val[..]) };
                 if !m_nr { continue; }
@@ -915,6 +940,7 @@ fn reconcile_daemonsets(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
             has_dex = hd;
         }
         if !ds_exists { continue; }
+        var ds_mu_raw: u8[>..] = [];
         if has_dex && ds_ex_raw.len > 2 {
             var dxn: json::Node[>..] = []; var dxb: u8[>..] = [];
             let dxr, dxe = json::parse(ds_ex_raw[..], dxn, dxb);
@@ -933,8 +959,41 @@ fn reconcile_daemonsets(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                 let us, uok = json::as_string(json::member(ust, "type"));
                 if uok && us == "OnDelete" { ds_on_del = true; }
                 let mu_n = json::member(json::member(ust, "rollingUpdate"), "maxUnavailable");
-                let mu_v, mu_ok = json::as_i64(mu_n);
-                if mu_ok && mu_v >= 1 { ds_max_unavail = mu_v; }
+                if mu_n { generic_store::write_json(mu_n, ds_mu_raw, 0); }
+            }
+        }
+        // Inject Kubernetes default DaemonSet tolerations (not-ready, unreachable, disk/memory/pid-pressure, unschedulable).
+        {
+            let def_tols = "{\"key\":\"node.kubernetes.io/not-ready\",\"operator\":\"Exists\",\"effect\":\"NoExecute\"},{\"key\":\"node.kubernetes.io/unreachable\",\"operator\":\"Exists\",\"effect\":\"NoExecute\"},{\"key\":\"node.kubernetes.io/disk-pressure\",\"operator\":\"Exists\",\"effect\":\"NoSchedule\"},{\"key\":\"node.kubernetes.io/memory-pressure\",\"operator\":\"Exists\",\"effect\":\"NoSchedule\"},{\"key\":\"node.kubernetes.io/pid-pressure\",\"operator\":\"Exists\",\"effect\":\"NoSchedule\"},{\"key\":\"node.kubernetes.io/unschedulable\",\"operator\":\"Exists\",\"effect\":\"NoSchedule\"}";
+            if ds_extra.len <= 2 {
+                ds_extra.clear();
+                ds_extra.append("{\"tolerations\":["); ds_extra.append(def_tols); ds_extra.append("]}");
+            } else if find(ds_extra[..], "\"node.kubernetes.io/unschedulable\"") < 0 {
+                var enx: json::Node[>..] = []; var ebx: u8[>..] = [];
+                let erx, eex = json::parse(ds_extra[..], enx, ebx);
+                if eex.len == 0 && erx {
+                    var nex: u8[>..] = []; nex.push('{'); var first_k = true; var saw_t = false;
+                    var f .= erx.first;
+                    while f {
+                        if !first_k { nex.push(','); } first_k = false;
+                        json::format_string(nex, f.key); nex.push(':');
+                        if f.key == "tolerations" {
+                            saw_t = true; nex.push('[');
+                            var ti .= f.first;
+                            while ti { generic_store::write_json(ti, nex, 0); nex.push(','); ti .= ti.next; }
+                            nex.append(def_tols); nex.push(']');
+                        } else {
+                            generic_store::write_json(f, nex, 0);
+                        }
+                        f .= f.next;
+                    }
+                    if !saw_t {
+                        if !first_k { nex.push(','); }
+                        nex.append("\"tolerations\":["); nex.append(def_tols); nex.push(']');
+                    }
+                    nex.push('}');
+                    ds_extra.clear(); ds_extra.append(nex[..]);
+                }
             }
         }
         var owned: workload_ctx::PodAggregate[>..] = [];
@@ -942,12 +1001,14 @@ fn reconcile_daemonsets(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         var desired: i64 = 0;
         var ready: i64 = 0;
         var updated_cnt: i64 = 0;
-        // Count currently unavailable schedulable nodes so RollingUpdate respects maxUnavailable
+        // Count eligible and currently unavailable nodes so RollingUpdate respects integer OR percentage maxUnavailable.
+        var elig_nodes: i64 = 0;
         var unavail_cnt: i64 = 0;
         for ni0 in nodes.len {
             let nd0 = nodes[ni0];
             if !cluster_ctx::daemonset_node_eligible(nd0.ready, now_ms <= nd0.lease_expires_at_ms, nd0.schedulable) ||
                !scheduler_service::node_matches_pod_constraints(nd0, ds_extra[..]) { continue; }
+            elig_nodes += 1;
             var node_rdy = false;
             for pi0 in owned.len {
                 if owned[pi0].deletion_timestamp_ms == 0 && owned[pi0].node_name[..] == nd0.name[..] &&
@@ -956,6 +1017,14 @@ fn reconcile_daemonsets(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                 }
             }
             if !node_rdy { unavail_cnt += 1; }
+        }
+        if ds_mu_raw.len > 0 {
+            var mun: json::Node[>..] = []; var mub: u8[>..] = [];
+            let mur, mue = json::parse(ds_mu_raw[..], mun, mub);
+            if mue.len == 0 && mur {
+                let parsed_mu = parse_int_or_pct(mur, if elig_nodes > 0 { elig_nodes } else { 1 }, 1, false);
+                ds_max_unavail = if parsed_mu >= 1 { parsed_mu } else { 1 };
+            }
         }
         for ni in nodes.len {
             let nd = nodes[ni];
@@ -1255,6 +1324,51 @@ fn reconcile_jobs(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                     }
                 }
             }
+            // Release batch.kubernetes.io/job-tracking finalizer once a terminal Job Pod has been accounted for.
+            if (p.phase[..] == "Succeeded" || p.phase[..] == "Failed") && find(p.extra[..], "\"batch.kubernetes.io/job-tracking\"") >= 0 {
+                var clean_ex: u8[>..] = [];
+                if p.extra.len > 2 {
+                    var jxn: json::Node[>..] = []; var jxb: u8[>..] = [];
+                    let jxr, jxe = json::parse(p.extra[..], jxn, jxb);
+                    if jxe.len == 0 && jxr {
+                        clean_ex.push('{'); var jf = true;
+                        var kf .= jxr.first;
+                        while kf {
+                            if kf.key == "_userFinalizers" {
+                                var rem_f: u8[>..] = []; rem_f.push('['); var rc_f: i64 = 0;
+                                var fi .= kf.first;
+                                while fi {
+                                    let fs, fok = json::as_string(fi);
+                                    if fok && fs != "batch.kubernetes.io/job-tracking" {
+                                        if rc_f > 0 { rem_f.push(','); } json::format_string(rem_f, fs); rc_f += 1;
+                                    }
+                                    fi .= fi.next;
+                                }
+                                rem_f.push(']');
+                                if rc_f > 0 {
+                                    if !jf { clean_ex.push(','); } jf = false;
+                                    clean_ex.append("\"_userFinalizers\":"); clean_ex.append(rem_f[..]);
+                                }
+                            } else {
+                                if !jf { clean_ex.push(','); } jf = false;
+                                json::format_string(clean_ex, kf.key); clean_ex.push(':');
+                                generic_store::write_json(kf, clean_ex, 0);
+                            }
+                            kf .= kf.next;
+                        }
+                        clean_ex.push('}');
+                    }
+                }
+                if clean_ex.len >= 2 {
+                    let ust_jt, uerr_jt = kboot_orm::db_prepare(db, "UPDATE k3s_pods SET template_extra=?, version=version+1 WHERE id=?");
+                    if !kboot_ddd::is_err(uerr_jt) {
+                        let _ = kboot_orm::sqlite_bind_text(ust_jt, 1, clean_ex[..]);
+                        let _ = kboot_orm::sqlite_bind_text(ust_jt, 2, p.meta.id[..]);
+                        let _ = kboot_orm::sqlite_step(ust_jt);
+                        kboot_orm::sqlite_finalize(ust_jt);
+                    }
+                }
+            }
             if p.phase[..] == "Succeeded" {
                 suc += 1;
                 if pidx >= 0 { idx_suc[pidx] += 1; }
@@ -1271,6 +1385,8 @@ fn reconcile_jobs(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                             let oec = json::member(rn, "onExitCodes");
                             let opc = json::member(rn, "onPodConditions");
                             if aok && oec {
+                                let want_cn, want_cn_ok = json::as_string(json::member(oec, "containerName"));
+                                let cn_ok = !want_cn_ok || want_cn.len == 0 || want_cn == p.container_name[..];
                                 let op_s, ook = json::as_string(json::member(oec, "operator"));
                                 let vals_n = json::member(oec, "values");
                                 var in_v = false;
@@ -1282,7 +1398,7 @@ fn reconcile_jobs(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                                         vi .= vi.next;
                                     }
                                 }
-                                let matched = (op_s == "In" && in_v) || (op_s == "NotIn" && !in_v);
+                                let matched = cn_ok && ((op_s == "In" && in_v) || (op_s == "NotIn" && !in_v));
                                 if ook && matched { fpol_act = kboot_ddd::clip(act_s, 15); break; }
                             } else if aok && opc && opc.first {
                                 var ps_ov: u8[>..] = [];
@@ -1529,6 +1645,18 @@ fn reconcile_jobs(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                 jann.append("{}");
                 jex_pod.append(jex_lim[..]);
             }
+            // Attach Kubernetes standard batch.kubernetes.io/job-tracking finalizer so terminal Pods are counted before deletion.
+            if find(jex_pod[..], "\"batch.kubernetes.io/job-tracking\"") < 0 {
+                var tracked_ex: u8[>..] = [];
+                if jex_pod.len > 2 && jex_pod[jex_pod.len - 1] == '}' && find(jex_pod[..], "\"_userFinalizers\"") < 0 {
+                    tracked_ex.append(jex_pod[..jex_pod.len - 1]);
+                    tracked_ex.append(",\"_userFinalizers\":[\"batch.kubernetes.io/job-tracking\"]}");
+                    jex_pod.clear(); jex_pod.append(tracked_ex[..]);
+                } else if jex_pod.len <= 2 {
+                    jex_pod.clear();
+                    jex_pod.append("{\"_userFinalizers\":[\"batch.kubernetes.io/job-tracking\"]}");
+                }
+            }
             jlbl.push('}');
             let tid = kboot_ddd::fast_trace_id_trc();
             var suf = tid[..];
@@ -1592,6 +1720,24 @@ fn cronjob_owns_job(db: const kboot_orm::Db&, cj_uid: const u8[:], ns: const u8[
 }
 
 // Reconcile CronJobs: evaluate 5-field cron schedule against current epoch minute, enforce history limits & atomic schedule CAS.
+fn cron_tz_offset_min(tz: const u8[:]) -> i64 {
+    if tz.len == 0 || tz == "UTC" || tz == "Etc/UTC" || tz == "Europe/London" { return 0; }
+    if tz == "Asia/Shanghai" || tz == "Asia/Singapore" || tz == "Asia/Hong_Kong" { return 480; }
+    if tz == "Asia/Tokyo" || tz == "Asia/Seoul" { return 540; }
+    if tz == "Asia/Kolkata" { return 330; }
+    if tz == "Europe/Berlin" || tz == "Europe/Paris" { return 60; }
+    if tz == "America/New_York" { return -300; }
+    if tz == "America/Chicago" { return -360; }
+    if tz == "America/Denver" { return -420; }
+    if tz == "America/Los_Angeles" { return -480; }
+    if starts_with(tz, "UTC+") || starts_with(tz, "UTC-") {
+        let sign: i64 = if tz[3] == '-' { -1 } else { 1 };
+        let hr, ok = parse_int(tz[4..]);
+        if ok && hr >= 0 && hr <= 14 { return sign * hr * 60; }
+    }
+    return 0;
+}
+
 fn reconcile_cronjobs(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                       lock: const kboot_orm::DistributedLock&, now_ms: i64,
                       corr: const kboot_ddd::CorrelationContext&) -> i64 {
@@ -1605,6 +1751,8 @@ fn reconcile_cronjobs(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         var cj_shl: i64 = 3; var cj_fhl: i64 = 1;
         var jt_comp: i64 = 1; var jt_para: i64 = 1; var jt_bl: i64 = 1;
         var jt_ads: i64 = -1; var jt_ttl: i64 = -1;
+        var cj_sds: i64 = -1;
+        var cj_tz: u8[..63] = "";
         var jt_rp: u8[..15] = "Never";
         var jt_env: u8[>..] = [];
         var jt_extra: u8[>..] = [];
@@ -1623,6 +1771,8 @@ fn reconcile_cronjobs(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                 let v4, ok4 = json::as_i64(json::member(cs, "backoffLimit")); if ok4 && v4 >= 0 { jt_bl = v4; }
                 let v5, ok5 = json::as_i64(json::member(cs, "activeDeadlineSeconds")); if ok5 && v5 >= 0 { jt_ads = v5; }
                 let v6, ok6 = json::as_i64(json::member(cs, "ttlSecondsAfterFinished")); if ok6 && v6 >= 0 { jt_ttl = v6; }
+                let v7, ok7 = json::as_i64(json::member(cs, "startingDeadlineSeconds")); if ok7 && v7 >= 0 { cj_sds = v7; }
+                let tzs, tzok = json::as_string(json::member(cs, "timeZone")); if tzok && tzs.len > 0 { cj_tz = kboot_ddd::clip(tzs, 63); }
                 let rps, rpok = json::as_string(json::member(cs, "restartPolicy")); if rpok && rps.len > 0 { jt_rp = kboot_ddd::clip(rps, 15); }
                 let evs, evok = json::as_string(json::member(cs, "envJson")); if evok && evs.len > 2 { jt_env.append(evs); }
                 let ex_n = json::member(cs, "extra"); if ex_n { generic_store::write_json(ex_n, jt_extra, 0); }
@@ -1668,7 +1818,31 @@ fn reconcile_cronjobs(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
             }
         }
         if cj.suspend || cj.last_schedule_minute >= cur_min { continue; }
-        if !enterprise_ctx::cron_matches_epoch_minute(cj.schedule[..], cur_min) { continue; }
+        let tz_off = cron_tz_offset_min(cj_tz[..]);
+        // Missed-schedule catch-up honoring timeZone and startingDeadlineSeconds (fail-safe >100 missed cap).
+        let earliest_base: i64 = if cj.last_schedule_minute > 0 { cj.last_schedule_minute + 1 }
+                                 else { cj.meta.created_at_ms / 60000 };
+        let sds_floor: i64 = if cj_sds >= 0 { (now_ms - cj_sds * 1000 + 59999) / 60000 } else { cur_min - 1440 };
+        var scan_start = if earliest_base > sds_floor { earliest_base } else { sds_floor };
+        if scan_start < cur_min - 1440 { scan_start = cur_min - 1440; }
+        if scan_start > cur_min { scan_start = cur_min; }
+        var missed_cnt: i64 = 0;
+        var fire_min: i64 = -1;
+        var m_scan = scan_start;
+        while m_scan <= cur_min {
+            if enterprise_ctx::cron_matches_epoch_minute(cj.schedule[..], m_scan + tz_off) {
+                missed_cnt += 1;
+                fire_min = m_scan;
+                if missed_cnt > 100 { break; }
+            }
+            m_scan += 1;
+        }
+        if missed_cnt > 100 {
+            enterprise_service::emit_k8s_event_once(db, cj.ns[..], "CronJob", cj.name[..], "TooManyMissedSchedules", "Cannot determine if job needs to be started: too many missed start time (>100)", "Warning", cj.meta.id[..]);
+            continue;
+        }
+        if fire_min < 0 { continue; }
+        if cj_sds >= 0 && (now_ms - fire_min * 60000) > cj_sds * 1000 { continue; }
         if cj.concurrency_policy[..] == "Forbid" && active_idxs.len > 0 { continue; }
         if cj.concurrency_policy[..] == "Replace" && active_idxs.len > 0 {
             for ai in active_idxs.len {
@@ -1860,6 +2034,12 @@ fn reconcile_pvcs(db: const kboot_orm::Db&, storage_dir: const u8[:], now_ms: i6
             project_endpoints(db,pvc,base,hpath[..],now_ms,empty[..]);
             continue;
         }
+        // Respect StorageClass volumeBindingMode: WaitForFirstConsumer (defer binding until scheduler picks a node).
+        if pvc.phase[..] == "Pending" && pvc.storage_class.len > 0 {
+            var sc_doc: u8[>..] = [];
+            let has_sc, _ = generic_store::qry_get(db, "storage.k8s.io/v1/storageclasses", "", pvc.storage_class[..], sc_doc);
+            if has_sc && find(sc_doc[..], "\"WaitForFirstConsumer\"") >= 0 { continue; }
+        }
         var evs = kboot_ddd::EventCollector { .. };
         if kboot_ddd::is_err(enterprise_ctx::pvc_bind(pvc, vol_name[..], hpath[..], evs, corr)) { continue; }
         if !tls_pki::mkdir_p(hpath[..]) { continue; }
@@ -1894,6 +2074,10 @@ fn reconcile_statefulsets(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub
         var sts_node_name: u8[..63] = "";
         var sts_node_uid: u8[..63] = "";
         var sts_on_del = false;
+        var sts_parallel = false;
+        var sts_del_pvc_on_scale = false;
+        var sts_vcts_json: u8[>..] = [];
+        var sts_vct_mnts_json: u8[>..] = [];
         var sts_ex_raw: u8[>..] = [];
         let has_sex, _ = generic_store::qry_get(db, "_internal/sts-extra", sts.ns[..], sts.name[..], sts_ex_raw);
         if has_sex && sts_ex_raw.len > 2 {
@@ -1905,6 +2089,15 @@ fn reconcile_statefulsets(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub
             if tl_f { generic_store::write_json(tl_f, sts_tpl_lbls, 0); }
             let us_v, us_ok = json::as_string(if sxe.len == 0 && sxr { json::member(sxr, "updateStrategy") } else { null });
             if us_ok && us_v == "OnDelete" { sts_on_del = true; }
+            let pmp_v, pmp_ok = json::as_string(if sxe.len == 0 && sxr { json::member(sxr, "podManagementPolicy") } else { null });
+            if pmp_ok && pmp_v == "Parallel" { sts_parallel = true; }
+            let ret_n = if sxe.len == 0 && sxr { json::member(sxr, "pvcRetention") } else { null };
+            let ws_v, ws_ok = json::as_string(if ret_n { json::member(ret_n, "whenScaled") } else { null });
+            if ws_ok && ws_v == "Delete" { sts_del_pvc_on_scale = true; }
+            let vcts_n = if sxe.len == 0 && sxr { json::member(sxr, "vcts") } else { null };
+            if vcts_n && vcts_n.first { generic_store::write_json(vcts_n, sts_vcts_json, 0); }
+            let vmnts_n = if sxe.len == 0 && sxr { json::member(sxr, "vctMounts") } else { null };
+            if vmnts_n && vmnts_n.first { generic_store::write_json(vmnts_n, sts_vct_mnts_json, 0); }
             let hp_v, hp_ok = json::as_i64(if sxe.len == 0 && sxr { json::member(sxr, "hostPort") } else { null });
             if hp_ok && hp_v > 0 && hp_v <= 65535 { sts_host_port = hp_v; }
             let nn_v, nn_ok = json::as_string(if sxe.len == 0 && sxr { json::member(sxr, "nodeName") } else { null });
@@ -1986,10 +2179,40 @@ fn reconcile_statefulsets(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub
             }
             if !exists {
                 all_exist = false;
-                if prev_unready { break; }
+                if prev_unready && !sts_parallel { break; }
                 var pvc_nm: u8[..63] = "";
                 var mnt_p: u8[..127] = "";
-                if sts.vct_name.len > 0 {
+                var multi_vct_vols: u8[>..] = [];
+                if sts_vcts_json.len > 2 {
+                    var vn: json::Node[>..] = []; var vb: u8[>..] = [];
+                    let vr, ve = json::parse(sts_vcts_json[..], vn, vb);
+                    if ve.len == 0 && vr {
+                        var vcnt: i64 = 0;
+                        var vi .= vr.first;
+                        while vi {
+                            let vnm = pod_wire::field(vi, "name");
+                            let vsc = pod_wire::field(vi, "storageClass");
+                            let vmb_v, vmb_ok = json::as_i64(json::member(vi, "storageMb"));
+                            let vmb: i64 = if vmb_ok && vmb_v > 0 { vmb_v } else { sts.vct_storage_mb };
+                            if vnm.len > 0 {
+                                let auto_pvc = str(vnm, "-", pname[..]);
+                                var pvco = enterprise_ctx::PvcAggregate { .. };
+                                let _ = enterprise_service::cmd_create_pvc(db, sts.ns[..], auto_pvc[..], if vsc.len > 0 { vsc } else { "local-path" }, vmb, pvco);
+                                if vcnt == 0 {
+                                    pvc_nm = kboot_ddd::clip(auto_pvc[..], 63);
+                                    mnt_p = if sts.vct_mount_path.len > 0 { sts.vct_mount_path } else { "/data" };
+                                }
+                                if multi_vct_vols.len > 0 { multi_vct_vols.push(','); }
+                                multi_vct_vols.append("{\"name\":"); json::format_string(multi_vct_vols, vnm);
+                                multi_vct_vols.append(",\"persistentVolumeClaim\":{\"claimName\":");
+                                json::format_string(multi_vct_vols, auto_pvc[..]); multi_vct_vols.append("}}");
+                                vcnt += 1;
+                            }
+                            vi .= vi.next;
+                        }
+                        if vcnt <= 1 { multi_vct_vols.clear(); }
+                    }
+                } else if sts.vct_name.len > 0 {
                     let auto_pvc = str(sts.vct_name[..], "-", pname[..]);
                     var pvco = enterprise_ctx::PvcAggregate { .. };
                     let _ = enterprise_service::cmd_create_pvc(db, sts.ns[..], auto_pvc[..], "local-path", sts.vct_storage_mb, pvco);
@@ -2034,7 +2257,40 @@ fn reconcile_statefulsets(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub
                 let p_args: const u8[:] = if use_old_tpl { prev_cur_args[..] } else { sts.args[..] };
                 let p_env: const u8[:] = if use_old_tpl { prev_cur_env[..] } else { sts.env_json[..] };
                 let p_extra: const u8[:] = if use_old_tpl && prev_cur_extra.len > 0 { prev_cur_extra[..] } else { sts_extra[..] };
-                var p_ex_lim: u8[..65535] = kboot_ddd::clip(p_extra, 65535);
+                // Inject StatefulSet pod DNS identity (`hostname: <sts>-<ord>`, `subdomain: <serviceName>`) and multi-VCT volumes.
+                var p_ex_build: u8[>..] = [];
+                p_ex_build.push('{');
+                var pxf = true;
+                if p_extra.len > 2 && p_extra[0] == '{' {
+                    var pxn: json::Node[>..] = []; var pxb: u8[>..] = [];
+                    let pxr, pxe = json::parse(p_extra, pxn, pxb);
+                    if pxe.len == 0 && pxr {
+                        var pf .= pxr.first;
+                        while pf {
+                            if pf.key != "hostname" && pf.key != "subdomain" &&
+                               (multi_vct_vols.len == 0 || (pf.key != "volumes" && pf.key != "volumeMounts")) {
+                                if !pxf { p_ex_build.push(','); } pxf = false;
+                                json::format_string(p_ex_build, pf.key); p_ex_build.push(':');
+                                generic_store::write_json(pf, p_ex_build, 0);
+                            }
+                            pf .= pf.next;
+                        }
+                    }
+                }
+                if !pxf { p_ex_build.push(','); } pxf = false;
+                p_ex_build.append("\"hostname\":"); json::format_string(p_ex_build, pname[..]);
+                if sts.service_name.len > 0 {
+                    p_ex_build.append(",\"subdomain\":"); json::format_string(p_ex_build, sts.service_name[..]);
+                }
+                if multi_vct_vols.len > 0 {
+                    p_ex_build.append(",\"volumes\":["); p_ex_build.append(multi_vct_vols[..]); p_ex_build.push(']');
+                    if sts_vct_mnts_json.len > 2 {
+                        p_ex_build.append(",\"volumeMounts\":"); p_ex_build.append(sts_vct_mnts_json[..]);
+                    }
+                    mnt_p = "";
+                }
+                p_ex_build.push('}');
+                var p_ex_lim: u8[..65535] = kboot_ddd::clip(p_ex_build[..], 65535);
                 let lr_se = enterprise_service::apply_limit_range_defaults(db, sts.ns[..], p_ex_lim);
                 let q_se = if kboot_ddd::is_err(lr_se) { lr_se } else { enterprise_service::check_namespace_quota(db, sts.ns[..], "pods", p_ex_lim[..]) };
                 if kboot_ddd::is_err(q_se) {
@@ -2049,8 +2305,8 @@ fn reconcile_statefulsets(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub
                     sts.meta.id[..], pvc_nm[..], mnt_p[..], "", "", sts_node_name[..], sts.security, corr, created,
                     p_ex_lim[..], "{}", sts_node_uid[..], 0, pod_wire::container_name(p_ex_lim[..])[..],
                 );
-                if !kboot_ddd::is_err(err) { cur_cnt += 1; ops += 1; prev_unready = true; }
-                else { prev_unready = true; break; }
+                if !kboot_ddd::is_err(err) { cur_cnt += 1; ops += 1; if !sts_parallel { prev_unready = true; } }
+                else { prev_unready = true; if !sts_parallel { break; } }
             }
         }
         // RollingUpdate: strictly one pod at a time in reverse ordinal order (replicas-1 down to update_partition),
@@ -2101,11 +2357,55 @@ fn reconcile_statefulsets(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub
                 max_excess_idx = j;
             }
         }
-        if !any_unhealthy && max_excess_idx >= 0 {
+        if (!any_unhealthy || sts_parallel) && max_excess_idx >= 0 {
             let vp = pods[max_excess_idx];
             var del_out = workload_ctx::PodAggregate { .. };
             if !kboot_ddd::is_err(apiserver_service::cmd_delete_pod(db, hub, sts.ns[..], vp.name[..], now_ms, corr, del_out, "", "")) {
                 ops += 1;
+            }
+        }
+        if sts_del_pvc_on_scale {
+            var vct_names: u8[..63][>..] = [];
+            if sts_vcts_json.len > 2 {
+                var vn_d: json::Node[>..] = []; var vb_d: u8[>..] = [];
+                let vr_d, ve_d = json::parse(sts_vcts_json[..], vn_d, vb_d);
+                if ve_d.len == 0 && vr_d {
+                    var vi_d .= vr_d.first;
+                    while vi_d {
+                        let vnm_d = pod_wire::field(vi_d, "name");
+                        if vnm_d.len > 0 { vct_names.push(kboot_ddd::clip(vnm_d, 63)); }
+                        vi_d .= vi_d.next;
+                    }
+                }
+            } else if sts.vct_name.len > 0 {
+                vct_names.push(sts.vct_name);
+            }
+            if vct_names.len > 0 {
+                var ns_pvcs: enterprise_ctx::PvcAggregate[>..] = [];
+                if !kboot_ddd::is_err(enterprise_service::qry_list_pvcs(db, sts.ns[..], ns_pvcs, "")) {
+                    for pi_s in ns_pvcs.len {
+                        let pnm_s = ns_pvcs[pi_s].name[..];
+                        for vi_s in vct_names.len {
+                            let vpfx = str(vct_names[vi_s][..], "-", sts.name[..], "-");
+                            if starts_with(pnm_s, vpfx[..]) {
+                                let ord_s, ok_os = parse_int(pnm_s[vpfx.len..]);
+                                if ok_os && ord_s >= sts.replicas {
+                                    let exp_pod = str(sts.name[..], "-", ord_s);
+                                    var pod_alive = false;
+                                    for pj_s in pods.len {
+                                        if pods[pj_s].name[..] == exp_pod[..] { pod_alive = true; break; }
+                                    }
+                                    if !pod_alive {
+                                        if !kboot_ddd::is_err(enterprise_service::cmd_delete_pvc(db, sts.ns[..], pnm_s, "", "")) {
+                                            ops += 1;
+                                        }
+                                    }
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
             }
         }
         // Track real updatedReplicas and currentRevision across owned pods for accurate RollingUpdate status.
@@ -2205,10 +2505,38 @@ fn reconcile_hpas(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                     }
                 }
                 if cnt_m > 0 {
-                    // The annotation uses a 100m baseline. Round the sum up
-                    // once and never extrapolate one sample across new pods.
-                    let requested = if sum_m == 0 { 0 } else { 1 + (sum_m - 1) / h.target_cpu_pct };
-                    desired = workload_ctx::hpa_sample_target(cur, cnt_m, requested);
+                    // Kubernetes HPA 10% tolerance band: skip scaling when |current/target - 1.0| <= 0.1.
+                    let target_total = cur * h.target_cpu_pct;
+                    let diff = if sum_m > target_total { sum_m - target_total } else { target_total - sum_m };
+                    if target_total > 0 && diff * 10 <= target_total {
+                        desired = cur;
+                    } else {
+                        let requested = if sum_m == 0 { 0 } else { 1 + (sum_m - 1) / h.target_cpu_pct };
+                        desired = workload_ctx::hpa_sample_target(cur, cnt_m, requested);
+                    }
+                }
+            }
+        }
+        // Apply scaleDown stabilization window when scaling down (if configured in _internal/hpa-ov).
+        if desired < cur {
+            var hov: u8[>..] = [];
+            let has_hov, _ = generic_store::qry_get(db, "_internal/hpa-ov", h.ns[..], h.name[..], hov);
+            if has_hov && hov.len > 2 {
+                var hn: json::Node[>..] = []; var hb: u8[>..] = [];
+                let hr, he = json::parse(hov[..], hn, hb);
+                let sw_n = if he.len == 0 && hr { json::member(json::member(json::member(json::member(hr, "spec"), "behavior"), "scaleDown"), "stabilizationWindowSeconds") } else { null };
+                let sw_v, sw_ok = json::as_i64(sw_n);
+                var hpa_upd_ms = h.created_at_ms;
+                let ust_h, uerr_h = kboot_orm::db_prepare(db, "SELECT updated_at_ms FROM k3s_hpas WHERE id=?");
+                if !kboot_ddd::is_err(uerr_h) {
+                    let _ = kboot_orm::sqlite_bind_text(ust_h, 1, h.id[..]);
+                    if kboot_orm::sqlite_step(ust_h) == kboot_orm::SQLITE_ROW {
+                        hpa_upd_ms = kboot_orm::sqlite_col_int(ust_h, 0);
+                    }
+                    kboot_orm::sqlite_finalize(ust_h);
+                }
+                if sw_ok && sw_v > 0 && hpa_upd_ms > 0 && (now_ms - hpa_upd_ms) < sw_v * 1000 {
+                    desired = cur;
                 }
             }
         }
@@ -2257,33 +2585,15 @@ fn reconcile_traefik_chart(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHu
         let _ = enterprise_service::cmd_create_crd(db, "traefik.io", "v1alpha1", "serverstransports", "ServersTransport", "Namespaced", crd_out);
         return;
     }
-    var img: u8[>..] = [];
-    var repo: u8[>..] = [];
-    var tag: u8[>..] = [];
-    if values_content.len > 0 {
-        var vj: u8[>..] = [];
-        if yaml_parser::yaml_doc_to_json(values_content, vj) {
-            var vn: json::Node[>..] = []; var vb: u8[>..] = [];
-            let vroot, verr = json::parse(vj[..], vn, vb);
-            if verr.len == 0 && vroot {
-                let im = json::member(vroot, "image");
-                let r = pod_wire::field(im, "repository");
-                let t = pod_wire::field(im, "tag");
-                if r.len > 0 { repo.append(r); }
-                if t.len > 0 { tag.append(t); }
-            }
-        }
-    }
-    if repo.len == 0 { repo.append("rancher/mirrored-library-traefik"); }
-    if tag.len == 0 { tag.append("3.7.19"); }
-    format(img, repo[..], ":", tag[..]);
+    // Pin built-in Traefik image and deny arbitrary user image overrides or secrets ClusterRole synthesis.
+    let img: const u8[:] = "rancher/mirrored-library-traefik:3.7.19";
 
     var sa_out = enterprise_ctx::ServiceAccountAggregate { .. };
     let _ = enterprise_service::cmd_create_service_account(db, target_ns, "traefik", sa_out);
     var role_out = enterprise_ctx::RbacRoleAggregate { .. };
     let _ = enterprise_service::cmd_create_role(
         db, true, "", "traefik-kube-system", "get,list,watch,update",
-        "services,endpoints,endpointslices,secrets,nodes,ingresses,ingressclasses,ingresses/status,ingressroutes,ingressroutetcps,ingressrouteudps,middlewares,tlsoptions,traefikservices,serverstransports",
+        "services,endpoints,endpointslices,nodes,ingresses,ingressclasses,ingresses/status,ingressroutes,ingressroutetcps,ingressrouteudps,middlewares,tlsoptions,traefikservices,serverstransports",
         role_out,
     );
     var rb_out = enterprise_ctx::RbacBindingAggregate { .. };
@@ -2330,11 +2640,27 @@ fn reconcile_helmcharts(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     for i in nm_list.len {
         var bn: json::Node[>..] = []; var bb: u8[>..] = [];
         let broot, berr = json::parse(body_list[i][..], bn, bb);
-        let spec = if berr.len == 0 { broot } else { null };
+        let spec_m = if berr.len == 0 && broot { json::member(broot, "spec") } else { null };
+        let spec = if spec_m { spec_m } else if berr.len == 0 { broot } else { null };
         let chart_yaml = if spec { pod_wire::field(spec, "chartContent") } else { "" };
         let chart_ref = if spec { pod_wire::field(spec, "chart") } else { "" };
         let values_yaml = if spec { pod_wire::field(spec, "valuesContent") } else { "" };
         let target_ns = if spec && pod_wire::field(spec, "targetNamespace").len > 0 { pod_wire::field(spec, "targetNamespace") } else { ns_list[i][..] };
+        // Contain built-in HelmChart reconciliation strictly to kube-system and forbid cross-namespace targetNamespace escape.
+        if ns_list[i][..] != "kube-system" || target_ns != "kube-system" {
+            var rej_j: u8[>..] = [];
+            format(rej_j, "{\"phase\":\"Rejected\",\"message\":\"HelmChart controller only reconciles charts within kube-system\",\"deployedAtMs\":", now_ms, "}");
+            let rust, rupe = kboot_orm::db_prepare(db, "UPDATE k3s_custom_objects SET status_json=?,updated_at_ms=? WHERE group_name='helm.cattle.io' AND plural='helmcharts' AND namespace=? AND name=?");
+            if !kboot_ddd::is_err(rupe) {
+                let _ = kboot_orm::sqlite_bind_text(rust, 1, rej_j[..]);
+                let _ = kboot_orm::sqlite_bind_int(rust, 2, now_ms);
+                let _ = kboot_orm::sqlite_bind_text(rust, 3, ns_list[i][..]);
+                let _ = kboot_orm::sqlite_bind_text(rust, 4, nm_list[i][..]);
+                let _ = kboot_orm::sqlite_step(rust);
+                kboot_orm::sqlite_finalize(rust);
+            }
+            continue;
+        }
         if chart_yaml.len > 0 {
             var doc_j: u8[>..] = [];
             if yaml_parser::yaml_doc_to_json(chart_yaml, doc_j) {
@@ -2368,7 +2694,7 @@ fn reconcile_helmcharts(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         }
     }
     // Reconcile Traefik HelmChartConfig: when kubernetesGateway is enabled, publish GatewayClass/traefik & Gateway/traefik-gateway.
-    let hst, hpe = kboot_orm::db_prepare(db, "SELECT namespace,spec_json,status_json FROM k3s_custom_objects WHERE group_name='helm.cattle.io' AND plural='helmchartconfigs' AND name='traefik'");
+    let hst, hpe = kboot_orm::db_prepare(db, "SELECT namespace,spec_json,status_json FROM k3s_custom_objects WHERE group_name='helm.cattle.io' AND plural='helmchartconfigs' AND namespace='kube-system' AND name='traefik'");
     if !kboot_ddd::is_err(hpe) {
         var hns: u8[>..] = []; var hsp: u8[>..] = []; var hstj: u8[>..] = [];
         var want_gw = false;
@@ -3160,9 +3486,70 @@ fn reconcile_generic_gc(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
             ore .= ore.next;
         }
         if has_uid && !any_owner_alive {
-            var del_out: u8[>..] = [];
-            if !kboot_ddd::is_err(generic_store::cmd_delete(db, gvks[i][..], "Object", nss[i][..], names[i][..], del_out)) {
-                ops += 1;
+            // Self-cycle check: skip if object's own UID is in its ownerReferences.
+            let self_uid, self_ok = json::as_string(json::member(meta, "uid"));
+            var self_cycle = false;
+            if self_ok && self_uid.len > 0 {
+                var chk_o .= orefs.first;
+                while chk_o {
+                    let ou, ook = json::as_string(json::member(chk_o, "uid"));
+                    if ook && ou == self_uid { self_cycle = true; break; }
+                    chk_o .= chk_o.next;
+                }
+            }
+            if !self_cycle {
+                var del_out: u8[>..] = [];
+                if !kboot_ddd::is_err(generic_store::cmd_delete(db, gvks[i][..], "Object", nss[i][..], names[i][..], del_out)) {
+                    ops += 1;
+                }
+            }
+        }
+    }
+    // Also sweep typed Pods whose `_ownerRefs` point to deleted owners (unified typed+generic GC with cycle guard).
+    {
+        let st_p, perr_p = kboot_orm::db_prepare(db,
+            "SELECT id, namespace, name, owner_uid, template_extra FROM k3s_pods WHERE deletion_timestamp_ms=0 AND (owner_uid != '' OR template_extra LIKE '%\"_ownerRefs\"%') LIMIT 256");
+        if !kboot_ddd::is_err(perr_p) {
+            var del_ns: u8[..63][>..] = []; var del_nm: u8[..253][>..] = [];
+            var pid_b: u8[>..] = []; var pns_b: u8[>..] = []; var pnm_b: u8[>..] = []; var pou_b: u8[>..] = []; var pex_b: u8[>..] = [];
+            while kboot_orm::sqlite_step(st_p) == kboot_orm::SQLITE_ROW {
+                pid_b.clear(); pns_b.clear(); pnm_b.clear(); pou_b.clear(); pex_b.clear();
+                let _ = kboot_orm::sqlite_col_text(st_p, 0, pid_b);
+                let _ = kboot_orm::sqlite_col_text(st_p, 1, pns_b);
+                let _ = kboot_orm::sqlite_col_text(st_p, 2, pnm_b);
+                let _ = kboot_orm::sqlite_col_text(st_p, 3, pou_b);
+                let _ = kboot_orm::sqlite_col_text(st_p, 4, pex_b);
+                var orphan = false;
+                if pou_b.len > 0 && pou_b[..] != pid_b[..] && !gc_owner_uid_exists(db, pou_b[..]) {
+                    orphan = true;
+                }
+                if orphan && find(pex_b[..], "\"_ownerRefs\":[") >= 0 {
+                    var en: json::Node[>..] = []; var eb: u8[>..] = [];
+                    let er, ee = json::parse(pex_b[..], en, eb);
+                    let ors = if ee.len == 0 && er { json::member(er, "_ownerRefs") } else { null };
+                    if ors && ors.first {
+                        var oi .= ors.first;
+                        while oi {
+                            let ouid = pod_wire::field(oi, "uid");
+                            if ouid.len > 0 && ouid != pid_b[..] && gc_owner_uid_exists(db, ouid) {
+                                orphan = false; break;
+                            }
+                            oi .= oi.next;
+                        }
+                    }
+                }
+                if orphan {
+                    del_ns.push(kboot_ddd::clip(pns_b[..], 63));
+                    del_nm.push(kboot_ddd::clip(pnm_b[..], 253));
+                }
+            }
+            kboot_orm::sqlite_finalize(st_p);
+            let gc_corr = kboot_ddd::correlation_new("controller", "k3s-gc", "cluster");
+            for di in del_ns.len {
+                var dp = workload_ctx::PodAggregate { .. };
+                if !kboot_ddd::is_err(apiserver_service::cmd_delete_pod(db, hub, del_ns[di][..], del_nm[di][..], now_ms, gc_corr, dp, "", "")) {
+                    ops += 1;
+                }
             }
         }
     }

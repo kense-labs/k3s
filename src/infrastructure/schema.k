@@ -8,6 +8,22 @@ import kboot_ddd;
 import kboot_orm;
 import src.domain.cluster_ctx;
 import src.domain.workload_ctx;
+import build.runtime.memory_abi;
+
+extern "sqlite3" {
+    fn raw_sqlite3_file_control(db: u64, zDbName: const u8&, op: i32, pArg: i32&) -> i32 = "sqlite3_file_control";
+}
+
+// Disable Apple libsqlite3's default SQLITE_FCNTL_PERSIST_WAL so SQLite's own sqlite3_close_v2()
+// atomically unlinks -wal/-shm under its exclusive POSIX lock iff no other connection holds the DB.
+fn disable_wal_persist(db: const kboot_orm::Db&) {
+    if db.driver[..] == "postgres" || db.handle == 0 { return; }
+    let raw = kboot_orm::orm_raw_db(db.handle);
+    if raw == 0 { return; }
+    var main_nm: u8[5] = [109, 97, 105, 110, 0];
+    var zero: i32 = 0;
+    let _ = raw_sqlite3_file_control(raw, main_nm[0], 10, zero);
+}
 
 fn bind_security(stmt: u64, col: i32, sc: const workload_ctx::PodSecurityPosture&) {
     let _ = kboot_orm::sqlite_bind_int(stmt,col,sc.uid);
@@ -28,10 +44,60 @@ fn read_security(stmt: u64, col: i32) -> workload_ctx::PodSecurityPosture {
     };
 }
 
+// Replace whole-word SQLite `INTEGER` with 64-bit PostgreSQL `BIGINT` for PG DDL safety.
+fn pg_translate_ddl_types(sql: const u8[:], out: u8[>..]&) {
+    out.clear();
+    var i: i64 = 0;
+    while i < sql.len {
+        if i + 7 <= sql.len && sql[i..i + 7] == "INTEGER" {
+            let prev_ok = i == 0 || !((sql[i - 1] >= 'A' && sql[i - 1] <= 'Z') || (sql[i - 1] >= 'a' && sql[i - 1] <= 'z') || (sql[i - 1] >= '0' && sql[i - 1] <= '9') || sql[i - 1] == '_');
+            let next_ok = i + 7 == sql.len || !((sql[i + 7] >= 'A' && sql[i + 7] <= 'Z') || (sql[i + 7] >= 'a' && sql[i + 7] <= 'z') || (sql[i + 7] >= '0' && sql[i + 7] <= '9') || sql[i + 7] == '_');
+            if prev_ok && next_ok {
+                out.append("BIGINT");
+                i += 7;
+                continue;
+            }
+        }
+        out.push(sql[i]);
+        i += 1;
+    }
+}
+
+fn pg_translate_seed_now(sql: const u8[:], out: u8[>..]&) {
+    out.clear();
+    let needle = "strftime('%s','now')*1000";
+    var i: i64 = 0;
+    while i < sql.len {
+        if i + needle.len <= sql.len && sql[i..i + needle.len] == needle {
+            out.append("(EXTRACT(EPOCH FROM NOW())::BIGINT * 1000)");
+            i += needle.len;
+            continue;
+        }
+        out.push(sql[i]);
+        i += 1;
+    }
+}
+
+// Add a column idempotently across SQLite and PostgreSQL without aborting a PG transaction.
+fn ensure_column(db: const kboot_orm::Db&, tbl: const u8[:], col: const u8[:], def_sql: const u8[:]) -> kboot_ddd::DomainError {
+    if db.driver[..] == "postgres" {
+        var pg_def: u8[>..] = [];
+        pg_translate_ddl_types(def_sql, pg_def);
+        return kboot_orm::db_exec(db, str("ALTER TABLE ", tbl, " ADD COLUMN IF NOT EXISTS ", col, " ", pg_def[..])[..]);
+    }
+    let chk = kboot_orm::db_exec(db, str("SELECT ", col, " FROM ", tbl, " WHERE 0")[..]);
+    if kboot_ddd::is_err(chk) {
+        return kboot_orm::db_exec(db, str("ALTER TABLE ", tbl, " ADD COLUMN ", col, " ", def_sql)[..]);
+    }
+    return kboot_ddd::ok_err();
+}
+
 fn migrate_all(db: const kboot_orm::Db&) -> kboot_ddd::DomainError {
-    if db.driver[..] != "postgres" {
+    let is_pg = db.driver[..] == "postgres";
+    if !is_pg {
         let _ = kboot_orm::db_exec(db, "PRAGMA busy_timeout=15000;");
         // Enable incremental auto_vacuum on brand-new stores before tables are created.
+        disable_wal_persist(db);
         let st_chk, e_chk = kboot_orm::db_prepare(db, "SELECT count(*) FROM sqlite_master");
         if !kboot_ddd::is_err(e_chk) {
             var ntables: i64 = 1;
@@ -173,15 +239,6 @@ CREATE TABLE IF NOT EXISTS k3s_deployments (
     UNIQUE(namespace, name)
 );
 
-CREATE TRIGGER IF NOT EXISTS k3s_deployment_status_rv
-AFTER UPDATE OF ready_replicas,observed_generation ON k3s_deployments
-WHEN OLD.ready_replicas != NEW.ready_replicas OR OLD.observed_generation != NEW.observed_generation
-BEGIN
-    UPDATE k3s_seq SET rv=rv+1 WHERE id=1 AND rv BETWEEN 0 AND 9223372036854775806;
-    SELECT CASE WHEN changes()!=1 THEN RAISE(ABORT,'cannot advance deployment revision') END;
-    UPDATE k3s_deployments SET rv=(SELECT rv FROM k3s_seq WHERE id=1) WHERE id=NEW.id;
-END;
-
 CREATE TABLE IF NOT EXISTS k3s_configmaps (
     id TEXT PRIMARY KEY,
     namespace TEXT NOT NULL,
@@ -237,11 +294,8 @@ CREATE TABLE IF NOT EXISTS k3s_services (
 
 CREATE UNIQUE INDEX IF NOT EXISTS k3s_service_slot_pos ON k3s_services(cluster_slot) WHERE cluster_slot>=0;
 CREATE UNIQUE INDEX IF NOT EXISTS k3s_node_port ON k3s_services(node_port) WHERE node_port>0;
-CREATE UNIQUE INDEX IF NOT EXISTS k3s_lb_port ON k3s_services(port) WHERE service_type='LoadBalancer';
 CREATE VIEW IF NOT EXISTS k3s_listeners AS
-    SELECT node_port AS listen_port, id AS service_id FROM k3s_services WHERE node_port>0
-    UNION ALL
-    SELECT port, id FROM k3s_services WHERE service_type='LoadBalancer' AND port<>node_port;
+    SELECT node_port AS listen_port, id AS service_id FROM k3s_services WHERE node_port>0;
 
 CREATE TABLE IF NOT EXISTS k3s_endpoints (
     id TEXT PRIMARY KEY,
@@ -447,12 +501,6 @@ CREATE TABLE IF NOT EXISTS k3s_pvc_reclaims (
     name TEXT NOT NULL,
     host_path TEXT NOT NULL
 );
-CREATE TRIGGER IF NOT EXISTS k3s_queue_pvc_reclaim
-AFTER DELETE ON k3s_pvcs WHEN OLD.phase='Bound' AND OLD.host_path<>''
-BEGIN
-    INSERT INTO k3s_pvc_reclaims(id, namespace, name, host_path)
-    VALUES(OLD.id, OLD.namespace, OLD.name, OLD.host_path);
-END;
 
 CREATE TABLE IF NOT EXISTS k3s_ingresses (
     id TEXT PRIMARY KEY,
@@ -502,7 +550,7 @@ CREATE TABLE IF NOT EXISTS k3s_custom_objects (
     version INTEGER NOT NULL DEFAULT 1,
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL,
-    UNIQUE(group_name, api_version, plural, namespace, name)
+    UNIQUE(group_name, plural, namespace, name)
 );
 
 CREATE TABLE IF NOT EXISTS k3s_generic_docs (
@@ -525,7 +573,7 @@ CREATE TABLE IF NOT EXISTS k3s_watch_events (
     name TEXT NOT NULL,
     ev_type TEXT NOT NULL,
     obj_json TEXT NOT NULL,
-    PRIMARY KEY (rv, gvk_key)
+    PRIMARY KEY (rv, gvk_key, namespace, name)
 );
 CREATE INDEX IF NOT EXISTS idx_k3s_wev_gvk ON k3s_watch_events(gvk_key, rv);
 CREATE INDEX IF NOT EXISTS idx_k3s_wev_lookup ON k3s_watch_events(gvk_key, namespace, name, rv DESC);
@@ -763,143 +811,176 @@ CREATE TABLE IF NOT EXISTS k3s_deployment_revisions (
     UNIQUE(namespace, name, revision)
 );
 """;
-    let e1 = kboot_orm::db_exec(db, ddl);
-    if kboot_ddd::is_err(e1) { return e1; }
+    if is_pg {
+        var pg_ddl: u8[>..] = [];
+        pg_translate_ddl_types(ddl, pg_ddl);
+        let e1 = kboot_orm::db_exec(db, pg_ddl[..]);
+        if kboot_ddd::is_err(e1) { return e1; }
+        let e_trig = kboot_orm::db_exec(db, """
+CREATE OR REPLACE FUNCTION k3s_fn_deployment_status_rv() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+DECLARE next_v BIGINT;
+BEGIN
+    IF OLD.ready_replicas <> NEW.ready_replicas OR OLD.observed_generation <> NEW.observed_generation THEN
+        UPDATE k3s_seq SET rv = rv + 1 WHERE id = 1 AND rv BETWEEN 0 AND 9223372036854775806 RETURNING rv INTO next_v;
+        IF NOT FOUND THEN RAISE EXCEPTION 'cannot advance deployment revision'; END IF;
+        UPDATE k3s_deployments SET rv = next_v WHERE id = NEW.id;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+DROP TRIGGER IF EXISTS k3s_deployment_status_rv ON k3s_deployments;
+CREATE TRIGGER k3s_deployment_status_rv
+AFTER UPDATE OF ready_replicas, observed_generation ON k3s_deployments
+FOR EACH ROW EXECUTE FUNCTION k3s_fn_deployment_status_rv();
+
+CREATE OR REPLACE FUNCTION k3s_fn_queue_pvc_reclaim() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+BEGIN
+    IF OLD.phase = 'Bound' AND OLD.host_path <> '' THEN
+        INSERT INTO k3s_pvc_reclaims(id, namespace, name, host_path)
+        VALUES(OLD.id, OLD.namespace, OLD.name, OLD.host_path)
+        ON CONFLICT(id) DO NOTHING;
+    END IF;
+    RETURN OLD;
+END;
+$$;
+DROP TRIGGER IF EXISTS k3s_queue_pvc_reclaim ON k3s_pvcs;
+CREATE TRIGGER k3s_queue_pvc_reclaim
+AFTER DELETE ON k3s_pvcs
+FOR EACH ROW EXECUTE FUNCTION k3s_fn_queue_pvc_reclaim();
+""");
+        if kboot_ddd::is_err(e_trig) { return e_trig; }
+    } else {
+        let e1 = kboot_orm::db_exec(db, ddl);
+        if kboot_ddd::is_err(e1) { return e1; }
+        let e_trig = kboot_orm::db_exec(db, """
+CREATE TRIGGER IF NOT EXISTS k3s_deployment_status_rv
+AFTER UPDATE OF ready_replicas,observed_generation ON k3s_deployments
+WHEN OLD.ready_replicas != NEW.ready_replicas OR OLD.observed_generation != NEW.observed_generation
+BEGIN
+    UPDATE k3s_seq SET rv=rv+1 WHERE id=1 AND rv BETWEEN 0 AND 9223372036854775806;
+    SELECT CASE WHEN changes()!=1 THEN RAISE(ABORT,'cannot advance deployment revision') END;
+    UPDATE k3s_deployments SET rv=(SELECT rv FROM k3s_seq WHERE id=1) WHERE id=NEW.id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS k3s_queue_pvc_reclaim
+AFTER DELETE ON k3s_pvcs WHEN OLD.phase='Bound' AND OLD.host_path<>''
+BEGIN
+    INSERT INTO k3s_pvc_reclaims(id, namespace, name, host_path)
+    VALUES(OLD.id, OLD.namespace, OLD.name, OLD.host_path);
+END;
+""");
+        if kboot_ddd::is_err(e_trig) { return e_trig; }
+    }
 
     // Reject incompatible stores before serving requests.
-    let shape = kboot_orm::db_exec(db, "SELECT run_uid, run_gid, non_root, deny_escalation, read_only_root FROM k3s_pods WHERE 0 UNION ALL SELECT run_uid, run_gid, non_root, deny_escalation, read_only_root FROM k3s_deployments WHERE 0 UNION ALL SELECT run_uid, run_gid, non_root, deny_escalation, read_only_root FROM k3s_daemonsets WHERE 0 UNION ALL SELECT run_uid, run_gid, non_root, deny_escalation, read_only_root FROM k3s_jobs WHERE 0 UNION ALL SELECT run_uid, run_gid, non_root, deny_escalation, read_only_root FROM k3s_cronjobs WHERE 0");
+    let shape = kboot_orm::db_exec(db, "SELECT run_uid, run_gid, non_root, deny_escalation, read_only_root FROM k3s_pods WHERE 1=0 UNION ALL SELECT run_uid, run_gid, non_root, deny_escalation, read_only_root FROM k3s_deployments WHERE 1=0 UNION ALL SELECT run_uid, run_gid, non_root, deny_escalation, read_only_root FROM k3s_daemonsets WHERE 1=0 UNION ALL SELECT run_uid, run_gid, non_root, deny_escalation, read_only_root FROM k3s_jobs WHERE 1=0 UNION ALL SELECT run_uid, run_gid, non_root, deny_escalation, read_only_root FROM k3s_cronjobs WHERE 1=0");
     if kboot_ddd::is_err(shape) { return shape; }
 
-    // Pre-name stores always exposed "main". The default also lets earlier
-    // releases insert Pods when rolling back against the upgraded store.
-    let names = kboot_orm::db_exec(db, "SELECT container_name FROM k3s_pods WHERE 0");
-    if kboot_ddd::is_err(names) {
-        let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_pods ADD COLUMN container_name TEXT NOT NULL DEFAULT 'main'");
-        if kboot_ddd::is_err(added) { return added; }
+    // Idempotent additive column migrations (safe under both SQLite and PostgreSQL transactions).
+    var mc = ensure_column(db, "k3s_pods", "container_name", "TEXT NOT NULL DEFAULT 'main'");
+    if kboot_ddd::is_err(mc) { return mc; }
+    for table in ["k3s_pods", "k3s_deployments"] {
+        mc = ensure_column(db, table, "template_extra", "TEXT NOT NULL DEFAULT '' CHECK(length(template_extra)<=65535)");
+        if kboot_ddd::is_err(mc) { return mc; }
     }
-
-    // Existing and rollback-created rows use the original scalar template.
-    for table in ["k3s_pods","k3s_deployments"] {
-        let shape_extra = kboot_orm::db_exec(db,str("SELECT template_extra FROM ",table," WHERE 0"));
-        if kboot_ddd::is_err(shape_extra) {
-            let added = kboot_orm::db_exec(db,str("ALTER TABLE ",table," ADD COLUMN template_extra TEXT NOT NULL DEFAULT '' CHECK(length(template_extra)<=65535)"));
-            if kboot_ddd::is_err(added) { return added; }
+    mc = ensure_column(db, "k3s_services", "ports_json", "TEXT NOT NULL DEFAULT ''");
+    if kboot_ddd::is_err(mc) { return mc; }
+    mc = ensure_column(db, "k3s_services", "external_traffic_policy", "TEXT NOT NULL DEFAULT 'Cluster'");
+    if kboot_ddd::is_err(mc) { return mc; }
+    mc = ensure_column(db, "k3s_role_bindings", "role_ref_kind", "TEXT NOT NULL DEFAULT ''");
+    if kboot_ddd::is_err(mc) { return mc; }
+    let _ = kboot_orm::db_exec(db, "UPDATE k3s_role_bindings SET role_ref_kind = CASE WHEN cluster_scoped = 1 THEN 'ClusterRole' ELSE 'Role' END WHERE role_ref_kind = ''");
+    mc = ensure_column(db, "k3s_services", "external_ips", "TEXT NOT NULL DEFAULT ''");
+    if kboot_ddd::is_err(mc) { return mc; }
+    mc = ensure_column(db, "k3s_roles", "rules_json", "TEXT NOT NULL DEFAULT ''");
+    if kboot_ddd::is_err(mc) { return mc; }
+    mc = ensure_column(db, "k3s_role_bindings", "subjects_json", "TEXT NOT NULL DEFAULT ''");
+    if kboot_ddd::is_err(mc) { return mc; }
+    mc = ensure_column(db, "k3s_nodes", "internal_ip6", "TEXT NOT NULL DEFAULT ''");
+    if kboot_ddd::is_err(mc) { return mc; }
+    mc = ensure_column(db, "k3s_nodes", "pod_cidr", "TEXT NOT NULL DEFAULT ''");
+    if kboot_ddd::is_err(mc) { return mc; }
+    mc = ensure_column(db, "k3s_nodes", "kubelet_port", "INTEGER NOT NULL DEFAULT 0");
+    if kboot_ddd::is_err(mc) { return mc; }
+    mc = ensure_column(db, "k3s_pods", "pod_ip6", "TEXT NOT NULL DEFAULT ''");
+    if kboot_ddd::is_err(mc) { return mc; }
+    mc = ensure_column(db, "k3s_pods", "ready", "INTEGER NOT NULL DEFAULT 1");
+    if kboot_ddd::is_err(mc) { return mc; }
+    mc = ensure_column(db, "k3s_secrets", "immutable", "INTEGER NOT NULL DEFAULT 0");
+    if kboot_ddd::is_err(mc) { return mc; }
+    mc = ensure_column(db, "k3s_secrets", "labels_json", "TEXT NOT NULL DEFAULT '{}'");
+    if kboot_ddd::is_err(mc) { return mc; }
+    mc = ensure_column(db, "k3s_services", "internal_traffic_policy", "TEXT NOT NULL DEFAULT 'Cluster'");
+    if kboot_ddd::is_err(mc) { return mc; }
+    mc = ensure_column(db, "k3s_services", "lb_source_ranges_json", "TEXT NOT NULL DEFAULT '[]'");
+    if kboot_ddd::is_err(mc) { return mc; }
+    mc = ensure_column(db, "k3s_services", "ip_family_policy", "TEXT NOT NULL DEFAULT 'SingleStack'");
+    if kboot_ddd::is_err(mc) { return mc; }
+    mc = ensure_column(db, "k3s_services", "ip_families_json", "TEXT NOT NULL DEFAULT '[\"IPv4\"]'");
+    if kboot_ddd::is_err(mc) { return mc; }
+    mc = ensure_column(db, "k3s_roles", "labels_json", "TEXT NOT NULL DEFAULT '{}'");
+    if kboot_ddd::is_err(mc) { return mc; }
+    mc = ensure_column(db, "k3s_roles", "aggregation_json", "TEXT NOT NULL DEFAULT ''");
+    if kboot_ddd::is_err(mc) { return mc; }
+    mc = ensure_column(db, "k3s_services", "cluster_ip6", "TEXT NOT NULL DEFAULT ''");
+    if kboot_ddd::is_err(mc) { return mc; }
+    mc = ensure_column(db, "k3s_api_services", "ca_bundle_b64", "TEXT NOT NULL DEFAULT ''");
+    if kboot_ddd::is_err(mc) { return mc; }
+    mc = ensure_column(db, "k3s_api_services", "insecure_skip_tls_verify", "INTEGER NOT NULL DEFAULT 0");
+    if kboot_ddd::is_err(mc) { return mc; }
+    mc = ensure_column(db, "k3s_secrets", "annotations_json", "TEXT NOT NULL DEFAULT '{}'");
+    if kboot_ddd::is_err(mc) { return mc; }
+    mc = ensure_column(db, "k3s_secrets", "finalizers_json", "TEXT NOT NULL DEFAULT '[]'");
+    if kboot_ddd::is_err(mc) { return mc; }
+    mc = ensure_column(db, "k3s_secrets", "owner_refs_json", "TEXT NOT NULL DEFAULT '[]'");
+    if kboot_ddd::is_err(mc) { return mc; }
+    mc = ensure_column(db, "k3s_secrets", "managed_fields_json", "TEXT NOT NULL DEFAULT '[]'");
+    if kboot_ddd::is_err(mc) { return mc; }
+    for tbl in ["k3s_pods", "k3s_services", "k3s_configmaps", "k3s_deployments", "k3s_namespaces", "k3s_nodes"] {
+        mc = ensure_column(db, tbl, "managed_fields_json", "TEXT NOT NULL DEFAULT '[]'");
+        if kboot_ddd::is_err(mc) { return mc; }
+    }
+    // Migrate legacy SQLite k3s_watch_events PK (rv, gvk_key) -> (rv, gvk_key, namespace, name) safely.
+    if !is_pg {
+        let wst, werr = kboot_orm::db_prepare(db, "SELECT sql FROM sqlite_master WHERE type='table' AND name='k3s_watch_events'");
+        if !kboot_ddd::is_err(werr) {
+            var wsql: u8[>..] = [];
+            if kboot_orm::sqlite_step(wst) == kboot_orm::SQLITE_ROW {
+                let _ = kboot_orm::sqlite_col_text(wst, 0, wsql);
+            }
+            kboot_orm::sqlite_finalize(wst);
+            if wsql.len > 0 && find(wsql[..], "PRIMARY KEY (rv, gvk_key)") >= 0 {
+                let mig = kboot_orm::db_exec(db, """
+CREATE TABLE IF NOT EXISTS k3s_watch_events_v2 (
+    rv INTEGER NOT NULL,
+    gvk_key TEXT NOT NULL,
+    namespace TEXT NOT NULL DEFAULT '',
+    name TEXT NOT NULL,
+    ev_type TEXT NOT NULL,
+    obj_json TEXT NOT NULL,
+    PRIMARY KEY (rv, gvk_key, namespace, name)
+);
+INSERT OR REPLACE INTO k3s_watch_events_v2 SELECT rv, gvk_key, namespace, name, ev_type, obj_json FROM k3s_watch_events;
+DROP TABLE k3s_watch_events;
+ALTER TABLE k3s_watch_events_v2 RENAME TO k3s_watch_events;
+CREATE INDEX IF NOT EXISTS idx_k3s_wev_gvk ON k3s_watch_events(gvk_key, rv);
+CREATE INDEX IF NOT EXISTS idx_k3s_wev_lookup ON k3s_watch_events(gvk_key, namespace, name, rv DESC);
+""");
+                if kboot_ddd::is_err(mig) { return mig; }
+            }
         }
     }
-
-    let ports = kboot_orm::db_exec(db, "SELECT ports_json FROM k3s_services WHERE 0");
-    if kboot_ddd::is_err(ports) {
-        let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_services ADD COLUMN ports_json TEXT NOT NULL DEFAULT ''");
-        if kboot_ddd::is_err(added) { return added; }
+    // Enforce single-row multi-version CRD storage uniqueness on (group_name, plural, namespace, name).
+    if !is_pg {
+        let _ = kboot_orm::db_exec(db, "DELETE FROM k3s_custom_objects WHERE rowid NOT IN (SELECT MAX(rowid) FROM k3s_custom_objects GROUP BY group_name, plural, namespace, name)");
     }
-    let svc_etp = kboot_orm::db_exec(db, "SELECT external_traffic_policy FROM k3s_services WHERE 0");
-    if kboot_ddd::is_err(svc_etp) {
-        let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_services ADD COLUMN external_traffic_policy TEXT NOT NULL DEFAULT 'Cluster'");
-        if kboot_ddd::is_err(added) { return added; }
-    }
-    let rb_kind = kboot_orm::db_exec(db, "SELECT role_ref_kind FROM k3s_role_bindings WHERE 0");
-    if kboot_ddd::is_err(rb_kind) {
-        let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_role_bindings ADD COLUMN role_ref_kind TEXT NOT NULL DEFAULT ''");
-        if kboot_ddd::is_err(added) { return added; }
-    }
-    let svc_eip = kboot_orm::db_exec(db, "SELECT external_ips FROM k3s_services WHERE 0");
-    if kboot_ddd::is_err(svc_eip) {
-        let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_services ADD COLUMN external_ips TEXT NOT NULL DEFAULT ''");
-        if kboot_ddd::is_err(added) { return added; }
-    }
-    let role_rules = kboot_orm::db_exec(db, "SELECT rules_json FROM k3s_roles WHERE 0");
-    if kboot_ddd::is_err(role_rules) {
-        let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_roles ADD COLUMN rules_json TEXT NOT NULL DEFAULT ''");
-        if kboot_ddd::is_err(added) { return added; }
-    }
-    let rb_subjs = kboot_orm::db_exec(db, "SELECT subjects_json FROM k3s_role_bindings WHERE 0");
-    if kboot_ddd::is_err(rb_subjs) {
-        let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_role_bindings ADD COLUMN subjects_json TEXT NOT NULL DEFAULT ''");
-        if kboot_ddd::is_err(added) { return added; }
-    }
-    let nd_ip6 = kboot_orm::db_exec(db, "SELECT internal_ip6 FROM k3s_nodes WHERE 0");
-    if kboot_ddd::is_err(nd_ip6) {
-        let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_nodes ADD COLUMN internal_ip6 TEXT NOT NULL DEFAULT ''");
-        if kboot_ddd::is_err(added) { return added; }
-    }
-    let nd_cidr = kboot_orm::db_exec(db, "SELECT pod_cidr FROM k3s_nodes WHERE 0");
-    if kboot_ddd::is_err(nd_cidr) {
-        let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_nodes ADD COLUMN pod_cidr TEXT NOT NULL DEFAULT ''");
-        if kboot_ddd::is_err(added) { return added; }
-    }
-    let nd_kp = kboot_orm::db_exec(db, "SELECT kubelet_port FROM k3s_nodes WHERE 0");
-    if kboot_ddd::is_err(nd_kp) {
-        let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_nodes ADD COLUMN kubelet_port INTEGER NOT NULL DEFAULT 0");
-        if kboot_ddd::is_err(added) { return added; }
-    }
-    let pod_ip6 = kboot_orm::db_exec(db, "SELECT pod_ip6 FROM k3s_pods WHERE 0");
-    if kboot_ddd::is_err(pod_ip6) {
-        let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_pods ADD COLUMN pod_ip6 TEXT NOT NULL DEFAULT ''");
-        if kboot_ddd::is_err(added) { return added; }
-    }
-    let pod_rdy = kboot_orm::db_exec(db, "SELECT ready FROM k3s_pods WHERE 0");
-    if kboot_ddd::is_err(pod_rdy) {
-        let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_pods ADD COLUMN ready INTEGER NOT NULL DEFAULT 1");
-        if kboot_ddd::is_err(added) { return added; }
-    }
-    let sec_imm = kboot_orm::db_exec(db, "SELECT immutable FROM k3s_secrets WHERE 0");
-    if kboot_ddd::is_err(sec_imm) {
-        let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_secrets ADD COLUMN immutable INTEGER NOT NULL DEFAULT 0");
-        if kboot_ddd::is_err(added) { return added; }
-    }
-    let sec_labels = kboot_orm::db_exec(db, "SELECT labels_json FROM k3s_secrets WHERE 0");
-    if kboot_ddd::is_err(sec_labels) {
-        let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_secrets ADD COLUMN labels_json TEXT NOT NULL DEFAULT '{}'");
-        if kboot_ddd::is_err(added) { return added; }
-    }
-    let svc_itp = kboot_orm::db_exec(db, "SELECT internal_traffic_policy FROM k3s_services WHERE 0");
-    if kboot_ddd::is_err(svc_itp) {
-        let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_services ADD COLUMN internal_traffic_policy TEXT NOT NULL DEFAULT 'Cluster'");
-        if kboot_ddd::is_err(added) { return added; }
-    }
-    let svc_lbsr = kboot_orm::db_exec(db, "SELECT lb_source_ranges_json FROM k3s_services WHERE 0");
-    if kboot_ddd::is_err(svc_lbsr) {
-        let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_services ADD COLUMN lb_source_ranges_json TEXT NOT NULL DEFAULT '[]'");
-        if kboot_ddd::is_err(added) { return added; }
-    }
-    let svc_ifp = kboot_orm::db_exec(db, "SELECT ip_family_policy FROM k3s_services WHERE 0");
-    if kboot_ddd::is_err(svc_ifp) {
-        let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_services ADD COLUMN ip_family_policy TEXT NOT NULL DEFAULT 'SingleStack'");
-        if kboot_ddd::is_err(added) { return added; }
-    }
-    let svc_ifam = kboot_orm::db_exec(db, "SELECT ip_families_json FROM k3s_services WHERE 0");
-    if kboot_ddd::is_err(svc_ifam) {
-        let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_services ADD COLUMN ip_families_json TEXT NOT NULL DEFAULT '[\"IPv4\"]'");
-        if kboot_ddd::is_err(added) { return added; }
-    }
-    let role_lbl = kboot_orm::db_exec(db, "SELECT labels_json FROM k3s_roles WHERE 0");
-    if kboot_ddd::is_err(role_lbl) {
-        let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_roles ADD COLUMN labels_json TEXT NOT NULL DEFAULT '{}'");
-        if kboot_ddd::is_err(added) { return added; }
-    }
-    let role_agg = kboot_orm::db_exec(db, "SELECT aggregation_json FROM k3s_roles WHERE 0");
-    if kboot_ddd::is_err(role_agg) {
-        let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_roles ADD COLUMN aggregation_json TEXT NOT NULL DEFAULT ''");
-        if kboot_ddd::is_err(added) { return added; }
-    }
-    let svc_ip6 = kboot_orm::db_exec(db, "SELECT cluster_ip6 FROM k3s_services WHERE 0");
-    if kboot_ddd::is_err(svc_ip6) {
-        let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_services ADD COLUMN cluster_ip6 TEXT NOT NULL DEFAULT ''");
-        if kboot_ddd::is_err(added) { return added; }
-    }
-    let as_cab = kboot_orm::db_exec(db, "SELECT ca_bundle_b64 FROM k3s_api_services WHERE 0");
-    if kboot_ddd::is_err(as_cab) {
-        let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_api_services ADD COLUMN ca_bundle_b64 TEXT NOT NULL DEFAULT ''");
-        if kboot_ddd::is_err(added) { return added; }
-    }
-    let as_ins = kboot_orm::db_exec(db, "SELECT insecure_skip_tls_verify FROM k3s_api_services WHERE 0");
-    if kboot_ddd::is_err(as_ins) {
-        let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_api_services ADD COLUMN insecure_skip_tls_verify INTEGER NOT NULL DEFAULT 0");
-        if kboot_ddd::is_err(added) { return added; }
-    }
+    let _ = kboot_orm::db_exec(db, "CREATE UNIQUE INDEX IF NOT EXISTS idx_k3s_co_single_ver ON k3s_custom_objects(group_name, plural, namespace, name)");
+    // Drop legacy cross-namespace global LoadBalancer port index & update k3s_listeners view (nodePorts only).
+    let _ = kboot_orm::db_exec(db, "DROP INDEX IF EXISTS k3s_lb_port");
+    let _ = kboot_orm::db_exec(db, "DROP VIEW IF EXISTS k3s_listeners; CREATE VIEW k3s_listeners AS SELECT node_port AS listen_port, id AS service_id FROM k3s_services WHERE node_port>0;");
 
     // One transaction publishes the complete schema and all bootstrap records.
-    let seed = kboot_orm::db_exec(db, """
+    let seed_sql = """
 WITH system(name) AS (VALUES ('default'),('kube-system'),('kube-public'),('kube-node-lease'))
 INSERT INTO k3s_namespaces (id,name,created_at_ms,updated_at_ms)
 SELECT 'ns_sys_'||name,name,strftime('%s','now')*1000,strftime('%s','now')*1000 FROM system WHERE true
@@ -957,7 +1038,11 @@ ON CONFLICT(name) DO NOTHING;
 INSERT INTO k3s_api_services (id,name,group_name,api_version,service_ns,service_name,service_port,group_priority,version_priority,rv,version,created_at_ms,updated_at_ms)
 VALUES ('as_metrics','v1beta1.metrics.k8s.io','metrics.k8s.io','v1beta1','kube-system','metrics-server',443,100,100,1,1,strftime('%s','now')*1000,strftime('%s','now')*1000)
 ON CONFLICT(name) DO NOTHING;
-""");
+""";
+    var seed_eff: u8[>..] = [];
+    if is_pg { pg_translate_seed_now(seed_sql, seed_eff); }
+    else { seed_eff.append(seed_sql); }
+    let seed = kboot_orm::db_exec(db, seed_eff[..]);
     if kboot_ddd::is_err(seed) { return seed; }
     let finish = kboot_orm::db_commit(db);
     committed = !kboot_ddd::is_err(finish);
@@ -1009,6 +1094,7 @@ fn enable_raft_durability(db: const kboot_orm::Db&) -> bool {
 // Bound per-connection SQLite page cache + WAL size and enforce per-connection Raft durability.
 fn configure_connection(db: const kboot_orm::Db&, cache_kib: i64 = 512, force_raft_durable: bool = false) -> bool {
     if db.driver[..] == "postgres" { return true; }
+    disable_wal_persist(db);
     let eff_kib = if cache_kib >= 128 && cache_kib <= 8192 { cache_kib } else { 512 };
     let prag = str("PRAGMA cache_size=-", eff_kib, "; PRAGMA journal_size_limit=8388608;");
     if kboot_ddd::is_err(kboot_orm::db_exec(db, prag[..])) { return false; }
@@ -1022,12 +1108,18 @@ fn shrink_conn_memory(db: const kboot_orm::Db&) {
     if db.driver[..] != "postgres" {
         let _ = kboot_orm::db_exec(db, "PRAGMA shrink_memory;");
     }
+    let _ = memory_abi::release_heap_pages(0);
 }
 
 // Prune tables that otherwise grow monotonically across 72h+ soak runs.
 fn prune_unbounded_tables(db: const kboot_orm::Db&, keep_outbox: i64 = 1024, keep_raft_log: i64 = 512, keep_dep_revs: i64 = 10) {
     if keep_outbox >= 0 {
-        let st, pe = kboot_orm::db_prepare(db, "DELETE FROM _kboot_outbox WHERE rowid <= COALESCE((SELECT MAX(rowid) FROM _kboot_outbox), 0) - ?");
+        let ob_sql: const u8[:] = if db.driver[..] == "postgres" {
+            "DELETE FROM _kboot_outbox WHERE event_id IN (SELECT event_id FROM _kboot_outbox ORDER BY created_at_ms DESC OFFSET ?)"
+        } else {
+            "DELETE FROM _kboot_outbox WHERE rowid <= COALESCE((SELECT MAX(rowid) FROM _kboot_outbox), 0) - ?"
+        };
+        let st, pe = kboot_orm::db_prepare(db, ob_sql);
         if !kboot_ddd::is_err(pe) {
             let _ = kboot_orm::sqlite_bind_int(st, 1, keep_outbox);
             let _ = kboot_orm::sqlite_step(st);
@@ -1082,6 +1174,7 @@ fn current_rv(db: const kboot_orm::Db&) -> i64 {
 }
 
 fn secure_secret_rewrite(db: const kboot_orm::Db&) -> bool {
+    if db.driver[..] == "postgres" { return true; }
     let stmt, err = kboot_orm::db_prepare(db,"PRAGMA secure_delete=ON");
     if kboot_ddd::is_err(err) { return false; }
     defer kboot_orm::sqlite_finalize(stmt);
@@ -1137,6 +1230,7 @@ fn secret_checkpoint_attempt(db: const kboot_orm::Db&, retries: i64, retry_busy:
 }
 
 fn truncate_secret_wal(db: const kboot_orm::Db&) -> bool {
+    if db.driver[..] == "postgres" { return true; }
     let started = clock_ns() / 1000000;
     var retries: i64 = 0;
     loop {
@@ -1149,19 +1243,27 @@ fn truncate_secret_wal(db: const kboot_orm::Db&) -> bool {
     }
 }
 
-// Opportunistically move WAL sync work off API writers. Escalates to TRUNCATE when WAL exceeds 4096 frames (~16 MiB).
+// Opportunistically move WAL sync work off API writers. Escalates on busy/partial PASSIVE or WAL > 4096 frames.
 fn checkpoint_idle(db: const kboot_orm::Db&) {
     if db.driver[..] != "postgres" && kboot_orm::orm_in_autocommit(db.handle) {
         let stmt, err = kboot_orm::db_prepare(db, "PRAGMA wal_checkpoint(PASSIVE)");
         if kboot_ddd::is_err(err) { return; }
+        var busy: i64 = 0;
         var frames: i64 = 0;
+        var copied: i64 = 0;
         if kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_ROW {
+            busy = kboot_orm::sqlite_col_int(stmt, 0);
             frames = kboot_orm::sqlite_col_int(stmt, 1);
+            copied = kboot_orm::sqlite_col_int(stmt, 2);
         }
         kboot_orm::sqlite_finalize(stmt);
-        if frames > 4096 {
+        if (frames > 1024 && busy == 0 && copied == frames) || frames > 4096 {
+            // Use a short busy_timeout so a pinned reader never causes TRUNCATE to stall API writers.
+            let _ = kboot_orm::db_exec(db, "PRAGMA busy_timeout=50;");
             let _ = kboot_orm::db_exec(db, "PRAGMA wal_checkpoint(TRUNCATE)");
+            let _ = kboot_orm::db_exec(db, "PRAGMA busy_timeout=5000;");
         }
         let _ = kboot_orm::db_exec(db, "PRAGMA incremental_vacuum(64); PRAGMA shrink_memory;");
+        let _ = memory_abi::release_heap_pages(0);
     }
 }

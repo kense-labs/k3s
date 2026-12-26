@@ -6,16 +6,16 @@ package {
 
 dependencies {
     knix_core = { git = "kense-labs/knix" ref = "29319fcb701f1b5284b2c62aa6b0b0b3739fa0da" }
-    krun_client = { git = "kense-labs/krun" ref = "a7f274e21ab0580dfcf375fb66990540fe28d3ef" }
+    krun_client = { git = "kense-labs/krun" ref = "f8e72b31187001655bb6deae21d2cad341a21b82" }
     kboot_ddd = { git = "kense-labs/kboot-ddd" ref = "main" }
     kboot_config = { git = "kense-labs/kboot-config" ref = "main" }
     kboot_validation = { git = "kense-labs/kboot-validation" ref = "main" }
     kboot_auth = { git = "kense-labs/kboot-auth" ref = "main" }
     kboot_http = { git = "kense-labs/kboot-http" ref = "main" }
-    kboot_orm = { git = "kense-labs/kboot-orm" ref = "eec385d0cc5683d49d8f7c2a1997fa912ec9f911" }
+    kboot_orm = { git = "kense-labs/kboot-orm" ref = "93b1b721b0ff6f65673e7edd7240dbf65051bc4e" }
     kboot_realtime = { git = "kense-labs/kboot-realtime" ref = "main" }
     kcli = { git = "kense-labs/kcli" ref = "main" }
-    crypto_tls = { git = "kense-labs/k-crypto-tls" ref = "9c6e47e36e4dde0d24b6977461d4690da0ced807" }
+    crypto_tls = { git = "kense-labs/k-crypto-tls" ref = "75cfb9393e48c7e9942491592bf053dfe2850308" }
 }
 
 test {

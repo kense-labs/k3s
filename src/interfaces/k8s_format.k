@@ -708,7 +708,8 @@ fn format_pod(p: const workload_ctx::PodAggregate&, out: u8[>..]&) {
             if gok && gv > 0 { pgen = gv; }
         }
     }
-    format(out, ",\"resourceVersion\":\"", p.meta.version, "\",\"generation\":", pgen, ",\"creationTimestamp\":\"", timestamp(p.meta.created_at_ms), "\"");
+    let pod_rv: i64 = if p.rv > 0 { p.rv } else { p.meta.version };
+    format(out, ",\"resourceVersion\":\"", pod_rv, "\",\"generation\":", pgen, ",\"creationTimestamp\":\"", timestamp(p.meta.created_at_ms), "\"");
     if p.deletion_timestamp_ms > 0 {
         let del_tgp = pod_wire::pod_grace_period_sec(p.extra[..]);
         format(out, ",\"deletionTimestamp\":\"", timestamp(p.deletion_timestamp_ms), "\",\"deletionGracePeriodSeconds\":", del_tgp);
@@ -749,6 +750,9 @@ fn format_pod(p: const workload_ctx::PodAggregate&, out: u8[>..]&) {
     }
     if p.annotations_json.len > 2 {
         out.append(",\"annotations\":"); out.append(p.annotations_json[..]);
+    }
+    if p.managed_fields_json.len > 2 && p.managed_fields_json[0] == '[' {
+        out.append(",\"managedFields\":"); out.append(p.managed_fields_json[..]);
     }
     if p.extra.len > 2 && find(p.extra[..], "\"_ownerRefs\":[") >= 0 {
         var on0: json::Node[>..] = []; var ob0: u8[>..] = [];
@@ -844,6 +848,17 @@ fn format_pod(p: const workload_ctx::PodAggregate&, out: u8[>..]&) {
     let is_init = is_running || p.phase[..] == "Succeeded";
     let unready_vol = !is_ready && is_sched && p.deletion_timestamp_ms == 0 && p.phase[..] != "Succeeded" && p.phase[..] != "Failed" &&
                       find(p.extra[..], "\"volumes\"") >= 0;
+    if p.phase[..] == "Pending" && p.extra.len > 2 && find(p.extra[..], "\"_nominatedNodeName\":") >= 0 {
+        var nnn_n: json::Node[>..] = []; var nnn_b: u8[>..] = [];
+        let nnn_r, nnn_e = json::parse(p.extra[..], nnn_n, nnn_b);
+        if nnn_e.len == 0 && nnn_r {
+            let nnn_s, nnn_ok = json::as_string(json::member(nnn_r, "_nominatedNodeName"));
+            if nnn_ok && nnn_s.len > 0 {
+                out.append(",\"nominatedNodeName\":");
+                json::format_string(out, nnn_s);
+            }
+        }
+    }
     out.append(",\"conditions\":[{\"type\":\"PodReadyToStartContainers\",\"status\":");
     out.append(if is_ready { "\"True\"" } else { "\"False\"" });
     format(out, ",\"lastTransitionTime\":\"", timestamp(p.meta.updated_at_ms), "\",\"observedGeneration\":", pgen, "},{\"type\":\"Initialized\",\"status\":");
@@ -1310,7 +1325,12 @@ fn format_secret(s: const config_ctx::SecretAggregate&, data_json: const u8[:], 
     out.append(",\"uid\":");
     json::format_string(out, s.meta.id[..]);
     if s.labels_json.len > 2 { format(out,",\"labels\":",s.labels_json[..]); }
-    format(out, ",\"resourceVersion\":\"", s.meta.version, "\",\"creationTimestamp\":\"", timestamp(s.meta.created_at_ms), "\"}");
+    if s.annotations_json.len > 2 && s.annotations_json[0] == '{' { format(out, ",\"annotations\":", s.annotations_json[..]); }
+    if s.finalizers_json.len > 2 && s.finalizers_json[0] == '[' { format(out, ",\"finalizers\":", s.finalizers_json[..]); }
+    if s.owner_refs_json.len > 2 && s.owner_refs_json[0] == '[' { format(out, ",\"ownerReferences\":", s.owner_refs_json[..]); }
+    if s.managed_fields_json.len > 2 && s.managed_fields_json[0] == '[' { format(out, ",\"managedFields\":", s.managed_fields_json[..]); }
+    let sec_rv: i64 = if s.rv > 0 { s.rv } else { s.meta.version };
+    format(out, ",\"resourceVersion\":\"", sec_rv, "\",\"creationTimestamp\":\"", timestamp(s.meta.created_at_ms), "\"}");
     if s.immutable { out.append(",\"immutable\":true"); }
     out.append(",\"type\":");
     json::format_string(out, s.secret_type[..]);

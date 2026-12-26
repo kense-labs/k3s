@@ -83,6 +83,14 @@ SCOPES = {
     "raft_ctx::raft_follower_commit_bound": ("raft_follower_commit_bound", ("monotonic", "bounded_by_staged", "bounded_by_leader")),
     "workload_ctx::deployment_rollout_budget": ("deployment_rollout_budget", ("non_negative", "bounded_stale", "zero_unavail_single", "recreate_full")),
     "workload_ctx::statefulset_scaledown_unready_excess": ("statefulset_scaledown_unready_excess", ("terminating_blocks", "excess_allowed", "lower_requires_ready")),
+    "workload_ctx::mount_byte_safe": ("mount_byte_safe", ("no_ctrl", "no_del", "exact")),
+    "enterprise_ctx::rbac_bind_kind_valid": ("rbac_bind_kind_valid", ("rejects_empty", "rejects_both", "cluster_only_cluster_role", "exact")),
+    "enterprise_ctx::subresource_write_scoped": ("subresource_write_scoped", ("status_blocks_spec", "status_blocks_meta", "approval_blocks_spec", "approval_blocks_meta", "exact")),
+    "enterprise_ctx::sa_token_audience_ok": ("sa_token_audience_ok", ("aud_must_match", "uid_must_match", "exact")),
+    "enterprise_ctx::webhook_ip_allowed": ("webhook_ip_allowed", ("requires_https", "blocks_link_local", "blocks_metadata", "blocks_unspec", "loopback_gated", "exact")),
+    "cluster_ctx::relay_node_grant_matches": ("relay_node_grant_matches", ("requires_node_role", "requires_bound_identity", "requires_match", "exact")),
+    "raft_ctx::staged_apply_term_match": ("staged_apply_term_match", ("requires_file", "requires_hash", "requires_index_match", "requires_term_match", "exact")),
+    "raft_ctx::lease_window_safe": ("lease_window_safe", ("positive", "strict_margin", "exact")),
 }
 
 

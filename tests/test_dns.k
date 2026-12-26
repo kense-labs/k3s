@@ -33,7 +33,12 @@ fn check(db: const kboot_orm::Db&, prefix: const u8[:], kind: u8, rc: u8, port: 
     } else if rc == 0 && kind == 1 && prefix.len == 0 {
         let expected: u8[4] = [10,43,0,10];
         assert(ans[7] == 1 && ans[p+12..] == expected[..]);
-    } else { assert(ans[7] == 0 && ans.len == p); }
+    } else if rc == 2 {
+        assert(ans[7] == 0 && ans[9] == 0 && ans.len == p);
+    } else {
+        // RFC 2308 negative caching: NXDOMAIN / NODATA carry 1 cluster SOA authority RR.
+        assert(ans[7] == 0 && ans[9] == 1 && ans.len > p);
+    }
     assert(!net_services::build_dns_response(db,q[..p-1],ans));
 }
 

@@ -187,7 +187,7 @@ fn publish_snapshot(db: const kboot_orm::Db&, dst_file: const u8[:], saving: boo
         let _ = delete_file(tmp_dst[..]);
         return kboot_ddd::err_infra("snapshot_failed", "SQLite online VACUUM INTO snapshot failed");
     }
-    if (migrating && stat_kind(dst_file,false) != 0) || !snapshot_keys_match(tmp_dst[..]) || (!saving && file_exists(dst_file) &&
+    if (migrating && stat_kind(dst_file,false) != 0) || !snapshot_keys_match(tmp_dst[..]) || (saving && file_exists(dst_file) &&
        stat_size(dst_file,true) > 0 && !snapshot_keys_match(dst_file)) {
         let _ = delete_file(tmp_dst[..]);
         return kboot_ddd::err_infra("snapshot_failed","snapshot Secret key verification failed");
@@ -713,6 +713,73 @@ fn jwt_sign_es256(sec1_key: const u8[:], kid: const u8[:], payload_json: const u
     return true;
 }
 
+fn b64url_decode(src: const u8[:], out: u8[>..]&) -> bool {
+    out.clear();
+    var std_b64: u8[>..] = [];
+    for i in src.len {
+        let c = src[i];
+        if c == '-' { std_b64.push('+'); }
+        else if c == '_' { std_b64.push('/'); }
+        else if c == '\r' || c == '\n' || c == ' ' { return false; }
+        else { std_b64.push(c); }
+    }
+    while (std_b64.len % 4) != 0 { std_b64.push('='); }
+    return base64::decode(out, std_b64[..]);
+}
+
+fn append_der_int_32(val: const u8[:], out: u8[>..]&) {
+    var p: i64 = 0;
+    while p < 31 && val[p] == 0 { p += 1; }
+    let need_zero = (val[p] & 0x80) != 0;
+    let ilen = (32 - p) + (if need_zero { 1 } else { 0 });
+    out.push(0x02);
+    out.push(ilen as! u8);
+    if need_zero { out.push(0x00); }
+    out.append(val[p..32]);
+}
+
+// Verify an ES256 compact JWS using a 121-byte P-256 SEC1 key (uses its embedded 65-byte uncompressed public key).
+fn jwt_verify_es256(sec1_key: const u8[:], tok: const u8[:], now_sec: i64, claims_out: u8[>..]&) -> bool {
+    claims_out.clear();
+    if sec1_key.len != 121 || tok.len < 20 || tok.len > 8192 { return false; }
+    let d1 = find(tok, ".");
+    if d1 <= 0 || d1 + 1 >= tok.len { return false; }
+    let d2_rel = find(tok[d1 + 1..], ".");
+    if d2_rel <= 0 { return false; }
+    let d2 = d1 + 1 + d2_rel;
+    if d2 + 1 >= tok.len || find(tok[d2 + 1..], ".") >= 0 { return false; }
+    var hdr_b: u8[>..] = [];
+    if !b64url_decode(tok[..d1], hdr_b) || find(hdr_b[..], "\"ES256\"") < 0 { return false; }
+    var sig_rs: u8[>..] = [];
+    if !b64url_decode(tok[d2 + 1..], sig_rs) || sig_rs.len != 64 { return false; }
+    var ints: u8[>..] = [];
+    append_der_int_32(sig_rs[0..32], ints);
+    append_der_int_32(sig_rs[32..64], ints);
+    var der_sig: u8[>..] = [];
+    der_sig.push(0x30);
+    der_sig.push(ints.len as! u8);
+    der_sig.append(ints[..]);
+    if !crypto_tls::ecdsa_verify_p256(sec1_key[56..121], tok[..d2], der_sig[..]) { return false; }
+    if !b64url_decode(tok[d1 + 1..d2], claims_out) || claims_out.len < 2 { claims_out.clear(); return false; }
+    var cn: json::Node[>..] = []; var cb: u8[>..] = [];
+    let root, err = json::parse(claims_out[..], cn, cb);
+    if err.len != 0 || !root { claims_out.clear(); return false; }
+    let exp_v, has_exp = json::as_i64(json::member(root, "exp"));
+    if !has_exp || exp_v <= now_sec { claims_out.clear(); return false; }
+    let nbf_v, has_nbf = json::as_i64(json::member(root, "nbf"));
+    if has_nbf && nbf_v > now_sec + 60 { claims_out.clear(); return false; }
+    return true;
+}
+
+fn http_path_safe(p: const u8[:]) -> bool {
+    if p.len == 0 || p.len > 4096 || p[0] != '/' { return false; }
+    for i in p.len {
+        let c = p[i];
+        if c <= 32 || c == 127 { return false; }
+    }
+    return true;
+}
+
 // Emit an RFC 7517 JWKS JSON document for a 65-byte uncompressed P-256 public key.
 fn p256_jwk_json(pub65: const u8[:], kid: const u8[:], out: u8[>..]&) {
     out.clear();
@@ -1003,12 +1070,50 @@ fn parse_https_url(url: const u8[:], host_out: u8[>..]&, port_out: i32&) -> bool
     return host_out.len > 0;
 }
 
+fn parse_content_type(hdr: const u8[:], ct_out: u8[>..]&) {
+    ct_out.clear();
+    var pos: i64 = 0;
+    while pos < hdr.len {
+        var end = pos;
+        while end < hdr.len && hdr[end] != '\n' { end += 1; }
+        let line = hdr[pos..end];
+        if line.len >= 13 {
+            var is_ct = true;
+            let pfx = "content-type:";
+            for j in 13 {
+                var c = line[j];
+                if c >= 'A' && c <= 'Z' { c += 32; }
+                if c != pfx[j] { is_ct = false; break; }
+            }
+            if is_ct {
+                let v = trim(line[13..]);
+                if v.len > 0 && v.len <= 128 { ct_out.append(v); }
+                return;
+            }
+        }
+        pos = end + 1;
+    }
+}
+
 fn https_request(host: const u8[:], port: i32, ca_cert_path: const u8[:],
                  method: const u8[:], path: const u8[:], bearer: const u8[:],
                  body: const u8[:], status_out: i32&, resp_out: u8[>..]&,
                  extra_headers: const u8[:] = "", timeout_ms: i32 = 10000) -> kboot_ddd::DomainError {
+    var ct_ign: u8[>..] = [];
+    return https_request_with_ct(host, port, ca_cert_path, method, path, bearer, body, status_out, resp_out, ct_ign, extra_headers, timeout_ms);
+}
+
+fn https_request_with_ct(host: const u8[:], port: i32, ca_cert_path: const u8[:],
+                         method: const u8[:], path: const u8[:], bearer: const u8[:],
+                         body: const u8[:], status_out: i32&, resp_out: u8[>..]&,
+                         ct_out: u8[>..]&,
+                         extra_headers: const u8[:] = "", timeout_ms: i32 = 10000) -> kboot_ddd::DomainError {
     resp_out.clear();
+    ct_out.clear();
     status_out = 0;
+    if !http_path_safe(path) {
+        return kboot_ddd::err_validation("path", "invalid HTTP request path");
+    }
     var ca_der: u8[>..] = [];
     var alt_ca_der: u8[>..] = [];
     if ca_cert_path.len > 0 {
@@ -1087,34 +1192,45 @@ fn https_request(host: const u8[:], port: i32, ca_cert_path: const u8[:],
         let sc, ok = parse_int(raw[sp + 1..sp + 4]);
         if ok { status_out = sc as! i32; }
     }
+    parse_content_type(raw[..hdr_end], ct_out);
     resp_out.append(raw[hdr_end + 4..]);
     let _ = crypto_tls::shutdown(fd, ch);
     return kboot_ddd::ok_err();
 }
 
 // Perform an HTTPS request over an already-connected TCP socket with optional DER CA and chunked support.
-fn decode_chunked_body(raw: const u8[:], out: u8[>..]&) {
+fn decode_chunked_body_checked(raw: const u8[:], out: u8[>..]&) -> bool {
     var pos: i64 = 0;
     while pos < raw.len {
         let crlf = find(raw[pos..], "\r\n");
-        if crlf <= 0 { break; }
+        if crlf <= 0 { return false; }
         let hex_line = trim(raw[pos..pos + crlf]);
         let semi = find(hex_line, ";");
         let hex_s = if semi >= 0 { hex_line[..semi] } else { hex_line };
+        if hex_s.len == 0 { return false; }
         var sz: i64 = 0;
         for ch in hex_s {
-            let v: i64 = if ch >= '0' && ch <= '9' { (ch - '0') as i64 }
-                         else if ch >= 'a' && ch <= 'f' { (ch - 'a' + 10) as i64 }
-                         else if ch >= 'A' && ch <= 'F' { (ch - 'A' + 10) as i64 }
+            let v: i64 = if ch >= '0' && ch <= '9' { ch - '0' }
+                         else if ch >= 'a' && ch <= 'f' { ch - 'a' + 10 }
+                         else if ch >= 'A' && ch <= 'F' { ch - 'A' + 10 }
                          else { -1 };
-            if v < 0 { break; }
+            if v < 0 || sz > 268435456 { return false; }
             sz = sz * 16 + v;
         }
         pos += crlf + 2;
-        if sz <= 0 || pos + sz > raw.len { break; }
+        if sz == 0 {
+            return pos + 2 <= raw.len && raw[pos] == '\r' && raw[pos + 1] == '\n';
+        }
+        if pos + sz + 2 > raw.len { return false; }
         out.append(raw[pos..pos + sz]);
+        if raw[pos + sz] != '\r' || raw[pos + sz + 1] != '\n' { return false; }
         pos += sz + 2;
     }
+    return false;
+}
+
+fn decode_chunked_body(raw: const u8[:], out: u8[>..]&) {
+    let _ = decode_chunked_body_checked(raw, out);
 }
 
 fn https_request_on_fd(fd: i64, sni_host: const u8[:], port: i32, ca_der: const u8[:],
@@ -1123,6 +1239,9 @@ fn https_request_on_fd(fd: i64, sni_host: const u8[:], port: i32, ca_der: const 
                        extra_headers: const u8[:] = "") -> kboot_ddd::DomainError {
     resp_out.clear();
     status_out = 0;
+    if !http_path_safe(path) {
+        return kboot_ddd::err_validation("path", "invalid HTTP request path");
+    }
     let _ = net::set_timeout(fd, timeout_ms, timeout_ms);
     let eff_host: const u8[:] = if sni_host.len > 0 { sni_host } else { "localhost" };
     var ch = crypto_tls::Channel { .. };

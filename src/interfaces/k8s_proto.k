@@ -366,7 +366,28 @@ fn decode_duration(buf: const u8[:], out: u8[>..]&) -> bool {
         }
     }
     out.push('"');
-    format(out, ns / 1000000000);
+    var abs_ns = ns;
+    if abs_ns < 0 {
+        out.push('-');
+        abs_ns = -abs_ns;
+    }
+    let secs = abs_ns / 1000000000;
+    let rem_ns = abs_ns % 1000000000;
+    format(out, secs);
+    if rem_ns > 0 {
+        out.push('.');
+        var digits: u8[9] = ['0'; 9];
+        var v = rem_ns;
+        var idx: i64 = 8;
+        while idx >= 0 {
+            digits[idx] = ('0' as i64 + (v % 10)) as! u8;
+            v = v / 10;
+            idx -= 1;
+        }
+        var last_nz: i64 = 8;
+        while last_nz > 0 && digits[last_nz] == '0' { last_nz -= 1; }
+        for k in (last_nz + 1) { out.push(digits[k]); }
+    }
     out.append("s\"");
     return true;
 }
@@ -660,9 +681,23 @@ fn tag_seen(seen: const u32[:], cnt: i64, t: u32) -> bool {
     return false;
 }
 
+// Protobuf wire spec: repeated scalar tags use last-wins merge semantics.
+fn has_later_tag(buf: const u8[:], start_p: i64, target_tag: u32) -> bool {
+    var q = start_p;
+    while q < buf.len {
+        let qt, qwt, qn, qok = krun_cri::pb_read_tag(buf, q, buf.len);
+        if !qok { return false; }
+        if qt == target_tag { return true; }
+        let np, sok = krun_cri::pb_skip_field(buf, qn, buf.len, qwt, 1);
+        if !sok { return false; }
+        q = np;
+    }
+    return false;
+}
+
 recursive fn decode_msg_fields(buf: const u8[:], mid: i32, out: u8[>..]&, first: bool&, depth: i32) -> bool {
     if depth > 24 { return false; }
-    var seen_fields: u32[64] = [0; 64];
+    var seen_fields: u32[256] = [0; 256];
     var seen_cnt: i64 = 0;
     var p: i64 = 0;
     while p < buf.len {
@@ -674,11 +709,6 @@ recursive fn decode_msg_fields(buf: const u8[:], mid: i32, out: u8[>..]&, first:
             if !sok { return false; }
             p = np;
             continue;
-        }
-        if !f.rep && !is_map_kind(f.kind) {
-            if seen_cnt >= 64 || tag_seen(seen_fields[..], seen_cnt, tag) { return false; }
-            seen_fields[seen_cnt] = tag;
-            seen_cnt += 1;
         }
         if f.kind == K_INLINE {
             if wt != krun_cri::PB_WIRE_BYTES { return false; }
@@ -695,7 +725,7 @@ recursive fn decode_msg_fields(buf: const u8[:], mid: i32, out: u8[>..]&, first:
                 p = np;
                 continue;
             }
-            if seen_cnt >= 64 { return false; }
+            if seen_cnt >= 256 { return false; }
             seen_fields[seen_cnt] = tag; seen_cnt += 1;
             if !first { out.push(','); }
             first = false;
@@ -763,7 +793,16 @@ recursive fn decode_msg_fields(buf: const u8[:], mid: i32, out: u8[>..]&, first:
             p = np;
             continue;
         }
-        // Single scalar or nested message field: skip Go omitempty zero-values (matching encoding/json)
+        // Single scalar or nested message field: apply Protobuf last-wins semantics for repeated tags.
+        {
+            let np_skip, sok_l = krun_cri::pb_skip_field(buf, next, buf.len, wt, 1);
+            if !sok_l { return false; }
+            if has_later_tag(buf, np_skip, tag) {
+                p = np_skip;
+                continue;
+            }
+        }
+        // Skip Go omitempty zero-values (matching encoding/json)
         if f.omit {
             if f.kind == K_STR && wt == krun_cri::PB_WIRE_BYTES {
                 let _, ln, np, bok = krun_cri::pb_read_bytes_range(buf, next, buf.len);

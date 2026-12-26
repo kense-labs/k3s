@@ -59,14 +59,37 @@ def verify(api, sock, names):
 
 
 def server_resources(pid):
-    """Sample the control plane separately from the sandbox processes."""
+    """Sample the control plane, cgroup memory, and child krun processes."""
     proc = Path("/proc") / str(pid)
     if not Path("/proc/self/status").exists():
         return {}
     status = dict(line.split(":", 1) for line in (proc/"status").read_text().splitlines())
-    return dict(server_rss_kib=int(status["VmRSS"].split()[0]),
-                server_threads=int(status["Threads"]),
-                server_fds=sum(1 for _ in (proc/"fd").iterdir()))
+    out = dict(server_rss_kib=int(status["VmRSS"].split()[0]),
+               server_anon_kib=int(status.get("RssAnon", "0").split()[0]),
+               server_file_kib=int(status.get("RssFile", "0").split()[0]),
+               server_threads=int(status["Threads"]),
+               server_fds=sum(1 for _ in (proc/"fd").iterdir()))
+    cg = Path("/sys/fs/cgroup/memory.current")
+    if cg.exists():
+        try:
+            out["cgroup_mem_kib"] = int(cg.read_text().strip()) // 1024
+        except OSError:
+            pass
+    krun_rss = 0
+    krun_fds = 0
+    for child in Path("/proc").iterdir():
+        if not child.name.isdigit():
+            continue
+        try:
+            st = dict(line.split(":", 1) for line in (child/"status").read_text().splitlines())
+            if int(st.get("PPid", "0").strip()) == pid:
+                krun_rss += int(st.get("VmRSS", "0").split()[0])
+                krun_fds += sum(1 for _ in (child/"fd").iterdir())
+        except OSError:
+            pass
+    out["krun_rss_kib"] = krun_rss
+    out["krun_fds"] = krun_fds
+    return out
 
 
 def run(root, replicas, duration, pause):

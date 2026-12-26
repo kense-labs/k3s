@@ -29,6 +29,7 @@ import src.infrastructure.runtime_host;
 import src.infrastructure.tls_pki;
 import src.infrastructure.snapshot_io;
 import src.infrastructure.net_services;
+import src.infrastructure.http2_codec;
 import src.application.raft_cluster;
 import src.infrastructure.node_relay;
 import src.application.apiserver_service;
@@ -170,7 +171,9 @@ let F_MIGRATION_OUTPUT: i64 = 85;
 let F_SERVER_DNS_PORT: i64 = 86;
 let F_CRI_MODE: i64 = 87;
 let F_REJECT_V1: i64 = 88;
-let CLI_FLAGS: const kcli::FlagSpec[89] = [
+let F_ALLOW_HOST_PATH: i64 = 89;
+let F_INGRESS_TLS_PORT: i64 = 90;
+let CLI_FLAGS: const kcli::FlagSpec[91] = [
     kcli::FlagSpec { name: "data-dir", short: 'd', kind: kcli::KIND_TEXT, value_name: "DIR", default_value: "./k3s-data", has_default: true, inherit: true, summary: "Cluster state directory (DB, TLS PKI, local-path storage)" },
     kcli::FlagSpec { name: "db", kind: kcli::KIND_TEXT, value_name: "PATH", inherit: true, summary: "Explicit SQLite WAL database path (defaults to <data-dir>/state.db)" },
     kcli::FlagSpec { name: "container-runtime-endpoint", kind: kcli::KIND_TEXT, value_name: "PATH", inherit: true, summary: "Connect to an existing krun CRI v1 Unix socket (krun only)" },
@@ -260,6 +263,8 @@ let CLI_FLAGS: const kcli::FlagSpec[89] = [
     kcli::FlagSpec { command: CMD_AGENT, name: "server-dns-port", kind: kcli::KIND_INTEGER, value_name: "PORT", default_value: "10053", has_default: true, summary: "Forward agent DNS to the remote server --dns-port" },
     kcli::FlagSpec { inherit: true, name: "container-runtime-mode", kind: kcli::KIND_TEXT, value_name: "MODE", default_value: "krun", has_default: true, summary: "CRI runtime mode: krun (default strict krun) or cri (standard CRI v1 e.g. containerd)" },
     kcli::FlagSpec { inherit: true, name: "secrets-encryption-reject-v1", summary: "Reject legacy k3s:enc:v1 secret envelopes (require ChaCha20-Poly1305 AEAD+AAD v2)" },
+    kcli::FlagSpec { inherit: true, name: "allow-host-path-prefix", kind: kcli::KIND_TEXT, value_name: "PREFIXES", summary: "Comma-separated absolute path prefixes permitted for hostPath mounts/creation" },
+    kcli::FlagSpec { command: CMD_SERVER, name: "ingress-tls-port", kind: kcli::KIND_INTEGER, value_name: "PORT", default_value: "0", has_default: true, summary: "Enable built-in L7 HTTPS (TLS 1.3 + SNI) Ingress reverse proxy on this port" },
 ];
 
 fn cli_get(app: const kcli::AppSpec&, inv: const kcli::Invocation&, fid: i64) -> const u8[:] {
@@ -676,16 +681,20 @@ fn fetch_cluster_cacert(srv_url: const u8[:], dst_path: const u8[:], raw_token: 
         let sep = find(rt, "::");
         if sep > 3 { expected_hash.append(rt[3..sep]); }
     }
+    // Fail closed against active MITM: never trust an unverified CA over `curl -k` unless pinned by 64-hex SHA-256 in K10<hash>:: token.
+    if expected_hash.len != 64 { return false; }
+    for hc in expected_hash[..] {
+        let is_hex = (hc >= '0' && hc <= '9') || (hc >= 'a' && hc <= 'f') || (hc >= 'A' && hc <= 'F');
+        if !is_hex { return false; }
+    }
     let deadline = clock_ns() + 30000000000;
     for _ in 60 {
         var body: u8[>..] = [];
         let query: const u8[:][5] = [curl_bin[..], "-ksSf", "--max-time", "3", url[..]];
         if ip_query(query[..], body, deadline) && find(body[..], "BEGIN CERTIFICATE") >= 0 {
-            if expected_hash.len == 64 {
-                var got_hash: u8[>..] = [];
-                kboot_auth::sha256_hex(body[..], got_hash);
-                if got_hash[..] != expected_hash[..] { return false; }
-            }
+            var got_hash: u8[>..] = [];
+            kboot_auth::sha256_hex(body[..], got_hash);
+            if !auth_middleware::ct_str_eq(got_hash[..], expected_hash[..]) { return false; }
             let slash = rfind(dst_path, "/");
             if slash > 0 { let _ = tls_pki::mkdir_p(dst_path[..slash]); }
             return tls_pki::write_file_text(dst_path, body[..]);
@@ -721,28 +730,29 @@ fn seed_default_system_manifests(data_dir: const u8[:]) {
     let _ = tls_pki::mkdir_p(mdir[..]);
     let rbac = str(mdir[..], "/k3s-addons-rbac.yaml");
     if !file_exists(rbac[..]) {
+        // Least-privilege per-addon ServiceAccounts & ClusterRoles (never grant cluster-admin to kube-system:default).
         let _ = tls_pki::write_file_text(rbac[..],
-            "apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRole\nmetadata:\n  name: k3s-system-addons\nrules:\n- apiGroups: [\"*\"]\n  resources: [\"*\"]\n  verbs: [\"*\"]\n---\napiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRoleBinding\nmetadata:\n  name: k3s-kube-system-default-admin\nroleRef:\n  apiGroup: rbac.authorization.k8s.io\n  kind: ClusterRole\n  name: k3s-system-addons\nsubjects:\n- kind: ServiceAccount\n  name: default\n  namespace: kube-system\n");
+            "apiVersion: v1\nkind: ServiceAccount\nmetadata:\n  name: coredns\n  namespace: kube-system\n---\napiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRole\nmetadata:\n  name: system:coredns\nrules:\n- apiGroups: [\"\"]\n  resources: [\"endpoints\", \"services\", \"pods\", \"namespaces\"]\n  verbs: [\"list\", \"watch\"]\n- apiGroups: [\"discovery.k8s.io\"]\n  resources: [\"endpointslices\"]\n  verbs: [\"list\", \"watch\"]\n---\napiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRoleBinding\nmetadata:\n  name: system:coredns\nroleRef:\n  apiGroup: rbac.authorization.k8s.io\n  kind: ClusterRole\n  name: system:coredns\nsubjects:\n- kind: ServiceAccount\n  name: coredns\n  namespace: kube-system\n---\napiVersion: v1\nkind: ServiceAccount\nmetadata:\n  name: local-path-provisioner-service-account\n  namespace: kube-system\n---\napiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRole\nmetadata:\n  name: local-path-provisioner-role\nrules:\n- apiGroups: [\"\"]\n  resources: [\"nodes\", \"persistentvolumeclaims\", \"configmaps\", \"pods\", \"pods/log\"]\n  verbs: [\"get\", \"list\", \"watch\"]\n- apiGroups: [\"\"]\n  resources: [\"persistentvolumes\"]\n  verbs: [\"get\", \"list\", \"watch\", \"create\", \"patch\", \"update\", \"delete\"]\n- apiGroups: [\"storage.k8s.io\"]\n  resources: [\"storageclasses\"]\n  verbs: [\"get\", \"list\", \"watch\"]\n- apiGroups: [\"\"]\n  resources: [\"events\"]\n  verbs: [\"create\", \"patch\"]\n---\napiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRoleBinding\nmetadata:\n  name: local-path-provisioner-bind\nroleRef:\n  apiGroup: rbac.authorization.k8s.io\n  kind: ClusterRole\n  name: local-path-provisioner-role\nsubjects:\n- kind: ServiceAccount\n  name: local-path-provisioner-service-account\n  namespace: kube-system\n---\napiVersion: v1\nkind: ServiceAccount\nmetadata:\n  name: metrics-server\n  namespace: kube-system\n---\napiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRole\nmetadata:\n  name: system:metrics-server\nrules:\n- apiGroups: [\"\"]\n  resources: [\"nodes/metrics\", \"pods\", \"nodes\"]\n  verbs: [\"get\", \"list\", \"watch\"]\n---\napiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRoleBinding\nmetadata:\n  name: system:metrics-server\nroleRef:\n  apiGroup: rbac.authorization.k8s.io\n  kind: ClusterRole\n  name: system:metrics-server\nsubjects:\n- kind: ServiceAccount\n  name: metrics-server\n  namespace: kube-system\n---\napiVersion: v1\nkind: ServiceAccount\nmetadata:\n  name: traefik\n  namespace: kube-system\n---\napiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRole\nmetadata:\n  name: traefik-kube-system\nrules:\n- apiGroups: [\"\"]\n  resources: [\"services\", \"endpoints\"]\n  verbs: [\"get\", \"list\", \"watch\"]\n- apiGroups: [\"networking.k8s.io\", \"extensions\"]\n  resources: [\"ingresses\", \"ingressclasses\"]\n  verbs: [\"get\", \"list\", \"watch\"]\n- apiGroups: [\"networking.k8s.io\"]\n  resources: [\"ingresses/status\"]\n  verbs: [\"update\"]\n---\napiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRoleBinding\nmetadata:\n  name: traefik-kube-system\nroleRef:\n  apiGroup: rbac.authorization.k8s.io\n  kind: ClusterRole\n  name: traefik-kube-system\nsubjects:\n- kind: ServiceAccount\n  name: traefik\n  namespace: kube-system\n");
     }
     let cd = str(mdir[..], "/coredns.yaml");
     if !file_exists(cd[..]) {
         let _ = tls_pki::write_file_text(cd[..],
-            "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: coredns\n  namespace: kube-system\ndata:\n  Corefile: |\n    .:53 {\n        errors\n        health\n        ready\n        kubernetes cluster.local in-addr.arpa ip6.arpa {\n          pods insecure\n          fallthrough in-addr.arpa ip6.arpa\n        }\n        forward . /etc/resolv.conf\n        cache 30\n        loop\n        reload\n        loadbalance\n    }\n---\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: coredns\n  namespace: kube-system\n  labels:\n    k8s-app: kube-dns\nspec:\n  replicas: 1\n  selector:\n    matchLabels:\n      k8s-app: kube-dns\n  template:\n    metadata:\n      labels:\n        k8s-app: kube-dns\n    spec:\n      dnsPolicy: Default\n      containers:\n      - name: coredns\n        image: rancher/mirrored-coredns-coredns:1.15.0\n        args: [\"-conf\", \"/etc/coredns/Corefile\"]\n        volumeMounts:\n        - name: config-volume\n          mountPath: /etc/coredns\n          readOnly: true\n        ports:\n        - containerPort: 53\n          name: dns\n          protocol: UDP\n        - containerPort: 53\n          name: dns-tcp\n          protocol: TCP\n        readinessProbe:\n          httpGet:\n            path: /ready\n            port: 8181\n            scheme: HTTP\n      volumes:\n      - name: config-volume\n        configMap:\n          name: coredns\n---\napiVersion: v1\nkind: Service\nmetadata:\n  name: kube-dns\n  namespace: kube-system\n  labels:\n    k8s-app: kube-dns\nspec:\n  selector:\n    k8s-app: kube-dns\n  clusterIP: 10.43.0.10\n  ports:\n  - name: dns\n    port: 53\n    protocol: UDP\n  - name: dns-tcp\n    port: 53\n    protocol: TCP\n");
+            "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: coredns\n  namespace: kube-system\ndata:\n  Corefile: |\n    .:53 {\n        errors\n        health\n        ready\n        kubernetes cluster.local in-addr.arpa ip6.arpa {\n          pods insecure\n          fallthrough in-addr.arpa ip6.arpa\n        }\n        forward . /etc/resolv.conf\n        cache 30\n        loop\n        reload\n        loadbalance\n    }\n---\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: coredns\n  namespace: kube-system\n  labels:\n    k8s-app: kube-dns\nspec:\n  replicas: 1\n  selector:\n    matchLabels:\n      k8s-app: kube-dns\n  template:\n    metadata:\n      labels:\n        k8s-app: kube-dns\n    spec:\n      serviceAccountName: coredns\n      dnsPolicy: Default\n      containers:\n      - name: coredns\n        image: rancher/mirrored-coredns-coredns:1.15.0\n        args: [\"-conf\", \"/etc/coredns/Corefile\"]\n        volumeMounts:\n        - name: config-volume\n          mountPath: /etc/coredns\n          readOnly: true\n        ports:\n        - containerPort: 53\n          name: dns\n          protocol: UDP\n        - containerPort: 53\n          name: dns-tcp\n          protocol: TCP\n        readinessProbe:\n          httpGet:\n            path: /ready\n            port: 8181\n            scheme: HTTP\n      volumes:\n      - name: config-volume\n        configMap:\n          name: coredns\n---\napiVersion: v1\nkind: Service\nmetadata:\n  name: kube-dns\n  namespace: kube-system\n  labels:\n    k8s-app: kube-dns\nspec:\n  selector:\n    k8s-app: kube-dns\n  clusterIP: 10.43.0.10\n  ports:\n  - name: dns\n    port: 53\n    protocol: UDP\n  - name: dns-tcp\n    port: 53\n    protocol: TCP\n");
     }
     let lp = str(mdir[..], "/local-storage.yaml");
     if !file_exists(lp[..]) {
         let _ = tls_pki::write_file_text(lp[..],
-            "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: local-path-config\n  namespace: kube-system\ndata:\n  config.json: |\n    {\"nodePathMap\":[{\"node\":\"DEFAULT_PATH_FOR_NON_LISTED_NODES\",\"paths\":[\"/var/lib/rancher/k3s/storage\"]}]}\n  setup: |\n    #!/bin/sh\n    set -eu\n    mkdir -m 0777 -p \"${VOL_DIR}\"\n    chmod 700 \"${VOL_DIR}/..\"\n  teardown: |\n    #!/bin/sh\n    set -eu\n    rm -rf \"${VOL_DIR}\"\n  helperPod.yaml: |\n    apiVersion: v1\n    kind: Pod\n    metadata:\n      name: helper-pod\n    spec:\n      containers:\n      - name: helper-pod\n        image: rancher/mirrored-library-busybox:1.38.0\n        imagePullPolicy: IfNotPresent\n---\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: local-path-provisioner\n  namespace: kube-system\n  labels:\n    app: local-path-provisioner\nspec:\n  replicas: 1\n  selector:\n    matchLabels:\n      app: local-path-provisioner\n  template:\n    metadata:\n      labels:\n        app: local-path-provisioner\n    spec:\n      containers:\n      - name: local-path-provisioner\n        image: rancher/local-path-provisioner:v0.0.37\n        command: [\"local-path-provisioner\", \"start\", \"--config\", \"/etc/config/config.json\"]\n        env:\n        - name: POD_NAMESPACE\n          value: kube-system\n        - name: CONFIG_MOUNT_PATH\n          value: /etc/config/\n        volumeMounts:\n        - name: config-volume\n          mountPath: /etc/config/\n      volumes:\n      - name: config-volume\n        configMap:\n          name: local-path-config\n");
+            "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: local-path-config\n  namespace: kube-system\ndata:\n  config.json: |\n    {\"nodePathMap\":[{\"node\":\"DEFAULT_PATH_FOR_NON_LISTED_NODES\",\"paths\":[\"/var/lib/rancher/k3s/storage\"]}]}\n  setup: |\n    #!/bin/sh\n    set -eu\n    mkdir -m 0777 -p \"${VOL_DIR}\"\n    chmod 700 \"${VOL_DIR}/..\"\n  teardown: |\n    #!/bin/sh\n    set -eu\n    rm -rf \"${VOL_DIR}\"\n  helperPod.yaml: |\n    apiVersion: v1\n    kind: Pod\n    metadata:\n      name: helper-pod\n    spec:\n      containers:\n      - name: helper-pod\n        image: rancher/mirrored-library-busybox:1.38.0\n        imagePullPolicy: IfNotPresent\n---\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: local-path-provisioner\n  namespace: kube-system\n  labels:\n    app: local-path-provisioner\nspec:\n  replicas: 1\n  selector:\n    matchLabels:\n      app: local-path-provisioner\n  template:\n    metadata:\n      labels:\n        app: local-path-provisioner\n    spec:\n      serviceAccountName: local-path-provisioner-service-account\n      containers:\n      - name: local-path-provisioner\n        image: rancher/local-path-provisioner:v0.0.37\n        command: [\"local-path-provisioner\", \"start\", \"--config\", \"/etc/config/config.json\"]\n        env:\n        - name: POD_NAMESPACE\n          value: kube-system\n        - name: CONFIG_MOUNT_PATH\n          value: /etc/config/\n        volumeMounts:\n        - name: config-volume\n          mountPath: /etc/config/\n      volumes:\n      - name: config-volume\n        configMap:\n          name: local-path-config\n");
     }
     let ms = str(mdir[..], "/metrics-server.yaml");
     if !file_exists(ms[..]) {
         let _ = tls_pki::write_file_text(ms[..],
-            "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: metrics-server\n  namespace: kube-system\n  labels:\n    k8s-app: metrics-server\nspec:\n  replicas: 1\n  selector:\n    matchLabels:\n      k8s-app: metrics-server\n  template:\n    metadata:\n      labels:\n        k8s-app: metrics-server\n    spec:\n      containers:\n      - name: metrics-server\n        image: rancher/mirrored-metrics-server:v0.9.1\n        args: [\"--cert-dir=/tmp\", \"--secure-port=10250\", \"--kubelet-preferred-address-types=InternalIP,ExternalIP,Hostname\", \"--kubelet-use-node-status-port\", \"--metric-resolution=15s\"]\n        ports:\n        - name: https\n          containerPort: 10250\n          protocol: TCP\n        readinessProbe:\n          httpGet:\n            path: /readyz\n            port: https\n            scheme: HTTPS\n");
+            "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: metrics-server\n  namespace: kube-system\n  labels:\n    k8s-app: metrics-server\nspec:\n  replicas: 1\n  selector:\n    matchLabels:\n      k8s-app: metrics-server\n  template:\n    metadata:\n      labels:\n        k8s-app: metrics-server\n    spec:\n      serviceAccountName: metrics-server\n      containers:\n      - name: metrics-server\n        image: rancher/mirrored-metrics-server:v0.9.1\n        args: [\"--cert-dir=/tmp\", \"--secure-port=10250\", \"--kubelet-preferred-address-types=InternalIP,ExternalIP,Hostname\", \"--kubelet-use-node-status-port\", \"--metric-resolution=15s\"]\n        ports:\n        - name: https\n          containerPort: 10250\n          protocol: TCP\n        readinessProbe:\n          httpGet:\n            path: /readyz\n            port: https\n            scheme: HTTPS\n");
     }
     let tr = str(mdir[..], "/traefik.yaml");
     if !file_exists(tr[..]) {
         let _ = tls_pki::write_file_text(tr[..],
-            "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: traefik\n  namespace: kube-system\n  labels:\n    app.kubernetes.io/name: traefik\nspec:\n  replicas: 1\n  selector:\n    matchLabels:\n      app.kubernetes.io/name: traefik\n  template:\n    metadata:\n      labels:\n        app.kubernetes.io/name: traefik\n    spec:\n      containers:\n      - name: traefik\n        image: rancher/mirrored-library-traefik:3.7.19\n        args: [\"--ping=true\", \"--entryPoints.traefik.address=:9000/tcp\", \"--entryPoints.web.address=:8000/tcp\", \"--entryPoints.websecure.address=:8443/tcp\", \"--api.dashboard=true\"]\n        ports:\n        - name: traefik\n          containerPort: 9000\n          protocol: TCP\n        readinessProbe:\n          httpGet:\n            path: /ping\n            port: 9000\n            scheme: HTTP\n");
+            "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: traefik\n  namespace: kube-system\n  labels:\n    app.kubernetes.io/name: traefik\nspec:\n  replicas: 1\n  selector:\n    matchLabels:\n      app.kubernetes.io/name: traefik\n  template:\n    metadata:\n      labels:\n        app.kubernetes.io/name: traefik\n    spec:\n      serviceAccountName: traefik\n      containers:\n      - name: traefik\n        image: rancher/mirrored-library-traefik:3.7.19\n        args: [\"--ping=true\", \"--entryPoints.traefik.address=:9000/tcp\", \"--entryPoints.web.address=:8000/tcp\", \"--entryPoints.websecure.address=:8443/tcp\", \"--api.dashboard=true\"]\n        ports:\n        - name: traefik\n          containerPort: 9000\n          protocol: TCP\n        readinessProbe:\n          httpGet:\n            path: /ping\n            port: 9000\n            scheme: HTTP\n");
     }
 }
 
@@ -1025,10 +1035,21 @@ fn initialize_store(db: const kboot_orm::Db&) -> bool {
     return false;
 }
 
+fn resolve_db_target(app: kcli::AppSpec&, inv: kcli::Invocation&, out: u8[>..]&) {
+    let ds_arg = cli_get(app, inv, F_DATASTORE_EP);
+    if ds_arg.len > 0 && !starts_with(ds_arg, "t4://") { out.append(ds_arg); return; }
+    var ds_env: u8[>..] = [];
+    if env("K3S_DATASTORE_ENDPOINT", ds_env) && ds_env.len > 0 && !starts_with(ds_env[..], "t4://") {
+        out.append(ds_env[..]);
+        return;
+    }
+    resolve_db_path(app, inv, out);
+}
+
 fn cmd_token_create(app: kcli::AppSpec&, inv: kcli::Invocation&) -> i64 {
     var db_path: u8[>..] = [];
-    resolve_db_path(app, inv, db_path);
-    var db, eopen = kboot_orm::db_open_sqlite(db_path[..]);
+    resolve_db_target(app, inv, db_path);
+    var db, eopen = kboot_orm::db_open_url(db_path[..]);
     if kboot_ddd::is_err(eopen) { write_stderr(str("fatal: ", eopen.message[..], "\n")); return 1; }
     defer kboot_orm::db_close(db);
     if !initialize_store(db) { return 1; }
@@ -1052,8 +1073,8 @@ fn cmd_token_create(app: kcli::AppSpec&, inv: kcli::Invocation&) -> i64 {
 
 fn cmd_token_list(app: kcli::AppSpec&, inv: kcli::Invocation&) -> i64 {
     var db_path: u8[>..] = [];
-    resolve_db_path(app, inv, db_path);
-    var db, eopen = kboot_orm::db_open_sqlite(db_path[..]);
+    resolve_db_target(app, inv, db_path);
+    var db, eopen = kboot_orm::db_open_url(db_path[..]);
     if kboot_ddd::is_err(eopen) { write_stderr(str("fatal: ", eopen.message[..], "\n")); return 1; }
     defer kboot_orm::db_close(db);
     if !initialize_store(db) { return 1; }
@@ -1083,8 +1104,8 @@ fn cmd_token_list(app: kcli::AppSpec&, inv: kcli::Invocation&) -> i64 {
 
 fn cmd_token_delete(app: kcli::AppSpec&, inv: kcli::Invocation&) -> i64 {
     var db_path: u8[>..] = [];
-    resolve_db_path(app, inv, db_path);
-    var db, eopen = kboot_orm::db_open_sqlite(db_path[..]);
+    resolve_db_target(app, inv, db_path);
+    var db, eopen = kboot_orm::db_open_url(db_path[..]);
     if kboot_ddd::is_err(eopen) { write_stderr(str("fatal: ", eopen.message[..], "\n")); return 1; }
     defer kboot_orm::db_close(db);
     if !initialize_store(db) { return 1; }
@@ -1099,7 +1120,7 @@ fn cmd_token_delete(app: kcli::AppSpec&, inv: kcli::Invocation&) -> i64 {
 fn save_credential(path: const u8[:], value: const u8[:]) -> bool {
     if value.len == 0 || value.len > 127 || contains(value,0) || contains(value,10) ||
        contains(value,13) || trim(value) != value { return false; }
-    return write_file_atomic(path,str(value,"\n")[..]) && chmod(path,384);
+    return tls_pki::write_secret_file_atomic(path,str(value,"\n")[..]);
 }
 
 fn resolve_credential(path: const u8[:], configured: const u8[:], out: u8[>..]&) -> bool {
@@ -1234,7 +1255,7 @@ fn local_hostname_or_default(out: u8[>..]&) {
 fn cmd_secrets_encrypt(app: kcli::AppSpec&, inv: kcli::Invocation&, mode: i32) -> i64 {
     // mode: 0=status, 1=enable, 2=disable, 3=prepare, 4=rotate, 5=reencrypt, 6=rotate-keys
     var db_path: u8[>..] = [];
-    resolve_db_path(app, inv, db_path);
+    resolve_db_target(app, inv, db_path);
     var data_dir: u8[>..] = [];
     let dd_cli = cli_get(app, inv, F_DATA_DIR);
     var dd_env: u8[>..] = [];
@@ -1243,8 +1264,9 @@ fn cmd_secrets_encrypt(app: kcli::AppSpec&, inv: kcli::Invocation&, mode: i32) -
     else if !file_exists(str(dd_cli, "/state.db")[..]) && file_exists("/var/lib/rancher/k3s/state.db") { data_dir.append("/var/lib/rancher/k3s"); }
     else { data_dir.append(dd_cli); }
     let sys_enc_mode = kcli::resolved_count(inv, F_DATA_DIR) == 0 && file_exists("/etc/rancher/k3s/config.yaml");
+    let is_ha = raft_cluster::is_enabled(data_dir[..]);
 
-    var db, eopen = kboot_orm::db_open_sqlite(db_path[..]);
+    var db, eopen = kboot_orm::db_open_url(db_path[..]);
     if kboot_ddd::is_err(eopen) { write_stderr(str("fatal: ", eopen.message[..], "\n")); return 1; }
     defer kboot_orm::db_close(db);
     if !initialize_store(db) { return 1; }
@@ -1323,14 +1345,18 @@ fn cmd_secrets_encrypt(app: kcli::AppSpec&, inv: kcli::Invocation&, mode: i32) -
         st.enabled = true;
         st.stage = "rotate";
         var cnt_r: i64 = 0;
-        if sys_enc_mode {
+        if sys_enc_mode || is_ha {
             var nh: u8[>..] = []; compute_enc_hash(st, nh);
             if !raft_cluster::push_enc_state_to_leader(data_dir[..], ca_p[..], st, false, self_node[..], nh[..], cnt_r) {
+                if is_ha {
+                    write_stderr("fatal: HA cluster leader unreachable; refusing un-replicated local encryption mutation\n");
+                    return 1;
+                }
                 let serr = enterprise_service::cmd_save_enc_state(db, st);
                 if kboot_ddd::is_err(serr) { write_stderr(str("fatal: ", serr.message[..], "\n")); return 1; }
                 let _ = enterprise_service::cmd_upsert_enc_node_hash(db, self_node[..], nh[..]);
             }
-            save_local_enc_state(data_dir[..], st, nh[..]);
+            if sys_enc_mode { save_local_enc_state(data_dir[..], st, nh[..]); }
         } else {
             let serr = enterprise_service::cmd_save_enc_state(db, st);
             if kboot_ddd::is_err(serr) { write_stderr(str("fatal: ", serr.message[..], "\n")); return 1; }
@@ -1355,6 +1381,10 @@ fn cmd_secrets_encrypt(app: kcli::AppSpec&, inv: kcli::Invocation&, mode: i32) -
             var nh: u8[>..] = []; compute_enc_hash(st, nh);
             var cnt_r: i64 = 0;
             if !raft_cluster::push_enc_state_to_leader(data_dir[..], ca_p[..], st, false, self_node[..], nh[..], cnt_r) {
+                if is_ha {
+                    write_stderr("fatal: HA cluster leader unreachable; refusing un-replicated local encryption mutation\n");
+                    return 1;
+                }
                 let serr = enterprise_service::cmd_save_enc_state(db, st);
                 if kboot_ddd::is_err(serr) { write_stderr(str("fatal: ", serr.message[..], "\n")); return 1; }
                 let _ = enterprise_service::cmd_upsert_enc_node_hash(db, self_node[..], nh[..]);
@@ -1368,21 +1398,28 @@ fn cmd_secrets_encrypt(app: kcli::AppSpec&, inv: kcli::Invocation&, mode: i32) -
         if sys_enc_mode { st.provider = kboot_ddd::clip(configured_enc_provider(), 31); }
         st.prev_key = ""; st.prev_key_id = "";
         var cnt: i64 = 0;
-        if sys_enc_mode {
+        var pushed_ha = false;
+        if sys_enc_mode || is_ha {
             var nh: u8[>..] = []; compute_enc_hash(st, nh);
-            if !raft_cluster::push_enc_state_to_leader(data_dir[..], ca_p[..], st, true, self_node[..], nh[..], cnt) {
+            if raft_cluster::push_enc_state_to_leader(data_dir[..], ca_p[..], st, true, self_node[..], nh[..], cnt) {
+                pushed_ha = true;
+            } else {
+                if is_ha {
+                    write_stderr("fatal: HA cluster leader unreachable; refusing un-replicated local encryption mutation\n");
+                    return 1;
+                }
                 let err = enterprise_service::cmd_apply_enc_state(db, st, cnt);
                 if kboot_ddd::is_err(err) { write_stderr(str("fatal: ", err.message[..], "\n")); return 1; }
                 let _ = enterprise_service::cmd_upsert_enc_node_hash(db, self_node[..], nh[..]);
             }
-            save_local_enc_state(data_dir[..], st, nh[..]);
+            if sys_enc_mode { save_local_enc_state(data_dir[..], st, nh[..]); }
         } else {
             let err = enterprise_service::cmd_apply_enc_state(db, st, cnt);
             if kboot_ddd::is_err(err) { write_stderr(str("fatal: ", err.message[..], "\n")); return 1; }
         }
         // The rewrite has committed. A pinned reader can still prevent the
         // checkpoint. Never acknowledge cleanup until a retry succeeds.
-        if !schema::truncate_secret_wal(db) {
+        if !pushed_ha && !schema::truncate_secret_wal(db) {
             write_stderr("fatal: Secret rewrite committed, plaintext cleanup incomplete. Release readers and retry enable\n");
             return 1;
         }
@@ -1396,14 +1433,18 @@ fn cmd_secrets_encrypt(app: kcli::AppSpec&, inv: kcli::Invocation&, mode: i32) -
         st.stage = "reencrypt_finished";
         st.prev_key = ""; st.prev_key_id = "";
         var cnt: i64 = 0;
-        if sys_enc_mode {
+        if sys_enc_mode || is_ha {
             var nh: u8[>..] = []; compute_enc_hash(st, nh);
             if !raft_cluster::push_enc_state_to_leader(data_dir[..], ca_p[..], st, true, self_node[..], nh[..], cnt) {
+                if is_ha {
+                    write_stderr("fatal: HA cluster leader unreachable; refusing un-replicated local encryption mutation\n");
+                    return 1;
+                }
                 let err = enterprise_service::cmd_apply_enc_state(db, st, cnt);
                 if kboot_ddd::is_err(err) { write_stderr(str("fatal: ", err.message[..], "\n")); return 1; }
                 let _ = enterprise_service::cmd_upsert_enc_node_hash(db, self_node[..], nh[..]);
             }
-            save_local_enc_state(data_dir[..], st, nh[..]);
+            if sys_enc_mode { save_local_enc_state(data_dir[..], st, nh[..]); }
         } else {
             let err = enterprise_service::cmd_apply_enc_state(db, st, cnt);
             if kboot_ddd::is_err(err) { write_stderr(str("fatal: ", err.message[..], "\n")); return 1; }
@@ -1422,14 +1463,18 @@ fn cmd_secrets_encrypt(app: kcli::AppSpec&, inv: kcli::Invocation&, mode: i32) -
         st.prev_key_id = kboot_ddd::clip(kid_buf[..], 31);
         st.stage = "prepare";
         var cnt_p: i64 = 0;
-        if sys_enc_mode {
+        if sys_enc_mode || is_ha {
             var nh: u8[>..] = []; compute_enc_hash(st, nh);
             if !raft_cluster::push_enc_state_to_leader(data_dir[..], ca_p[..], st, false, self_node[..], nh[..], cnt_p) {
+                if is_ha {
+                    write_stderr("fatal: HA cluster leader unreachable; refusing un-replicated local encryption mutation\n");
+                    return 1;
+                }
                 let serr = enterprise_service::cmd_save_enc_state(db, st);
                 if kboot_ddd::is_err(serr) { write_stderr(str("fatal: ", serr.message[..], "\n")); return 1; }
                 let _ = enterprise_service::cmd_upsert_enc_node_hash(db, self_node[..], nh[..]);
             }
-            save_local_enc_state(data_dir[..], st, nh[..]);
+            if sys_enc_mode { save_local_enc_state(data_dir[..], st, nh[..]); }
         } else {
             let serr = enterprise_service::cmd_save_enc_state(db, st);
             if kboot_ddd::is_err(serr) { write_stderr(str("fatal: ", serr.message[..], "\n")); return 1; }
@@ -1439,29 +1484,43 @@ fn cmd_secrets_encrypt(app: kcli::AppSpec&, inv: kcli::Invocation&, mode: i32) -
     }
     if mode == 5 {
         // `reencrypt` (preserves current enabled/disabled state for `disable` + `reencrypt -f --skip`)
-        let _ = schema::secure_secret_rewrite(db);
+        if !is_ha && !schema::secure_secret_rewrite(db) {
+            write_stderr("fatal: secure Secret rewrite unavailable\n"); return 1;
+        }
         let ca_p = str(data_dir[..], "/tls/server-ca.crt");
         st.stage = "reencrypt_finished";
         st.prev_key = ""; st.prev_key_id = "";
         var cnt: i64 = 0;
-        if sys_enc_mode {
+        var pushed_ha = false;
+        if sys_enc_mode || is_ha {
             var nh: u8[>..] = []; compute_enc_hash(st, nh);
-            if !raft_cluster::push_enc_state_to_leader(data_dir[..], ca_p[..], st, true, self_node[..], nh[..], cnt) {
+            if raft_cluster::push_enc_state_to_leader(data_dir[..], ca_p[..], st, true, self_node[..], nh[..], cnt) {
+                pushed_ha = true;
+            } else {
+                if is_ha {
+                    write_stderr("fatal: HA cluster leader unreachable; refusing un-replicated local encryption mutation\n");
+                    return 1;
+                }
                 let err = enterprise_service::cmd_apply_enc_state(db, st, cnt);
                 if kboot_ddd::is_err(err) { write_stderr(str("fatal: ", err.message[..], "\n")); return 1; }
                 let _ = enterprise_service::cmd_upsert_enc_node_hash(db, self_node[..], nh[..]);
             }
-            save_local_enc_state(data_dir[..], st, nh[..]);
+            if sys_enc_mode { save_local_enc_state(data_dir[..], st, nh[..]); }
         } else {
             let err = enterprise_service::cmd_apply_enc_state(db, st, cnt);
             if kboot_ddd::is_err(err) { write_stderr(str("fatal: ", err.message[..], "\n")); return 1; }
         }
-        let _ = schema::truncate_secret_wal(db);
+        if !pushed_ha && !schema::truncate_secret_wal(db) {
+            write_stderr("fatal: Secret reencrypt committed, WAL cleanup incomplete. Release readers and retry reencrypt\n");
+            return 1;
+        }
         print("reencryption finished (", cnt, " secret(s))");
         return 0;
     }
     // mode == 6: `rotate-keys` (single-command full rotation!)
-    let _ = schema::secure_secret_rewrite(db);
+    if !is_ha && !schema::secure_secret_rewrite(db) {
+        write_stderr("fatal: secure Secret rewrite unavailable\n"); return 1;
+    }
     let ca_p = str(data_dir[..], "/tls/server-ca.crt");
     var nk_hex: u8[>..] = [];
     if !gen_random_key_hex(nk_hex) { write_stderr("fatal: CSPRNG unavailable\n"); return 1; }
@@ -1474,19 +1533,29 @@ fn cmd_secrets_encrypt(app: kcli::AppSpec&, inv: kcli::Invocation&, mode: i32) -
     if sys_enc_mode { st.provider = kboot_ddd::clip(configured_enc_provider(), 31); }
     st.prev_key = ""; st.prev_key_id = "";
     var cnt: i64 = 0;
-    if sys_enc_mode {
+    var pushed_ha = false;
+    if sys_enc_mode || is_ha {
         var nh: u8[>..] = []; compute_enc_hash(st, nh);
-        if !raft_cluster::push_enc_state_to_leader(data_dir[..], ca_p[..], st, true, self_node[..], nh[..], cnt) {
+        if raft_cluster::push_enc_state_to_leader(data_dir[..], ca_p[..], st, true, self_node[..], nh[..], cnt) {
+            pushed_ha = true;
+        } else {
+            if is_ha {
+                write_stderr("fatal: HA cluster leader unreachable; refusing un-replicated local encryption mutation\n");
+                return 1;
+            }
             let err = enterprise_service::cmd_apply_enc_state(db, st, cnt);
             if kboot_ddd::is_err(err) { write_stderr(str("fatal: ", err.message[..], "\n")); return 1; }
             let _ = enterprise_service::cmd_upsert_enc_node_hash(db, self_node[..], nh[..]);
         }
-        save_local_enc_state(data_dir[..], st, nh[..]);
+        if sys_enc_mode { save_local_enc_state(data_dir[..], st, nh[..]); }
     } else {
         let err = enterprise_service::cmd_apply_enc_state(db, st, cnt);
         if kboot_ddd::is_err(err) { write_stderr(str("fatal: ", err.message[..], "\n")); return 1; }
     }
-    let _ = schema::truncate_secret_wal(db);
+    if !pushed_ha && !schema::truncate_secret_wal(db) {
+        write_stderr("fatal: Secret rotation committed, WAL cleanup incomplete. Release readers and retry reencrypt\n");
+        return 1;
+    }
     print("keys rotated successfully (", cnt, " secret(s) re-encrypted to ", st.primary_key_id[..], ")");
     return 0;
 }
@@ -1571,10 +1640,14 @@ fn path_basename(p: const u8[:]) -> const u8[:] {
 }
 
 fn restore_snapshot_any(snap_path: const u8[:], db_path: const u8[:], s3: const snapshot_io::S3Config&) -> kboot_ddd::DomainError {
+    var rb: u8[8] = [0; 8];
+    let _ = random_bytes(rb[..]);
+    var rhex: u8[>..] = [];
+    kboot_auth::hex_encode(rb[..], rhex);
     var local_src: u8[>..] = [];
     var s3_tmp: u8[>..] = [];
     if s3.enabled && !file_exists(snap_path) {
-        format(s3_tmp, db_path, ".s3dl.tmp");
+        format(s3_tmp, db_path, ".s3dl.", rhex[..], ".tmp");
         let derr = snapshot_io::s3_get_file(s3, snap_path, s3_tmp[..]);
         if kboot_ddd::is_err(derr) { return derr; }
         local_src.append(s3_tmp[..]);
@@ -1588,7 +1661,7 @@ fn restore_snapshot_any(snap_path: const u8[:], db_path: const u8[:], s3: const 
         if !snapshot_io::gzip_decompress(raw[..], plain) {
             return kboot_ddd::err_validation("snapshot", "corrupt or invalid gzip snapshot");
         }
-        let gz_tmp = str(db_path, ".gunzip.tmp");
+        let gz_tmp = str(db_path, ".gunzip.", rhex[..], ".tmp");
         defer { let _ = delete_file(gz_tmp[..]); };
         if !write_file_atomic(gz_tmp[..], plain[..]) {
             return kboot_ddd::err_infra("snapshot", "cannot stage decompressed snapshot");
@@ -1704,13 +1777,23 @@ fn cmd_snapshot(app: kcli::AppSpec&, inv: kcli::Invocation&, mode: i32) -> i64 {
         else { format(snap_path, snap_dir[..], "/k3s-snapshot.db"); }
         let err = restore_snapshot_any(snap_path[..], db_path[..], s3);
         if kboot_ddd::is_err(err) { write_stderr(str("k3s etcd-snapshot: ", err.message[..], "\n")); return 1; }
+        let dd_r = cli_get(app, inv, F_DATA_DIR);
+        if dd_r.len > 0 { raft_cluster::reset_raft_snapshots(dd_r, db_path[..]); }
         print("k3s etcd-snapshot restored ", snap_path[..]);
         return 0;
     }
     // `save`
+    if snap_in.len > 0 && find(snap_in, "..") >= 0 {
+        write_stderr("k3s etcd-snapshot save: invalid snapshot name (path traversal rejected)\n");
+        return 1;
+    }
     if snap_in.len > 0 && (find(snap_in, "/") >= 0 || ends_with(snap_in, ".db") || ends_with(snap_in, ".gz")) {
         snap_path.append(snap_in);
     } else if snap_in.len > 0 {
+        if !is_safe_snap_filename(snap_in) {
+            write_stderr("k3s etcd-snapshot save: invalid snapshot name\n");
+            return 1;
+        }
         format(snap_path, snap_dir[..], "/", snap_in, "-", kboot_ddd::now_sec());
     } else {
         var hn: u8[>..] = [];
@@ -1722,7 +1805,11 @@ fn cmd_snapshot(app: kcli::AppSpec&, inv: kcli::Invocation&, mode: i32) -> i64 {
     }
     var s3_payload: u8[>..] = [];
     if compress {
-        let raw_tmp = str(snap_path[..], ".raw.tmp");
+        var rb2: u8[8] = [0; 8];
+        let _ = random_bytes(rb2[..]);
+        var rhex2: u8[>..] = [];
+        kboot_auth::hex_encode(rb2[..], rhex2);
+        let raw_tmp = str(snap_path[..], ".raw.", rhex2[..], ".tmp");
         defer { let _ = delete_file(raw_tmp[..]); };
         let err = tls_pki::sqlite_snapshot(db_path[..], raw_tmp[..], true);
         if kboot_ddd::is_err(err) { write_stderr(str("k3s etcd-snapshot: ", err.message[..], "\n")); return 1; }
@@ -1857,6 +1944,8 @@ fn cmd_agent(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocation
     }
     let cri_mode_ag = cli_get(app, inv, F_CRI_MODE);
     let std_cri_ag = cri_mode_ag == "cri" || cri_mode_ag == "standard";
+    let allow_hp_ag = cli_get(app, inv, F_ALLOW_HOST_PATH);
+    if allow_hp_ag.len > 0 { configmap_projection::set_allow_host_path_prefix(allow_hp_ag); }
     var active_cp = sync::atomic_i64_new(0);
     if active_cp.h == 0 { write_stderr("k3s agent: cannot allocate failover state\n"); return 1; }
     defer sync::atomic_i64_free(active_cp);
@@ -2001,7 +2090,14 @@ fn cmd_agent(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocation
         relay_fd = net::listen_tcp(rbind, req_kport);
         if relay_fd > 0 {
             relay_port = net::local_port(relay_fd);
-            node_relay::start_relay_pool(relay_fd, rt, relay_sec_buf[..], relay_pool, relay_admin_buf[..]);
+            let relay_pctx = node_relay::RelayPolicyCtx {
+                api_host: kboot_ddd::clip(host[..], 127),
+                api_port: port,
+                api_ca: kboot_ddd::clip(ca, 255),
+                api_token: kboot_ddd::clip(tok, 127),
+                ..
+            };
+            node_relay::start_relay_pool(relay_fd, rt, relay_sec_buf[..], relay_pool, relay_admin_buf[..], relay_pctx);
         }
     }
     defer node_relay::stop_relay_pool(relay_pool);
@@ -2041,7 +2137,8 @@ fn cmd_agent(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocation
 fn is_ws_exec_upgrade(req: const kboot_http::RequestSync&) -> bool {
     let upg = kboot_http::req_header(req, "Upgrade");
     if !net_services::ci_eq(upg, "websocket") && !net_services::ci_eq(upg, "SPDY/3.1") { return false; }
-    return ends_with(req.path[..], "/exec") && starts_with(req.path[..], "/api/v1/namespaces/");
+    return (ends_with(req.path[..], "/exec") || ends_with(req.path[..], "/attach")) &&
+           starts_with(req.path[..], "/api/v1/namespaces/");
 }
 
 fn is_ws_log_upgrade(req: const kboot_http::RequestSync&) -> bool {
@@ -2068,6 +2165,7 @@ fn ws_append_raw_binary(payload: const u8[:], out: u8[>..]&) {
 }
 
 struct WsExecPlan {
+    is_attach: bool = false,
     remote: bool = false,
     spdy: bool = false,
     ws_v5: bool = false,
@@ -2089,8 +2187,8 @@ struct WsExecPlan {
     pod_uid: u8[..63] = "",
     node_name: u8[..63] = "",
     node_uid: u8[..63] = "",
-    cmd_json: u8[..2047] = "",
     pre_err: u8[..127] = "",
+    cmd_json: u8[>..] = [],
 }
 
 fn append_spdy_syn_reply_raw(sid: u32, first: bool, out: u8[>..]&) {
@@ -2125,9 +2223,9 @@ fn append_spdy_data_raw(sid: u32, data: const u8[:], fin: bool, out: u8[>..]&) {
     }
 }
 
-fn consume_spdy_exec_frames(plan: WsExecPlan&, rbuf: u8[>..]&, first_reply: bool&,
-                            opened_cnt: i64&, stdin_buf: u8[>..]&, stdin_done: bool&,
-                            ack_out: u8[>..]&, zwin: u8[>..]&) -> bool {
+fn consume_spdy_exec_frames(plan: WsExecPlan&, rbuf: u8[>..]&, first_inflate: bool&,
+                            first_reply: bool&, opened_cnt: i64&, stdin_buf: u8[>..]&,
+                            stdin_done: bool&, ack_out: u8[>..]&, zwin: u8[>..]&) -> bool {
     var moved = false;
     while rbuf.len >= 8 {
         let w0 = read_u32_be(rbuf[..], 0);
@@ -2148,7 +2246,8 @@ fn consume_spdy_exec_frames(plan: WsExecPlan&, rbuf: u8[>..]&, first_reply: bool
                 var assigned = false;
                 if body.len > 10 {
                     var hblk: u8[>..] = [];
-                    if snapshot_io::spdy_inflate_headers(body[10..], first_reply, zwin, hblk) {
+                    if snapshot_io::spdy_inflate_headers(body[10..], first_inflate, zwin, hblk) {
+                        first_inflate = false;
                         var stype: u8[>..] = [];
                         if snapshot_io::spdy_find_header(hblk[..], "streamtype", stype) {
                             if stype[..] == "error" { plan.spdy_err_sid = sid; assigned = true; }
@@ -2177,7 +2276,7 @@ fn consume_spdy_exec_frames(plan: WsExecPlan&, rbuf: u8[>..]&, first_reply: bool
         } else {
             let sid = w0 & 0x7fffffff;
             if sid == plan.spdy_stdin_sid && sid != 0 {
-                if body.len > 0 && stdin_buf.len + body.len <= 1024 {
+                if body.len > 0 && stdin_buf.len + body.len <= 65536 {
                     stdin_buf.append(body[..]);
                 }
                 if (w1 & 0x01000000) != 0 { stdin_done = true; }
@@ -2198,7 +2297,7 @@ fn wrap_exec_cmd_with_stdin(orig_cmd_json: const u8[:], stdin_bytes: const u8[:]
     json::format_string(out, script[..]);
     out.append(",\"--\",");
     out.append(orig_cmd_json[1..]);
-    return out.len <= 2047;
+    return out.len <= 131072;
 }
 
 thread_fn ws_exec_worker_thread(ch: channel::ByteChannel, rt: cri_runtime::RuntimeClient, plan: WsExecPlan) {
@@ -2208,6 +2307,16 @@ thread_fn ws_exec_worker_thread(ch: channel::ByteChannel, rt: cri_runtime::Runti
     var eerr = kboot_ddd::ok_err();
     if plan.pre_err.len > 0 {
         eerr = kboot_ddd::err_infra("remote_exec", plan.pre_err[..]);
+    } else if plan.is_attach {
+        if plan.remote {
+            eerr = node_relay::remote_container_logs(
+                plan.remote_ip[..], plan.remote_port, plan.relay_secret[..],
+                plan.cid[..], plan.pod_uid[..], plan.node_name[..], plan.node_uid[..],
+                out_buf, plan.container_name[..],
+            );
+        } else {
+            eerr = cri_runtime::container_logs(rt, plan.cid[..], plan.pod_uid[..], plan.node_name[..], out_buf, plan.node_uid[..]);
+        }
     } else if plan.remote {
         eerr = node_relay::remote_exec_container(
             plan.remote_ip[..], plan.remote_port, plan.relay_secret[..],
@@ -2252,13 +2361,18 @@ fn prepare_ws_exec(sctx: const k8s_router::ServerCtx&, db: const kboot_orm::Db&,
                    ws_hdr_out: u8[>..]&, plan_out: WsExecPlan&) -> bool {
     ws_hdr_out.clear();
     plan_out = WsExecPlan { .. };
-    if !kboot_http::match_route("GET", "/api/v1/namespaces/{ns}/pods/{name}/exec", req) &&
-       !kboot_http::match_route("POST", "/api/v1/namespaces/{ns}/pods/{name}/exec", req) {
+    let is_exec = kboot_http::match_route("GET", "/api/v1/namespaces/{ns}/pods/{name}/exec", req) ||
+                  kboot_http::match_route("POST", "/api/v1/namespaces/{ns}/pods/{name}/exec", req);
+    let is_attach = !is_exec && (kboot_http::match_route("GET", "/api/v1/namespaces/{ns}/pods/{name}/attach", req) ||
+                                 kboot_http::match_route("POST", "/api/v1/namespaces/{ns}/pods/{name}/attach", req));
+    if !is_exec && !is_attach {
         k8s_router::reply_err(resp,kboot_ddd::err_not_found("exec",req.path[..]));
         return false;
     }
+    plan_out.is_attach = is_attach;
+    let sub_res: const u8[:] = if is_attach { "pods/attach" } else { "pods/exec" };
     var id = auth_middleware::AuthIdentity { .. };
-    if !k8s_router::require_access(sctx, db, req, resp, "pods/exec", id) { return false; }
+    if !k8s_router::require_access(sctx, db, req, resp, sub_res, id) { return false; }
     let ns = kboot_http::req_param(req, "ns");
     let name = kboot_http::req_param(req, "name");
     var pod = workload_ctx::PodAggregate { .. };
@@ -2276,9 +2390,31 @@ fn prepare_ws_exec(sctx: const k8s_router::ServerCtx&, db: const kboot_orm::Db&,
         return false;
     }
     var cmd_json: u8[>..] = [];
-    if !net_services::parse_exec_query_cmd_json(req.query[..], cmd_json) || cmd_json.len > 2047 {
-        k8s_router::reply_err(resp, kboot_ddd::err_validation("command", "invalid or missing command query parameter"));
-        return false;
+    if !is_attach {
+        if !net_services::parse_exec_query_cmd_json(req.query[..], cmd_json) || cmd_json.len > 8191 {
+            k8s_router::reply_err(resp, kboot_ddd::err_validation("command", "invalid or missing command query parameter"));
+            return false;
+        }
+    }
+    {
+        var adm_in: u8[>..] = [];
+        adm_in.append(if is_attach {
+            "{\"apiVersion\":\"v1\",\"kind\":\"PodAttachOptions\",\"metadata\":{\"name\":"
+        } else {
+            "{\"apiVersion\":\"v1\",\"kind\":\"PodExecOptions\",\"metadata\":{\"name\":"
+        });
+        json::format_string(adm_in, name);
+        adm_in.append(",\"namespace\":"); json::format_string(adm_in, ns);
+        if !is_attach { adm_in.append("},\"command\":"); adm_in.append(cmd_json[..]); }
+        else { adm_in.push('}'); }
+        var cn_adm: u8[>..] = [];
+        if k8s_router::query_param(req.query[..], "container", cn_adm) && cn_adm.len > 0 {
+            adm_in.append(",\"container\":"); json::format_string(adm_in, cn_adm[..]);
+        }
+        adm_in.push('}');
+        var adm_out: u8[>..] = [];
+        let adm_err = enterprise_router::evaluate_admission_webhooks(db, sctx.krun, sctx.node_name[..], sctx.relay_secret[..], sub_res, ns, adm_in[..], adm_out, "CONNECT");
+        if kboot_ddd::is_err(adm_err) { k8s_router::reply_err(resp, adm_err); return false; }
     }
 
     if is_spdy {
@@ -2315,12 +2451,18 @@ fn prepare_ws_exec(sctx: const k8s_router::ServerCtx&, db: const kboot_orm::Db&,
         plan_out.container_name = kboot_ddd::clip(cname_q[..], 63);
         if pod.node_name.len == 0 || pod.node_name[..] == sctx.node_name[..] {
             var sc_cid: u8[>..] = [];
-            for _ in 16 {
+            var found_sc = false;
+            for _ in 8 {
                 if cri_runtime::find_pod_container_id(sctx.krun, pod.meta.id[..], pod.node_name[..], pod.node_uid[..], cname_q[..], sc_cid) {
                     plan_out.cid = kboot_ddd::clip(sc_cid[..], 127);
+                    found_sc = true;
                     break;
                 }
-                sleep_ms(250);
+                sleep_ms(150);
+            }
+            if !found_sc {
+                k8s_router::reply_err(resp, kboot_ddd::err_not_found("container", cname_q[..]));
+                return false;
             }
         }
     }
@@ -2331,7 +2473,8 @@ fn prepare_ws_exec(sctx: const k8s_router::ServerCtx&, db: const kboot_orm::Db&,
     plan_out.pod_uid = pod.meta.id;
     plan_out.node_name = pod.node_name;
     plan_out.node_uid = pod.node_uid;
-    plan_out.cmd_json = kboot_ddd::clip(cmd_json[..], 2047);
+    plan_out.cmd_json.clear();
+    plan_out.cmd_json.append(cmd_json[..]);
     if pod.node_name.len > 0 && pod.node_name[..] != sctx.node_name[..] && sctx.relay_secret.len > 0 {
         var rnode = cluster_ctx::NodeAggregate { .. };
         let nf, nerr = apiserver_service::qry_get_node(db, pod.node_name[..], rnode);
@@ -2378,40 +2521,78 @@ fn parse_pf_ports(query: const u8[:], ports_out: i32[:], count_out: i64&) {
     }
 }
 
-// Parse one RFC 6455 client WebSocket frame from `rbuf`.
-// Returns: >0 consumed bytes, 0 need more bytes, -1 protocol error or close frame.
-fn consume_ws_client_frame(rbuf: u8[>..]&, opcode_out: u8&, payload_out: u8[>..]&) -> i64 {
+fn append_ws_pong(payload: const u8[:], out: u8[>..]&) {
+    let take = if payload.len > 125 { 125 } else { payload.len };
+    out.push(0x8a);
+    out.push(take as! u8);
+    if take > 0 { out.append(payload[..take]); }
+}
+
+// Parse one RFC 6455 client WebSocket frame (with FIN + fragmentation reassembly).
+// Returns: >0 complete message ready, 0 need more bytes (or buffered non-final fragment), -1 protocol error or close.
+fn consume_ws_client_frame(rbuf: u8[>..]&, opcode_out: u8&, payload_out: u8[>..]&,
+                           frag_op: u8&, frag_buf: u8[>..]&) -> i64 {
     payload_out.clear();
     opcode_out = 0;
-    if rbuf.len < 2 { return 0; }
-    opcode_out = rbuf[0] & 0x0f;
-    let masked = (rbuf[1] & 0x80) != 0;
-    var plen: i64 = rbuf[1] & 0x7f;
-    var off: i64 = 2;
-    if plen == 126 {
-        if rbuf.len < 4 { return 0; }
-        plen = ((rbuf[2] as i64) << 8) | rbuf[3];
-        off = 4;
-    } else if plen == 127 {
-        if rbuf.len < 10 { return 0; }
-        plen = 0;
-        for k in 8 { plen = (plen << 8) | rbuf[2 + k]; }
-        off = 10;
+    while rbuf.len >= 2 {
+        let fin = (rbuf[0] & 0x80) != 0;
+        let op = rbuf[0] & 0x0f;
+        let masked = (rbuf[1] & 0x80) != 0;
+        var plen: i64 = rbuf[1] & 0x7f;
+        var off: i64 = 2;
+        if plen == 126 {
+            if rbuf.len < 4 { return 0; }
+            plen = ((rbuf[2] as i64) << 8) | rbuf[3];
+            off = 4;
+        } else if plen == 127 {
+            if rbuf.len < 10 { return 0; }
+            plen = 0;
+            for k in 8 { plen = (plen << 8) | rbuf[2 + k]; }
+            off = 10;
+        }
+        if plen < 0 || plen > 4194304 { return -1; }
+        let mask_off = off;
+        if masked { off += 4; }
+        if rbuf.len < off + plen { return 0; }
+        var piece: u8[>..] = [];
+        for i in plen {
+            let b = rbuf[off + i];
+            piece.push(if masked { b ^ rbuf[mask_off + (i & 3)] } else { b });
+        }
+        let total = off + plen;
+        let rem = rbuf.len - total;
+        for i in rem { rbuf[i] = rbuf[total + i]; }
+        rbuf.resize(rem, 0);
+        if op == 8 { return -1; }
+        if op == 9 || op == 10 {
+            opcode_out = op;
+            payload_out.append(piece[..]);
+            return total;
+        }
+        if op == 0 {
+            if frag_op == 0 { return -1; }
+            if frag_buf.len + piece.len > 4194304 { return -1; }
+            frag_buf.append(piece[..]);
+            if fin {
+                opcode_out = frag_op;
+                payload_out.append(frag_buf[..]);
+                frag_op = 0;
+                frag_buf.clear();
+                return total;
+            }
+            continue;
+        }
+        if !fin {
+            frag_op = op;
+            frag_buf.clear();
+            frag_buf.append(piece[..]);
+            continue;
+        }
+        opcode_out = op;
+        payload_out.append(piece[..]);
+        return total;
     }
-    if plen < 0 || plen > 4194304 { return -1; }
-    let mask_off = off;
-    if masked { off += 4; }
-    if rbuf.len < off + plen { return 0; }
-    for i in plen {
-        let b = rbuf[off + i];
-        payload_out.push(if masked { b ^ rbuf[mask_off + (i & 3)] } else { b });
-    }
-    let total = off + plen;
-    let rem = rbuf.len - total;
-    for i in rem { rbuf[i] = rbuf[total + i]; }
-    rbuf.resize(rem, 0);
-    if opcode_out == 8 { return -1; }
-    return total;
+    return 0;
 }
 
 struct WsPfPlan {
@@ -2481,8 +2662,25 @@ fn append_spdy_data(sid: u32, data: const u8[:], fin: bool, ws_out: u8[>..]&) {
     append_ws_binary(fr[..], ws_out);
 }
 
+fn spdy_alloc_stream_slot(sids: u32[>..]&, fds: i64[>..]&, sid: u32, ufd: i64) -> i64 {
+    for i in fds.len {
+        if fds[i] <= 0 {
+            sids[i] = sid;
+            fds[i] = ufd;
+            return i;
+        }
+    }
+    if sids.len < 64 {
+        let idx = sids.len;
+        sids.push(sid);
+        fds.push(ufd);
+        return idx;
+    }
+    return -1;
+}
+
 fn pump_ws_spdy_step(sctx: const k8s_router::ServerCtx&, db: const kboot_orm::Db&,
-                     plan: const WsPfPlan&, spdy_in: u8[>..]&, first_reply: bool&,
+                     plan: const WsPfPlan&, spdy_in: u8[>..]&, first_inflate: bool&, first_reply: bool&,
                      sids: u32[>..]&, fds: i64[>..]&, syn_sids: u32[>..]&, syn_ports: i32[>..]&,
                      zwin: u8[>..]&, ws_out: u8[>..]&) -> bool {
     var moved = false;
@@ -2506,7 +2704,8 @@ fn pump_ws_spdy_step(sctx: const k8s_router::ServerCtx&, db: const kboot_orm::Db
                 var is_err_stream = false;
                 if body.len > 10 {
                     var hblk: u8[>..] = [];
-                    if snapshot_io::spdy_inflate_headers(body[10..], first_reply, zwin, hblk) {
+                    if snapshot_io::spdy_inflate_headers(body[10..], first_inflate, zwin, hblk) {
+                        first_inflate = false;
                         var stype: u8[>..] = [];
                         if snapshot_io::spdy_find_header(hblk[..], "streamtype", stype) && stype[..] == "error" {
                             is_err_stream = true;
@@ -2518,12 +2717,20 @@ fn pump_ws_spdy_step(sctx: const k8s_router::ServerCtx&, db: const kboot_orm::Db
                         }
                     }
                 }
-                if !is_err_stream && syn_sids.len < 32 {
-                    syn_sids.push(sid);
-                    syn_ports.push(dport);
-                }
                 append_spdy_syn_reply(sid, first_reply, ws_out);
                 first_reply = false;
+                if !is_err_stream {
+                    // Dial immediately on SYN_STREAM so server-speaks-first protocols (SSH/PG/MySQL/Redis) work!
+                    let ufd = net_services::dial_backend(db, sctx.krun, plan.pod_ip[..], plan.pod_uid[..], dport, sctx.node_name[..], sctx.relay_secret[..]);
+                    if ufd > 0 {
+                        if spdy_alloc_stream_slot(sids, fds, sid, ufd) < 0 {
+                            net::close(ufd);
+                            append_spdy_data(sid, "", true, ws_out);
+                        }
+                    } else {
+                        append_spdy_data(sid, "", true, ws_out);
+                    }
+                }
             } else if ftype == 6 && body.len >= 4 {
                 var pfr: u8[>..] = [];
                 append_u32_be(pfr, w0);
@@ -2543,17 +2750,16 @@ fn pump_ws_spdy_step(sctx: const k8s_router::ServerCtx&, db: const kboot_orm::Db
             let sid = w0 & 0x7fffffff;
             let fin = ((w1 >> 24) & 1) != 0;
             var slot: i64 = -1;
-            for i in sids.len { if sids[i] == sid { slot = i; break; } }
-            if slot < 0 && body.len > 0 && sids.len < 16 {
+            for i in sids.len { if sids[i] == sid && fds[i] > 0 { slot = i; break; } }
+            if slot < 0 && body.len > 0 {
                 var dial_p: i32 = plan.target_port;
                 for si in syn_sids.len {
                     if syn_sids[si] == sid { dial_p = syn_ports[si]; break; }
                 }
                 let ufd = net_services::dial_backend(db, sctx.krun, plan.pod_ip[..], plan.pod_uid[..], dial_p, sctx.node_name[..], sctx.relay_secret[..]);
                 if ufd > 0 {
-                    slot = sids.len;
-                    sids.push(sid);
-                    fds.push(ufd);
+                    slot = spdy_alloc_stream_slot(sids, fds, sid, ufd);
+                    if slot < 0 { net::close(ufd); append_spdy_data(sid, "", true, ws_out); }
                 } else {
                     append_spdy_data(sid, "", true, ws_out);
                 }
@@ -2625,6 +2831,21 @@ fn prepare_ws_portforward(sctx: const k8s_router::ServerCtx&, db: const kboot_or
     plan_out.pod_ip = kboot_ddd::clip(pod.pod_ip[..], 31);
     plan_out.pod_uid = kboot_ddd::clip(pod.meta.id[..], 63);
     plan_out.target_port = target_port;
+    {
+        var adm_in: u8[>..] = [];
+        adm_in.append("{\"apiVersion\":\"v1\",\"kind\":\"PodPortForwardOptions\",\"metadata\":{\"name\":");
+        json::format_string(adm_in, name);
+        adm_in.append(",\"namespace\":"); json::format_string(adm_in, ns);
+        adm_in.append("},\"ports\":[");
+        for pi in pcnt {
+            if pi > 0 { adm_in.push(','); }
+            format(adm_in, plan_out.ports[pi]);
+        }
+        adm_in.append("]}");
+        var adm_out: u8[>..] = [];
+        let adm_err = enterprise_router::evaluate_admission_webhooks(db, sctx.krun, sctx.node_name[..], sctx.relay_secret[..], "pods/portforward", ns, adm_in[..], adm_out, "CONNECT");
+        if kboot_ddd::is_err(adm_err) { k8s_router::reply_err(resp, adm_err); return -1; }
+    }
 
     var accept_key: u8[>..] = [];
     net_services::ws_compute_accept(ws_key, accept_key);
@@ -2667,7 +2888,10 @@ async fn pump_ws_portforward_tls(fd: i64, ch: crypto_tls::Channel&, sctx: const 
     var syn_ports: i32[>..] = [];
     var zwin: u8[>..] = [];
     defer for i in fds.len { if fds[i] > 0 { net::close(fds[i]); } };
+    var first_inflate = true;
     var first_reply = true;
+    var frag_op: u8 = 0;
+    var frag_buf: u8[>..] = [];
     var payload: u8[>..] = [];
     var uchunk: u8[>..] = [];
     var wframe: u8[>..] = [];
@@ -2683,10 +2907,17 @@ async fn pump_ws_portforward_tls(fd: i64, ch: crypto_tls::Channel&, sctx: const 
         }
         while rbuf.len > 0 {
             var op: u8 = 0;
-            let c = consume_ws_client_frame(rbuf, op, payload);
+            let c = consume_ws_client_frame(rbuf, op, payload, frag_op, frag_buf);
             if c < 0 { return; }
             if c == 0 { break; }
             moved = true;
+            if op == 9 {
+                wframe.clear();
+                append_ws_pong(payload[..], wframe);
+                if !(await send_tls_chunked(fd, ch, wframe[..])) { return; }
+                continue;
+            }
+            if op == 10 { continue; }
             if plan.spdy {
                 if op == 2 && payload.len > 0 { spdy_in.append(payload[..]); }
             } else if op == 2 && payload.len > 1 && (payload[0] & 1) == 0 {
@@ -2698,7 +2929,7 @@ async fn pump_ws_portforward_tls(fd: i64, ch: crypto_tls::Channel&, sctx: const 
         }
         if plan.spdy {
             wframe.clear();
-            if pump_ws_spdy_step(sctx, db, plan, spdy_in, first_reply, sids, fds, syn_sids, syn_ports, zwin, wframe) { moved = true; }
+            if pump_ws_spdy_step(sctx, db, plan, spdy_in, first_inflate, first_reply, sids, fds, syn_sids, syn_ports, zwin, wframe) { moved = true; }
             if wframe.len > 0 && !(await send_tls_chunked(fd, ch, wframe[..])) { return; }
         } else {
             var any_open = false;
@@ -2747,7 +2978,10 @@ async fn pump_ws_portforward_plain(fd: i64, sctx: const k8s_router::ServerCtx&, 
     var syn_ports: i32[>..] = [];
     var zwin: u8[>..] = [];
     defer for i in fds.len { if fds[i] > 0 { net::close(fds[i]); } };
+    var first_inflate = true;
     var first_reply = true;
+    var frag_op: u8 = 0;
+    var frag_buf: u8[>..] = [];
     var payload: u8[>..] = [];
     var uchunk: u8[>..] = [];
     var wframe: u8[>..] = [];
@@ -2762,10 +2996,17 @@ async fn pump_ws_portforward_plain(fd: i64, sctx: const k8s_router::ServerCtx&, 
         }
         while rbuf.len > 0 {
             var op: u8 = 0;
-            let c = consume_ws_client_frame(rbuf, op, payload);
+            let c = consume_ws_client_frame(rbuf, op, payload, frag_op, frag_buf);
             if c < 0 { return; }
             if c == 0 { break; }
             moved = true;
+            if op == 9 {
+                wframe.clear();
+                append_ws_pong(payload[..], wframe);
+                if await net::write_async(fd, wframe[..], 10000) != wframe.len { return; }
+                continue;
+            }
+            if op == 10 { continue; }
             if plan.spdy {
                 if op == 2 && payload.len > 0 { spdy_in.append(payload[..]); }
             } else if op == 2 && payload.len > 1 && (payload[0] & 1) == 0 {
@@ -2777,7 +3018,7 @@ async fn pump_ws_portforward_plain(fd: i64, sctx: const k8s_router::ServerCtx&, 
         }
         if plan.spdy {
             wframe.clear();
-            if pump_ws_spdy_step(sctx, db, plan, spdy_in, first_reply, sids, fds, syn_sids, syn_ports, zwin, wframe) { moved = true; }
+            if pump_ws_spdy_step(sctx, db, plan, spdy_in, first_inflate, first_reply, sids, fds, syn_sids, syn_ports, zwin, wframe) { moved = true; }
             if wframe.len > 0 && await net::write_async(fd, wframe[..], 10000) != wframe.len { return; }
         } else {
             var any_open = false;
@@ -2981,6 +3222,485 @@ fn step_log_follow(sctx: const k8s_router::ServerCtx&, db: const kboot_orm::Db&,
     return pod_log_follow_done(db, plan.ns[..], plan.name[..]);
 }
 
+struct H2StreamMeta {
+    stream_id: u32 = 0,
+    method: u8[..15] = "",
+    target_off: i64 = 0,
+    target_len: i64 = 0,
+    hdrs_off: i64 = 0,
+    hdrs_len: i64 = 0,
+    body_len: i64 = 0,
+    headers_done: bool = false,
+    has_auth: bool = false,
+    end_stream: bool = false,
+}
+
+struct H2DataChunk {
+    stream_id: u32 = 0,
+    off: i64 = 0,
+    len: i64 = 0,
+}
+
+root struct H2StreamTable {
+    items: H2StreamMeta[>..] = [],
+    hdr_arena: u8[>..<] = [],
+    chunks: H2DataChunk[>..] = [],
+    body_arena: u8[>..<] = [],
+    cont_hblock: u8[>..<] = [],
+}
+
+fn h2_find_stream(stbl: const H2StreamTable&, sid: u32) -> i64 {
+    for i in stbl.items.len {
+        if stbl.items[i].stream_id == sid { return i; }
+    }
+    return -1;
+}
+
+fn h2_collect_body(stbl: const H2StreamTable&, sid: u32, out: u8[>..]&) {
+    out.clear();
+    for i in stbl.chunks.len {
+        if stbl.chunks[i].stream_id == sid {
+            let c = stbl.chunks[i];
+            if c.len > 0 && c.off + c.len <= stbl.body_arena.len {
+                out.append(stbl.body_arena[c.off..c.off + c.len]);
+            }
+        }
+    }
+}
+
+fn h2_remove_stream(stbl: H2StreamTable&, idx: i64) {
+    if idx < 0 || idx >= stbl.items.len { return; }
+    let sid = stbl.items[idx].stream_id;
+    let last = stbl.items.len - 1;
+    if idx < last { stbl.items[idx] = stbl.items[last]; }
+    stbl.items.pop();
+    // Preserve FIFO order of remaining streams' DATA chunks (never swap-remove!).
+    var wi: i64 = 0;
+    for ci in stbl.chunks.len {
+        if stbl.chunks[ci].stream_id != sid {
+            if wi != ci { stbl.chunks[wi] = stbl.chunks[ci]; }
+            wi += 1;
+        }
+    }
+    while stbl.chunks.len > wi { stbl.chunks.pop(); }
+    if stbl.items.len == 0 {
+        stbl.hdr_arena.clear();
+        stbl.body_arena.clear();
+        stbl.chunks.clear();
+    } else if stbl.chunks.len == 0 {
+        stbl.body_arena.clear();
+    }
+}
+
+// Parse one complete HTTP/2 frame from `rbuf`, returning:
+// 1 = frame consumed, 0 = need more bytes, -1 = connection error (GOAWAY written to `ctl_out`).
+// Any completed stream ID ready for dispatch is appended to `ready_sids`.
+fn h2_step_frame(rbuf: u8[>..]&, dt: http2_codec::HpackTable&, stbl: H2StreamTable&,
+                 cont_sid: u32&, last_sid: u32&, cli_authed: bool,
+                 ctl_out: u8[>..]&, ready_sids: u32[>..]&, goaway_out: bool&) -> i32 {
+    if rbuf.len < 9 { return 0; }
+    let flen = http2_codec::read_u24_be(rbuf[..], 0);
+    if flen > 65536 {
+        http2_codec::append_goaway(ctl_out, last_sid, http2_codec::H2_ERR_FRAME_SIZE_ERROR);
+        goaway_out = true;
+        return -1;
+    }
+    if rbuf.len < 9 + flen { return 0; }
+    let ftype = rbuf[3];
+    let flags = rbuf[4];
+    let sid = http2_codec::read_u32_be(rbuf[..], 5) & 0x7fffffff;
+    var payload: u8[>..] = [];
+    if flen > 0 { payload.append(rbuf[9..9 + flen]); }
+    let total = 9 + flen;
+    if total >= rbuf.len {
+        rbuf.clear();
+    } else {
+        var rem: u8[>..] = [];
+        rem.append(rbuf[total..]);
+        rbuf.clear();
+        rbuf.append(rem[..]);
+    }
+    if cont_sid != 0 && (ftype != http2_codec::H2_FRAME_CONTINUATION || sid != cont_sid) {
+        http2_codec::append_goaway(ctl_out, last_sid, http2_codec::H2_ERR_PROTOCOL_ERROR);
+        goaway_out = true;
+        return -1;
+    }
+    if ftype == http2_codec::H2_FRAME_SETTINGS {
+        if sid != 0 || ((flags & http2_codec::H2_FLAG_ACK) != 0 && flen != 0) || (flen % 6) != 0 {
+            http2_codec::append_goaway(ctl_out, last_sid, http2_codec::H2_ERR_PROTOCOL_ERROR);
+            goaway_out = true;
+            return -1;
+        }
+        if (flags & http2_codec::H2_FLAG_ACK) == 0 {
+            http2_codec::append_settings_ack(ctl_out);
+        }
+        return 1;
+    }
+    if ftype == http2_codec::H2_FRAME_PING {
+        if sid != 0 || flen != 8 {
+            http2_codec::append_goaway(ctl_out, last_sid, http2_codec::H2_ERR_FRAME_SIZE_ERROR);
+            goaway_out = true;
+            return -1;
+        }
+        if (flags & http2_codec::H2_FLAG_ACK) == 0 {
+            http2_codec::append_ping_ack(ctl_out, payload[..]);
+        }
+        return 1;
+    }
+    if ftype == http2_codec::H2_FRAME_WINDOW_UPDATE {
+        if flen != 4 {
+            http2_codec::append_goaway(ctl_out, last_sid, http2_codec::H2_ERR_FRAME_SIZE_ERROR);
+            goaway_out = true;
+            return -1;
+        }
+        let inc = http2_codec::read_u32_be(payload[..], 0) & 0x7fffffff;
+        if inc == 0 {
+            http2_codec::append_goaway(ctl_out, last_sid, http2_codec::H2_ERR_PROTOCOL_ERROR);
+            goaway_out = true;
+            return -1;
+        }
+        return 1;
+    }
+    if ftype == http2_codec::H2_FRAME_PRIORITY {
+        return 1;
+    }
+    if ftype == http2_codec::H2_FRAME_RST_STREAM {
+        if sid == 0 || flen != 4 {
+            http2_codec::append_goaway(ctl_out, last_sid, http2_codec::H2_ERR_PROTOCOL_ERROR);
+            goaway_out = true;
+            return -1;
+        }
+        let idx = h2_find_stream(stbl, sid);
+        if idx >= 0 { h2_remove_stream(stbl, idx); }
+        return 1;
+    }
+    if ftype == http2_codec::H2_FRAME_GOAWAY {
+        goaway_out = true;
+        return 1;
+    }
+    if ftype == http2_codec::H2_FRAME_HEADERS {
+        if sid == 0 || (sid & 1) == 0 {
+            http2_codec::append_goaway(ctl_out, last_sid, http2_codec::H2_ERR_PROTOCOL_ERROR);
+            goaway_out = true;
+            return -1;
+        }
+        if stbl.items.len >= 64 {
+            http2_codec::append_rst_stream(ctl_out, sid, http2_codec::H2_ERR_REFUSED_STREAM);
+            return 1;
+        }
+        var off: i64 = 0;
+        var pad_len: i64 = 0;
+        if (flags & http2_codec::H2_FLAG_PADDED) != 0 {
+            if payload.len < 1 {
+                http2_codec::append_goaway(ctl_out, last_sid, http2_codec::H2_ERR_PROTOCOL_ERROR);
+                goaway_out = true;
+                return -1;
+            }
+            pad_len = payload[0] as i64;
+            off += 1;
+        }
+        if (flags & http2_codec::H2_FLAG_PRIORITY) != 0 {
+            if off + 5 > payload.len {
+                http2_codec::append_goaway(ctl_out, last_sid, http2_codec::H2_ERR_PROTOCOL_ERROR);
+                goaway_out = true;
+                return -1;
+            }
+            off += 5;
+        }
+        if off + pad_len > payload.len {
+            http2_codec::append_goaway(ctl_out, last_sid, http2_codec::H2_ERR_PROTOCOL_ERROR);
+            goaway_out = true;
+            return -1;
+        }
+        if sid > last_sid { last_sid = sid; }
+        let idx = stbl.items.len;
+        stbl.items.push(H2StreamMeta {
+            stream_id: sid,
+            end_stream: (flags & http2_codec::H2_FLAG_END_STREAM) != 0,
+            ..
+        });
+        stbl.cont_hblock.clear();
+        stbl.cont_hblock.append(payload[off..payload.len - pad_len]);
+        if (flags & http2_codec::H2_FLAG_END_HEADERS) != 0 {
+            var m_b: u8[>..] = []; var t_b: u8[>..] = []; var a_b: u8[>..] = []; var h_b: u8[>..] = [];
+            var ha = false;
+            if !http2_codec::decode_request_headers(dt, stbl.cont_hblock[..], m_b, t_b, a_b, h_b, ha) {
+                http2_codec::append_goaway(ctl_out, last_sid, http2_codec::H2_ERR_COMPRESSION_ERROR);
+                goaway_out = true;
+                return -1;
+            }
+            stbl.cont_hblock.clear();
+            let toff = stbl.hdr_arena.len; stbl.hdr_arena.append(t_b[..]);
+            let hoff = stbl.hdr_arena.len; stbl.hdr_arena.append(h_b[..]);
+            stbl.items[idx].method = kboot_ddd::clip(m_b[..], 15);
+            stbl.items[idx].target_off = toff; stbl.items[idx].target_len = t_b.len;
+            stbl.items[idx].hdrs_off = hoff; stbl.items[idx].hdrs_len = h_b.len;
+            stbl.items[idx].has_auth = ha;
+            stbl.items[idx].headers_done = true;
+            if stbl.items[idx].end_stream { ready_sids.push(sid); }
+        } else {
+            cont_sid = sid;
+        }
+        return 1;
+    }
+    if ftype == http2_codec::H2_FRAME_CONTINUATION {
+        let idx = h2_find_stream(stbl, sid);
+        if idx < 0 || cont_sid != sid {
+            http2_codec::append_goaway(ctl_out, last_sid, http2_codec::H2_ERR_PROTOCOL_ERROR);
+            goaway_out = true;
+            return -1;
+        }
+        if stbl.cont_hblock.len + payload.len > 65536 {
+            http2_codec::append_goaway(ctl_out, last_sid, http2_codec::H2_ERR_ENHANCE_YOUR_CALM);
+            goaway_out = true;
+            return -1;
+        }
+        stbl.cont_hblock.append(payload[..]);
+        if (flags & http2_codec::H2_FLAG_END_HEADERS) != 0 {
+            cont_sid = 0;
+            var m_b: u8[>..] = []; var t_b: u8[>..] = []; var a_b: u8[>..] = []; var h_b: u8[>..] = [];
+            var ha = false;
+            if !http2_codec::decode_request_headers(dt, stbl.cont_hblock[..], m_b, t_b, a_b, h_b, ha) {
+                http2_codec::append_goaway(ctl_out, last_sid, http2_codec::H2_ERR_COMPRESSION_ERROR);
+                goaway_out = true;
+                return -1;
+            }
+            stbl.cont_hblock.clear();
+            let toff = stbl.hdr_arena.len; stbl.hdr_arena.append(t_b[..]);
+            let hoff = stbl.hdr_arena.len; stbl.hdr_arena.append(h_b[..]);
+            stbl.items[idx].method = kboot_ddd::clip(m_b[..], 15);
+            stbl.items[idx].target_off = toff; stbl.items[idx].target_len = t_b.len;
+            stbl.items[idx].hdrs_off = hoff; stbl.items[idx].hdrs_len = h_b.len;
+            stbl.items[idx].has_auth = ha;
+            stbl.items[idx].headers_done = true;
+            if stbl.items[idx].end_stream { ready_sids.push(sid); }
+        }
+        return 1;
+    }
+    if ftype == http2_codec::H2_FRAME_DATA {
+        if sid == 0 {
+            http2_codec::append_goaway(ctl_out, last_sid, http2_codec::H2_ERR_PROTOCOL_ERROR);
+            goaway_out = true;
+            return -1;
+        }
+        var off: i64 = 0;
+        var pad_len: i64 = 0;
+        if (flags & http2_codec::H2_FLAG_PADDED) != 0 {
+            if payload.len < 1 {
+                http2_codec::append_goaway(ctl_out, last_sid, http2_codec::H2_ERR_PROTOCOL_ERROR);
+                goaway_out = true;
+                return -1;
+            }
+            pad_len = payload[0] as i64;
+            off += 1;
+        }
+        if off + pad_len > payload.len {
+            http2_codec::append_goaway(ctl_out, last_sid, http2_codec::H2_ERR_PROTOCOL_ERROR);
+            goaway_out = true;
+            return -1;
+        }
+        if flen > 0 {
+            http2_codec::append_window_update(ctl_out, 0, flen as! u32);
+            http2_codec::append_window_update(ctl_out, sid, flen as! u32);
+        }
+        let idx = h2_find_stream(stbl, sid);
+        if idx < 0 || !stbl.items[idx].headers_done {
+            http2_codec::append_rst_stream(ctl_out, sid, http2_codec::H2_ERR_PROTOCOL_ERROR);
+            return 1;
+        }
+        let dslice = payload[off..payload.len - pad_len];
+        let sm = stbl.items[idx];
+        let tgt_s = stbl.hdr_arena[sm.target_off..sm.target_off + sm.target_len];
+        let is_raft_s = sm.method[..] == "POST" && starts_with(tgt_s, "/_k3s/raft/");
+        let max_b: i64 = if is_raft_s { 134217728 } else if cli_authed || sm.has_auth { 16777216 } else { 1572864 };
+        if sm.body_len + dslice.len > max_b {
+            var r413 = kboot_http::ResponseSync { .. };
+            kboot_http::resp_json(r413, 413, "{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"status\":\"Failure\",\"reason\":\"RequestEntityTooLarge\",\"code\":413}");
+            http2_codec::append_response_frames(sid, r413, false, ctl_out);
+            h2_remove_stream(stbl, idx);
+            return 1;
+        }
+        if dslice.len > 0 {
+            let boff = stbl.body_arena.len;
+            stbl.body_arena.append(dslice);
+            stbl.chunks.push(H2DataChunk { stream_id: sid, off: boff, len: dslice.len });
+            stbl.items[idx].body_len += dslice.len;
+        }
+        if (flags & http2_codec::H2_FLAG_END_STREAM) != 0 {
+            stbl.items[idx].end_stream = true;
+            ready_sids.push(sid);
+        }
+        return 1;
+    }
+    return 1;
+}
+
+// Pure-K RFC 9113 HTTP/2 (`h2`) multiplexed server loop over a TLS 1.3 ALPN `h2` channel.
+async fn handle_h2_connection(fd: i64, ch: crypto_tls::Channel&, sctx: k8s_router::ServerCtx, db: kboot_orm::Db,
+                              cli_cn: const u8[:], cli_org: const u8[:]) {
+    var rbuf: u8[>..] = [];
+    var wbuf: u8[>..] = [];
+    var dt = http2_codec::HpackTable { .. };
+    http2_codec::hpack_init(dt);
+    var stbl = H2StreamTable { .. };
+    var cont_sid: u32 = 0;
+    var last_sid: u32 = 0;
+    var hub = kboot_realtime::WakeHub { .. };
+    var metrics = kboot_config::Metrics { .. };
+
+    // Read 24-byte HTTP/2 client connection preface and send server SETTINGS.
+    while rbuf.len < 24 && !is_cancelled() {
+        if !(await crypto_tls::receive_app_async(fd, ch, rbuf, 10000)) { return; }
+    }
+    if rbuf.len < 24 || rbuf[..24] != http2_codec::H2_PREFACE { return; }
+    if rbuf.len == 24 {
+        rbuf.clear();
+    } else {
+        var rem0: u8[>..] = [];
+        rem0.append(rbuf[24..]);
+        rbuf.clear();
+        rbuf.append(rem0[..]);
+    }
+    http2_codec::append_server_settings(wbuf);
+    if !(await send_tls_chunked(fd, ch, wbuf[..])) { return; }
+
+    var ready_sids: u32[>..] = [];
+    var goaway = false;
+    while !is_cancelled() && !goaway {
+        wbuf.clear();
+        ready_sids.clear();
+        loop {
+            let st = h2_step_frame(rbuf, dt, stbl, cont_sid, last_sid, cli_cn.len > 0, wbuf, ready_sids, goaway);
+            if st <= 0 || goaway { break; }
+        }
+        if wbuf.len > 0 {
+            if !(await send_tls_chunked(fd, ch, wbuf[..])) { return; }
+        }
+        for r_i in ready_sids.len {
+            let rsid = ready_sids[r_i];
+            let sidx = h2_find_stream(stbl, rsid);
+            if sidx < 0 { continue; }
+            var req = kboot_http::RequestSync { .. };
+            {
+                let sm = stbl.items[sidx];
+                var sbody: u8[>..] = [];
+                h2_collect_body(stbl, rsid, sbody);
+                let tgt = stbl.hdr_arena[sm.target_off..sm.target_off + sm.target_len];
+                let hdrs = stbl.hdr_arena[sm.hdrs_off..sm.hdrs_off + sm.hdrs_len];
+                http2_codec::build_request_sync(
+                    sm.method[..], tgt, hdrs, sbody[..],
+                    cli_cn, cli_org, sctx.tls_internal_secret[..], req
+                );
+            }
+            let is_head = req.method[..] == "HEAD";
+            h2_remove_stream(stbl, sidx);
+
+            var resp = kboot_http::ResponseSync { .. };
+            var watch = k8s_router::WatchFrame { .. };
+            let raft_write = sctx.raft_enabled &&
+                (req.method[..] == "POST" || req.method[..] == "PUT" || req.method[..] == "PATCH" || req.method[..] == "DELETE") &&
+                !starts_with(req.path[..], "/_k3s/raft/");
+            let is_lin_read = sctx.raft_enabled && (req.method[..] == "GET" || req.method[..] == "HEAD") &&
+                (starts_with(req.path[..], "/api/") || starts_with(req.path[..], "/apis/")) &&
+                !starts_with(req.path[..], "/_k3s/raft/");
+            var allowed = true;
+            if raft_write {
+                let path = str(sctx.data_dir[..], "/state.db");
+                allowed = await raft_cluster::replicate_async(path[..], sctx.data_dir[..], sctx.ca_cert_path[..], false);
+            } else if is_lin_read && !raft_cluster::has_valid_leader_lease(sctx.data_dir[..]) {
+                let path = str(sctx.data_dir[..], "/state.db");
+                allowed = await raft_cluster::replicate_async(path[..], sctx.data_dir[..], sctx.ca_cert_path[..], false);
+            }
+            var write_locked = false;
+            if raft_write && allowed {
+                write_locked = await raft_cluster::acquire_write_slot();
+                if !write_locked { allowed = false; }
+            }
+            defer if write_locked { raft_cluster::release_write_slot(); };
+            let rv_before = if raft_write { schema::current_rv(db) } else { 0 };
+            var waiting = false;
+            if allowed {
+                waiting = k8s_router::dispatch(sctx, db, hub, metrics, req, resp, true, watch);
+            } else {
+                raft_unavailable(resp);
+            }
+            if waiting && watch.streaming {
+                let wlim = configured_watch_limit();
+                if sctx.watch_active.h != 0 {
+                    let prev_w = sync::atomic_i64_fetch_add(sctx.watch_active, 1);
+                    if prev_w >= wlim {
+                        let _ = sync::atomic_i64_fetch_add(sctx.watch_active, -1);
+                        kboot_http::resp_json(resp, 429, "{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"status\":\"Failure\",\"reason\":\"TooManyRequests\",\"message\":\"concurrent watch stream quota exceeded\",\"code\":429}");
+                        wbuf.clear();
+                        http2_codec::append_response_frames(rsid, resp, false, wbuf);
+                        if !(await send_tls_chunked(fd, ch, wbuf[..])) { return; }
+                        continue;
+                    }
+                }
+                defer if sctx.watch_active.h != 0 { let _ = sync::atomic_i64_fetch_add(sctx.watch_active, -1); };
+                var wh: u8[>..] = [];
+                wh.push(0x88); // :status 200
+                wh.push(0x0f); wh.push(0x10);
+                http2_codec::hpack_encode_raw_str(wh, "application/json");
+                wbuf.clear();
+                http2_codec::append_frame(wbuf, http2_codec::H2_FRAME_HEADERS, http2_codec::H2_FLAG_END_HEADERS, rsid, wh[..]);
+                if resp.body.len > 0 {
+                    http2_codec::append_frame(wbuf, http2_codec::H2_FRAME_DATA, 0, rsid, resp.body[..]);
+                }
+                if !(await send_tls_chunked(fd, ch, wbuf[..])) { return; }
+                var ev_buf: u8[>..] = [];
+                while !is_cancelled() {
+                    let pr = net::poll_read(fd, 0);
+                    if pr < 0 { return; }
+                    if pr > 0 {
+                        if !(await crypto_tls::receive_app_async(fd, ch, rbuf, 100)) { return; }
+                        var w_ctl: u8[>..] = []; var w_rdy: u32[>..] = [];
+                        while h2_step_frame(rbuf, dt, stbl, cont_sid, last_sid, cli_cn.len > 0, w_ctl, w_rdy, goaway) > 0 && !goaway {}
+                        if w_ctl.len > 0 { let _ = await send_tls_chunked(fd, ch, w_ctl[..]); }
+                        if goaway { break; }
+                    }
+                    let cont = k8s_router::poll_watch_stream(sctx, db, hub, metrics, req, true, watch, ev_buf);
+                    if ev_buf.len > 0 {
+                        wbuf.clear();
+                        var eoff: i64 = 0;
+                        while eoff < ev_buf.len {
+                            var ecl = ev_buf.len - eoff;
+                            if ecl > http2_codec::H2_DEFAULT_MAX_FRAME_SIZE { ecl = http2_codec::H2_DEFAULT_MAX_FRAME_SIZE; }
+                            http2_codec::append_frame(wbuf, http2_codec::H2_FRAME_DATA, 0, rsid, ev_buf[eoff..eoff + ecl]);
+                            eoff += ecl;
+                        }
+                        if !(await send_tls_chunked(fd, ch, wbuf[..])) { return; }
+                    }
+                    if !cont {
+                        wbuf.clear();
+                        http2_codec::append_frame(wbuf, http2_codec::H2_FRAME_DATA, http2_codec::H2_FLAG_END_STREAM, rsid, "");
+                        let _ = await send_tls_chunked(fd, ch, wbuf[..]);
+                        break;
+                    }
+                    let _ = await delay_ms(if ev_buf.len > 0 { 5 } else { 25 });
+                }
+                continue;
+            }
+            while waiting && !is_cancelled() {
+                let _ = await delay_ms(50);
+                waiting = k8s_router::poll_watch(sctx, db, hub, metrics, req, resp, true, watch);
+            }
+            if raft_write && resp.status >= 200 && resp.status < 300 && schema::current_rv(db) != rv_before {
+                let rdbp = str(sctx.data_dir[..], "/state.db");
+                if !(await raft_cluster::replicate_async(rdbp[..], sctx.data_dir[..], sctx.ca_cert_path[..], true)) {
+                    raft_unavailable(resp);
+                }
+            }
+            wbuf.clear();
+            http2_codec::append_response_frames(rsid, resp, is_head, wbuf);
+            if !(await send_tls_chunked(fd, ch, wbuf[..])) { return; }
+        }
+        if goaway { break; }
+        if !(await crypto_tls::receive_app_async(fd, ch, rbuf, 30000)) { break; }
+    }
+    let _ = crypto_tls::shutdown(fd, ch);
+}
+
 async fn handle_tls_connection(fd: i64, sctx: k8s_router::ServerCtx, db: kboot_orm::Db,
                                srv_der: const u8[:], srv_key: const u8[:], ca_der: const u8[:],
                                extra_chain_der: const u8[:] = "", prev_ca_der: const u8[:] = "") {
@@ -2991,7 +3711,18 @@ async fn handle_tls_connection(fd: i64, sctx: k8s_router::ServerCtx, db: kboot_o
     if !g_tls_identity.active {
         let _ = crypto_tls::tls_server_identity_init(srv_der, srv_key, ca_der, g_tls_identity);
     }
-    if !(await crypto_tls::tls13_server_handshake_async(fd, srv_der, srv_key, ca_der, ch, cli_cn, cli_org, 10000, extra_chain_der, prev_ca_der, sctx.tls_ticket_key[..], g_tls_identity)) {
+    var ch_msg: u8[>..] = [];
+    var sni_ign: u8[>..] = [];
+    var want_h2 = false;
+    if !(await crypto_tls::tls13_read_client_hello_async(fd, 10000, ch_msg, sni_ign, want_h2)) {
+        return;
+    }
+    var neg_h2 = false;
+    if !(await crypto_tls::tls13_server_handshake_from_ch_async(fd, ch_msg[..], srv_der, srv_key, ca_der, ch, cli_cn, cli_org, 10000, neg_h2, extra_chain_der, prev_ca_der, sctx.tls_ticket_key[..], g_tls_identity, true)) {
+        return;
+    }
+    if neg_h2 {
+        await handle_h2_connection(fd, ch, sctx, db, cli_cn[..], cli_org[..]);
         return;
     }
     var hub = kboot_realtime::WakeHub { .. };
@@ -3004,14 +3735,25 @@ async fn handle_tls_connection(fd: i64, sctx: k8s_router::ServerCtx, db: kboot_o
         var want_close = false;
         var parsed = net_services::try_parse_http_request(rbuf, req, cli_cn[..], cli_org[..], sctx.tls_internal_secret[..], want_close);
         var req_start_ms: i64 = 0;
+        var sent_100 = false;
         while parsed == 0 {
-            let max_rbuf: i64 = if starts_with(rbuf[..], "POST /_k3s/raft/") { 134217728 } else { 16777216 };
-            if rbuf.len > max_rbuf { return; }
+            if !sent_100 && net_services::needs_100_continue(rbuf[..]) {
+                sent_100 = true;
+                if !(await send_tls_chunked(fd, ch, "HTTP/1.1 100 Continue\r\n\r\n")) { return; }
+            }
+            let is_raft_rx = starts_with(rbuf[..], "POST /_k3s/raft/");
+            let hdr_end_rx = net_services::find_crlfcrlf(rbuf[..]);
+            let authed_rx = cli_cn.len > 0 || (hdr_end_rx > 0 && net_services::hdr_block_has_auth(rbuf[..hdr_end_rx], find(rbuf[..hdr_end_rx], "\r\n")));
+            let max_rbuf: i64 = if is_raft_rx { 134217728 } else if authed_rx { 16777216 } else { 1572864 + 65536 };
+            if rbuf.len > max_rbuf {
+                let _ = await send_tls_chunked(fd, ch, "HTTP/1.1 413 Payload Too Large\r\nContent-Type: application/json\r\nContent-Length: 97\r\nConnection: close\r\n\r\n{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"status\":\"Failure\",\"reason\":\"RequestEntityTooLarge\",\"code\":413}");
+                return;
+            }
             var read_to_ms: i32 = 30000;
             if rbuf.len > 0 {
                 let now_r = kboot_ddd::now_ms();
                 if req_start_ms == 0 { req_start_ms = now_r; }
-                let max_req_ms: i64 = if starts_with(rbuf[..], "POST /_k3s/raft/") { 60000 } else { 15000 };
+                let max_req_ms: i64 = if is_raft_rx { 60000 } else { 15000 };
                 let elapsed = now_r - req_start_ms;
                 if elapsed >= max_req_ms { return; }
                 let rem_ms = max_req_ms - elapsed;
@@ -3021,6 +3763,10 @@ async fn handle_tls_connection(fd: i64, sctx: k8s_router::ServerCtx, db: kboot_o
                 return;
             }
             parsed = net_services::try_parse_http_request(rbuf, req, cli_cn[..], cli_org[..], sctx.tls_internal_secret[..], want_close);
+        }
+        if parsed == -2 {
+            let _ = await send_tls_chunked(fd, ch, "HTTP/1.1 413 Payload Too Large\r\nContent-Type: application/json\r\nContent-Length: 97\r\nConnection: close\r\n\r\n{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"status\":\"Failure\",\"reason\":\"RequestEntityTooLarge\",\"code\":413}");
+            break;
         }
         if parsed < 0 { break; }
         var resp = kboot_http::ResponseSync { .. };
@@ -3035,6 +3781,7 @@ async fn handle_tls_connection(fd: i64, sctx: k8s_router::ServerCtx, db: kboot_o
                         if plan.stdout_enabled { expected_streams += 1; }
                         if plan.stderr_enabled && !plan.tty_enabled { expected_streams += 1; }
                         if plan.tty_enabled { expected_streams += 1; }
+                        var first_inflate = true;
                         var first_reply = true;
                         var opened_cnt: i64 = 0;
                         var stdin_buf: u8[>..] = [];
@@ -3055,21 +3802,26 @@ async fn handle_tls_connection(fd: i64, sctx: k8s_router::ServerCtx, db: kboot_o
                                 }
                             }
                             ack_buf.clear();
-                            let _ = consume_spdy_exec_frames(plan, rbuf, first_reply, opened_cnt, stdin_buf, stdin_done, ack_buf, ezwin);
+                            let _ = consume_spdy_exec_frames(plan, rbuf, first_inflate, first_reply, opened_cnt, stdin_buf, stdin_done, ack_buf, ezwin);
                             if ack_buf.len > 0 {
                                 if !(await send_tls_chunked(fd, ch, ack_buf[..])) { break; }
                             }
                             if opened_cnt >= expected_streams && stdin_done { break; }
                         }
-                        if stdin_buf.len > 0 {
+                        if !plan.is_attach && stdin_buf.len > 0 {
                             var wrapped: u8[>..] = [];
                             if wrap_exec_cmd_with_stdin(plan.cmd_json[..], stdin_buf[..], wrapped) {
-                                plan.cmd_json = kboot_ddd::clip(wrapped[..], 2047);
+                                plan.cmd_json.clear();
+                                plan.cmd_json.append(wrapped[..]);
                             }
                         }
-                    } else if plan.stdin_enabled {
+                    } else if plan.stdin_enabled || plan.tty_enabled {
                         var stdin_buf: u8[>..] = [];
                         var pl: u8[>..] = [];
+                        var frag_op: u8 = 0;
+                        var frag_buf: u8[>..] = [];
+                        var stdin_closed = !plan.stdin_enabled;
+                        var pong_buf: u8[>..] = [];
                         for _ in 40 {
                             if rbuf.len == 0 && net::poll_read(fd, 15) > 0 {
                                 if !(await crypto_tls::receive_app_async(fd, ch, rbuf, 100)) { break; }
@@ -3077,25 +3829,37 @@ async fn handle_tls_connection(fd: i64, sctx: k8s_router::ServerCtx, db: kboot_o
                             var got_any = false;
                             while rbuf.len > 0 {
                                 var op: u8 = 0;
-                                let c = consume_ws_client_frame(rbuf, op, pl);
-                                if c <= 0 { break; }
+                                let c = consume_ws_client_frame(rbuf, op, pl, frag_op, frag_buf);
+                                if c < 0 { stdin_closed = true; break; }
+                                if c == 0 { break; }
                                 got_any = true;
-                                if op == 2 && pl.len > 1 && pl[0] == 0 && stdin_buf.len + pl.len - 1 <= 1024 {
+                                if op == 9 {
+                                    pong_buf.clear();
+                                    append_ws_pong(pl[..], pong_buf);
+                                    let _ = await send_tls_chunked(fd, ch, pong_buf[..]);
+                                } else if op == 2 && pl.len >= 2 && pl[0] == 255 && pl[1] == 0 {
+                                    // v5.channel.k8s.io CLOSE frame for stdin channel 0
+                                    stdin_closed = true;
+                                    break;
+                                } else if op == 2 && pl.len > 1 && pl[0] == 4 {
+                                    // Channel 4 resize JSON frame — accepted cleanly.
+                                } else if op == 2 && pl.len > 1 && pl[0] == 0 && stdin_buf.len + pl.len - 1 <= 65536 {
                                     stdin_buf.append(pl[1..]);
                                 }
                             }
-                            if !got_any && stdin_buf.len > 0 { break; }
+                            if stdin_closed || (!got_any && stdin_buf.len > 0) { break; }
                         }
-                        if stdin_buf.len > 0 {
+                        if !plan.is_attach && stdin_buf.len > 0 {
                             var wrapped: u8[>..] = [];
                             if wrap_exec_cmd_with_stdin(plan.cmd_json[..], stdin_buf[..], wrapped) {
-                                plan.cmd_json = kboot_ddd::clip(wrapped[..], 2047);
+                                plan.cmd_json.clear();
+                                plan.cmd_json.append(wrapped[..]);
                             }
                         }
                     }
                     let ech = channel::open_bytes(2, 16777216);
                     defer channel::release(ech);
-                    let etid = thread_spawn(ws_exec_worker_thread, ech, sctx.krun, plan);
+                    let etid = thread_spawn(ws_exec_worker_thread, ech, sctx.krun, copy(plan));
                     var ws_frames: u8[>..] = [];
                     let _ = await channel::recv_async(ech, ws_frames);
                     if cluster_ctx::proxy_thread_started(etid) { thread_wait(etid); }
@@ -3235,9 +3999,9 @@ async fn handle_tls_connection(fd: i64, sctx: k8s_router::ServerCtx, db: kboot_o
             let raft_write = sctx.raft_enabled && !is_req_dry && req.method[..] != "GET" &&
                 req.method[..] != "HEAD" && req.method[..] != "OPTIONS" &&
                 !starts_with(req.path[..], "/_k3s/raft/");
-            let rv_before = if raft_write { schema::current_rv(db) } else { 0 };
             var waiting = false;
             // Do not dispatch a mutation or linearizable read when the leader has lost quorum/lease.
+            // Pre-write admission runs concurrently via g_ticket/g_round batching before taking g_write_sem.
             var allowed = true;
             if raft_write {
                 let path = str(sctx.data_dir[..], "/state.db");
@@ -3246,6 +4010,13 @@ async fn handle_tls_connection(fd: i64, sctx: k8s_router::ServerCtx, db: kboot_o
                 let path = str(sctx.data_dir[..], "/state.db");
                 allowed = await raft_cluster::replicate_async(path[..], sctx.data_dir[..], sctx.ca_cert_path[..], false);
             }
+            var write_locked = false;
+            if raft_write && allowed {
+                write_locked = await raft_cluster::acquire_write_slot();
+                if !write_locked { allowed = false; }
+            }
+            defer if write_locked { raft_cluster::release_write_slot(); };
+            let rv_before = if raft_write { schema::current_rv(db) } else { 0 };
             if allowed {
                 waiting = k8s_router::dispatch(sctx, db, hub, metrics, req, resp, true, watch);
             } else {
@@ -3292,7 +4063,8 @@ async fn handle_tls_connection(fd: i64, sctx: k8s_router::ServerCtx, db: kboot_o
                             let _ = await send_tls_chunked(fd, ch, "0\r\n\r\n");
                             break;
                         }
-                        let _ = await delay_ms(10);
+                        let wait_ms: i32 = if ev_buf.len > 0 { 5 } else { 25 };
+                        let _ = await delay_ms(wait_ms);
                     }
                 }
                 break;
@@ -3310,11 +4082,14 @@ async fn handle_tls_connection(fd: i64, sctx: k8s_router::ServerCtx, db: kboot_o
         }
         record_req_telemetry(sctx, req, resp, clock_ns() - req_t0);
         let ka = !want_close && !is_cancelled();
-        net_services::format_http_response(resp, ka, wbuf);
+        net_services::format_http_response(resp, ka, wbuf, req.method[..] == "HEAD");
         if !(await send_tls_chunked(fd, ch, wbuf[..])) { break; }
         // Reclaim oversized keep-alive buffers (e.g. Raft snapshots or large Lists) immediately.
         if wbuf.len > 65536 { wbuf = []; }
         if req.body.len > 65536 { req.body = []; }
+        if req.raw_hdrs.len > 4096 { req.raw_hdrs = []; }
+        if req.long_query.len > 0 { req.long_query = []; }
+        if req.headers.len > 16 { req.headers = []; }
         if rbuf.len == 0 { rbuf = []; }
         if !ka { break; }
     }
@@ -3363,17 +4138,36 @@ async fn handle_plain_http_connection(fd: i64, sctx: k8s_router::ServerCtx, db: 
     while !is_cancelled() {
         var want_close = false;
         var parsed = net_services::try_parse_http_request(rbuf, req, "", "", "", want_close);
-        var hdr_start_ms: i64 = 0;
+        var req_start_ms: i64 = 0;
+        var sent_100 = false;
         while parsed == 0 {
-            if rbuf.len > 16777216 { return; }
-            let partial_hdr = rbuf.len > 0 && find(rbuf[..], "\r\n\r\n") < 0;
-            if partial_hdr {
-                if hdr_start_ms == 0 { hdr_start_ms = kboot_ddd::now_ms(); }
-                else if kboot_ddd::now_ms() - hdr_start_ms > 10000 { return; }
+            if !sent_100 && net_services::needs_100_continue(rbuf[..]) {
+                sent_100 = true;
+                if await net::write_async(fd, "HTTP/1.1 100 Continue\r\n\r\n", 5000) <= 0 { return; }
             }
-            let n = await net::read_async(fd, rbuf, 16384, 5000);
+            let hdr_end_rx = net_services::find_crlfcrlf(rbuf[..]);
+            let authed_rx = hdr_end_rx > 0 && net_services::hdr_block_has_auth(rbuf[..hdr_end_rx], find(rbuf[..hdr_end_rx], "\r\n"));
+            let max_rbuf: i64 = if authed_rx { 16777216 } else { 1572864 + 65536 };
+            if rbuf.len > max_rbuf {
+                let _ = await net::write_async(fd, "HTTP/1.1 413 Payload Too Large\r\nContent-Type: application/json\r\nContent-Length: 97\r\nConnection: close\r\n\r\n{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"status\":\"Failure\",\"reason\":\"RequestEntityTooLarge\",\"code\":413}", 5000);
+                return;
+            }
+            var read_to_ms: i32 = 5000;
+            if rbuf.len > 0 {
+                let now_r = kboot_ddd::now_ms();
+                if req_start_ms == 0 { req_start_ms = now_r; }
+                let elapsed = now_r - req_start_ms;
+                if elapsed >= 15000 { return; }
+                let rem_ms = 15000 - elapsed;
+                read_to_ms = if rem_ms < 100 { 100 } else if rem_ms < 5000 { rem_ms as i32 } else { 5000 };
+            }
+            let n = await net::read_async(fd, rbuf, 16384, read_to_ms);
             if n <= 0 { return; }
             parsed = net_services::try_parse_http_request(rbuf, req, "", "", "", want_close);
+        }
+        if parsed == -2 {
+            let _ = await net::write_async(fd, "HTTP/1.1 413 Payload Too Large\r\nContent-Type: application/json\r\nContent-Length: 97\r\nConnection: close\r\n\r\n{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"status\":\"Failure\",\"reason\":\"RequestEntityTooLarge\",\"code\":413}", 5000);
+            break;
         }
         if parsed < 0 { break; }
         var resp = kboot_http::ResponseSync { .. };
@@ -3383,7 +4177,7 @@ async fn handle_plain_http_connection(fd: i64, sctx: k8s_router::ServerCtx, db: 
             if prepare_ws_exec(sctx, db, req, resp, ws_hdr, plan) {
                 let ech = channel::open_bytes(2, 4194304);
                 defer channel::release(ech);
-                let etid = thread_spawn(ws_exec_worker_thread, ech, sctx.krun, plan);
+                let etid = thread_spawn(ws_exec_worker_thread, ech, sctx.krun, copy(plan));
                 var ws_frames: u8[>..] = [];
                 let _ = await channel::recv_async(ech, ws_frames);
                 if cluster_ctx::proxy_thread_started(etid) { thread_wait(etid); }
@@ -3417,10 +4211,75 @@ async fn handle_plain_http_connection(fd: i64, sctx: k8s_router::ServerCtx, db: 
         let plain_t0 = clock_ns();
         var watch = k8s_router::WatchFrame { .. };
         var waiting = false;
+        var pfwd_state: i32 = 0;
+        let plain_lin_read = sctx.raft_enabled && req.method[..] == "GET" &&
+            (starts_with(req.path[..], "/api/v1/") || starts_with(req.path[..], "/apis/")) &&
+            find(req.query[..], "watch=true") < 0 && find(req.query[..], "watch=1") < 0 &&
+            find(req.query[..], "resourceVersion=0") < 0 &&
+            !ends_with(req.path[..], "/log") && !ends_with(req.path[..], "/proxy");
         if sctx.raft_enabled && req.method[..] != "GET" && req.method[..] != "HEAD" && req.method[..] != "OPTIONS" {
             raft_unavailable(resp);
         } else {
-            waiting = k8s_router::dispatch(sctx, db, hub, metrics, req, resp, false, watch);
+            if plain_lin_read {
+                let fch = channel::open_bytes(2, 4194304);
+                defer channel::release(fch);
+                var ftid: i64 = -1;
+                pfwd_state = raft_cluster::start_forward_mutation(sctx.data_dir[..], sctx.ca_cert_path[..], sctx.tls_internal_secret[..], req, resp, fch, ftid, true);
+                if pfwd_state == 2 {
+                    var packed: u8[>..] = [];
+                    let fgot = await channel::recv_async(fch, packed);
+                    if cluster_ctx::proxy_thread_started(ftid) { thread_wait(ftid); }
+                    raft_cluster::finish_forward_mutation(fgot, packed[..], resp);
+                }
+            }
+            if pfwd_state == 0 {
+                var plain_ok = true;
+                if plain_lin_read && !raft_cluster::has_valid_leader_lease(sctx.data_dir[..]) {
+                    let path = str(sctx.data_dir[..], "/state.db");
+                    plain_ok = await raft_cluster::replicate_async(path[..], sctx.data_dir[..], sctx.ca_cert_path[..], false);
+                }
+                if plain_ok {
+                    waiting = k8s_router::dispatch(sctx, db, hub, metrics, req, resp, false, watch);
+                } else {
+                    raft_unavailable(resp);
+                }
+            }
+        }
+        if waiting && watch.streaming {
+            let hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+            if await net::write_async(fd, hdr, 10000) == hdr.len {
+                if resp.body.len > 0 {
+                    wbuf.clear();
+                    append_hex_size(resp.body.len, wbuf);
+                    wbuf.append("\r\n"); wbuf.append(resp.body[..]); wbuf.append("\r\n");
+                    let _ = await net::write_async(fd, wbuf[..], 10000);
+                }
+                var ev_buf: u8[>..] = [];
+                var drain: u8[>..] = [];
+                while !is_cancelled() {
+                    let pr = net::poll_read(fd, 0);
+                    if pr < 0 { break; }
+                    if pr > 0 {
+                        drain.clear();
+                        let rn = net::read_some(fd, drain, 256);
+                        if rn == 0 { break; }
+                    }
+                    let cont = k8s_router::poll_watch_stream(sctx, db, hub, metrics, req, false, watch, ev_buf);
+                    if ev_buf.len > 0 {
+                        wbuf.clear();
+                        append_hex_size(ev_buf.len, wbuf);
+                        wbuf.append("\r\n"); wbuf.append(ev_buf[..]); wbuf.append("\r\n");
+                        if await net::write_async(fd, wbuf[..], 10000) != wbuf.len { break; }
+                    }
+                    if !cont {
+                        let _ = await net::write_async(fd, "0\r\n\r\n", 5000);
+                        break;
+                    }
+                    let wait_ms: i32 = if ev_buf.len > 0 { 5 } else { 25 };
+                    let _ = await delay_ms(wait_ms);
+                }
+            }
+            break;
         }
         while waiting && !is_cancelled() {
             let _ = await delay_ms(50);
@@ -3428,8 +4287,14 @@ async fn handle_plain_http_connection(fd: i64, sctx: k8s_router::ServerCtx, db: 
         }
         record_req_telemetry(sctx, req, resp, clock_ns() - plain_t0);
         let ka = !want_close && !is_cancelled();
-        net_services::format_http_response(resp, ka, wbuf);
+        net_services::format_http_response(resp, ka, wbuf, req.method[..] == "HEAD");
         if await net::write_async(fd, wbuf[..], 10000) <= 0 { break; }
+        if wbuf.len > 65536 { wbuf = []; }
+        if req.body.len > 65536 { req.body = []; }
+        if req.raw_hdrs.len > 4096 { req.raw_hdrs = []; }
+        if req.long_query.len > 0 { req.long_query = []; }
+        if req.headers.len > 16 { req.headers = []; }
+        if rbuf.len == 0 { rbuf = []; }
         if !ka { break; }
     }
 }
@@ -3601,7 +4466,7 @@ fn trim_managed_worker(managed: bool) {
     let now = clock_ns() / 1000000;
     if cluster_ctx::worker_trim_due(managed, g_worker_trim_ms, now) {
         g_worker_trim_ms = now;
-        let _ = trim_memory();
+        runtime_host::trim_heap_memory();
     }
 }
 
@@ -3611,12 +4476,12 @@ fn trim_worker_conn(db: const kboot_orm::Db&, managed: bool) {
         if cluster_ctx::worker_trim_due(managed, g_worker_trim_ms, now) {
             g_worker_trim_ms = now;
             schema::shrink_conn_memory(db);
-            let _ = trim_memory();
+            runtime_host::trim_heap_memory();
         }
     } else if g_worker_trim_ms == 0 || now - g_worker_trim_ms >= 30000 {
         g_worker_trim_ms = now;
         schema::shrink_conn_memory(db);
-        let _ = trim_memory();
+        runtime_host::trim_heap_memory();
     }
 }
 
@@ -3642,6 +4507,12 @@ async fn tls_worker_task_mt(ch: channel::Channel<i64>, done: channel::Channel<i6
 // A successful sqlite3_open alone need not acquire the WAL descriptor.
 // Verify the live connection settings and force a read of the actual schema.
 fn tls_database_ready(db: const kboot_orm::Db&) -> bool {
+    if db.driver[..] == "postgres" {
+        let st, err = kboot_orm::db_prepare(db, "SELECT 1 FROM k3s_seq WHERE id = 1 LIMIT 1");
+        if kboot_ddd::is_err(err) { return false; }
+        defer kboot_orm::sqlite_finalize(st);
+        return kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW;
+    }
     if kboot_ddd::is_err(kboot_orm::db_exec(db, "PRAGMA busy_timeout=5000;")) { return false; }
     if !schema::configure_connection(db, 512) { return false; }
     let st, err = kboot_orm::db_prepare(db,
@@ -3655,7 +4526,7 @@ fn tls_database_ready(db: const kboot_orm::Db&) -> bool {
 thread_fn tls_os_worker_thread(ch: channel::Channel<i64>, done: channel::Channel<i64>, opened: channel::Channel<bool>, sctx: k8s_router::ServerCtx, db_path: u8[],
                                srv_der: u8[], srv_key: u8[], ca_der: u8[],
                                extra_chain_der: u8[], prev_ca_der: u8[]) {
-    var wdb, oerr = kboot_orm::db_open_sqlite(db_path[..]);
+    var wdb, oerr = kboot_orm::db_open_url(db_path[..]);
     if kboot_ddd::is_err(oerr) {
         if channel::try_send<bool>(opened, false) != 1 { channel::close(opened); }
         return;
@@ -3744,7 +4615,7 @@ struct ReconcileStop { stop: bool = true, }
 
 thread_fn reconcile_bg_thread(tick_ms: i32, sctx: k8s_router::ServerCtx, db_path: u8[], managed: bool,
                               data_dir: u8[], runtime_id: u8[]) {
-    var db, oerr = kboot_orm::db_open_sqlite(db_path[..]);
+    var db, oerr = kboot_orm::db_open_url(db_path[..]);
     if kboot_ddd::is_err(oerr) { return; }
     defer kboot_orm::db_close(db);
     let _ = schema::configure_connection(db, 512);
@@ -3781,6 +4652,13 @@ thread_fn reconcile_bg_thread(tick_ms: i32, sctx: k8s_router::ServerCtx, db_path
             }
         }
         if stop2 { break; }
+        // Run periodic WAL checkpoint + heap trim outside idle sleep so sustained load never starves it.
+        let sample_outer = clock_ns() / 1000000;
+        if cluster_ctx::checkpoint_due(last_checkpoint, sample_outer) {
+            schema::checkpoint_idle(db);
+            trim_worker_conn(db, managed);
+            last_checkpoint = clock_ns() / 1000000;
+        }
         let now = kboot_ddd::now_ms();
         stats.clear();
         let rv_before_rec = if sctx.raft_enabled { schema::current_rv(db) } else { 0 };
@@ -4058,6 +4936,15 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
             rm.role = "leader";
             rm.term += 10;
             rm.leader_url = rm.self_url;
+            rm.commit_index = 0;
+            rm.last_applied = 0;
+            rm.last_applied_term = 0;
+            rm.staged_index = 0;
+            rm.staged_term = 0;
+            rm.staged_self = false;
+            rm.staged_hash = "";
+            rm.commit_hash = "";
+            rm.last_rv = 0;
             var single_peer: u8[>..] = [];
             format(single_peer, rm.self_name[..], "=", rm.self_url[..]);
             rm.peers_csv = kboot_ddd::clip(single_peer[..], 1023);
@@ -4079,6 +4966,7 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
                 let _, _ = schema::next_rv(rdb);
                 kboot_orm::db_close(rdb);
             }
+            raft_cluster::reset_raft_snapshots(data_dir, db_path[..]);
         }
         print("Managed etcd cluster membership has been reset, restart without --cluster-reset flag now");
         return 0;
@@ -4397,6 +5285,8 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
     else if file_exists("/etc/rancher/k3s/registries.yaml") { preg_buf.append("/etc/rancher/k3s/registries.yaml"); }
     let cri_mode_srv = cli_get(app, inv, F_CRI_MODE);
     let std_cri_srv = cri_mode_srv == "cri" || cri_mode_srv == "standard";
+    let allow_hp_srv = cli_get(app, inv, F_ALLOW_HOST_PATH);
+    if allow_hp_srv.len > 0 { configmap_projection::set_allow_host_path_prefix(allow_hp_srv); }
     let child: i64 = if disable_agent { 0 } else { runtime_host::acquire(runtime,data_dir,runtime_sock,dns_p,rt,true,api_p,preg_buf[..],pod_cidr_buf[..],std_cri_srv) };
     if child < 0 { return 1; }
     defer runtime_host::release(child);
@@ -4499,12 +5389,12 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
         return 1;
     }
     defer {
-        kboot_orm::db_close(db);
-        let wal = str(db_path[..], "-wal");
-        if file_exists(wal[..]) && stat_size(wal[..], false) == 0 {
-            let _ = delete_file(wal[..]);
-            let _ = delete_file(str(db_path[..], "-shm")[..]);
+        if db.driver[..] != "postgres" {
+            schema::disable_wal_persist(db);
+            let _ = kboot_orm::db_exec(db, "PRAGMA busy_timeout=500;");
+            let _ = kboot_orm::db_exec(db, "PRAGMA wal_checkpoint(TRUNCATE);");
         }
+        kboot_orm::db_close(db);
     }
 
     schema::init_write_epoch();
@@ -4512,6 +5402,7 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
     let _ = schema::configure_connection(db, 512, raft_cluster::is_enabled(data_dir));
     if raft_cluster::is_enabled(data_dir) {
         let _ = schema::enable_raft_durability(db);
+        let _ = raft_cluster::seed_committed_snapshots(db, data_dir);
     }
     // Reserve standard cluster DNS 10.43.0.10 (slot 1) when built-in DNS is
     // published to managed Pods so user Services never collide with kube-dns.
@@ -4714,8 +5605,12 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
         else if cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "write-kubeconfig-mode", y_kcm) && y_kcm.len > 0 { kc_mode_s.append(y_kcm[..]); }
         let kc_mode = parse_octal_mode(kc_mode_s[..], 384);
         let def_kc = str(data_dir, "/kubeconfig.yaml");
-        let _ = tls_pki::write_file_text(def_kc[..], kc_yaml[..]);
-        let _ = chmod(def_kc[..], kc_mode);
+        if kc_mode == 384 {
+            let _ = tls_pki::write_secret_file_atomic(def_kc[..], kc_yaml[..]);
+        } else {
+            let _ = tls_pki::write_file_text(def_kc[..], kc_yaml[..]);
+            let _ = chmod(def_kc[..], kc_mode);
+        }
         var wkc_buf: u8[>..] = [];
         let wkc_cli = cli_get(app, inv, F_WRITE_KUBECONFIG);
         var y_wkc: u8[>..] = [];
@@ -4723,11 +5618,35 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
         else if cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "write-kubeconfig", y_wkc) && y_wkc.len > 0 { wkc_buf.append(y_wkc[..]); }
         else if sys_node_mode { wkc_buf.append("/etc/rancher/k3s/k3s.yaml"); }
         if wkc_buf.len > 0 {
-            let _ = tls_pki::write_file_text(wkc_buf[..], kc_yaml[..]);
-            let _ = chmod(wkc_buf[..], kc_mode);
+            if kc_mode == 384 {
+                let _ = tls_pki::write_secret_file_atomic(wkc_buf[..], kc_yaml[..]);
+            } else {
+                let _ = tls_pki::write_file_text(wkc_buf[..], kc_yaml[..]);
+                let _ = chmod(wkc_buf[..], kc_mode);
+            }
         }
-        // Write standard K3s node-token & mirror TLS tree into `<data-dir>/server/tls/`
+        // Provision least-privilege agent-token (`system:nodes`) separate from admin `server/token`,
+        // write standard K3s node-token (`K10<ca_hash>::agent:<agent_tok>`, 0600 atomic) & mirror TLS tree.
         {
+            var agent_tok_cfg: u8[>..] = [];
+            let at_cli = cli_get(app, inv, F_AGENT_TOKEN);
+            var y_at: u8[>..] = [];
+            var env_at: u8[>..] = [];
+            if at_cli.len > 0 { agent_tok_cfg.append(at_cli); }
+            else if cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "agent-token", y_at) && y_at.len > 0 { agent_tok_cfg.append(y_at[..]); }
+            else if env("K3S_AGENT_TOKEN", env_at) && env_at.len > 0 { agent_tok_cfg.append(trim(env_at[..])); }
+            var norm_at: u8[>..] = [];
+            if agent_tok_cfg.len > 0 { normalize_k3s_token(agent_tok_cfg[..], norm_at); }
+            var agent_tok: u8[>..] = [];
+            if resolve_credential(str(server_dir[..], "/agent-token")[..], norm_at[..], agent_tok) && agent_tok.len > 0 {
+                if raft_cluster::is_leader_or_standalone(data_dir) {
+                    var gchk = enterprise_service::JoinTokenRecord { .. };
+                    if !enterprise_service::qry_verify_join_token(db, agent_tok[..], kboot_ddd::now_ms(), gchk) {
+                        var raw_at_out: u8[>..] = [];
+                        let _ = enterprise_service::cmd_create_join_token(db, agent_tok[..], "system:nodes", "default-agent-token", 0, "", raw_at_out, true);
+                    }
+                }
+            }
             var ca_pem_nt: u8[>..] = [];
             if read_file(str(tls_dir[..], "/server-ca.crt")[..], ca_pem_nt) && ca_pem_nt.len > 0 {
                 let stls = str(server_dir[..], "/tls");
@@ -4737,11 +5656,12 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
                 if had_regen { let _ = delete_file(regen[..]); }
                 var ca_hash: u8[>..] = [];
                 kboot_auth::sha256_hex(ca_pem_nt[..], ca_hash);
-                var nt: u8[>..] = [];
-                format(nt, "K10", ca_hash[..], "::server:", tok_buf[..], "\n");
-                let nt_path = str(server_dir[..], "/node-token");
-                let _ = tls_pki::write_file_text(nt_path[..], nt[..]);
-                let _ = chmod(nt_path[..], 384);
+                if agent_tok.len > 0 {
+                    var nt: u8[>..] = [];
+                    format(nt, "K10", ca_hash[..], "::agent:", agent_tok[..], "\n");
+                    let nt_path = str(server_dir[..], "/node-token");
+                    let _ = tls_pki::write_secret_file_atomic(nt_path[..], nt[..]);
+                }
             }
         }
     }
@@ -4778,15 +5698,18 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
     var ing_fd: i64 = 0;
     var ing6_fd: i64 = 0;
     var ing_tls_fd: i64 = 0;
+    let ing_tls_req, _ = cli_get_int(app, inv, F_INGRESS_TLS_PORT);
+    let eff_ing_tls_p: i64 = if ing_tls_req > 0 && ing_tls_req <= 65535 { ing_tls_req } else if ing_p == 80 { 443 } else { 0 };
     if ing_p > 0 {
         ing_fd = net::listen_tcp(bind_addr, ing_p as! i32);
         if ing_fd <= 0 { write_stderr(str("warn: failed binding pure-K Ingress port ", ing_p, "\n")); }
         if node_ip6.len > 0 {
             ing6_fd = net::listen_tcp(node_ip6[..], ing_p as! i32);
         }
-        if ing_p == 80 && !disable_tls {
-            ing_tls_fd = net::listen_tcp(bind_addr, 443);
-        }
+    }
+    if eff_ing_tls_p > 0 && !disable_tls {
+        ing_tls_fd = net::listen_tcp(bind_addr, eff_ing_tls_p as! i32);
+        if ing_tls_fd <= 0 { write_stderr(str("warn: failed binding pure-K HTTPS Ingress port ", eff_ing_tls_p, "\n")); }
     }
     defer if ing_fd > 0 { net::close(ing_fd); };
     defer if ing6_fd > 0 { net::close(ing6_fd); };
@@ -4833,7 +5756,11 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
         relay_fd = net::listen_tcp(bind_addr, eff_kport_srv);
         if relay_fd > 0 {
             local_kport = net::local_port(relay_fd);
-            node_relay::start_relay_pool(relay_fd, rt, relay_secret_arr[..], relay_pool, relay_admin_self[..]);
+            let srv_relay_pctx = node_relay::RelayPolicyCtx {
+                db_target: kboot_ddd::clip(db_target, 255),
+                ..
+            };
+            node_relay::start_relay_pool(relay_fd, rt, relay_secret_arr[..], relay_pool, relay_admin_self[..], srv_relay_pctx);
         }
     }
     defer node_relay::stop_relay_pool(relay_pool);
@@ -5015,8 +5942,9 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
     let http_ch = channel::open<i64>(64);
     defer channel::release(http_ch);
     var dns_thread: i64 = 0;
+    var db_tgt_buf: u8[>..] = []; db_tgt_buf.append(db_target);
     if dns_udp_fd > 0 {
-        dns_thread = thread_spawn(net_services::serve_dns_udp, dns_udp_fd, db_path[..]);
+        dns_thread = thread_spawn(net_services::serve_dns_udp, dns_udp_fd, db_tgt_buf[..]);
         let ready = qget<net_services::DnsReady>();
         if !ready.ok { thread_wait(dns_thread); return 1; }
     }
@@ -5026,7 +5954,7 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
     };
     var dns_tcp_thread: i64 = 0;
     if dns_tcp_fd > 0 {
-        dns_tcp_thread = thread_spawn(net_services::serve_dns_tcp, dns_tcp_fd, db_path[..]);
+        dns_tcp_thread = thread_spawn(net_services::serve_dns_tcp, dns_tcp_fd, db_tgt_buf[..]);
         let tcp_ready = qget<net_services::DnsTcpReady>();
         if !tcp_ready.ok { thread_wait(dns_tcp_thread); return 1; }
     }
@@ -5081,13 +6009,17 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
         format(overlay_routes_buf, data_dir, "/krun/overlay-routes.txt");
     }
     var overlay_pool = net_services::OverlayPool { .. };
+    node_relay::init_client_dial_mux();
+    defer node_relay::stop_client_dial_mux();
+    net_services::init_proxy_mux();
+    defer net_services::stop_proxy_mux();
     if overlay_routes_buf.len > 0 {
-        net_services::start_overlay_pool(db_path[..], rt, local_nd_buf[..], relay_sec_buf[..], overlay_routes_buf[..], overlay_pool, https_port);
+        net_services::start_overlay_pool(db_tgt_buf[..], rt, local_nd_buf[..], relay_sec_buf[..], overlay_routes_buf[..], overlay_pool, https_port);
         if !overlay_pool.active { write_stderr("k3s: overlay pool startup failed\n"); return 1; }
     }
     defer net_services::stop_overlay_pool(overlay_pool);
     qput(k8s_router::KubeletPermit { available: true });
-    let reconcile_thread = thread_spawn(reconcile_bg_thread, tick_ms, sctx, db_path[..], child > 0, dd_buf[..], rt_id_buf[..]);
+    let reconcile_thread = thread_spawn(reconcile_bg_thread, tick_ms, sctx, db_tgt_buf[..], child > 0, dd_buf[..], rt_id_buf[..]);
     defer {
         qput(ReconcileStop { stop: true });
         thread_wait(reconcile_thread);
@@ -5096,7 +6028,7 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
     defer channel::release(grow);
     task_scope(
         accept_to_channel_task(http_fd, http_ch),
-        tls_pool_task(overlay_pool.active, https_fd, sup_fd, tls_ch, grow, sctx, db_path[..], srv_der[..], srv_key[..],
+        tls_pool_task(overlay_pool.active, https_fd, sup_fd, tls_ch, grow, sctx, db_tgt_buf[..], srv_der[..], srv_key[..],
                       ca_der[..], extra_chain_der[..], prev_ca_der[..]),
         http_worker_task(http_ch, sctx, db),
         http_worker_task(http_ch, sctx, db),

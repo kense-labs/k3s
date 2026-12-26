@@ -1,0 +1,3 @@
+K_VERIFY_LOCK_V1
+FN	workload_ctx::mount_byte_safe	none	b79aa1611428aafd80ea82aad8cdfc6bdaa214c0a6ab0c61979f3ea82b1f939e	flags=none|ens:no_ctrl=((workload_ctx::b >= 32) || !workload_ctx::result)|ens:no_del=((workload_ctx::b != 127) || !workload_ctx::result)|ens:exact=(workload_ctx::result == ((workload_ctx::b >= 32) && (workload_ctx::b != 127)))
+BUNDLE_SHA256	0df00561dbdd74f12509c21c937dd5f9c5d538a19b4e6a4d496a26b639658cbb

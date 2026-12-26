@@ -202,6 +202,7 @@ INVARIANT FollowerCommitBoundedByStaged
 INVARIANT CommittedAlwaysQuorumReplicated
 INVARIANT CommittedDurablyHeldByQuorum
 INVARIANT NoDuplicateLeaderPerTerm
+INVARIANT NoCrossTermStagedApply
 CFG
 
 cat > "$TMP_CFGS/K3sLeaderLeaseFencing.large.cfg" <<'CFG'
@@ -213,6 +214,7 @@ CONSTANTS
 INVARIANT AtMostOneValidLease
 INVARIANT NoSplitBrainReconcile
 INVARIANT ReconcileRequiresValidLease
+INVARIANT LeaseStrictlyBounded
 CFG
 
 cat > "$TMP_CFGS/K3sKrunSupShutdown.large.cfg" <<'CFG'
@@ -419,7 +421,7 @@ run_mutant "K3sRaftLogSingleDb / AadTransplantRejected" \
 
 run_mutant "K3sRaftUncommittedRollback / FollowerCommitBoundedByStaged" \
     specs/tla/K3sRaftUncommittedRollback.tla specs/tla/K3sRaftUncommittedRollback.cfg 117 \
-    "stagedIdx' = [stagedIdx EXCEPT ![f] = IF commitIdx[l] > stagedIdx[f] THEN commitIdx[l] ELSE stagedIdx[f]]" "UNCHANGED stagedIdx"
+    "stagedIdx' = [stagedIdx EXCEPT ![f] = IF commitIdx[l] >= stagedIdx[f] THEN commitIdx[l] ELSE stagedIdx[f]]" "UNCHANGED stagedIdx"
 
 run_mutant "K3sRaftUncommittedRollback / CommittedAlwaysQuorumReplicated" \
     specs/tla/K3sRaftUncommittedRollback.tla specs/tla/K3sRaftUncommittedRollback.cfg 89 \
@@ -433,6 +435,10 @@ run_mutant "K3sRaftUncommittedRollback / NoDuplicateLeaderPerTerm" \
     specs/tla/K3sRaftUncommittedRollback.tla specs/tla/K3sRaftUncommittedRollback.cfg 130 \
     '/\ Quorum(V)' '/\ TRUE'
 
+run_mutant "K3sRaftUncommittedRollback / NoCrossTermStagedApply" \
+    specs/tla/K3sRaftUncommittedRollback.tla specs/tla/K3sRaftUncommittedRollback.cfg 150 \
+    '/\ stagedTerm[f] = commitTerm[l]' '/\ TRUE'
+
 run_mutant "K3sLeaderLeaseFencing / AtMostOneValidLease" \
     specs/tla/K3sLeaderLeaseFencing.tla specs/tla/K3sLeaderLeaseFencing.cfg 73 \
     '/\ \A s \in Servers : ~HasValidLease(s)' '/\ TRUE'
@@ -442,8 +448,12 @@ run_mutant "K3sLeaderLeaseFencing / NoSplitBrainReconcile" \
     '/\ HasValidLease(s)' '/\ TRUE'
 
 run_mutant "K3sLeaderLeaseFencing / ReconcileRequiresValidLease" \
-    specs/tla/K3sLeaderLeaseFencing.tla specs/tla/K3sLeaderLeaseFencing.cfg 64 \
+    specs/tla/K3sLeaderLeaseFencing.tla specs/tla/K3sLeaderLeaseFencing.cfg 63 \
     "reconciling' = [s \in Servers |-> reconciling[s] /\ role[s] = \"leader\" /\ nt < leaseUntil[s]]" "UNCHANGED reconciling"
+
+run_mutant "K3sLeaderLeaseFencing / LeaseStrictlyBounded" \
+    specs/tla/K3sLeaderLeaseFencing.tla specs/tla/K3sLeaderLeaseFencing.cfg 46 \
+    'nowTick + 1' 'nowTick + 2'
 
 run_mutant "K3sKrunSupShutdown / NoOrphanSupAfterKrunExit" \
     specs/tla/K3sKrunSupShutdown.tla specs/tla/K3sKrunSupShutdown.cfg 78 \

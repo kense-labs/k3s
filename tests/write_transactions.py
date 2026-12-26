@@ -482,6 +482,7 @@ def delete_during_status_write(api,db):
     # A writer owns the WAL write lock, leaving the previous version visible
     # to readers. Dispatch the request on a warm TLS connection before COMMIT.
     original = api.call(path)
+    orig_ver = db.execute("SELECT version FROM k3s_pods WHERE id=?",(uid,)).fetchone()[0]
     assert original["metadata"]["generation"] == 1
     with db:
         db.execute("BEGIN IMMEDIATE")
@@ -492,8 +493,9 @@ def delete_during_status_write(api,db):
     data = response.read()
     assert response.status == 200,(response.status,data[:200])
     current = api.call(path)
+    cur_ver = db.execute("SELECT version FROM k3s_pods WHERE id=?",(uid,)).fetchone()[0]
     assert current["metadata"]["generation"]==2 and current["metadata"]["uid"]==uid
-    assert int(current["metadata"]["resourceVersion"])==int(original["metadata"]["resourceVersion"])+2
+    assert cur_ver == orig_ver + 2 and int(current["metadata"]["resourceVersion"]) > int(original["metadata"]["resourceVersion"])
     assert current["spec"] == original["spec"]
     before = snapshot(db)
     api.call(path,"DELETE")

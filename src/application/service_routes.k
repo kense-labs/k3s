@@ -51,6 +51,17 @@ fn add(routes: Route[>..]&, dir: const u8[:], generation: const u8[:], proto: co
 }
 
 fn collect(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClient&, node: const u8[:], routes: Route[>..]&) -> bool {
+    // Disable bare knix symlinks whenever ANY NetworkPolicy exists so all ClusterIP
+    // traffic flows through the NetPol-enforcing overlay bridge (eliminates NetPol bypass
+    // and 1->2 scale-up VIP directory/symlink collisions).
+    {
+        let np_st, np_err = kboot_orm::db_prepare(db, "SELECT 1 FROM k3s_network_policies LIMIT 1");
+        if !kboot_ddd::is_err(np_err) {
+            let has_np = kboot_orm::sqlite_step(np_st) == kboot_orm::SQLITE_ROW;
+            kboot_orm::sqlite_finalize(np_st);
+            if has_np { return true; }
+        }
+    }
     var services: config_ctx::ServiceAggregate[>..] = [];
     var pods: workload_ctx::PodAggregate[>..] = [];
     if kboot_ddd::is_err(apiserver_service::qry_list_services(db,"",services)) { return false; }
@@ -70,13 +81,19 @@ fn collect(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClient&, node
         let has_smeta, _ = generic_store::qry_get(db, "_internal/svc-meta", svc.ns[..], svc.name[..], smeta);
         var sm_nodes: json::Node[>..] = []; var sm_buf: u8[>..] = [];
         var full_sel: json::Node? = null;
+        var bypass_symlink = false;
         if has_smeta && smeta.len > 2 {
             let smr, sme = json::parse(smeta[..], sm_nodes, sm_buf);
             if sme.len == 0 && smr {
-                let sn = json::member(json::member(smr, "spec"), "selector");
+                let sp_n = json::member(smr, "spec");
+                let sn = json::member(sp_n, "selector");
                 if sn && sn.first { full_sel .= sn; }
+                let saff, sok = json::as_string(json::member(sp_n, "sessionAffinity"));
+                let pnr, pok = json::as_bool(json::member(sp_n, "publishNotReadyAddresses"));
+                if (sok && saff == "ClientIP") || (pok && pnr) { bypass_symlink = true; }
             }
         }
+        if bypass_symlink || svc.internal_traffic_policy[..] == "Local" { continue; }
         // Yield Services that have remote-node Pods OR >1 local Pod to the overlay mesh bridge
         // so round-robin load-balancing distributes across ALL ready Pods (multi-label aware).
         var has_remote = false;

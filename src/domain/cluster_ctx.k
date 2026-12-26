@@ -309,8 +309,9 @@ fn status_protocol_allowed(worker: bool, patch: bool, standard: bool) -> bool
 @kboot_ddd::Policy("k8s_resource", "access")
 fn policy_can_access(role: const u8[:], method: const u8[:], resource: const u8[:]) -> bool {
     if role == "system:masters" || role == "admin" { return true; }
+    if resource.len == 0 { return false; }
     if role == "viewer" {
-        return method == "GET" && resource != "secrets";
+        return (method == "GET" || method == "WATCH") && resource != "secrets";
     }
     if role == "editor" {
         return resource != "secrets" && resource != "roles" && resource != "clusterroles" && resource != "rolebindings" && resource != "clusterrolebindings";
@@ -497,4 +498,15 @@ fn dns_upstream_allowed(is_cluster_local: bool, is_reverse_arpa: bool,
 {
     if is_cluster_local || is_reverse_arpa || is_loopback_up || !has_upstream { return false; }
     return true;
+}
+
+// Node relay credential grant gate: only an authenticated system:nodes worker bound to the matching (node_name, node_uid) may receive relay secrets.
+fn relay_node_grant_matches(is_node_role: bool, has_bound_node: bool, name_matches: bool, uid_matches: bool) -> bool
+    ensures requires_node_role: is_node_role || !result
+    ensures requires_bound_identity: has_bound_node || !result
+    ensures requires_match: (name_matches && uid_matches) || !result
+    ensures exact: result == (is_node_role && has_bound_node && name_matches && uid_matches)
+{
+    if !is_node_role || !has_bound_node { return false; }
+    return name_matches && uid_matches;
 }
