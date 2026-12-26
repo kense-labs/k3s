@@ -3,6 +3,7 @@ namespace api_write;
 import std;
 import krun_client.wire;
 import src.domain.cluster_ctx;
+import src.domain.enterprise_ctx;
 import src.interfaces.k8s_format;
 import src.interfaces.k8s_proto;
 import json;
@@ -29,7 +30,444 @@ fn is_json_patch_ct(mime: const u8[:]) -> bool {
 }
 
 fn is_apply_patch_ct(mime: const u8[:]) -> bool {
-    return mime == "application/apply-patch+yaml" || starts_with(mime, "application/apply-patch+yaml;");
+    return mime == "application/apply-patch+yaml" || starts_with(mime, "application/apply-patch+yaml;") ||
+           mime == "application/apply-patch+json" || starts_with(mime, "application/apply-patch+json;");
+}
+
+fn is_strategic_merge_ct(mime: const u8[:]) -> bool {
+    return mime == "application/strategic-merge-patch+json" || starts_with(mime, "application/strategic-merge-patch+json;");
+}
+
+fn query_param_val(query: const u8[:], key: const u8[:], out: u8[>..]&) -> bool {
+    out.clear();
+    var pos: i64 = 0;
+    while pos < query.len {
+        var amp = pos;
+        while amp < query.len && query[amp] != '&' { amp += 1; }
+        let part = query[pos..amp];
+        pos = amp + 1;
+        let eq = find(part, "=");
+        if eq == key.len && part[..eq] == key {
+            out.append(part[eq + 1..]);
+            return true;
+        }
+    }
+    return false;
+}
+
+fn smp_merge_key(field_name: const u8[:], patch_arr: json::Node?) -> const u8[:] {
+    if field_name == "volumeMounts" { return "mountPath"; }
+    if field_name == "tolerations" { return "key"; }
+    if field_name == "hostAliases" { return "ip"; }
+    if field_name == "ports" {
+        if patch_arr {
+            var it .= patch_arr.first;
+            while it {
+                if object(it) {
+                    if json::member(it, "containerPort") { return "containerPort"; }
+                    if json::member(it, "port") { return "port"; }
+                    if json::member(it, "name") { return "name"; }
+                }
+                it .= it.next;
+            }
+        }
+        return "containerPort";
+    }
+    if field_name == "containers" || field_name == "initContainers" || field_name == "ephemeralContainers" ||
+       field_name == "env" || field_name == "volumes" || field_name == "imagePullSecrets" ||
+       field_name == "volumeClaimTemplates" {
+        return "name";
+    }
+    return "";
+}
+
+fn smp_item_key_str(item: json::Node?, key_name: const u8[:], out: u8[..127]&) -> bool {
+    out = "";
+    if !object(item) || key_name.len == 0 { return false; }
+    let m = json::member(item, key_name);
+    guard m else { return false; }
+    match m.val {
+        Str s => { out = kboot_ddd::clip(s.s, 127); return true; },
+        Int n => { out = kboot_ddd::clip(str(n.v)[..], 127); return true; },
+        _ => { return false; },
+    }
+}
+
+fn smp_is_directive(node: json::Node?, want: const u8[:]) -> bool {
+    if !object(node) { return false; }
+    let pv = json::member(node, "$patch");
+    guard pv else { return false; }
+    let s, ok = json::as_string(pv);
+    return ok && s == want;
+}
+
+recursive fn strategic_merge_nodes(base: json::Node?, patch: json::Node?, field_name: const u8[:],
+                                   out: u8[>..]&, depth: i32) {
+    if depth > 24 { serialize_json_node(patch, out, 0); return; }
+    if !patch { serialize_json_node(base, out, depth); return; }
+    var p_is_arr = false;
+    var b_is_arr = false;
+    match patch.val { Arr => { p_is_arr = true; }, _ => {}, }
+    if base { match base.val { Arr => { b_is_arr = true; }, _ => {}, } }
+    if p_is_arr {
+        let mkey = smp_merge_key(field_name, patch);
+        var replace_all = false;
+        var ck .= patch.first;
+        while ck {
+            if smp_is_directive(ck, "replace") { replace_all = true; break; }
+            ck .= ck.next;
+        }
+        if replace_all || !b_is_arr || mkey.len == 0 {
+            out.push('[');
+            var first = true;
+            var pi .= patch.first;
+            while pi {
+                if !smp_is_directive(pi, "replace") && !smp_is_directive(pi, "delete") {
+                    if !first { out.push(','); }
+                    first = false;
+                    strategic_merge_nodes(null, pi, "", out, depth + 1);
+                }
+                pi .= pi.next;
+            }
+            out.push(']');
+            return;
+        }
+        out.push('[');
+        var first = true;
+        guard base else { out.push(']'); return; }
+        var bi .= base.first;
+        var bkey: u8[..127] = "";
+        var pkey: u8[..127] = "";
+        while bi {
+            var matched: json::Node? = null;
+            if smp_item_key_str(bi, mkey, bkey) {
+                var pi .= patch.first;
+                while pi {
+                    if smp_item_key_str(pi, mkey, pkey) && pkey[..] == bkey[..] {
+                        matched .= pi;
+                        break;
+                    }
+                    pi .= pi.next;
+                }
+            }
+            if matched {
+                if !smp_is_directive(matched, "delete") {
+                    if !first { out.push(','); }
+                    first = false;
+                    strategic_merge_nodes(bi, matched, "", out, depth + 1);
+                }
+            } else {
+                if !first { out.push(','); }
+                first = false;
+                serialize_json_node(bi, out, depth + 1);
+            }
+            bi .= bi.next;
+        }
+        var pi2 .= patch.first;
+        while pi2 {
+            if smp_is_directive(pi2, "replace") || smp_is_directive(pi2, "delete") {
+                pi2 .= pi2.next;
+                continue;
+            }
+            var already = false;
+            if smp_item_key_str(pi2, mkey, pkey) {
+                var bi2 .= base.first;
+                while bi2 {
+                    if smp_item_key_str(bi2, mkey, bkey) && bkey[..] == pkey[..] {
+                        already = true;
+                        break;
+                    }
+                    bi2 .= bi2.next;
+                }
+            }
+            if !already {
+                if !first { out.push(','); }
+                first = false;
+                strategic_merge_nodes(null, pi2, "", out, depth + 1);
+            }
+            pi2 .= pi2.next;
+        }
+        out.push(']');
+        return;
+    }
+    if !object(patch) { serialize_json_node(patch, out, depth); return; }
+    if smp_is_directive(patch, "delete") { out.append("{}"); return; }
+    if !object(base) || smp_is_directive(patch, "replace") {
+        out.push('{');
+        var first = true;
+        var pf .= patch.first;
+        while pf {
+            if pf.key != "$patch" && !is_null(pf) {
+                if !first { out.push(','); }
+                first = false;
+                json::format_string(out, pf.key);
+                out.push(':');
+                strategic_merge_nodes(null, pf, pf.key, out, depth + 1);
+            }
+            pf .= pf.next;
+        }
+        out.push('}');
+        return;
+    }
+    out.push('{');
+    var first = true;
+    guard base else { out.push('}'); return; }
+    var bf .= base.first;
+    while bf {
+        let pm = json::member(patch, bf.key);
+        if pm {
+            if !is_null(pm) && !smp_is_directive(pm, "delete") {
+                if !first { out.push(','); }
+                first = false;
+                json::format_string(out, bf.key);
+                out.push(':');
+                strategic_merge_nodes(bf, pm, bf.key, out, depth + 1);
+            }
+        } else {
+            if !first { out.push(','); }
+            first = false;
+            json::format_string(out, bf.key);
+            out.push(':');
+            serialize_json_node(bf, out, depth + 1);
+        }
+        bf .= bf.next;
+    }
+    var pf2 .= patch.first;
+    while pf2 {
+        if pf2.key != "$patch" && !json::member(base, pf2.key) && !is_null(pf2) && !smp_is_directive(pf2, "delete") {
+            if !first { out.push(','); }
+            first = false;
+            json::format_string(out, pf2.key);
+            out.push(':');
+            strategic_merge_nodes(null, pf2, pf2.key, out, depth + 1);
+        }
+        pf2 .= pf2.next;
+    }
+    out.push('}');
+}
+
+fn ssa_skip_top_or_meta(prefix: const u8[:], key: const u8[:]) -> bool {
+    if prefix.len == 0 {
+        return key == "apiVersion" || key == "kind" || key == "status";
+    }
+    if prefix == "metadata" {
+        return key == "name" || key == "namespace" || key == "uid" || key == "resourceVersion" ||
+               key == "generation" || key == "creationTimestamp" || key == "managedFields" ||
+               key == "selfLink" || key == "deletionTimestamp" || key == "deletionGracePeriodSeconds";
+    }
+    return false;
+}
+
+recursive fn ssa_collect_leaf_paths(node: json::Node?, prefix: const u8[:],
+                                    out_paths: u8[..255][>..]&, depth: i32) {
+    if depth > 16 || !node || out_paths.len >= 256 { return; }
+    match node.val {
+        Obj => {
+            var f .= node.first;
+            var any = false;
+            while f {
+                if !ssa_skip_top_or_meta(prefix, f.key) {
+                    any = true;
+                    var next_p: u8[..255] = "";
+                    if prefix.len > 0 { next_p = kboot_ddd::clip(str(prefix, ".", f.key)[..], 255); }
+                    else { next_p = kboot_ddd::clip(f.key, 255); }
+                    ssa_collect_leaf_paths(f, next_p[..], out_paths, depth + 1);
+                }
+                f .= f.next;
+            }
+            if !any && prefix.len > 0 && prefix != "metadata" {
+                out_paths.push(kboot_ddd::clip(prefix, 255));
+            }
+        },
+        Arr => {
+            var it .= node.first;
+            var keyed = false;
+            if it && object(it) && json::member(it, "name") { keyed = true; }
+            if keyed {
+                var ik: u8[..127] = "";
+                while it {
+                    if smp_item_key_str(it, "name", ik) {
+                        let next_p: u8[..255] = kboot_ddd::clip(str(prefix, "[name=", ik[..], "]")[..], 255);
+                        ssa_collect_leaf_paths(it, next_p[..], out_paths, depth + 1);
+                    }
+                    it .= it.next;
+                }
+            } else if prefix.len > 0 {
+                out_paths.push(kboot_ddd::clip(prefix, 255));
+            }
+        },
+        _ => {
+            if prefix.len > 0 {
+                out_paths.push(kboot_ddd::clip(prefix, 255));
+            }
+        },
+    }
+}
+
+fn ssa_resolve_path(root: json::Node?, path: const u8[:]) -> json::Node? {
+    var cur: json::Node? = null;
+    cur .= root;
+    var p: i64 = 0;
+    while p < path.len && cur {
+        var e = p;
+        while e < path.len && path[e] != '.' && path[e] != '[' { e += 1; }
+        if e > p {
+            cur .= json::member(cur, path[p..e]);
+            if !cur { return null; }
+        }
+        if e < path.len && path[e] == '[' {
+            let rb = find(path[e..], "]");
+            if rb < 7 || !starts_with(path[e..], "[name=") { return null; }
+            let want = path[e + 6..e + rb];
+            var found_el: json::Node? = null;
+            var ik: u8[..127] = "";
+            var it .= cur.first;
+            while it {
+                if smp_item_key_str(it, "name", ik) && ik[..] == want {
+                    found_el .= it;
+                    break;
+                }
+                it .= it.next;
+            }
+            cur .= found_el;
+            p = e + rb + 1;
+            if p < path.len && path[p] == '.' { p += 1; }
+        } else {
+            p = e + 1;
+        }
+    }
+    return cur;
+}
+
+fn ssa_find_owner(cur_root: json::Node?, path: const u8[:], field_manager: const u8[:], owner_out: u8[>..]&) -> bool {
+    owner_out.clear();
+    let meta = json::member(cur_root, "metadata");
+    let mfs = if meta { json::member(meta, "managedFields") } else { null };
+    if !mfs { return false; }
+    var fkey: u8[>..] = [];
+    format(fkey, "f:", path);
+    var self_owned = false;
+    var entry .= mfs.first;
+    while entry {
+        let fv1 = json::member(entry, "fieldsV1");
+        if fv1 && json::member(fv1, fkey[..]) {
+            let mgr, ok = json::as_string(json::member(entry, "manager"));
+            if ok && mgr.len > 0 {
+                if mgr != field_manager {
+                    owner_out.append(mgr);
+                    return true;
+                }
+                self_owned = true;
+            }
+        }
+        entry .= entry.next;
+    }
+    if self_owned {
+        owner_out.append(field_manager);
+        return true;
+    }
+    return false;
+}
+
+fn ssa_path_in_list(paths: const u8[..255][:], want: const u8[:]) -> bool {
+    for i in paths.len {
+        if paths[i][..] == want { return true; }
+    }
+    return false;
+}
+
+fn ssa_apply_document(cur_json: const u8[:], apply_json: const u8[:],
+                      field_manager: const u8[:], force: bool,
+                      out_body: u8[>..]&) -> kboot_ddd::DomainError {
+    out_body.clear();
+    var an: json::Node[>..] = []; var ab: u8[>..] = [];
+    let aroot, aerr = json::parse(apply_json, an, ab);
+    if aerr.len > 0 || !aroot || !object(aroot) {
+        return kboot_ddd::err_validation("patch", "invalid server-side apply document");
+    }
+    var cn: json::Node[>..] = []; var cb: u8[>..] = [];
+    let croot, cerr = json::parse(if cur_json.len >= 2 { cur_json } else { "{}" }, cn, cb);
+    if cerr.len > 0 || !croot || !object(croot) {
+        return kboot_ddd::err_infra("ssa", "invalid stored object");
+    }
+    var apply_paths: u8[..255][>..] = [];
+    ssa_collect_leaf_paths(aroot, "", apply_paths, 0);
+    var owner: u8[>..] = [];
+    for i in apply_paths.len {
+        let p = apply_paths[i][..];
+        let has_owner = ssa_find_owner(croot, p, field_manager, owner);
+        let same_mgr = has_owner && owner[..] == field_manager;
+        let cur_v = ssa_resolve_path(croot, p);
+        let new_v = ssa_resolve_path(aroot, p);
+        let val_changed = !same_value(cur_v, new_v, 0);
+        if enterprise_ctx::ssa_field_conflict(has_owner, same_mgr, val_changed, force) {
+            var msg: u8[>..] = [];
+            format(msg, "Apply failed with 1 conflict: conflict with \"", owner[..], "\" on field .", p);
+            return kboot_ddd::err_conflict("apply_conflict", msg[..]);
+        }
+    }
+    var merged_base: u8[>..] = [];
+    strategic_merge_nodes(croot, aroot, "", merged_base, 0);
+
+    // Build updated metadata.managedFields array (preserving other managers minus force-transferred paths).
+    var mf_json: u8[>..] = [];
+    mf_json.append("{\"metadata\":{\"managedFields\":[");
+    var first_m = true;
+    let cmeta = json::member(croot, "metadata");
+    let old_mfs = if cmeta { json::member(cmeta, "managedFields") } else { null };
+    if old_mfs {
+        var entry .= old_mfs.first;
+        while entry {
+            let mgr, mok = json::as_string(json::member(entry, "manager"));
+            let fv1 = json::member(entry, "fieldsV1");
+            if mok && mgr.len > 0 && mgr != field_manager && fv1 && object(fv1) {
+                var kept: u8[>..] = [];
+                var fk_first = true;
+                var kf .= fv1.first;
+                while kf {
+                    let p_only = if starts_with(kf.key, "f:") { kf.key[2..] } else { kf.key };
+                    if !force || !ssa_path_in_list(apply_paths[..], p_only) {
+                        if !fk_first { kept.push(','); }
+                        fk_first = false;
+                        json::format_string(kept, kf.key);
+                        kept.append(":{}");
+                    }
+                    kf .= kf.next;
+                }
+                if kept.len > 0 {
+                    if !first_m { mf_json.push(','); }
+                    first_m = false;
+                    mf_json.append("{\"manager\":"); json::format_string(mf_json, mgr);
+                    mf_json.append(",\"operation\":\"Apply\",\"fieldsType\":\"FieldsV1\",\"fieldsV1\":{");
+                    mf_json.append(kept[..]);
+                    mf_json.append("}}");
+                }
+            }
+            entry .= entry.next;
+        }
+    }
+    if !first_m { mf_json.push(','); }
+    mf_json.append("{\"manager\":"); json::format_string(mf_json, field_manager);
+    mf_json.append(",\"operation\":\"Apply\",\"fieldsType\":\"FieldsV1\",\"fieldsV1\":{");
+    for i in apply_paths.len {
+        if i > 0 { mf_json.push(','); }
+        var fk: u8[>..] = [];
+        format(fk, "f:", apply_paths[i][..]);
+        json::format_string(mf_json, fk[..]);
+        mf_json.append(":{}");
+    }
+    mf_json.append("}}]}}");
+
+    var mn: json::Node[>..] = []; var mb: u8[>..] = [];
+    var fn_: json::Node[>..] = []; var fb_: u8[>..] = [];
+    let mroot, merr = json::parse(merged_base[..], mn, mb);
+    let froot, ferr = json::parse(mf_json[..], fn_, fb_);
+    if merr.len > 0 || !mroot || ferr.len > 0 || !froot {
+        out_body.append(merged_base[..]);
+        return kboot_ddd::ok_err();
+    }
+    strategic_merge_nodes(mroot, froot, "", out_body, 0);
+    return kboot_ddd::ok_err();
 }
 
 fn prepare_patch_body(req: const kboot_http::RequestSync&, current: const u8[:],
@@ -44,17 +482,37 @@ fn prepare_patch_body(req: const kboot_http::RequestSync&, current: const u8[:],
         is_full_replace = true;
         return kboot_ddd::ok_err();
     }
-    if req.method[..] == "PATCH" && is_apply_patch_ct(mime) {
-        if find(req.query[..], "fieldManager=") < 0 {
-            return kboot_ddd::err_validation("fieldManager", "fieldManager query parameter is required for server-side apply");
-        }
-        let body = trim(req.body[..]);
-        if body.len > 0 && body[0] != '{' {
-            if !yaml_parser::yaml_doc_to_json(body, out_body) {
-                return kboot_ddd::err_validation("patch", "invalid server-side apply YAML");
-            }
+    if req.method[..] == "PATCH" && is_strategic_merge_ct(mime) && current.len > 2 {
+        var cn: json::Node[>..] = []; var cb: u8[>..] = [];
+        var pn: json::Node[>..] = []; var pb: u8[>..] = [];
+        let croot, cerr = json::parse(current, cn, cb);
+        let proot, perr = json::parse(req.body[..], pn, pb);
+        if cerr.len == 0 && croot && perr.len == 0 && proot {
+            strategic_merge_nodes(croot, proot, "", out_body, 0);
+            is_full_replace = true;
             return kboot_ddd::ok_err();
         }
+    }
+    if req.method[..] == "PATCH" && is_apply_patch_ct(mime) {
+        var fm: u8[>..] = [];
+        if !query_param_val(req.query[..], "fieldManager", fm) || fm.len == 0 {
+            return kboot_ddd::err_validation("fieldManager", "fieldManager query parameter is required for server-side apply");
+        }
+        var force_s: u8[>..] = [];
+        let force = query_param_val(req.query[..], "force", force_s) && force_s[..] == "true";
+        let body = trim(req.body[..]);
+        var json_in: u8[>..] = [];
+        if body.len > 0 && body[0] != '{' {
+            if !yaml_parser::yaml_doc_to_json(body, json_in) {
+                return kboot_ddd::err_validation("patch", "invalid server-side apply YAML");
+            }
+        } else {
+            json_in.append(body);
+        }
+        let serr = ssa_apply_document(current, json_in[..], fm[..], force, out_body);
+        if kboot_ddd::is_err(serr) { return serr; }
+        if current.len > 2 { is_full_replace = true; }
+        return kboot_ddd::ok_err();
     }
     out_body.append(req.body[..]);
     return kboot_ddd::ok_err();

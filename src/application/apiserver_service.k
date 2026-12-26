@@ -545,9 +545,13 @@ fn cmd_register_or_renew_node(db: const kboot_orm::Db&, hub: kboot_realtime::Wak
                               kubelet_port: i64 = 0, ip6: const u8[:] = "",
                               req_pod_cidr: const u8[:] = "",
                               pod_cidr_pfx: const u8[:] = "10.88.",
-                              external_ip: const u8[:] = "") -> kboot_ddd::DomainError {
-    if !starts_with(runtime_ver,"krun://") || runtime_ver.len <= 7 || runtime_ver.len > 63 || contains(runtime_ver,0) {
-        return kboot_ddd::err_validation("runtimeVersion","krun://<version> required");
+                              external_ip: const u8[:] = "",
+                              allow_standard_cri: bool = false) -> kboot_ddd::DomainError {
+    let sep = find(runtime_ver, "://");
+    let has_scheme = sep > 0 && sep + 3 < runtime_ver.len && runtime_ver.len <= 63 && !contains(runtime_ver, 0);
+    let is_krun = has_scheme && runtime_ver[..sep] == "krun";
+    if !cluster_ctx::cri_mode_accepts(allow_standard_cri, is_krun, has_scheme, has_scheme) {
+        return kboot_ddd::err_validation("runtimeVersion", if allow_standard_cri { "<runtime>://<version> required" } else { "krun://<version> required" });
     }
     if ip.len > 63 || arch.len > 31 || contains(ip,0) || contains(arch,0) {
         return kboot_ddd::err_validation("node", "invalid node address or architecture");
@@ -1891,7 +1895,14 @@ fn cmd_write_secret(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         return kboot_ddd::err_infra("enc_state","invalid Secret key");
     }
     if encrypt {
-        let err = secret_cipher::encrypt_secret(dek[..],kid[..],body,blob,secret_cipher::MAX_SECRET_BYTES);
+        var aad: u8[>..] = [];
+        let eff_type: const u8[:] = if secret_type.len > 0 { secret_type } else { "Opaque" };
+        secret_cipher::build_secret_aad(ns_name, name, eff_type, aad);
+        let err = if secret_cipher::use_aead_v2() {
+            secret_cipher::encrypt_secret_v2(dek[..], kid[..], body, aad[..], blob, secret_cipher::MAX_SECRET_BYTES)
+        } else {
+            secret_cipher::encrypt_secret(dek[..], kid[..], body, blob, secret_cipher::MAX_SECRET_BYTES)
+        };
         if kboot_ddd::is_err(err) { return err; }
     } else {
         if body.len > secret_cipher::MAX_SECRET_BYTES {
@@ -1964,7 +1975,9 @@ fn secret_row(stmt: u64, meta_out: config_ctx::SecretAggregate&, plaintext_out: 
        (secret_cipher::external_keys() && !encrypted) || primary.len < 16 || encrypted == starts_with(blob[..],secret_cipher::PLAIN_PREFIX) {
         return kboot_ddd::err_infra("enc_state","inconsistent Secret encryption state");
     }
-    let derr = secret_cipher::decrypt_secret_with_fallback(primary[..],pkid[..],previous[..],prev_id[..],blob[..],plaintext_out);
+    var aad: u8[>..] = [];
+    secret_cipher::build_secret_aad(nss[..], nm[..], st[..], aad);
+    let derr = secret_cipher::decrypt_secret_with_fallback(primary[..],pkid[..],previous[..],prev_id[..],blob[..],plaintext_out,aad[..]);
     if kboot_ddd::is_err(derr) { return derr; }
     var labels: u8[>..] = []; col_str(stmt,15,labels);
     if !config_ctx::secret_labels_valid(labels[..]) {

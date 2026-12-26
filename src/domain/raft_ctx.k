@@ -82,3 +82,13 @@ fn commit_advance_allowed(quorum_confirmed: bool, current_index: i64, target_ind
     if !quorum_confirmed || current_index < 0 { return false; }
     return target_index >= current_index;
 }
+
+// Single-DB Log-First Raft invariant: committed <= persisted log_idx, applied <= commit_idx, quorum required.
+fn raft_log_commit_safe(log_idx: i64, commit_idx: i64, applied_idx: i64, has_quorum: bool) -> bool
+    ensures requires_quorum: has_quorum || !result
+    ensures commit_within_log: !result || (commit_idx >= 0 && commit_idx <= log_idx)
+    ensures applied_within_commit: !result || (applied_idx >= 0 && applied_idx <= commit_idx)
+{
+    if !has_quorum || log_idx < 0 || commit_idx < 0 || applied_idx < 0 { return false; }
+    return commit_idx <= log_idx && applied_idx <= commit_idx;
+}

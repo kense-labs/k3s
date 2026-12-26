@@ -7,6 +7,7 @@ namespace agent_service;
 
 import std;
 import os;
+import sync;
 import net;
 import json;
 import base64;
@@ -25,6 +26,9 @@ import src.application.controller_service;
 
 struct AgentConfig {
     server_host: u8[..127] = "127.0.0.1",
+    server_urls: u8[..1023] = "",
+    cp_urls_file: u8[..255] = "",
+    active_cp: sync::AtomicI64 = sync::AtomicI64 { .. },
     node_ip: u8[..63] = "127.0.0.1",
     node_ip6: u8[..63] = "",
     external_ip: u8[..63] = "",
@@ -68,6 +72,76 @@ fn jstr(node: json::Node?, key: const u8[:]) -> const u8[:] {
     return if ok { v } else { "" };
 }
 
+fn append_unique_cp(url: const u8[:], hosts: u8[..127][>..]&, ports: i32[>..]&) {
+    if hosts.len >= 16 { return; }
+    var h: u8[>..] = [];
+    var p: i32 = 6443;
+    if !parse_https_url(trim(url), h, p) || h.len == 0 || h.len > 127 { return; }
+    for i in hosts.len {
+        if hosts[i][..] == h[..] && ports[i] == p { return; }
+    }
+    hosts.push(kboot_ddd::clip(h[..], 127));
+    ports.push(p);
+}
+
+fn append_csv_cps(csv: const u8[:], hosts: u8[..127][>..]&, ports: i32[>..]&) {
+    var pos: i64 = 0;
+    while pos < csv.len && hosts.len < 16 {
+        var end = pos;
+        while end < csv.len && csv[end] != ',' && csv[end] != '\n' { end += 1; }
+        let tok = trim(csv[pos..end]);
+        pos = end + 1;
+        if tok.len > 0 { append_unique_cp(tok, hosts, ports); }
+    }
+}
+
+fn agent_collect_endpoints(cfg: const AgentConfig&, hosts: u8[..127][>..]&, ports: i32[>..]&) {
+    hosts.clear(); ports.clear();
+    if cfg.server_urls.len > 0 { append_csv_cps(cfg.server_urls[..], hosts, ports); }
+    if cfg.cp_urls_file.len > 0 {
+        var disk: u8[>..] = [];
+        if read_file(cfg.cp_urls_file[..], disk) && disk.len > 0 {
+            append_csv_cps(disk[..], hosts, ports);
+        }
+    }
+    if cfg.server_host.len > 0 {
+        let def_url = str("https://", cfg.server_host[..], ":", cfg.server_port);
+        append_unique_cp(def_url[..], hosts, ports);
+    }
+}
+
+// Failover-aware HTTPS client across all configured and dynamically discovered Raft control planes.
+fn agent_https_request(cfg: const AgentConfig&, method: const u8[:], path: const u8[:],
+                       body: const u8[:], status_out: i32&, resp_out: u8[>..]&,
+                       extra_headers: const u8[:] = "", timeout_ms: i32 = 5000) -> kboot_ddd::DomainError {
+    var hosts: u8[..127][>..] = [];
+    var ports: i32[>..] = [];
+    agent_collect_endpoints(cfg, hosts, ports);
+    if hosts.len == 0 {
+        return tls_pki::https_request(cfg.server_host[..], cfg.server_port, cfg.ca_cert_path[..],
+            method, path, cfg.token[..], body, status_out, resp_out, extra_headers, timeout_ms);
+    }
+    let total = hosts.len;
+    var start: i64 = if cfg.active_cp.h != 0 { sync::atomic_i64_load(cfg.active_cp) } else { 0 };
+    if start < 0 || start >= total { start = 0; }
+    var last_err = kboot_ddd::ok_err();
+    for step in total {
+        let idx = cluster_ctx::next_control_plane_index(start, total, step);
+        status_out = 0;
+        resp_out.clear();
+        let err = tls_pki::https_request(hosts[idx][..], ports[idx], cfg.ca_cert_path[..],
+            method, path, cfg.token[..], body, status_out, resp_out, extra_headers, timeout_ms);
+        if !kboot_ddd::is_err(err) && (status_out != 503 || step + 1 == total) {
+            if cfg.active_cp.h != 0 && idx != start {
+                sync::atomic_i64_store(cfg.active_cp, idx);
+            }
+            return err;
+        }
+        last_err = err;
+    }
+    return last_err;
+}
+
 fn heartbeat_node_ext(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClient&,
                       node_uid: u8[>..]&, relay_secret_out: u8[>..]&, pod_cidr_out: u8[>..]&) -> i32 {
     var rt_ver: u8[>..] = [];
@@ -104,9 +178,8 @@ fn heartbeat_node_ext(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeCli
 
     var status: i32 = 0;
     var resp: u8[>..] = [];
-    let err = tls_pki::https_request(
-        cfg.server_host[..], cfg.server_port, cfg.ca_cert_path[..],
-        "POST", "/api/v1/nodes", cfg.token[..], body[..], status, resp,
+    let err = agent_https_request(
+        cfg, "POST", "/api/v1/nodes", body[..], status, resp,
         "X-Agent-Relay: 1\r\n",
     );
     if kboot_ddd::is_err(err) { return 0; }
@@ -125,6 +198,21 @@ fn heartbeat_node_ext(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeCli
         let pc_c: u8[..31] = kboot_ddd::clip(pc, 31);
         if rs_c.len > 0 { relay_secret_out.clear(); relay_secret_out.append(rs_c[..]); }
         if pc_c.len > 0 { pod_cidr_out.clear(); pod_cidr_out.append(pc_c[..]); }
+        // Persist dynamically discovered Raft control planes for seamless failover.
+        let cps = json::member(root, "controlPlanes");
+        if cps && cps.first && cfg.cp_urls_file.len > 0 {
+            var cp_csv: u8[>..] = [];
+            var ci .= cps.first;
+            while ci {
+                let cv, cok = json::as_string(ci);
+                if cok && starts_with(cv, "https://") {
+                    if cp_csv.len > 0 { cp_csv.push(','); }
+                    cp_csv.append(cv);
+                }
+                ci .= ci.next;
+            }
+            if cp_csv.len > 0 { let _ = write_file_atomic(cfg.cp_urls_file[..], cp_csv[..]); }
+        }
     }
     return status;
 }
@@ -140,8 +228,7 @@ fn fetch_environment(cfg: const AgentConfig&, ns: const u8[:], name: const u8[:]
     let path = str("/api/v1/namespaces/",ns,"/pods/",name,"/environment");
     let body = str(assignment,"}");
     var status: i32 = 0; var response: u8[>..] = [];
-    let err = tls_pki::https_request(cfg.server_host[..],cfg.server_port,cfg.ca_cert_path[..],
-        "POST",path[..],cfg.token[..],body[..],status,response,"X-Agent-Relay: 1\r\n");
+    let err = agent_https_request(cfg, "POST", path[..], body[..], status, response, "X-Agent-Relay: 1\r\n");
     if kboot_ddd::is_err(err) || status != 200 { return false; }
     var r = json::reader(response[..]);
     json::each_member(r) { key =>
@@ -233,8 +320,7 @@ fn materialize_remote_kv_source(cfg: const AgentConfig&, pod: const workload_ctx
     body.append(",\"sourceName\":"); json::format_string(body,obj_name);
     body.append(",\"sourceKind\":"); json::format_string(body,if is_secret { "secret" } else if name_key == "path" { "clusterTrustBundle" } else { "configMap" });
     body.push('}');
-    let err = tls_pki::https_request(cfg.server_host[..], cfg.server_port, cfg.ca_cert_path[..],
-        "POST", path[..], cfg.token[..], body[..], st, resp, "X-Agent-Relay: 1\r\n");
+    let err = agent_https_request(cfg, "POST", path[..], body[..], st, resp, "X-Agent-Relay: 1\r\n");
     if kboot_ddd::is_err(err) { return false; }
     if st == 404 && optional {
         if prune_stale && sub_path.len == 0 { remote_remove_stale_files(target, "\n"); }
@@ -430,7 +516,7 @@ fn expand_subpath_expr(pod: const workload_ctx::PodAggregate&, expr: const u8[:]
 fn fetch_remote_svc_env(cfg: const AgentConfig&, ns: const u8[:], cm_env: u8[>..]&) {
     var st: i32 = 0; var resp: u8[>..] = [];
     let spath = str("/api/v1/namespaces/", ns, "/services");
-    let err = tls_pki::https_request(cfg.server_host[..], cfg.server_port, cfg.ca_cert_path[..], "GET", spath[..], cfg.token[..], "", st, resp, "X-Agent-Relay: 1\r\n", 3000);
+    let err = agent_https_request(cfg, "GET", spath[..], "", st, resp, "X-Agent-Relay: 1\r\n", 3000);
     if kboot_ddd::is_err(err) || st != 200 || resp.len < 4 { return; }
     var sn: json::Node[>..] = []; var sb: u8[>..] = [];
     let root, perr = json::parse(resp[..], sn, sb);
@@ -792,8 +878,7 @@ fn request_identity(cfg: const AgentConfig&, pod: const workload_ctx::PodAggrega
         body.append(",\"path\":"); json::format_string(body,source_path);
     }
     format(body,",\"expectedVersion\":",pod.meta.loaded_version,"}");
-    let terr = tls_pki::https_request(cfg.server_host[..],cfg.server_port,cfg.ca_cert_path[..],
-        "POST",path[..],cfg.token[..],body[..],st,resp,"X-Agent-Relay: 1\r\n");
+    let terr = agent_https_request(cfg, "POST", path[..], body[..], st, resp, "X-Agent-Relay: 1\r\n");
     if kboot_ddd::is_err(terr) || st != 200 { return false; }
     var tn: json::Node[>..] = []; var tb: u8[>..] = [];
     let tr, tpe = json::parse(resp[..],tn,tb);
@@ -924,8 +1009,7 @@ fn run_lifecycle_hook(rt: const cri_runtime::RuntimeClient&, cfg: const AgentCon
                 hb.push('}');
                 for attempt in 15 {
                     var hst: i32 = 0; var hresp: u8[>..] = [];
-                    let herr = tls_pki::https_request(cfg.server_host[..], cfg.server_port, cfg.ca_cert_path[..],
-                        "POST", "/internal/agent/http-hook", cfg.token[..], hb[..], hst, hresp, "X-Agent-Relay: 1\r\n");
+                    let herr = agent_https_request(cfg, "POST", "/internal/agent/http-hook", hb[..], hst, hresp, "X-Agent-Relay: 1\r\n");
                     if !kboot_ddd::is_err(herr) && hst == 200 { break; }
                     if attempt + 1 < 15 { sleep_ms(200); }
                 }
@@ -970,11 +1054,7 @@ fn run_lifecycle_hook(rt: const cri_runtime::RuntimeClient&, cfg: const AgentCon
 fn sync_agent_once(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClient&, node_uid: const u8[:]) -> i64 {
     var status: i32 = 0;
     var resp: u8[>..] = [];
-    let err = tls_pki::https_request(
-        cfg.server_host[..], cfg.server_port, cfg.ca_cert_path[..],
-        "GET", "/api/v1/pods", cfg.token[..], "", status, resp,
-        "X-Agent-Relay: 1\r\n",
-    );
+    let err = agent_https_request(cfg, "GET", "/api/v1/pods", "", status, resp, "X-Agent-Relay: 1\r\n");
     if kboot_ddd::is_err(err) || status != 200 { return 0; }
 
     var nodes: json::Node[>..] = [];
@@ -1063,13 +1143,19 @@ fn sync_agent_once(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClient
                         id_i .= id_i.next;
                     }
                 }
-                let rm_ok = cri_runtime::cleanup_pod(rt,cfg.node_name[..],node_uid,p_uid);
+                var sg_a: i64 = -1; var dg_a: i64 = -1;
+                let sgv_a, sgok_a = json::as_i64(json::member(spec, "terminationGracePeriodSeconds"));
+                if sgok_a && sgv_a >= 0 { sg_a = sgv_a; }
+                let dgv_a, dgok_a = json::as_i64(json::member(meta, "deletionGracePeriodSeconds"));
+                if dgok_a && dgv_a >= 0 { dg_a = dgv_a; }
+                let grace_a = workload_ctx::effective_grace_period_sec(sg_a, dg_a);
+                let rm_ok = cri_runtime::cleanup_pod(rt,cfg.node_name[..],node_uid,p_uid,grace_a);
                 if rm_ok && retire_identity(rt.receipt_dir[..],p_uid) {
                     var fpath: u8[>..] = [];
                     format(fpath, "/api/v1/namespaces/", p_ns, "/pods/", p_name, "/finalize");
                     var fst: i32 = 0; var fresp: u8[>..] = [];
                     assignment.push('}');
-                    let ferr = tls_pki::https_request(cfg.server_host[..], cfg.server_port, cfg.ca_cert_path[..], "POST", fpath[..], cfg.token[..], assignment[..], fst, fresp, "X-Agent-Relay: 1\r\n");
+                    let ferr = agent_https_request(cfg, "POST", fpath[..], assignment[..], fst, fresp, "X-Agent-Relay: 1\r\n");
                     if !kboot_ddd::is_err(ferr) && fst == 200 { ops += 1; }
                 }
             } else if is_pending_sched {
@@ -1186,7 +1272,7 @@ fn sync_agent_once(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClient
                             sbody_f.append(assignment[..]);
                             sbody_f.append(",\"phase\":\"Failed\",\"containerID\":\"\",\"exitCode\":1,\"message\":\"Pod failed due to conflicting hostPort\"}");
                             var sst_f: i32 = 0; var sresp_f: u8[>..] = [];
-                            let _ = tls_pki::https_request(cfg.server_host[..], cfg.server_port, cfg.ca_cert_path[..], "POST", spath_f[..], cfg.token[..], sbody_f[..], sst_f, sresp_f, "X-Agent-Relay: 1\r\n");
+                            let _ = agent_https_request(cfg, "POST", spath_f[..], sbody_f[..], sst_f, sresp_f, "X-Agent-Relay: 1\r\n");
                             item .= item.next; continue;
                         }
                     }
@@ -1263,7 +1349,7 @@ fn sync_agent_once(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClient
                         json::format_string(sbody,msg);
                         sbody.push('}');
                         var sst: i32 = 0; var sresp: u8[>..] = [];
-                        let serr = tls_pki::https_request(cfg.server_host[..], cfg.server_port, cfg.ca_cert_path[..], "PUT", spath[..], cfg.token[..], sbody[..], sst, sresp, "X-Agent-Relay: 1\r\n");
+                        let serr = agent_https_request(cfg, "PUT", spath[..], sbody[..], sst, sresp, "X-Agent-Relay: 1\r\n");
                         // A lost response can hide a committed write. On the next list a
                         // Scheduled Pod resumes this container, a Running Pod inspects it.
                         if !kboot_ddd::is_err(serr) {
@@ -1394,7 +1480,7 @@ fn sync_agent_once(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClient
                         json::format_string(sbody,msg);
                         sbody.push('}');
                         var sst: i32 = 0; var sresp: u8[>..] = [];
-                        let serr = tls_pki::https_request(cfg.server_host[..], cfg.server_port, cfg.ca_cert_path[..], "PUT", spath[..], cfg.token[..], sbody[..], sst, sresp, "X-Agent-Relay: 1\r\n");
+                        let serr = agent_https_request(cfg, "PUT", spath[..], sbody[..], sst, sresp, "X-Agent-Relay: 1\r\n");
                         if !kboot_ddd::is_err(serr) && sst == 200 {
                             ops += 1;
                             let rp_cur = jstr(spec, "restartPolicy");
@@ -1480,8 +1566,7 @@ fn overlay_allowed(cfg: const AgentConfig&, source: const u8[:], uid: const u8[:
     body.append(",\"dstUid\":"); json::format_string(body,uid);
     format(body,",\"port\":",port,",\"protocol\":\"",if udp { "UDP" } else { "TCP" },"\"}");
     var code: i32 = 0; var response: u8[>..] = [];
-    let err = tls_pki::https_request(cfg.server_host[..],cfg.server_port,cfg.ca_cert_path[..],"POST",
-        "/_k3s/overlay/allow",cfg.token[..],body[..],code,response,"",2000);
+    let err = agent_https_request(cfg, "POST", "/_k3s/overlay/allow", body[..], code, response, "", 2000);
     return !kboot_ddd::is_err(err) && code == 200 && response[..] == "{\"allowed\":true}";
 }
 
@@ -1597,7 +1682,7 @@ fn sync_agent_overlay(cfg: const AgentConfig&, active: AgentOverlayTarget[>..]&,
                       lb_active: AgentLbTarget[>..]&) {
     if cfg.routes_file.len == 0 { return; }
     var st: i32 = 0; var resp: u8[>..] = [];
-    let err = tls_pki::https_request(cfg.server_host[..], cfg.server_port, cfg.ca_cert_path[..], "GET", "/_k3s/overlay/topology", cfg.token[..], "", st, resp, "", 4000);
+    let err = agent_https_request(cfg, "GET", "/_k3s/overlay/topology", "", st, resp, "", 4000);
     if kboot_ddd::is_err(err) || st != 200 { return; }
     var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
     let root, perr = json::parse(resp[..], nodes, buf);
@@ -2143,8 +2228,7 @@ fn project_certificate(cfg: const AgentConfig&, pod: const workload_ctx::PodAggr
     format(body,",\"expectedVersion\":",pod.meta.loaded_version,"}");
     for attempt in 41 {
         var st: i32 = 0; var resp: u8[>..] = [];
-        let err = tls_pki::https_request(cfg.server_host[..],cfg.server_port,cfg.ca_cert_path[..],
-            "POST",url[..],cfg.token[..],body[..],st,resp,"X-Agent-Relay: 1\r\n");
+        let err = agent_https_request(cfg, "POST", url[..], body[..], st, resp, "X-Agent-Relay: 1\r\n");
         if kboot_ddd::is_err(err) || st != 200 { return false; }
         var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
         let root, perr = json::parse(resp[..],nodes,buf);

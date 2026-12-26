@@ -136,7 +136,7 @@ fn launch(runtime: const u8[:][:], data_dir: const u8[:], socket: const u8[:], d
 
 fn acquire(runtime: const u8[:][:], data_dir: const u8[:], configured: const u8[:], dns_port: i64,
            client: cri_runtime::RuntimeClient&, allow_offline: bool = true, api_port: i64 = 0,
-           reg_cfg: const u8[:] = "", pod_cidr: const u8[:] = "") -> i64 {
+           reg_cfg: const u8[:] = "", pod_cidr: const u8[:] = "", standard_cri: bool = false) -> i64 {
     var socket: u8[>..] = [];
     // External CRI still needs local receipts and projected volumes before the first Pod.
     // A newly joined agent with an explicit CA has no local tree yet.
@@ -153,7 +153,14 @@ fn acquire(runtime: const u8[:][:], data_dir: const u8[:], configured: const u8[
             return -1;
         }
     }
-    let rt, err = cri_runtime::connect(socket[..],10000);
+    var std_cri = standard_cri;
+    if !std_cri && configured.len > 0 {
+        var mode_env: u8[>..] = [];
+        if env("K3S_CRI_MODE", mode_env) && (mode_env[..] == "cri" || mode_env[..] == "standard") {
+            std_cri = true;
+        }
+    }
+    let rt, err = cri_runtime::connect(socket[..],10000,std_cri);
     client = rt;
     client.receipt_dir = data_dir;
     if configured.len > 0 {

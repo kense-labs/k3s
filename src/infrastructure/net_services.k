@@ -20,6 +20,7 @@ import src.infrastructure.cri_runtime;
 import src.infrastructure.network_policy_store;
 import src.infrastructure.node_relay;
 import src.domain.config_ctx;
+import src.domain.enterprise_ctx;
 
 // ---------------------------------------------------------------------------
 // 1. Pure-K HTTP/1.1 Request Parser & Wire Serializer over TLS 1.3 Channel
@@ -805,6 +806,70 @@ fn dns_lookup_headless_ips(db: const kboot_orm::Db&, qname: const u8[:], ips_out
     return if cnt_out > 0 { 0 } else { 3 };
 }
 
+fn dns_load_upstream(host_out: u8[>..]&, port_out: i32&, explicit_env_out: bool&) -> bool {
+    host_out.clear();
+    port_out = 53;
+    explicit_env_out = false;
+    var env_v: u8[>..] = [];
+    if env("K3S_UPSTREAM_DNS", env_v) && env_v.len > 0 {
+        let s = trim_ws(env_v[..]);
+        if s.len > 0 && s != "none" && s != "off" {
+            let col = find(s, ":");
+            if col > 0 {
+                let p, pok = parse_int(s[col + 1..]);
+                if pok && p >= 1 && p <= 65535 {
+                    host_out.append(s[..col]);
+                    port_out = p as! i32;
+                    explicit_env_out = true;
+                    return true;
+                }
+            } else {
+                host_out.append(s);
+                port_out = 53;
+                explicit_env_out = true;
+                return true;
+            }
+        }
+        return false;
+    }
+    var raw: u8[>..] = [];
+    if !read_file("/etc/resolv.conf", raw) { return false; }
+    var pos: i64 = 0;
+    while pos < raw.len {
+        var e = pos;
+        while e < raw.len && raw[e] != '\n' { e += 1; }
+        let line = trim_ws(raw[pos..e]);
+        pos = e + 1;
+        if starts_with(line, "nameserver ") || starts_with(line, "nameserver\t") {
+            let ip = trim_ws(line[11..]);
+            var sp = 0;
+            while sp < ip.len && ip[sp] != ' ' && ip[sp] != '\t' && ip[sp] != '#' { sp += 1; }
+            let cand = ip[..sp];
+            if cand.len >= 7 && find(cand, ":") < 0 && !starts_with(cand, "127.") && cand != "0.0.0.0" {
+                host_out.append(cand);
+                port_out = 53;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+fn dns_forward_upstream(q: const u8[:], up_host: const u8[:], up_port: i32, resp: u8[>..]&) -> bool {
+    let ufd = net::bind_udp("0.0.0.0", 0);
+    if ufd <= 0 { return false; }
+    defer net::close(ufd);
+    if net::sendto_some(ufd, q, up_host, up_port) != q.len { return false; }
+    var rpeer: u8[>..] = [];
+    var rport: i32 = 0;
+    var ans: u8[>..] = [];
+    let rn = net::recvfrom(ufd, ans, 4096, rpeer, rport, 1500);
+    if rn < 12 || ans[0] != q[0] || ans[1] != q[1] { return false; }
+    resp.clear();
+    resp.append(ans[..]);
+    return true;
+}
+
 fn build_dns_response(db: const kboot_orm::Db&, q: const u8[:], resp: u8[>..]&) -> bool {
     resp.clear();
     if q.len < 17 || (q[2] & 0xfa) != 0 || q[4] != 0 || q[5] != 1 { return false; }
@@ -895,6 +960,22 @@ fn build_dns_response(db: const kboot_orm::Db&, q: const u8[:], resp: u8[>..]&) 
     let an_cnt: u8 = if found_cname { if cname_chain_a { 2 } else { 1 } }
         else if found_headless_a { headless_cnt as! u8 }
         else if found_a || found_aaaa || found_srv || found_ptr { 1 } else { 0 };
+
+    // Forward external non-cluster.local NXDOMAIN queries to upstream resolver (loop-safe formal gate).
+    if rcode == 3 && an_cnt == 0 {
+        let is_cluster = ends_with(qname[..], ".cluster.local") || qname[..] == "cluster.local" || ends_with(qname[..], ".svc");
+        let is_arpa = ends_with(qname[..], ".in-addr.arpa") || ends_with(qname[..], ".ip6.arpa");
+        var up_host: u8[>..] = [];
+        var up_port: i32 = 53;
+        var explicit_env = false;
+        let has_up = dns_load_upstream(up_host, up_port, explicit_env);
+        let is_lb = (starts_with(up_host[..], "127.") || up_host[..] == "0.0.0.0" || up_host[..] == "::1") && !(explicit_env && up_port != 53);
+        if cluster_ctx::dns_upstream_allowed(is_cluster, is_arpa, is_lb, has_up) {
+            if dns_forward_upstream(q, up_host[..], up_port, resp) {
+                return true;
+            }
+        }
+    }
 
     // Header (12 bytes): RFC 4074 — return NOERROR (empty answer) for non-A/AAAA queries on existing names
     resp.push(q[0]); resp.push(q[1]); // ID
@@ -1282,36 +1363,125 @@ fn match_httproute(db: const kboot_orm::Db&, host: const u8[:], path: const u8[:
     return false;
 }
 
+fn ingress_rule_path_ok(path_type: const u8[:], rule_path: const u8[:], req_path: const u8[:]) -> bool {
+    // Strip query string from request path before matching.
+    let qm = find(req_path, "?");
+    let clean = if qm >= 0 { req_path[..qm] } else { req_path };
+    let is_exact = path_type == "Exact";
+    let prefix_eq = clean.len >= rule_path.len && clean[..rule_path.len] == rule_path;
+    let rule_is_root = rule_path == "/";
+    let rule_ends_slash = rule_path.len > 0 && rule_path[rule_path.len - 1] == '/';
+    let next_is_slash = clean.len > rule_path.len && clean[rule_path.len] == '/';
+    return enterprise_ctx::ingress_path_matches(is_exact, rule_path.len, clean.len, prefix_eq, rule_is_root, rule_ends_slash, next_is_slash);
+}
+
+fn match_ingress_spec_docs(db: const kboot_orm::Db&, host: const u8[:], path: const u8[:],
+                           ns_out: u8[>..]&, svc_out: u8[>..]&, port_out: i64&) -> bool {
+    ns_out.clear(); svc_out.clear(); port_out = 80;
+    let stmt, err = kboot_orm::db_prepare(db, "SELECT namespace, body_json FROM k3s_generic_docs WHERE gvk_key='_internal/ingress-spec'");
+    if kboot_ddd::is_err(err) { return false; }
+    var best_exact = false;
+    var best_len: i64 = -1;
+    var best_ns: u8[..63] = "";
+    var best_svc: u8[..63] = "";
+    var best_port: i64 = 80;
+    var row_ns: u8[>..] = [];
+    var body: u8[>..] = [];
+    while kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_ROW {
+        row_ns.clear(); body.clear();
+        let _ = kboot_orm::sqlite_col_text(stmt, 0, row_ns);
+        let _ = kboot_orm::sqlite_col_text(stmt, 1, body);
+        var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
+        let root, pe = json::parse(body[..], nodes, buf);
+        if pe.len > 0 || !root { continue; }
+        let rules = json::member(json::member(root, "spec"), "rules");
+        if !rules { continue; }
+        var r .= rules.first;
+        while r {
+            let rh, rh_ok = json::as_string(json::member(r, "host"));
+            let host_ok = !rh_ok || rh.len == 0 || ci_eq(rh, host);
+            if host_ok {
+                let paths = json::member(json::member(r, "http"), "paths");
+                if paths {
+                    var p .= paths.first;
+                    while p {
+                        let rp_raw, rp_ok = json::as_string(json::member(p, "path"));
+                        let rp: const u8[:] = if rp_ok && rp_raw.len > 0 { rp_raw } else { "/" };
+                        let pt_raw, pt_ok = json::as_string(json::member(p, "pathType"));
+                        let pt: const u8[:] = if pt_ok && pt_raw.len > 0 { pt_raw } else { "Prefix" };
+                        if ingress_rule_path_ok(pt, rp, path) {
+                            let is_ex = pt == "Exact";
+                            let better = (best_len < 0) || (is_ex && !best_exact) || (is_ex == best_exact && rp.len > best_len);
+                            if better {
+                                let bsvc = json::member(json::member(p, "backend"), "service");
+                                let sn, sn_ok = json::as_string(json::member(bsvc, "name"));
+                                let sp, sp_ok = json::as_i64(json::member(json::member(bsvc, "port"), "number"));
+                                if sn_ok && sn.len > 0 {
+                                    best_exact = is_ex;
+                                    best_len = rp.len;
+                                    best_ns = kboot_ddd::clip(row_ns[..], 63);
+                                    best_svc = kboot_ddd::clip(sn, 63);
+                                    best_port = if sp_ok && sp > 0 { sp } else { 80 };
+                                }
+                            }
+                        }
+                        p .= p.next;
+                    }
+                }
+            }
+            r .= r.next;
+        }
+    }
+    kboot_orm::sqlite_finalize(stmt);
+    if best_len < 0 { return false; }
+    ns_out.append(best_ns[..]);
+    svc_out.append(best_svc[..]);
+    port_out = best_port;
+    return true;
+}
+
 fn connect_ingress(rt: const cri_runtime::RuntimeClient&, db: const kboot_orm::Db&, host: const u8[:], path: const u8[:],
                            ip_out: u8[>..]&, port_out: i32&,
                            local_node: const u8[:] = "", relay_secret: const u8[:] = "") -> i64 {
     ip_out.clear();
     port_out = 80;
-    let stmt, err = kboot_orm::db_prepare(db, "SELECT namespace, host, path_prefix, service_name, service_port FROM k3s_ingresses ORDER BY LENGTH(path_prefix) DESC");
-    if kboot_ddd::is_err(err) { return -2; }
     var matched_ns: u8[>..] = [];
     var matched_svc: u8[>..] = [];
     var matched_port: i64 = 80;
-    var found = false;
-    var r_ns: u8[>..] = []; var r_h: u8[>..] = []; var r_p: u8[>..] = []; var r_svc: u8[>..] = [];
-    while kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_ROW {
-        r_ns.clear(); r_h.clear(); r_p.clear(); r_svc.clear();
-        let _ = kboot_orm::sqlite_col_text(stmt, 0, r_ns);
-        let _ = kboot_orm::sqlite_col_text(stmt, 1, r_h);
-        let _ = kboot_orm::sqlite_col_text(stmt, 2, r_p);
-        let _ = kboot_orm::sqlite_col_text(stmt, 3, r_svc);
-        let r_sp = kboot_orm::sqlite_col_int(stmt, 4);
-        let host_ok = r_h.len == 0 || ci_eq(r_h[..], host);
-        let path_ok = r_p.len == 0 || starts_with(path, r_p[..]);
-        if host_ok && path_ok {
-            matched_ns.append(r_ns[..]);
-            matched_svc.append(r_svc[..]);
-            matched_port = r_sp;
-            found = true;
-            break;
+    var found = match_ingress_spec_docs(db, host, path, matched_ns, matched_svc, matched_port);
+    if !found {
+        let stmt, err = kboot_orm::db_prepare(db, "SELECT namespace, host, path_prefix, service_name, service_port FROM k3s_ingresses ORDER BY LENGTH(path_prefix) DESC");
+        if kboot_ddd::is_err(err) { return -2; }
+        var r_ns: u8[>..] = []; var r_h: u8[>..] = []; var r_p: u8[>..] = []; var r_svc: u8[>..] = [];
+        while kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_ROW {
+            r_ns.clear(); r_h.clear(); r_p.clear(); r_svc.clear();
+            let _ = kboot_orm::sqlite_col_text(stmt, 0, r_ns);
+            let _ = kboot_orm::sqlite_col_text(stmt, 1, r_h);
+            let _ = kboot_orm::sqlite_col_text(stmt, 2, r_p);
+            let _ = kboot_orm::sqlite_col_text(stmt, 3, r_svc);
+            let r_sp = kboot_orm::sqlite_col_int(stmt, 4);
+            // Skip rows that already have a full _internal/ingress-spec (so Exact non-matches don't fall back to Prefix).
+            let host_ok = r_h.len == 0 || ci_eq(r_h[..], host);
+            let path_ok = r_p.len == 0 || ingress_rule_path_ok("Prefix", r_p[..], path);
+            if host_ok && path_ok {
+                var has_spec = false;
+                let csp, cerr = kboot_orm::db_prepare(db, "SELECT 1 FROM k3s_generic_docs WHERE gvk_key='_internal/ingress-spec' AND namespace=? LIMIT 1");
+                if !kboot_ddd::is_err(cerr) {
+                    let _ = kboot_orm::sqlite_bind_text(csp, 1, r_ns[..]);
+                    has_spec = kboot_orm::sqlite_step(csp) == kboot_orm::SQLITE_ROW;
+                    kboot_orm::sqlite_finalize(csp);
+                }
+                if !has_spec {
+                    matched_ns.append(r_ns[..]);
+                    matched_svc.append(r_svc[..]);
+                    matched_port = r_sp;
+                    found = true;
+                    break;
+                }
+            }
         }
+        kboot_orm::sqlite_finalize(stmt);
     }
-    kboot_orm::sqlite_finalize(stmt);
     if !found && !match_httproute(db, host, path, matched_ns, matched_svc, matched_port) {
         // Fallback: direct ClusterIP HTTP request on port 80 when wildcard ingress holds 0.0.0.0:80.
         let sst, serr = kboot_orm::db_prepare(db, "SELECT namespace, name, cluster_slot, cluster_ip6, port FROM k3s_services WHERE service_type != 'ExternalName' AND cluster_slot > 0 AND port > 0");
@@ -1431,6 +1601,7 @@ async fn forward_ingress(fd: i64, db: kboot_orm::Db, rt: cri_runtime::RuntimeCli
     }
     let path = rline[sp1+1..sp1+1+sp2];
     var host: u8[>..] = [];
+    var is_ws = false;
     var fwd_hdrs: u8[>..] = [];
     fwd_hdrs.append(rline);
     fwd_hdrs.append("\r\n");
@@ -1441,6 +1612,9 @@ async fn forward_ingress(fd: i64, db: kboot_orm::Db, rt: cri_runtime::RuntimeCli
         let ln = headers[hp..le];
         let col = find(ln, ":");
         let hk = ln[..col];
+        if ci_eq(hk, "upgrade") && ci_eq(trim_ws(ln[col + 1..]), "websocket") {
+            is_ws = true;
+        }
         if ci_eq(hk,"host") {
             let hv = trim_ws(ln[col+1..]);
             if host.len > 0 || hv.len == 0 {
@@ -1470,7 +1644,11 @@ async fn forward_ingress(fd: i64, db: kboot_orm::Db, rt: cri_runtime::RuntimeCli
         }
         hp = le + 2;
     }
-    format(fwd_hdrs,"Content-Length: ",body.len,"\r\nConnection: close\r\n\r\n");
+    if is_ws {
+        fwd_hdrs.append("Connection: Upgrade\r\n\r\n");
+    } else {
+        format(fwd_hdrs,"Content-Length: ",body.len,"\r\nConnection: close\r\n\r\n");
+    }
     var pod_ip: u8[>..] = [];
     var pod_port: i32 = 80;
     let ufd = connect_ingress(rt,db, host[..], path, pod_ip, pod_port, local_node, relay_secret);
@@ -1487,6 +1665,29 @@ async fn forward_ingress(fd: i64, db: kboot_orm::Db, rt: cri_runtime::RuntimeCli
 
     if await net::write_async(ufd,fwd_hdrs[..],5000) != fwd_hdrs.len { return; }
     if body.len > 0 && await net::write_async(ufd,body,5000) != body.len { return; }
+    if is_ws {
+        // Bidirectional WebSocket frame tunnel through Ingress.
+        var upload = RelayBuffer { .. };
+        var download = RelayBuffer { .. };
+        var idle = clock_ns();
+        var burst: i32 = 0;
+        while !is_cancelled() {
+            let sent = relay_step(fd, ufd, upload);
+            if sent < 0 { break; }
+            let received = relay_step(ufd, fd, download);
+            if received < 0 || (upload.eof && download.eof) { break; }
+            if sent + received == 0 {
+                if clock_ns() - idle >= 60000000000 { break; }
+                let _ = await delay_ms(2);
+                burst = 0;
+            } else {
+                idle = clock_ns();
+                burst += 1;
+                if burst >= 16 { let _ = await delay_ms(1); burst = 0; }
+            }
+        }
+        return;
+    }
     var chunk: u8[>..] = [];
     while !is_cancelled() {
         chunk.clear();
@@ -1941,12 +2142,35 @@ async fn handle_service_proxy_conn(job: ServiceProxyConn, db: kboot_orm::Db, rt:
     var pod_ip: u8[>..] = [];
     var pod_port: i32 = 0;
     let ufd = connect_service(rt,db,"","",job.rr_seq,pod_ip,pod_port,job.service_uid[..],"",local_node,relay_secret,eff_src_ip,client_aff_ip);
-    if ufd == -2 {
-        await proxy_error(fd,503,"k3s proxy: no endpoints\n");
-        return;
-    }
-    if ufd <= 0 {
-        await proxy_error(fd,502,"k3s proxy: backend error\n");
+    if ufd == -2 || ufd <= 0 {
+        // Binary L4 safety: never write HTTP/1.1 502/503 bytes into non-HTTP binary protocols (Postgres/Redis/MySQL/TLS/SSH).
+        var is_binary_proto = false;
+        let p_st, p_er = kboot_orm::db_prepare(db, "SELECT port FROM k3s_services WHERE id=?");
+        if !kboot_ddd::is_err(p_er) {
+            let _ = kboot_orm::sqlite_bind_text(p_st, 1, job.service_uid[..]);
+            if kboot_orm::sqlite_step(p_st) == kboot_orm::SQLITE_ROW {
+                let sp = kboot_orm::sqlite_col_int(p_st, 0);
+                if sp == 5432 || sp == 3306 || sp == 6379 || sp == 27017 || sp == 9092 || sp == 5672 || sp == 22 || sp == 443 || sp == 6443 {
+                    is_binary_proto = true;
+                }
+            }
+            kboot_orm::sqlite_finalize(p_st);
+        }
+        if !is_binary_proto && net::poll_read(fd, 10) > 0 {
+            var probe: u8[>..] = [];
+            let pn = net::read_some(fd, probe, 8);
+            if pn > 0 {
+                let is_http_verb = starts_with(probe[..], "GET ") || starts_with(probe[..], "POST") ||
+                                   starts_with(probe[..], "PUT ") || starts_with(probe[..], "HEAD") ||
+                                   starts_with(probe[..], "DELE") || starts_with(probe[..], "PATC") ||
+                                   starts_with(probe[..], "OPTI");
+                if !is_http_verb { is_binary_proto = true; }
+            }
+        }
+        if !is_binary_proto {
+            if ufd == -2 { await proxy_error(fd, 503, "k3s proxy: no endpoints\n"); }
+            else { await proxy_error(fd, 502, "k3s proxy: backend error\n"); }
+        }
         return;
     }
     defer net::close(ufd);

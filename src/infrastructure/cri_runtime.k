@@ -9,11 +9,13 @@ import krun_client.wire;
 import kboot_ddd;
 import kboot_auth;
 import kboot_orm;
+import src.domain.cluster_ctx;
 import src.domain.runtime_ctx;
 import src.domain.workload_ctx;
 
 struct RuntimeClient {
     private_kubelet: bool = false,
+    standard_cri: bool = false,
     receipt_dir: u8[..1023] = "",
     socket_path: u8[..255] = "",
     cluster_dns: u8[..15] = "10.43.0.10",
@@ -23,13 +25,13 @@ struct RuntimeClient {
     background_pull: bool = false,
 }
 
-fn connect(configured: const u8[:], timeout_ms: i32) -> RuntimeClient, kboot_ddd::DomainError {
+fn connect(configured: const u8[:], timeout_ms: i32, standard_cri: bool = false) -> RuntimeClient, kboot_ddd::DomainError {
     var path: const u8[:] = configured;
     if starts_with(path, "unix://") { path = path[7..]; }
     if path.len == 0 || path[0] != '/' || path.len > 103 || contains(path, 0) {
         return RuntimeClient { .. }, kboot_ddd::err_validation("endpoint", "absolute CRI socket path required");
     }
-    let rt = RuntimeClient { socket_path: kboot_ddd::clip(path,255), timeout_ms: timeout_ms, .. };
+    let rt = RuntimeClient { standard_cri: standard_cri, socket_path: kboot_ddd::clip(path,255), timeout_ms: timeout_ms, .. };
     var ver: u8[>..] = [];
     let err = version(rt, ver);
     // An absent daemon may recover. A responding incompatible endpoint
@@ -68,15 +70,30 @@ fn version(rt: const RuntimeClient&, out: u8[>..]&) -> kboot_ddd::DomainError {
     if rc != 0 {
         return kboot_ddd::err_infra(if rc == krun_client::CONNECTION_FAILED { "cri_offline" } else { "cri_version" },err[..]);
     }
-    if !krun_client::krun_version(resp[..],ver) {
-        return kboot_ddd::err_infra("cri_version", "krun CRI v1 required");
+    if !rt.standard_cri {
+        let is_krun = krun_client::krun_version(resp[..],ver);
+        if !cluster_ctx::cri_mode_accepts(false, is_krun, is_krun, is_krun) {
+            return kboot_ddd::err_infra("cri_version", "krun CRI v1 required");
+        }
+        out.clear(); format(out,"krun://",ver[..]);
+        return kboot_ddd::ok_err();
     }
-    out.clear(); format(out,"krun://",ver[..]);
+    var rname: u8[>..] = []; var rver: u8[>..] = []; var rapi: u8[>..] = [];
+    let has_name = value(resp[..], 2, rname, true);
+    let _ = value(resp[..], 3, rver, true);
+    let has_api = value(resp[..], 4, rapi, true);
+    let api_v1 = has_api && rapi[..] == "v1";
+    let is_krun = has_name && rname[..] == "krun";
+    if !cluster_ctx::cri_mode_accepts(true, is_krun, api_v1, has_name) {
+        return kboot_ddd::err_infra("cri_version", "standard CRI v1 runtime required");
+    }
+    out.clear();
+    format(out, rname[..], "://", if rver.len > 0 { rver[..] } else { "v1" });
     return kboot_ddd::ok_err();
 }
 
 fn conditions(rt: const RuntimeClient&, runtime: bool&, network: bool&, err: u8[>..]&) -> bool {
-    return krun_client::status(rt.socket_path[..],runtime,network,err,true);
+    return krun_client::status(rt.socket_path[..],runtime,network,err,!rt.standard_cri);
 }
 
 fn pb_u64(msg: const u8[:], wanted: u32) -> i64 {
@@ -705,6 +722,25 @@ fn publish_host_ports(rt: const RuntimeClient&, pod: const workload_ctx::PodAggr
     krun_cri::pb_write_string_field(req,3,pod.meta.id[..]);
     return krun_client::call(rt.socket_path[..],"/krun.v1.PortService/Publish",req[..],
                              resp,err,rt.timeout_ms,true) == 0;
+}
+
+fn stop_container(rt: const RuntimeClient&, cid: const u8[:], grace_sec: i64) -> bool {
+    if cid.len == 0 { return true; }
+    let eff_grace = workload_ctx::effective_grace_period_sec(grace_sec, -1);
+    var req: u8[>..] = []; var resp: u8[>..] = []; var err: u8[>..] = [];
+    krun_cri::pb_write_string_field(req, 1, cid);
+    if eff_grace > 0 {
+        krun_cri::pb_write_int64_field(req, 2, eff_grace);
+    }
+    let rpc_to: i32 = if eff_grace > 0 {
+        let ms = (eff_grace + 5) * 1000;
+        if ms > 3610000 { 3610000 } else { ms as! i32 }
+    } else {
+        rt.timeout_ms
+    };
+    let code = krun_client::call(rt.socket_path[..], "/runtime.v1.RuntimeService/StopContainer",
+                                 req[..], resp, err, rpc_to, true);
+    return code == 0 || code == 5;
 }
 
 fn remove_sandbox(rt: const RuntimeClient&, sid: const u8[:]) -> bool {
@@ -1501,11 +1537,20 @@ fn list_owned(rt: const RuntimeClient&, node: const u8[:], node_uid: const u8[:]
     return true;
 }
 
-fn cleanup_pod(rt: const RuntimeClient&, node: const u8[:], node_uid: const u8[:], uid: const u8[:]) -> bool {
+fn cleanup_pod(rt: const RuntimeClient&, node: const u8[:], node_uid: const u8[:], uid: const u8[:], grace_sec: i64 = 0) -> bool {
     if uid.len == 0 { return false; }
     var start_lock = kboot_orm::Db { .. };
     defer kboot_orm::db_close(start_lock);
     if rt.receipt_dir.len > 0 && !lock_receipts(rt,start_lock) { return false; }
+    // Honor terminationGracePeriodSeconds by calling StopContainer(cid, grace_sec) before tearing down sandboxes.
+    if grace_sec > 0 {
+        var ctrs: WorkerContainer[>..] = [];
+        if worker_inventory(rt, node, node_uid, ctrs, uid) {
+            for ci in ctrs.len {
+                let _ = stop_container(rt, ctrs[ci].cid[..], grace_sec);
+            }
+        }
+    }
     var ids: u8[..127][>..] = []; var uids: u8[..127][>..] = [];
     if !list_owned(rt,node,node_uid,ids,uids) { return false; }
     for i in ids.len {

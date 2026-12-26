@@ -1,0 +1,3 @@
+K_VERIFY_LOCK_V1
+FN	cluster_ctx::cri_mode_accepts	none	f452eeb2fc428880f78512780043c38c5dbc187d4963cc37c72370e1622c8991	flags=none|ens:requires_v1=(!cluster_ctx::result || (cluster_ctx::api_v1 && cluster_ctx::has_name))|ens:default_krun_only=(cluster_ctx::standard_cri || (cluster_ctx::result == ((cluster_ctx::is_krun && cluster_ctx::api_v1) && cluster_ctx::has_name)))|ens:standard_allows_any_v1=(!cluster_ctx::standard_cri || (cluster_ctx::result == (cluster_ctx::api_v1 && cluster_ctx::has_name)))
+BUNDLE_SHA256	64c56fc99f81d2604dc4072e65df7e6163e8fd7a1e8db8fa994898b2e87ea835

@@ -8,10 +8,23 @@ import std;
 import os;
 import kboot_ddd;
 import kboot_auth;
+import crypto_tls;
 
 let MAX_SECRET_BYTES: i64 = 1048576;
 let ENVELOPE_PREFIX: const u8[:] = "k3s:enc:v1:";
+let ENVELOPE_V2_PREFIX: const u8[:] = "k3s:enc:v2:";
 let PLAIN_PREFIX: const u8[:] = "k3s:plain:v1:";
+
+fn use_aead_v2() -> bool {
+    var mode: u8[>..] = [];
+    if !env("K3S_SECRET_CIPHER", mode) || mode.len == 0 { return false; }
+    return mode[..] == "v2" || mode[..] == "aead-v2" || mode[..] == "chacha20-poly1305";
+}
+
+fn build_secret_aad(ns: const u8[:], name: const u8[:], secret_type: const u8[:], out: u8[>..]&) {
+    out.clear();
+    format(out, "k3s:secret:v2|", ns, "|", name, "|", secret_type);
+}
 
 fn ct_eq(a: const u8[:], b: const u8[:]) -> bool {
     if a.len != b.len { return false; }
@@ -161,14 +174,95 @@ fn decrypt_secret(master_key: const u8[:], expected_key_id: const u8[:],
     return kboot_ddd::ok_err();
 }
 
+// RFC 8439 ChaCha20-Poly1305 AEAD with Associated Data (namespace|name|type) binding.
+// Format: k3s:enc:v2:<key_id>:<24-hex-nonce>:<hex-ciphertext-plus-16B-tag>
+fn encrypt_secret_v2(master_key: const u8[:], key_id: const u8[:],
+                     plaintext: const u8[:], aad: const u8[:],
+                     out: u8[>..]&, max_bytes: i64 = 1800) -> kboot_ddd::DomainError {
+    if master_key.len < 16 {
+        return kboot_ddd::err_invariant("weak_master_key", "encryption master key must be >= 16 bytes");
+    }
+    if !valid_key_id(key_id) {
+        return kboot_ddd::err_validation("key_id", "invalid encryption key_id");
+    }
+    if plaintext.len > max_bytes {
+        return kboot_ddd::err_validation("secret", str("secret payload exceeds ", max_bytes, " byte limit")[..]);
+    }
+    var nonce: u8[12] = [0; 12];
+    if !random_bytes(nonce[..]) {
+        return kboot_ddd::err_infra("csprng_failed", "system CSPRNG unavailable for AEAD nonce");
+    }
+    let aead_key = derive_subkey("k3s-aead-v2:", master_key);
+    var sealed: u8[>..] = [];
+    if !crypto_tls::seal_message(aead_key[..], nonce[..], aad, plaintext, sealed) {
+        return kboot_ddd::err_infra("aead_seal_failed", "ChaCha20-Poly1305 seal failed");
+    }
+    var tmp: u8[>..] = [];
+    tmp.append(ENVELOPE_V2_PREFIX);
+    tmp.append(key_id);
+    tmp.push(':');
+    kboot_auth::hex_encode(nonce[..], tmp);
+    tmp.push(':');
+    kboot_auth::hex_encode(sealed[..], tmp);
+    out.clear();
+    out.append(tmp[..]);
+    return kboot_ddd::ok_err();
+}
+
+fn decrypt_secret_v2(master_key: const u8[:], expected_key_id: const u8[:],
+                     envelope: const u8[:], aad: const u8[:],
+                     out: u8[>..]&) -> kboot_ddd::DomainError {
+    if master_key.len < 16 || !starts_with(envelope, ENVELOPE_V2_PREFIX) {
+        return kboot_ddd::err_invariant("invalid_envelope", "missing k3s:enc:v2 envelope prefix");
+    }
+    let rest = envelope[ENVELOPE_V2_PREFIX.len..];
+    let kid, r1, ok1 = split_once(rest, ':');
+    if !ok1 || !valid_key_id(kid) {
+        return kboot_ddd::err_invariant("invalid_envelope", "invalid key_id in v2 envelope");
+    }
+    if expected_key_id.len > 0 && kid != expected_key_id {
+        return kboot_ddd::err_unauthorized("secret key_id mismatch");
+    }
+    let nonce_hex, sealed_hex, ok2 = split_once(r1, ':');
+    if !ok2 || nonce_hex.len != 24 || sealed_hex.len < 32 || (sealed_hex.len % 2) != 0 {
+        return kboot_ddd::err_invariant("invalid_envelope", "invalid v2 nonce or AEAD payload hex");
+    }
+    var nonce: u8[>..] = [];
+    if !kboot_auth::hex_decode(nonce_hex, nonce) || nonce.len != 12 {
+        return kboot_ddd::err_invariant("invalid_envelope", "invalid v2 nonce hex");
+    }
+    var sealed: u8[>..] = [];
+    if !kboot_auth::hex_decode(sealed_hex, sealed) || sealed.len < 16 {
+        return kboot_ddd::err_invariant("invalid_envelope", "invalid v2 AEAD ciphertext hex");
+    }
+    let aead_key = derive_subkey("k3s-aead-v2:", master_key);
+    var pt: u8[>..] = [];
+    if !crypto_tls::open_message(aead_key[..], nonce[..], aad, sealed[..], pt) {
+        return kboot_ddd::err_unauthorized("secret AEAD+AAD authentication failed (tampered, wrong key, or namespace/name mismatch)");
+    }
+    out.clear();
+    out.append(pt[..]);
+    return kboot_ddd::ok_err();
+}
+
 // Multi-key decrypt for zero-downtime key rotation: tries primary key, then optional previous key.
+// Transparently supports k3s:enc:v2: (ChaCha20-Poly1305 AEAD+AAD), legacy k3s:enc:v1:, and k3s:plain:v1:.
 fn decrypt_secret_with_fallback(primary_key: const u8[:], primary_kid: const u8[:],
                                 prev_key: const u8[:], prev_kid: const u8[:],
-                                envelope: const u8[:], out: u8[>..]&) -> kboot_ddd::DomainError {
+                                envelope: const u8[:], out: u8[>..]&,
+                                aad: const u8[:] = "") -> kboot_ddd::DomainError {
     if starts_with(envelope, PLAIN_PREFIX) {
         out.clear();
         out.append(envelope[PLAIN_PREFIX.len..]);
         return kboot_ddd::ok_err();
+    }
+    if starts_with(envelope, ENVELOPE_V2_PREFIX) {
+        let e1 = decrypt_secret_v2(primary_key, primary_kid, envelope, aad, out);
+        if !kboot_ddd::is_err(e1) { return e1; }
+        if prev_key.len >= 16 {
+            return decrypt_secret_v2(prev_key, prev_kid, envelope, aad, out);
+        }
+        return e1;
     }
     let e1 = decrypt_secret(primary_key, primary_kid, envelope, out);
     if !kboot_ddd::is_err(e1) { return e1; }

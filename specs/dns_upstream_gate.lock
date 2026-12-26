@@ -1,0 +1,3 @@
+K_VERIFY_LOCK_V1
+FN	cluster_ctx::dns_upstream_allowed	none	76c13d7ed4e62f5504e33edc174bcf4a0ba6c2653622ab9e463bfd2d226c7894	flags=none|ens:no_cluster_leak=(!cluster_ctx::is_cluster_local || !cluster_ctx::result)|ens:no_loopback_loop=(!cluster_ctx::is_loopback_up || !cluster_ctx::result)|ens:exact_gate=(cluster_ctx::result == (((!cluster_ctx::is_cluster_local && !cluster_ctx::is_reverse_arpa) && !cluster_ctx::is_loopback_up) && cluster_ctx::has_upstream))
+BUNDLE_SHA256	12cec576e1cdfa66e5c964d812cc57dcde821eebdb14cde487f8fa7346db22af

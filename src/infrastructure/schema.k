@@ -572,6 +572,15 @@ CREATE TABLE IF NOT EXISTS k3s_storage_classes (
     updated_at_ms INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS k3s_raft_log (
+    idx INTEGER PRIMARY KEY,
+    term INTEGER NOT NULL,
+    rv INTEGER NOT NULL DEFAULT 0,
+    committed INTEGER NOT NULL DEFAULT 0,
+    applied INTEGER NOT NULL DEFAULT 0,
+    created_at_ms INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS k3s_enc_state (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     enabled INTEGER NOT NULL DEFAULT 1,

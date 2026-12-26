@@ -46,6 +46,12 @@ import src.interfaces.enterprise_router;
 
 struct ServerCtx {
     manual_passes: sync::AtomicI64 = sync::AtomicI64 { .. },
+    req_total: sync::AtomicI64 = sync::AtomicI64 { .. },
+    req_2xx: sync::AtomicI64 = sync::AtomicI64 { .. },
+    req_4xx: sync::AtomicI64 = sync::AtomicI64 { .. },
+    req_5xx: sync::AtomicI64 = sync::AtomicI64 { .. },
+    req_latency_us: sync::AtomicI64 = sync::AtomicI64 { .. },
+    watch_active: sync::AtomicI64 = sync::AtomicI64 { .. },
     port: i32 = 6443,
     https_port: i32 = 6443,
     node_name: u8[..63] = "k3s-node-1",
@@ -69,6 +75,7 @@ struct ServerCtx {
     ca_cert_path: u8[..255] = "",
     relay_secret: u8[..63] = "",
     local_kubelet_port: i32 = 0,
+    standard_cri: bool = false,
     krun: cri_runtime::RuntimeClient = cri_runtime::RuntimeClient { .. },
 }
 
@@ -1118,7 +1125,7 @@ fn overlay_service_json(db: const kboot_orm::Db&, ns: const u8[:], name: const u
 fn has_cm_meta(root: json::Node?) -> bool {
     let meta = json::member(root, "metadata");
     if !meta { return false; }
-    return (json::member(meta, "labels") != null) || (json::member(meta, "annotations") != null);
+    return (json::member(meta, "labels") != null) || (json::member(meta, "annotations") != null) || (json::member(meta, "managedFields") != null);
 }
 
 fn save_cm_meta(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:], root: json::Node?, merge: bool) -> bool {
@@ -1126,12 +1133,14 @@ fn save_cm_meta(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:], ro
     if !meta { return false; }
     let lbls = json::member(meta, "labels");
     let anns = json::member(meta, "annotations");
-    if !lbls && !anns { return false; }
+    let mfs = json::member(meta, "managedFields");
+    if !lbls && !anns && !mfs { return false; }
     var doc: u8[>..] = [];
     doc.append("{\"metadata\":{\"name\":"); json::format_string(doc, name);
     doc.append(",\"namespace\":"); json::format_string(doc, ns);
     if lbls { doc.append(",\"labels\":"); generic_store::write_json(lbls, doc, 0); }
     if anns { doc.append(",\"annotations\":"); generic_store::write_json(anns, doc, 0); }
+    if mfs { doc.append(",\"managedFields\":"); generic_store::write_json(mfs, doc, 0); }
     doc.append("}}");
     var dummy: u8[>..] = [];
     let found, _ = generic_store::qry_get(db, "_internal/cm-meta", ns, name, dummy);
@@ -1153,12 +1162,14 @@ fn overlay_cm_json(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:],
         if oe.len == 0 && or_ && m_n {
             let ll = json::member(m_n, "labels");
             let aa = json::member(m_n, "annotations");
-            if ll || aa {
+            let mm = json::member(m_n, "managedFields");
+            if ll || aa || mm {
                 var pw: u8[>..] = [];
                 pw.append("{\"metadata\":{");
                 var first = true;
                 if ll { pw.append("\"labels\":"); generic_store::write_json(ll, pw, 0); first = false; }
-                if aa { if !first { pw.push(','); } pw.append("\"annotations\":"); generic_store::write_json(aa, pw, 0); }
+                if aa { if !first { pw.push(','); } pw.append("\"annotations\":"); generic_store::write_json(aa, pw, 0); first = false; }
+                if mm { if !first { pw.push(','); } pw.append("\"managedFields\":"); generic_store::write_json(mm, pw, 0); }
                 pw.append("}}");
                 var wn: json::Node[>..] = []; var wb: u8[>..] = [];
                 let wr, we = json::parse(pw[..], wn, wb);
@@ -2744,34 +2755,131 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         var id = auth_middleware::AuthIdentity { .. };
         if !require_access(ctx, db, req, resp, "nodes/metrics", id) { return; }
         let now_ms = kboot_ddd::now_ms();
-        let cpu_s = (now_ms % 86400000) / 1000;
+        // Query real Linux host /proc/stat & /proc/meminfo when available; never fabricate constants.
+        var node_cpu_ns: i64 = 0;
+        var node_mem_bytes: i64 = 0;
+        var pstat: u8[>..] = [];
+        if read_file("/proc/stat", pstat) && starts_with(pstat[..], "cpu ") {
+            var sp: i64 = 4;
+            var jiffies: i64 = 0;
+            for col in 8 {
+                while sp < pstat.len && pstat[sp] == ' ' { sp += 1; }
+                let s0 = sp;
+                while sp < pstat.len && pstat[sp] >= '0' && pstat[sp] <= '9' { sp += 1; }
+                if sp > s0 {
+                    let v, ok = parse_int(pstat[s0..sp]);
+                    if ok && col != 3 && col != 4 { jiffies += v; }
+                }
+            }
+            node_cpu_ns = jiffies * 10000000; // USER_HZ=100 -> 10ms/jiffy
+        }
+        var pmem: u8[>..] = [];
+        if read_file("/proc/meminfo", pmem) {
+            var mem_tot_kb: i64 = 0;
+            var mem_avail_kb: i64 = 0;
+            var mp: i64 = 0;
+            while mp < pmem.len {
+                var me = mp;
+                while me < pmem.len && pmem[me] != 10 { me += 1; }
+                let ln = pmem[mp..me]; mp = me + 1;
+                let is_tot = starts_with(ln, "MemTotal:");
+                let is_av = starts_with(ln, "MemAvailable:");
+                if is_tot || is_av {
+                    var kp: i64 = if is_tot { 9 } else { 13 };
+                    while kp < ln.len && (ln[kp] == ' ' || ln[kp] == 9) { kp += 1; }
+                    let k0 = kp;
+                    while kp < ln.len && ln[kp] >= '0' && ln[kp] <= '9' { kp += 1; }
+                    if kp > k0 {
+                        let kv, kok = parse_int(ln[k0..kp]);
+                        if kok { if is_tot { mem_tot_kb = kv; } else { mem_avail_kb = kv; } }
+                    }
+                }
+            }
+            if mem_tot_kb > mem_avail_kb { node_mem_bytes = (mem_tot_kb - mem_avail_kb) * 1024; }
+        }
+        var pods: workload_ctx::PodAggregate[>..] = [];
+        let _ = apiserver_service::qry_list_pods(db, "", pods);
+        var pod_cpu_sum_ns: i64 = 0;
+        var pod_mem_sum_b: i64 = 0;
+        var ctr_lines: u8[>..] = [];
+        var scrape_err: i64 = 0;
+        for i in pods.len {
+            if pods[i].phase[..] != "Running" || pods[i].deletion_timestamp_ms > 0 { continue; }
+            let cname: const u8[:] = if pods[i].container_name.len > 0 { pods[i].container_name[..] } else { "main" };
+            var c_cpu_ns: i64 = 0;
+            var c_mem_b: i64 = 0;
+            if ctx.krun.socket_path.len > 0 && pods[i].runtime_container_id.len > 0 {
+                if !cri_runtime::container_stats(ctx.krun, pods[i].runtime_container_id[..], c_cpu_ns, c_mem_b) {
+                    scrape_err = 1;
+                }
+            }
+            pod_cpu_sum_ns += c_cpu_ns;
+            pod_mem_sum_b += c_mem_b;
+            let c_sec = c_cpu_ns / 1000000000;
+            let c_ms_rem = (c_cpu_ns % 1000000000) / 1000000;
+            format(ctr_lines, "container_cpu_usage_seconds_total{container=\"", cname, "\",namespace=\"", pods[i].ns[..], "\",pod=\"", pods[i].name[..], "\"} ", c_sec, ".");
+            if c_ms_rem < 100 { ctr_lines.push('0'); }
+            if c_ms_rem < 10 { ctr_lines.push('0'); }
+            format(ctr_lines, c_ms_rem, " ", now_ms, "\n");
+            format(ctr_lines, "container_memory_working_set_bytes{container=\"", cname, "\",namespace=\"", pods[i].ns[..], "\",pod=\"", pods[i].name[..], "\"} ", c_mem_b, " ", now_ms, "\n");
+        }
+        if node_cpu_ns == 0 { node_cpu_ns = pod_cpu_sum_ns; }
+        if node_mem_bytes == 0 { node_mem_bytes = pod_mem_sum_b; }
+        let n_sec = node_cpu_ns / 1000000000;
+        let n_ms_rem = (node_cpu_ns % 1000000000) / 1000000;
         var out: u8[>..] = [];
         out.append("# HELP scrape_error 1 if there was an error while getting container metrics, 0 otherwise\n");
         out.append("# TYPE scrape_error gauge\n");
-        out.append("scrape_error 0\n");
+        format(out, "scrape_error ", scrape_err, "\n");
         out.append("# HELP node_cpu_usage_seconds_total Cumulative cpu time consumed by the node in core-seconds\n");
         out.append("# TYPE node_cpu_usage_seconds_total counter\n");
-        format(out, "node_cpu_usage_seconds_total ", cpu_s, ".1 ", now_ms, "\n");
+        format(out, "node_cpu_usage_seconds_total ", n_sec, ".");
+        if n_ms_rem < 100 { out.push('0'); }
+        if n_ms_rem < 10 { out.push('0'); }
+        format(out, n_ms_rem, " ", now_ms, "\n");
         out.append("# HELP node_memory_working_set_bytes Current working set of the node in bytes\n");
         out.append("# TYPE node_memory_working_set_bytes gauge\n");
-        format(out, "node_memory_working_set_bytes 67108864 ", now_ms, "\n");
+        format(out, "node_memory_working_set_bytes ", node_mem_bytes, " ", now_ms, "\n");
         out.append("# HELP container_cpu_usage_seconds_total Cumulative cpu time consumed by the container in core-seconds\n");
         out.append("# TYPE container_cpu_usage_seconds_total counter\n");
         out.append("# HELP container_memory_working_set_bytes Current working set of the container in bytes\n");
         out.append("# TYPE container_memory_working_set_bytes gauge\n");
-        var pods: workload_ctx::PodAggregate[>..] = [];
-        let _ = apiserver_service::qry_list_pods(db, "", pods);
-        for i in pods.len {
-            if pods[i].phase[..] != "Running" || pods[i].deletion_timestamp_ms > 0 { continue; }
-            let cname: const u8[:] = if pods[i].container_name.len > 0 { pods[i].container_name[..] } else { "main" };
-            format(out, "container_cpu_usage_seconds_total{container=\"", cname, "\",namespace=\"", pods[i].ns[..], "\",pod=\"", pods[i].name[..], "\"} ", cpu_s, ".01 ", now_ms, "\n");
-            format(out, "container_memory_working_set_bytes{container=\"", cname, "\",namespace=\"", pods[i].ns[..], "\",pod=\"", pods[i].name[..], "\"} 4194304 ", now_ms, "\n");
-        }
+        out.append(ctr_lines[..]);
         kboot_http::resp_bytes(resp, 200, "text/plain; version=0.0.4; charset=utf-8", out[..]);
         return;
     }
     if kboot_http::match_route("GET", "/metrics", req) {
         var out: u8[>..] = [];
+        let tot = if ctx.req_total.h != 0 { sync::atomic_i64_load(ctx.req_total) } else { 0 };
+        let c2 = if ctx.req_2xx.h != 0 { sync::atomic_i64_load(ctx.req_2xx) } else { 0 };
+        let c4 = if ctx.req_4xx.h != 0 { sync::atomic_i64_load(ctx.req_4xx) } else { 0 };
+        let c5 = if ctx.req_5xx.h != 0 { sync::atomic_i64_load(ctx.req_5xx) } else { 0 };
+        let lat_us = if ctx.req_latency_us.h != 0 { sync::atomic_i64_load(ctx.req_latency_us) } else { 0 };
+        let wa = if ctx.watch_active.h != 0 { sync::atomic_i64_load(ctx.watch_active) } else { 0 };
+        out.append("# HELP apiserver_request_total Counter of apiserver requests broken out by status class\n");
+        out.append("# TYPE apiserver_request_total counter\n");
+        format(out, "apiserver_request_total{code=\"2xx\"} ", c2, "\n");
+        format(out, "apiserver_request_total{code=\"4xx\"} ", c4, "\n");
+        format(out, "apiserver_request_total{code=\"5xx\"} ", c5, "\n");
+        format(out, "apiserver_request_total{code=\"all\"} ", tot, "\n");
+        out.append("# HELP apiserver_request_duration_microseconds_sum Cumulative apiserver request handling latency in microseconds\n");
+        out.append("# TYPE apiserver_request_duration_microseconds_sum counter\n");
+        format(out, "apiserver_request_duration_microseconds_sum ", lat_us, "\n");
+        out.append("# HELP apiserver_watch_active_streams Number of active Watch streams\n");
+        out.append("# TYPE apiserver_watch_active_streams gauge\n");
+        format(out, "apiserver_watch_active_streams ", wa, "\n");
+        out.append("# HELP k3s_store_current_rv Current monotonic SQLite resourceVersion\n");
+        out.append("# TYPE k3s_store_current_rv gauge\n");
+        format(out, "k3s_store_current_rv ", schema::current_rv(db), "\n");
+        var rm = raft_cluster::RaftMeta { .. };
+        if ctx.raft_enabled && ctx.data_dir.len > 0 && raft_cluster::load_meta(ctx.data_dir[..], rm) && rm.enabled {
+            out.append("# HELP k3s_raft_term Current Raft term\n# TYPE k3s_raft_term gauge\n");
+            format(out, "k3s_raft_term ", rm.term, "\n");
+            out.append("# HELP k3s_raft_commit_index Current Raft commit index\n# TYPE k3s_raft_commit_index gauge\n");
+            format(out, "k3s_raft_commit_index ", rm.commit_index, "\n");
+            out.append("# HELP k3s_raft_is_leader 1 if this server is the active Raft leader\n# TYPE k3s_raft_is_leader gauge\n");
+            format(out, "k3s_raft_is_leader ", if rm.role[..] == "leader" { 1 } else { 0 }, "\n");
+        }
         kboot_config::metrics_render_prometheus(metrics, out);
         kboot_http::resp_bytes(resp, 200, "text/plain; version=0.0.4", out[..]);
         return;
@@ -3401,14 +3509,40 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
             db, hub, nm, ip,
             rtver,
             arch, lease_ms, kboot_ddd::now_ms(), corr, nd, ready_ok && ready, id.worker_grant[..], kport, ip6, req_cidr, ctx.cluster_cidr4_pfx[..], ext_ip,
+            ctx.standard_cri || ctx.krun.standard_cri,
         );
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
         var out: u8[>..] = [];
         k8s_format::format_node(nd, out);
-        if ctx.relay_secret.len > 0 && kboot_http::req_header(req, "X-Agent-Relay") == "1" && out.len > 1 && out[out.len - 1] == '}' {
+        if kboot_http::req_header(req, "X-Agent-Relay") == "1" && out.len > 1 && out[out.len - 1] == '}' {
             out.pop();
-            out.append(",\"relaySecret\":");
-            json::format_string(out, ctx.relay_secret[..]);
+            if ctx.relay_secret.len > 0 {
+                out.append(",\"relaySecret\":");
+                json::format_string(out, ctx.relay_secret[..]);
+            }
+            // Advertise active Raft control-plane endpoints so workers can automatically fail over without SPOF.
+            var rm_cp = raft_cluster::RaftMeta { .. };
+            if ctx.raft_enabled && ctx.data_dir.len > 0 && raft_cluster::load_meta(ctx.data_dir[..], rm_cp) && rm_cp.enabled && rm_cp.peers_csv.len > 0 {
+                out.append(",\"controlPlanes\":[");
+                var cp_cnt: i64 = 0;
+                var pp: i64 = 0;
+                while pp < rm_cp.peers_csv.len {
+                    var pe = pp;
+                    while pe < rm_cp.peers_csv.len && rm_cp.peers_csv[pe] != ',' { pe += 1; }
+                    let ent = rm_cp.peers_csv[pp..pe];
+                    pp = pe + 1;
+                    let eq = find(ent, "=");
+                    if eq > 0 && eq + 1 < ent.len {
+                        let u = ent[eq + 1..];
+                        if starts_with(u, "https://") {
+                            if cp_cnt > 0 { out.push(','); }
+                            json::format_string(out, u);
+                            cp_cnt += 1;
+                        }
+                    }
+                }
+                out.push(']');
+            }
             out.push('}');
         }
         kboot_http::resp_json(resp, 200, out[..]);
@@ -4889,7 +5023,7 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
             let pperr = api_write::prepare_patch_body(req, out[..], eff_pre, is_jp);
             if kboot_ddd::is_err(pperr) { reply_err(resp, pperr); return; }
             var eff_p: u8[>..] = [];
-            let aerr = enterprise_router::evaluate_admission_webhooks(db, ctx.krun, ctx.node_name[..], ctx.relay_secret[..], "pods", ns, eff_pre[..], eff_p, "UPDATE");
+            let aerr = enterprise_router::evaluate_admission_webhooks(db, ctx.krun, ctx.node_name[..], ctx.relay_secret[..], "pods", ns, eff_pre[..], eff_p, "UPDATE", out[..]);
             if kboot_ddd::is_err(aerr) { reply_err(resp, aerr); return; }
             var pn: json::Node[>..] = []; var pb: u8[>..] = [];
             let proot, ppe = json::parse(eff_p[..], pn, pb);
@@ -5249,6 +5383,28 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         if !api_write::delete_options(req.body[..],uid,version) {
             reply_err(resp,kboot_ddd::err_validation("body","invalid DeleteOptions")); return;
         }
+        // Parse optional gracePeriodSeconds from query parameter or DeleteOptions body.
+        var del_grace: i64 = -1;
+        var q_gp: u8[>..] = [];
+        if query_param(req.query[..], "gracePeriodSeconds", q_gp) && q_gp.len > 0 {
+            let gpv, gpok = parse_int(q_gp[..]);
+            if !gpok || gpv < 0 {
+                reply_err(resp, kboot_ddd::err_validation("gracePeriodSeconds", "gracePeriodSeconds must be >= 0")); return;
+            }
+            del_grace = gpv;
+        } else if req.body.len > 2 && find(req.body[..], "\"gracePeriodSeconds\"") >= 0 {
+            var gn: json::Node[>..] = []; var gb: u8[>..] = [];
+            let gr, ge = json::parse(req.body[..], gn, gb);
+            if ge.len == 0 && gr {
+                let gpv, gpok = json::as_i64(json::member(gr, "gracePeriodSeconds"));
+                if gpok {
+                    if gpv < 0 {
+                        reply_err(resp, kboot_ddd::err_validation("gracePeriodSeconds", "gracePeriodSeconds must be >= 0")); return;
+                    }
+                    del_grace = gpv;
+                }
+            }
+        }
         var adm_del: u8[>..] = [];
         let aderr = enterprise_router::evaluate_admission_webhooks(db, ctx.krun, ctx.node_name[..], ctx.relay_secret[..], "pods", ns, str("{\"metadata\":{\"name\":\"", name, "\"}}")[..], adm_del, "DELETE");
         if kboot_ddd::is_err(aderr) { reply_err(resp, aderr); return; }
@@ -5256,6 +5412,26 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         // must preserve the absence of a projection descriptor.
         let err = apiserver_service::cmd_delete_pod(db, hub, ns, name, kboot_ddd::now_ms(), corr, pod, uid[..], version[..], true);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
+        if del_grace >= 0 && pod.meta.id.len > 0 {
+            let eff_dg = workload_ctx::effective_grace_period_sec(-1, del_grace);
+            var nex: u8[>..] = [];
+            if pod.extra.len > 2 && pod.extra[pod.extra.len - 1] == '}' {
+                nex.append(pod.extra[..pod.extra.len - 1]);
+                format(nex, ",\"_deleteGracePeriodSeconds\":", eff_dg, "}");
+            } else {
+                format(nex, "{\"_deleteGracePeriodSeconds\":", eff_dg, "}");
+            }
+            if nex.len < 65536 {
+                let ust_g, uerr_g = kboot_orm::db_prepare(db, "UPDATE k3s_pods SET template_extra=? WHERE id=?");
+                if !kboot_ddd::is_err(uerr_g) {
+                    let _ = kboot_orm::sqlite_bind_text(ust_g, 1, nex[..]);
+                    let _ = kboot_orm::sqlite_bind_text(ust_g, 2, pod.meta.id[..]);
+                    let _ = kboot_orm::sqlite_step(ust_g);
+                    kboot_orm::sqlite_finalize(ust_g);
+                    pod.extra = kboot_ddd::clip(nex[..], 65535);
+                }
+            }
+        }
         // Cycle-safe GC cascade for Pod->Pod ownerReferences (unless propagationPolicy=Orphan)
         if find(req.body[..], "\"Orphan\"") < 0 && find(req.query[..], "Orphan") < 0 && pod.meta.id.len > 0 {
             var q_uids: u8[..63][>..] = [];
@@ -5746,7 +5922,7 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         let pperr = api_write::prepare_patch_body(req, cur_doc[..], eff_body, is_jp);
         if kboot_ddd::is_err(pperr) { reply_err(resp, pperr); return; }
         var adm_dep_u: u8[>..] = [];
-        let aderr_u = enterprise_router::evaluate_admission_webhooks(db, ctx.krun, ctx.node_name[..], ctx.relay_secret[..], "deployments", ns, eff_body[..], adm_dep_u, "UPDATE");
+        let aderr_u = enterprise_router::evaluate_admission_webhooks(db, ctx.krun, ctx.node_name[..], ctx.relay_secret[..], "deployments", ns, eff_body[..], adm_dep_u, "UPDATE", cur_doc[..]);
         if kboot_ddd::is_err(aderr_u) { reply_err(resp, aderr_u); return; }
         let dep_u_in: const u8[:] = if adm_dep_u.len > 2 { adm_dep_u[..] } else { eff_body[..] };
         var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
@@ -6298,15 +6474,26 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         var is_jp = false;
         let p_err = api_write::prepare_patch_body(req, cur_cm[..], eff_body, is_jp);
         if kboot_ddd::is_err(p_err) { reply_err(resp, p_err); return; }
+        var cand_cm: u8[>..] = [];
+        if req.method[..] == "PATCH" && !is_jp {
+            var cn: json::Node[>..] = []; var cb: u8[>..] = [];
+            var pn: json::Node[>..] = []; var pb: u8[>..] = [];
+            let cr, ce = json::parse(cur_cm[..], cn, cb);
+            let pr, pe = json::parse(eff_body[..], pn, pb);
+            if ce.len == 0 && cr && pe.len == 0 && pr {
+                generic_store::merge_json_nodes(cr, pr, cand_cm, 0);
+            }
+        }
+        let cm_in: const u8[:] = if cand_cm.len > 2 { cand_cm[..] } else { eff_body[..] };
         var adm_cm: u8[>..] = [];
-        let acm_err = enterprise_router::evaluate_admission_webhooks(db, ctx.krun, ctx.node_name[..], ctx.relay_secret[..], "configmaps", ns, eff_body[..], adm_cm, "UPDATE");
+        let acm_err = enterprise_router::evaluate_admission_webhooks(db, ctx.krun, ctx.node_name[..], ctx.relay_secret[..], "configmaps", ns, cm_in, adm_cm, "UPDATE", cur_cm[..]);
         if kboot_ddd::is_err(acm_err) { reply_err(resp, acm_err); return; }
         var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
         let root, perr = json::parse(adm_cm[..], nodes, buf);
         if perr.len > 0 { reply_err(resp, kboot_ddd::err_validation("body", perr)); return; }
         let pre = api_write::check_identity(req,root,ns,name,cm.meta,false,cm.rv);
         if kboot_ddd::is_err(pre) { reply_err(resp,pre); return; }
-        let merge = req.method[..] == "PATCH" && !is_jp;
+        let merge = req.method[..] == "PATCH" && !is_jp && cand_cm.len <= 2;
         var data_s: u8[>..] = [];
         if !api_write::data_map(root,cm.data_json[..],false,merge,data_s) {
             reply_err(resp,kboot_ddd::err_validation("data","invalid ConfigMap data")); return;

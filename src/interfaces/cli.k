@@ -168,7 +168,8 @@ let F_SKIP: i64             = 83;
 let F_KEK_FILE: i64 = 84;
 let F_MIGRATION_OUTPUT: i64 = 85;
 let F_SERVER_DNS_PORT: i64 = 86;
-let CLI_FLAGS: const kcli::FlagSpec[87] = [
+let F_CRI_MODE: i64 = 87;
+let CLI_FLAGS: const kcli::FlagSpec[88] = [
     kcli::FlagSpec { name: "data-dir", short: 'd', kind: kcli::KIND_TEXT, value_name: "DIR", default_value: "./k3s-data", has_default: true, inherit: true, summary: "Cluster state directory (DB, TLS PKI, local-path storage)" },
     kcli::FlagSpec { name: "db", kind: kcli::KIND_TEXT, value_name: "PATH", inherit: true, summary: "Explicit SQLite WAL database path (defaults to <data-dir>/state.db)" },
     kcli::FlagSpec { name: "container-runtime-endpoint", kind: kcli::KIND_TEXT, value_name: "PATH", inherit: true, summary: "Connect to an existing krun CRI v1 Unix socket (krun only)" },
@@ -256,6 +257,7 @@ let CLI_FLAGS: const kcli::FlagSpec[87] = [
     kcli::FlagSpec { inherit: true, name: "secrets-encryption-key-file", kind: kcli::KIND_TEXT, value_name: "FILE", summary: "External 32-byte hex KEK for standalone encrypted stores" },
     kcli::FlagSpec { command: CMD_MIGRATE_KEYS, name: "output", kind: kcli::KIND_TEXT, value_name: "FILE", summary: "New database path for offline Secret key migration" },
     kcli::FlagSpec { command: CMD_AGENT, name: "server-dns-port", kind: kcli::KIND_INTEGER, value_name: "PORT", default_value: "10053", has_default: true, summary: "Forward agent DNS to the remote server --dns-port" },
+    kcli::FlagSpec { inherit: true, name: "container-runtime-mode", kind: kcli::KIND_TEXT, value_name: "MODE", default_value: "krun", has_default: true, summary: "CRI runtime mode: krun (default strict krun) or cri (standard CRI v1 e.g. containerd)" },
 ];
 
 fn cli_get(app: const kcli::AppSpec&, inv: const kcli::Invocation&, fid: i64) -> const u8[:] {
@@ -1821,10 +1823,37 @@ fn cmd_agent(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocation
         write_stderr("k3s agent: invalid node or credential length\n");
         return kcli::EXIT_USAGE;
     }
-    if !agent_service::parse_https_url(srv, host, port) || host.len > 127 {
+    // Accept single or comma-separated multi-control-plane HTTPS URLs for HA failover.
+    var cp_count: i64 = 0;
+    var spos: i64 = 0;
+    while spos < srv.len {
+        var send = spos;
+        while send < srv.len && srv[send] != ',' { send += 1; }
+        let u = trim(srv[spos..send]);
+        spos = send + 1;
+        if u.len == 0 { continue; }
+        var th: u8[>..] = [];
+        var tp: i32 = 6443;
+        if !agent_service::parse_https_url(u, th, tp) || th.len > 127 {
+            write_stderr("k3s agent: invalid --server URL\n");
+            return kcli::EXIT_USAGE;
+        }
+        if cp_count == 0 {
+            host.clear(); host.append(th[..]);
+            port = tp;
+        }
+        cp_count += 1;
+    }
+    if cp_count == 0 {
         write_stderr("k3s agent: invalid --server URL\n");
         return kcli::EXIT_USAGE;
     }
+    let cri_mode_ag = cli_get(app, inv, F_CRI_MODE);
+    let std_cri_ag = cri_mode_ag == "cri" || cri_mode_ag == "standard";
+    var active_cp = sync::atomic_i64_new(0);
+    if active_cp.h == 0 { write_stderr("k3s agent: cannot allocate failover state\n"); return 1; }
+    defer sync::atomic_i64_free(active_cp);
+    let cp_urls_file = str(agent_dd, "/agent-endpoints.txt");
     var ip_src: u8[>..] = [];
     let ip_cli = cli_get(app, inv, F_NODE_IP);
     var y_ip: u8[>..] = [];
@@ -1869,6 +1898,9 @@ fn cmd_agent(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocation
     if sock.len == 0 {
         var probe_cfg = agent_service::AgentConfig {
             server_host: kboot_ddd::clip(host[..], 127),
+            server_urls: kboot_ddd::clip(srv, 1023),
+            cp_urls_file: kboot_ddd::clip(cp_urls_file[..], 255),
+            active_cp: active_cp,
             node_ip: kboot_ddd::clip(ip4_buf[..], 63),
             node_ip6: kboot_ddd::clip(ip6_buf[..], 63),
             server_port: port,
@@ -1931,7 +1963,7 @@ fn cmd_agent(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocation
     var agent_api_fd: i64 = net::listen_tcp("127.0.0.1", 0);
     let agent_api_p: i64 = if agent_api_fd > 0 { net::local_port(agent_api_fd) } else { 0 };
     defer if agent_api_fd > 0 { net::close(agent_api_fd); };
-    let child = runtime_host::acquire(runtime,agent_dd,sock,agent_dns_p,rt,false,agent_api_p,preg_buf[..],pod_cidr_buf[..]);
+    let child = runtime_host::acquire(runtime,agent_dd,sock,agent_dns_p,rt,false,agent_api_p,preg_buf[..],pod_cidr_buf[..],std_cri_ag);
     if child < 0 { return 1; }
     defer runtime_host::release(child);
     var agent_dns_u_tid: i64 = -1;
@@ -1973,6 +2005,9 @@ fn cmd_agent(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocation
     }
     let cfg = agent_service::AgentConfig {
         server_host: kboot_ddd::clip(host[..], 127),
+        server_urls: kboot_ddd::clip(srv, 1023),
+        cp_urls_file: kboot_ddd::clip(cp_urls_file[..], 255),
+        active_cp: active_cp,
         node_ip: kboot_ddd::clip(ip4_buf[..], 63),
         node_ip6: kboot_ddd::clip(ip6_buf[..], 63),
         external_ip: kboot_ddd::clip(trim(ag_ext_ip[..]), 63),
@@ -2361,18 +2396,24 @@ struct WsPfPlan {
     pod_uid: u8[..63] = "",
     target_port: i32 = 0,
     port_count: i64 = 1,
-    ports: i32[4] = [0; 4],
-    ufds: i64[4] = [-1; 4],
+    ports: i32[16] = [0; 16],
+    ufds: i64[16] = [-1; 16],
 }
 
 fn append_ws_binary(data: const u8[:], out: u8[>..]&) {
     out.push(0x82);
     if data.len < 126 {
         out.push(data.len as u8);
-    } else {
+    } else if data.len <= 65535 {
         out.push(126);
         out.push(((data.len >> 8) & 0xff) as u8);
         out.push((data.len & 0xff) as u8);
+    } else {
+        out.push(127);
+        let n = data.len as u64;
+        for sh in 8 {
+            out.push(((n >> ((7 - sh) * 8)) & 0xff) as u8);
+        }
     }
     out.append(data);
 }
@@ -2566,8 +2607,8 @@ fn prepare_ws_portforward(sctx: const k8s_router::ServerCtx&, db: const kboot_or
     return plan_out.ufds[0];
 }
 
-async fn pump_ws_portforward_tls(fd: i64, ch: crypto_tls::Channel&, sctx: k8s_router::ServerCtx,
-                                 db: kboot_orm::Db, plan: WsPfPlan, ufd: i64, init_bytes: const u8[:]) {
+async fn pump_ws_portforward_tls(fd: i64, ch: crypto_tls::Channel&, sctx: const k8s_router::ServerCtx&,
+                                 db: const kboot_orm::Db&, plan: const WsPfPlan&, ufd: i64, init_bytes: const u8[:]) {
     var rbuf: u8[>..] = [];
     rbuf.append(init_bytes);
     var spdy_in: u8[>..] = [];
@@ -2578,9 +2619,9 @@ async fn pump_ws_portforward_tls(fd: i64, ch: crypto_tls::Channel&, sctx: k8s_ro
     var payload: u8[>..] = [];
     var uchunk: u8[>..] = [];
     var wframe: u8[>..] = [];
-    var closed: bool[4] = [false; 4];
+    var closed_mask: u32 = 0;
     var idle: i64 = 0;
-    while !is_cancelled() && idle < 6000 {
+    while !is_cancelled() && idle < 120000 {
         var moved = false;
         var rx_tries: i32 = 0;
         while rx_tries < 16 && net::poll_read(fd, if rx_tries == 0 { 5 } else { 0 }) > 0 {
@@ -2611,7 +2652,7 @@ async fn pump_ws_portforward_tls(fd: i64, ch: crypto_tls::Channel&, sctx: k8s_ro
             var any_open = false;
             for pi in plan.port_count {
                 let pfd = plan.ufds[pi];
-                if pfd <= 0 || closed[pi] { continue; }
+                if pfd <= 0 || ((closed_mask >> (pi as u32)) & 1) != 0 { continue; }
                 uchunk.clear();
                 let n = net::read_some(pfd, uchunk, 16384);
                 if n > 0 {
@@ -2623,7 +2664,7 @@ async fn pump_ws_portforward_tls(fd: i64, ch: crypto_tls::Channel&, sctx: k8s_ro
                 } else if n == -2 {
                     any_open = true;
                 } else {
-                    closed[pi] = true;
+                    closed_mask |= (1 as u32) << (pi as u32);
                 }
             }
             if !any_open {
@@ -2634,12 +2675,19 @@ async fn pump_ws_portforward_tls(fd: i64, ch: crypto_tls::Channel&, sctx: k8s_ro
             }
         }
         if moved { idle = 0; }
-        else { idle += 1; let _ = await delay_ms(5); }
+        else {
+            idle += 1;
+            if idle % 4000 == 0 {
+                let ping: u8[2] = [0x89, 0x00];
+                if !(await send_tls_chunked(fd, ch, ping[..])) { return; }
+            }
+            let _ = await delay_ms(5);
+        }
     }
 }
 
-async fn pump_ws_portforward_plain(fd: i64, sctx: k8s_router::ServerCtx, db: kboot_orm::Db,
-                                   plan: WsPfPlan, ufd: i64, rbuf: u8[>..]&) {
+async fn pump_ws_portforward_plain(fd: i64, sctx: const k8s_router::ServerCtx&, db: const kboot_orm::Db&,
+                                   plan: const WsPfPlan&, ufd: i64, rbuf: u8[>..]&) {
     var spdy_in: u8[>..] = [];
     var sids: u32[>..] = [];
     var fds: i64[>..] = [];
@@ -2648,9 +2696,9 @@ async fn pump_ws_portforward_plain(fd: i64, sctx: k8s_router::ServerCtx, db: kbo
     var payload: u8[>..] = [];
     var uchunk: u8[>..] = [];
     var wframe: u8[>..] = [];
-    var closed: bool[4] = [false; 4];
+    var closed_mask: u32 = 0;
     var idle: i64 = 0;
-    while !is_cancelled() && idle < 6000 {
+    while !is_cancelled() && idle < 120000 {
         var moved = false;
         if net::poll_read(fd, 5) > 0 {
             let rn = net::read_some(fd, rbuf, 16384);
@@ -2680,7 +2728,7 @@ async fn pump_ws_portforward_plain(fd: i64, sctx: k8s_router::ServerCtx, db: kbo
             var any_open = false;
             for pi in plan.port_count {
                 let pfd = plan.ufds[pi];
-                if pfd <= 0 || closed[pi] { continue; }
+                if pfd <= 0 || ((closed_mask >> (pi as u32)) & 1) != 0 { continue; }
                 uchunk.clear();
                 let n = net::read_some(pfd, uchunk, 16384);
                 if n > 0 {
@@ -2692,7 +2740,7 @@ async fn pump_ws_portforward_plain(fd: i64, sctx: k8s_router::ServerCtx, db: kbo
                 } else if n == -2 {
                     any_open = true;
                 } else {
-                    closed[pi] = true;
+                    closed_mask |= (1 as u32) << (pi as u32);
                 }
             }
             if !any_open {
@@ -2900,10 +2948,17 @@ async fn handle_tls_connection(fd: i64, sctx: k8s_router::ServerCtx, db: kboot_o
     while !is_cancelled() {
         var want_close = false;
         var parsed = net_services::try_parse_http_request(rbuf, req, cli_cn[..], cli_org[..], sctx.tls_internal_secret[..], want_close);
+        var hdr_start_ms: i64 = 0;
         while parsed == 0 {
             let max_rbuf: i64 = if starts_with(rbuf[..], "POST /_k3s/raft/") { 134217728 } else { 16777216 };
             if rbuf.len > max_rbuf { return; }
-            if !(await crypto_tls::receive_app_async(fd, ch, rbuf, 600000)) {
+            let partial_hdr = rbuf.len > 0 && find(rbuf[..], "\r\n\r\n") < 0;
+            if partial_hdr {
+                if hdr_start_ms == 0 { hdr_start_ms = kboot_ddd::now_ms(); }
+                else if kboot_ddd::now_ms() - hdr_start_ms > 10000 { return; }
+            }
+            let read_to_ms: i32 = if partial_hdr { 10000 } else { 600000 };
+            if !(await crypto_tls::receive_app_async(fd, ch, rbuf, read_to_ms)) {
                 return;
             }
             parsed = net_services::try_parse_http_request(rbuf, req, cli_cn[..], cli_org[..], sctx.tls_internal_secret[..], want_close);
@@ -3087,6 +3142,7 @@ async fn handle_tls_connection(fd: i64, sctx: k8s_router::ServerCtx, db: kboot_o
             let _ = await send_tls_chunked(fd, ch, wbuf[..]);
             break;
         }
+        let req_t0 = clock_ns();
         var watch = k8s_router::WatchFrame { .. };
         var fwd_state: i32 = 0;
         if sctx.raft_enabled && req.method[..] != "GET" && req.method[..] != "HEAD" && req.method[..] != "OPTIONS" {
@@ -3120,6 +3176,8 @@ async fn handle_tls_connection(fd: i64, sctx: k8s_router::ServerCtx, db: kboot_o
                 raft_unavailable(resp);
             }
             if waiting && watch.streaming {
+                if sctx.watch_active.h != 0 { let _ = sync::atomic_i64_fetch_add(sctx.watch_active, 1); }
+                defer if sctx.watch_active.h != 0 { let _ = sync::atomic_i64_fetch_add(sctx.watch_active, -1); };
                 let hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
                 if await send_tls_chunked(fd, ch, hdr) {
                     if resp.body.len > 0 {
@@ -3164,12 +3222,39 @@ async fn handle_tls_connection(fd: i64, sctx: k8s_router::ServerCtx, db: kboot_o
                 }
             }
         }
+        record_req_telemetry(sctx, req, resp, clock_ns() - req_t0);
         let ka = !want_close && !is_cancelled();
         net_services::format_http_response(resp, ka, wbuf);
         if !(await send_tls_chunked(fd, ch, wbuf[..])) { break; }
         if !ka { break; }
     }
     await crypto_tls::shutdown_async(fd, ch, 2000);
+}
+
+fn record_req_telemetry(sctx: const k8s_router::ServerCtx&, req: const kboot_http::RequestSync&,
+                        resp: const kboot_http::ResponseSync&, elapsed_ns: i64) {
+    if sctx.req_total.h != 0 { let _ = sync::atomic_i64_fetch_add(sctx.req_total, 1); }
+    if resp.status >= 200 && resp.status < 400 {
+        if sctx.req_2xx.h != 0 { let _ = sync::atomic_i64_fetch_add(sctx.req_2xx, 1); }
+    } else if resp.status >= 400 && resp.status < 500 {
+        if sctx.req_4xx.h != 0 { let _ = sync::atomic_i64_fetch_add(sctx.req_4xx, 1); }
+    } else if resp.status >= 500 {
+        if sctx.req_5xx.h != 0 { let _ = sync::atomic_i64_fetch_add(sctx.req_5xx, 1); }
+    }
+    if sctx.req_latency_us.h != 0 && elapsed_ns > 0 {
+        let _ = sync::atomic_i64_fetch_add(sctx.req_latency_us, elapsed_ns / 1000);
+    }
+    // Emit post-response audit record for handler-level 4xx/5xx failures not already recorded by pre-entry auth/audit gates.
+    if sctx.audit_log_path.len > 0 && resp.status >= 400 && resp.status != 401 && resp.status != 403 && resp.status != 503 {
+        let aid = auth_middleware::AuthIdentity {
+            authenticated: true,
+            subject: kboot_ddd::clip("apiserver-response", 63),
+            role: kboot_ddd::clip("system:response", 31),
+            method: kboot_ddd::clip("response", 15),
+            ..
+        };
+        let _ = auth_middleware::write_audit_event(sctx.audit_log_path[..], aid, req.method[..], req.path[..], "response", resp.status);
+    }
 }
 
 fn raft_unavailable(resp: kboot_http::ResponseSync&) {
@@ -3188,8 +3273,14 @@ async fn handle_plain_http_connection(fd: i64, sctx: k8s_router::ServerCtx, db: 
     while !is_cancelled() {
         var want_close = false;
         var parsed = net_services::try_parse_http_request(rbuf, req, "", "", "", want_close);
+        var hdr_start_ms: i64 = 0;
         while parsed == 0 {
             if rbuf.len > 16777216 { return; }
+            let partial_hdr = rbuf.len > 0 && find(rbuf[..], "\r\n\r\n") < 0;
+            if partial_hdr {
+                if hdr_start_ms == 0 { hdr_start_ms = kboot_ddd::now_ms(); }
+                else if kboot_ddd::now_ms() - hdr_start_ms > 10000 { return; }
+            }
             let n = await net::read_async(fd, rbuf, 16384, 5000);
             if n <= 0 { return; }
             parsed = net_services::try_parse_http_request(rbuf, req, "", "", "", want_close);
@@ -3233,6 +3324,7 @@ async fn handle_plain_http_connection(fd: i64, sctx: k8s_router::ServerCtx, db: 
             let _ = await net::write_async(fd, wbuf[..], 10000);
             break;
         }
+        let plain_t0 = clock_ns();
         var watch = k8s_router::WatchFrame { .. };
         var waiting = false;
         if sctx.raft_enabled && req.method[..] != "GET" && req.method[..] != "HEAD" && req.method[..] != "OPTIONS" {
@@ -3244,6 +3336,7 @@ async fn handle_plain_http_connection(fd: i64, sctx: k8s_router::ServerCtx, db: 
             let _ = await delay_ms(50);
             waiting = k8s_router::poll_watch(sctx, db, hub, metrics, req, resp, false, watch);
         }
+        record_req_telemetry(sctx, req, resp, clock_ns() - plain_t0);
         let ka = !want_close && !is_cancelled();
         net_services::format_http_response(resp, ka, wbuf);
         if await net::write_async(fd, wbuf[..], 10000) <= 0 { break; }
@@ -4164,7 +4257,9 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
     if preg_arg.len > 0 { preg_buf.append(preg_arg); }
     else if cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "private-registry", y_preg) && y_preg.len > 0 { preg_buf.append(y_preg[..]); }
     else if file_exists("/etc/rancher/k3s/registries.yaml") { preg_buf.append("/etc/rancher/k3s/registries.yaml"); }
-    let child: i64 = if disable_agent { 0 } else { runtime_host::acquire(runtime,data_dir,runtime_sock,dns_p,rt,true,api_p,preg_buf[..],pod_cidr_buf[..]) };
+    let cri_mode_srv = cli_get(app, inv, F_CRI_MODE);
+    let std_cri_srv = cri_mode_srv == "cri" || cri_mode_srv == "standard";
+    let child: i64 = if disable_agent { 0 } else { runtime_host::acquire(runtime,data_dir,runtime_sock,dns_p,rt,true,api_p,preg_buf[..],pod_cidr_buf[..],std_cri_srv) };
     if child < 0 { return 1; }
     defer runtime_host::release(child);
     if runtime_sock.len == 0 { runtime_host::configure_worker_memory(); }
@@ -4596,8 +4691,24 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
     let ca_cert_file = if !disable_tls { str(tls_dir[..], "/server-ca.crt") } else { str("") };
     // Outlive the listener, the worker scope and the background thread.
     var manual_passes = sync::atomic_i64_new(0);
-    if manual_passes.h == 0 { write_stderr("cannot allocate watch coordinator\n"); return 1; }
-    defer sync::atomic_i64_free(manual_passes);
+    var req_total = sync::atomic_i64_new(0);
+    var req_2xx = sync::atomic_i64_new(0);
+    var req_4xx = sync::atomic_i64_new(0);
+    var req_5xx = sync::atomic_i64_new(0);
+    var req_latency_us = sync::atomic_i64_new(0);
+    var watch_active = sync::atomic_i64_new(0);
+    if manual_passes.h == 0 || req_total.h == 0 || req_2xx.h == 0 || req_4xx.h == 0 || req_5xx.h == 0 || req_latency_us.h == 0 || watch_active.h == 0 {
+        write_stderr("cannot allocate watch coordinator\n"); return 1;
+    }
+    defer {
+        sync::atomic_i64_free(manual_passes);
+        sync::atomic_i64_free(req_total);
+        sync::atomic_i64_free(req_2xx);
+        sync::atomic_i64_free(req_4xx);
+        sync::atomic_i64_free(req_5xx);
+        sync::atomic_i64_free(req_latency_us);
+        sync::atomic_i64_free(watch_active);
+    };
     var tls_ticket_key: u8[32] = [0; 32];
     if !disable_tls && !random_bytes(tls_ticket_key[..]) {
         write_stderr("fatal: cannot generate TLS session ticket key\n");
@@ -4605,6 +4716,12 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
     }
     let sctx = k8s_router::ServerCtx {
         manual_passes: manual_passes,
+        req_total: req_total,
+        req_2xx: req_2xx,
+        req_4xx: req_4xx,
+        req_5xx: req_5xx,
+        req_latency_us: req_latency_us,
+        watch_active: watch_active,
         port: if http_port > 0 { http_port } else { https_port },
         https_port: https_port,
         node_name: kboot_ddd::clip(node_name, 63),
@@ -4628,6 +4745,7 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
         ca_cert_path: kboot_ddd::clip(ca_cert_file[..], 255),
         relay_secret: relay_secret_arr,
         local_kubelet_port: local_kport,
+        standard_cri: std_cri_srv,
         krun: rt,
     };
     var init_hub = kboot_realtime::WakeHub { .. };

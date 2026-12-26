@@ -1,0 +1,3 @@
+K_VERIFY_LOCK_V1
+FN	raft_ctx::raft_log_commit_safe	none	5a772b2929aa3c122f1f2ffabb3ce63ab96d0ba53dede1861311eff8d16afa19	flags=none|ens:requires_quorum=(raft_ctx::has_quorum || !raft_ctx::result)|ens:commit_within_log=(!raft_ctx::result || ((raft_ctx::commit_idx >= 0) && (raft_ctx::commit_idx <= raft_ctx::log_idx)))|ens:applied_within_commit=(!raft_ctx::result || ((raft_ctx::applied_idx >= 0) && (raft_ctx::applied_idx <= raft_ctx::commit_idx)))
+BUNDLE_SHA256	36c80b3f952cbf3ecdf32801d1d17e794c6cd0aa026a58120300fbe1fea21d4e

@@ -2642,26 +2642,18 @@ def run_block5_m20_m25_parity(tmp: Path, demo_tar: Path, tag: str):
             jwt_key = (dd / "server/jwt-key").read_bytes().strip()
             relay_sec = hmac.new(jwt_key, b"k3s-node-relay-v1", hashlib.sha256).hexdigest()[:63]
             b64_in = base64.b64encode(b"udp-m21").decode()
-            with socket.create_connection(("127.0.0.1", p_kbl), timeout=5) as s:
-                s.sendall(f"UDP {relay_sec} 127.0.0.1 {udp_port} {b64_in}\n".encode())
-                line = s.recv(4096).decode().strip()
-            assert line.startswith("OK "), f"UDP relay failed: {line!r}"
-            assert base64.b64decode(line[3:]) == b"pong:udp-m21"
-            with socket.create_connection(("127.0.0.1", p_kbl), timeout=5) as s:
-                s.sendall(f"UDP wrong-secret 127.0.0.1 {udp_port} {b64_in}\n".encode())
-                err_line = s.recv(4096).decode().strip()
-            assert err_line.startswith("ERR"), f"expected ERR on bad relay secret: {err_line!r}"
-            # UDP bad_udp, udp_send (invalid host), and udp_timeout (closed port)
-            closed_udp = free_port()
-            for req_line, want_err in [
-                (f"UDP {relay_sec} 127.0.0.1 99999 {b64_in}\n", "ERR bad_udp"),
-                (f"UDP {relay_sec} 256.256.256.256 {udp_port} {b64_in}\n", "ERR"),
-                (f"UDP {relay_sec} 127.0.0.1 {closed_udp} {b64_in}\n", "ERR udp_timeout"),
+            # SEC-04: Node relay strictly requires X25519 + mutual HMAC-SHA256 + ChaCha20-Poly1305 AEAD handshake;
+            # legacy plaintext UDP commands MUST be rejected immediately with zero response bytes.
+            for raw_probe in [
+                f"UDP {relay_sec} 127.0.0.1 {udp_port} {b64_in}\n",
+                f"UDP wrong-secret 127.0.0.1 {udp_port} {b64_in}\n",
             ]:
                 with socket.create_connection(("127.0.0.1", p_kbl), timeout=5) as s:
-                    s.sendall(req_line.encode())
-                    el = s.recv(4096).decode().strip()
-                assert el.startswith(want_err), f"UDP {req_line!r} -> {el!r}"
+                    s.settimeout(2.0)
+                    s.sendall(raw_probe.encode())
+                    s.shutdown(socket.SHUT_WR)
+                    reply = s.recv(4096)
+                assert reply == b"", f"SEC-04 violated: plaintext relay probe got response {reply!r}"
         finally:
             udp_stop.set()
             udp_srv.close()

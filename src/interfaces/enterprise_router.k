@@ -1139,9 +1139,8 @@ struct VapVar {
     sv: u8[..255] = "",
 }
 
-fn vap_resolve_json_path(root: json::Node?, path: const u8[:], kind_out: i32&, iv_out: i64&, bv_out: bool&, sv_out: u8[>..]&) -> bool {
-    kind_out = 0; iv_out = 0; bv_out = false; sv_out.clear();
-    guard root else { return false; }
+fn vap_resolve_node(root: json::Node?, path: const u8[:]) -> json::Node? {
+    guard root else { return null; }
     var cur: json::Node? = null;
     cur .= root;
     var p: i64 = 0;
@@ -1151,11 +1150,11 @@ fn vap_resolve_json_path(root: json::Node?, path: const u8[:], kind_out: i32&, i
         let seg = trim(path[p..e]);
         if seg.len > 0 {
             cur .= json::member(cur, seg);
-            if !cur { return false; }
+            if !cur { return null; }
         }
         if e < path.len && path[e] == '[' {
             let rb = find(path[e..], "]");
-            if rb < 2 { return false; }
+            if rb < 2 { return null; }
             let idx_raw = cel_strip_quotes(path[e + 1..e + rb]);
             let idx_n, iok = parse_int(idx_raw);
             var is_arr = false;
@@ -1168,15 +1167,43 @@ fn vap_resolve_json_path(root: json::Node?, path: const u8[:], kind_out: i32&, i
             } else {
                 cur .= json::member(cur, idx_raw);
             }
-            if !cur { return false; }
+            if !cur { return null; }
             p = e + rb + 1;
             if p < path.len && path[p] == '.' { p += 1; }
         } else {
             p = e + 1;
         }
     }
+    return cur;
+}
+
+fn vap_resolve_expr_node(expr: const u8[:], ob_root: json::Node?, old_root: json::Node?, ns_root: json::Node?,
+                         params_root: json::Node?, iter_var: const u8[:], iter_node: json::Node?) -> json::Node? {
+    let t = trim(expr);
+    if iter_var.len > 0 {
+        if t == iter_var { return iter_node; }
+        if t.len > iter_var.len + 1 && starts_with(t, iter_var) && (t[iter_var.len] == '.' || t[iter_var.len] == '[') {
+            let sub = if t[iter_var.len] == '.' { t[iter_var.len + 1..] } else { t[iter_var.len..] };
+            return vap_resolve_node(iter_node, sub);
+        }
+    }
+    if t == "object" { return ob_root; }
+    if starts_with(t, "object.") { return vap_resolve_node(ob_root, t[7..]); }
+    if t == "oldObject" { return old_root; }
+    if starts_with(t, "oldObject.") { return vap_resolve_node(old_root, t[10..]); }
+    if t == "namespaceObject" { return ns_root; }
+    if starts_with(t, "namespaceObject.") { return vap_resolve_node(ns_root, t[16..]); }
+    if t == "params" { return params_root; }
+    if starts_with(t, "params.") { return vap_resolve_node(params_root, t[7..]); }
+    return null;
+}
+
+fn vap_resolve_json_path(root: json::Node?, path: const u8[:], kind_out: i32&, iv_out: i64&, bv_out: bool&, sv_out: u8[>..]&) -> bool {
+    kind_out = 0; iv_out = 0; bv_out = false; sv_out.clear();
+    let cur = vap_resolve_node(root, path);
     guard cur else { return false; }
     match cur.val {
+        Null => { return false; },
         Int n => { kind_out = 1; iv_out = n.v; format(sv_out, n.v); return true; },
         Bool b => { kind_out = 2; bv_out = b.v; sv_out.append(if b.v { "true" } else { "false" }); return true; },
         Str s => { kind_out = 3; sv_out.append(s.s); return true; },
@@ -1184,16 +1211,157 @@ fn vap_resolve_json_path(root: json::Node?, path: const u8[:], kind_out: i32&, i
     }
 }
 
+fn cel_char_class_match(pat: const u8[:], p_start: i64, p_end: i64, ch: u8) -> bool {
+    var i = p_start;
+    var neg = false;
+    if i < p_end && pat[i] == '^' { neg = true; i += 1; }
+    var matched = false;
+    while i < p_end {
+        if i + 2 < p_end && pat[i + 1] == '-' {
+            if ch >= pat[i] && ch <= pat[i + 2] { matched = true; }
+            i += 3;
+        } else {
+            if ch == pat[i] { matched = true; }
+            i += 1;
+        }
+    }
+    return if neg { !matched } else { matched };
+}
+
+recursive fn cel_regex_here(pat: const u8[:], pi: i64, txt: const u8[:], ti: i64, depth: i32, steps: i64&) -> bool {
+    steps += 1;
+    if !enterprise_ctx::cel_eval_budget_ok(depth, steps) { return false; }
+    if pi >= pat.len { return true; }
+    if pat[pi] == '$' && pi + 1 == pat.len { return ti == txt.len; }
+    var atom_end = pi + 1;
+    var is_class = false;
+    var cls_start: i64 = 0;
+    var cls_end: i64 = 0;
+    var is_esc = false;
+    if pat[pi] == '\\' && pi + 1 < pat.len {
+        is_esc = true;
+        atom_end = pi + 2;
+    } else if pat[pi] == '[' {
+        var rb = pi + 1;
+        while rb < pat.len && pat[rb] != ']' { rb += 1; }
+        if rb < pat.len {
+            is_class = true;
+            cls_start = pi + 1;
+            cls_end = rb;
+            atom_end = rb + 1;
+        }
+    }
+    let quant: u8 = if atom_end < pat.len && (pat[atom_end] == '*' || pat[atom_end] == '+' || pat[atom_end] == '?') { pat[atom_end] } else { 0 };
+    let next_pi = if quant != 0 { atom_end + 1 } else { atom_end };
+    if quant == '*' || quant == '?' {
+        if cel_regex_here(pat, next_pi, txt, ti, depth + 1, steps) { return true; }
+    }
+    if ti < txt.len {
+        let ch = txt[ti];
+        var m = false;
+        if is_class { m = cel_char_class_match(pat, cls_start, cls_end, ch); }
+        else if is_esc {
+            let ec = pat[pi + 1];
+            if ec == 'd' { m = ch >= '0' && ch <= '9'; }
+            else if ec == 'w' { m = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_'; }
+            else if ec == 's' { m = ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r'; }
+            else { m = ch == ec; }
+        } else if pat[pi] == '.' { m = true; }
+        else { m = ch == pat[pi]; }
+        if m {
+            if quant == '*' || quant == '+' {
+                if cel_regex_here(pat, pi, txt, ti + 1, depth + 1, steps) { return true; }
+                return cel_regex_here(pat, next_pi, txt, ti + 1, depth + 1, steps);
+            }
+            return cel_regex_here(pat, next_pi, txt, ti + 1, depth + 1, steps);
+        }
+    }
+    return false;
+}
+
+fn cel_regex_match(pat: const u8[:], txt: const u8[:], steps: i64&) -> bool {
+    // Support top-level alternation a|b|c cleanly within bounded budget.
+    var start: i64 = 0;
+    while start <= pat.len {
+        var bar = start;
+        var in_cls = false;
+        while bar < pat.len {
+            if pat[bar] == '\\' && bar + 1 < pat.len { bar += 2; continue; }
+            if pat[bar] == '[' { in_cls = true; }
+            else if pat[bar] == ']' { in_cls = false; }
+            else if pat[bar] == '|' && !in_cls { break; }
+            bar += 1;
+        }
+        let branch = pat[start..bar];
+        if branch.len > 0 && branch[0] == '^' {
+            if cel_regex_here(branch[1..], 0, txt, 0, 1, steps) { return true; }
+        } else {
+            var ti: i64 = 0;
+            while ti <= txt.len {
+                if !enterprise_ctx::cel_eval_budget_ok(1, steps) { return false; }
+                if cel_regex_here(branch, 0, txt, ti, 1, steps) { return true; }
+                ti += 1;
+            }
+        }
+        if bar >= pat.len { break; }
+        start = bar + 1;
+    }
+    return false;
+}
+
+fn cel_find_top_level_ternary(t: const u8[:], q_out: i64&, c_out: i64&) -> bool {
+    q_out = -1; c_out = -1;
+    var in_sq = false; var in_dq = false; var depth: i32 = 0; var qnest: i32 = 0;
+    for i in t.len {
+        let ch = t[i];
+        if ch == '\'' && !in_dq { in_sq = !in_sq; }
+        else if ch == '"' && !in_sq { in_dq = !in_dq; }
+        else if !in_sq && !in_dq {
+            if ch == '(' || ch == '[' { depth += 1; }
+            else if (ch == ')' || ch == ']') && depth > 0 { depth -= 1; }
+            else if depth == 0 {
+                if ch == '?' {
+                    if q_out < 0 { q_out = i; } else { qnest += 1; }
+                } else if ch == ':' && q_out >= 0 {
+                    if qnest == 0 { c_out = i; return true; }
+                    qnest -= 1;
+                }
+            }
+        }
+    }
+    return false;
+}
+
 recursive fn vap_eval_atom(expr_in: const u8[:], ob_root: json::Node?, ns_root: json::Node?, ns: const u8[:],
                            operation: const u8[:], params_root: json::Node?, vars: const VapVar[:],
-                           kind_out: i32&, iv_out: i64&, bv_out: bool&, sv_out: u8[..255]&, depth: i32 = 0) -> bool {
+                           kind_out: i32&, iv_out: i64&, bv_out: bool&, sv_out: u8[..255]&, depth: i32 = 0,
+                           old_root: json::Node? = null, iter_var: const u8[:] = "", iter_node: json::Node? = null) -> bool {
     kind_out = 0; iv_out = 0; bv_out = false; sv_out = "";
-    if depth > 16 { return false; }
+    if !enterprise_ctx::cel_eval_budget_ok(depth, 1) { return false; }
     var t = trim(expr_in);
     while t.len >= 2 && t[0] == '(' && t[t.len - 1] == ')' {
+        // Only strip matching outer parens.
+        var pd: i32 = 0; var wraps = true; var sq = false; var dq = false;
+        for pi in t.len {
+            let pc = t[pi];
+            if pc == '\'' && !dq { sq = !sq; }
+            else if pc == '"' && !sq { dq = !dq; }
+            else if !sq && !dq {
+                if pc == '(' { pd += 1; }
+                else if pc == ')' { pd -= 1; if pd == 0 && pi + 1 < t.len { wraps = false; break; } }
+            }
+        }
+        if !wraps { break; }
         t = trim(t[1..t.len - 1]);
     }
     if t.len == 0 { return false; }
+    var qpos: i64 = -1; var cpos: i64 = -1;
+    if cel_find_top_level_ternary(t, qpos, cpos) {
+        var bsteps: i64 = 0;
+        let cond = vap_eval_bool(t[..qpos], ob_root, ns_root, ns, operation, params_root, vars, old_root, iter_var, iter_node, depth + 1, bsteps);
+        let chosen = if cond { t[qpos + 1..cpos] } else { t[cpos + 1..] };
+        return vap_eval_atom(chosen, ob_root, ns_root, ns, operation, params_root, vars, kind_out, iv_out, bv_out, sv_out, depth + 1, old_root, iter_var, iter_node);
+    }
     if t == "true" { kind_out = 2; bv_out = true; sv_out = "true"; return true; }
     if t == "false" { kind_out = 2; bv_out = false; sv_out = "false"; return true; }
     if (t[0] == '\'' && t[t.len - 1] == '\'') || (t[0] == '"' && t[t.len - 1] == '"') {
@@ -1216,8 +1384,8 @@ recursive fn vap_eval_atom(expr_in: const u8[:], ob_root: json::Node?, ns_root: 
                     if match_op {
                         var lk: i32 = 0; var liv: i64 = 0; var lbv = false; var lsv: u8[..255] = "";
                         var rk: i32 = 0; var riv: i64 = 0; var rbv = false; var rsv: u8[..255] = "";
-                        if vap_eval_atom(t[..i], ob_root, ns_root, ns, operation, params_root, vars, lk, liv, lbv, lsv, depth + 1) &&
-                           vap_eval_atom(t[i + 1..], ob_root, ns_root, ns, operation, params_root, vars, rk, riv, rbv, rsv, depth + 1) {
+                        if vap_eval_atom(t[..i], ob_root, ns_root, ns, operation, params_root, vars, lk, liv, lbv, lsv, depth + 1, old_root, iter_var, iter_node) &&
+                           vap_eval_atom(t[i + 1..], ob_root, ns_root, ns, operation, params_root, vars, rk, riv, rbv, rsv, depth + 1, old_root, iter_var, iter_node) {
                             if c == '+' && (lk == 3 || rk == 3) {
                                 kind_out = 3; sv_out = kboot_ddd::clip(str(lsv[..], rsv[..])[..], 255); return true;
                             }
@@ -1236,6 +1404,17 @@ recursive fn vap_eval_atom(expr_in: const u8[:], ob_root: json::Node?, ns_root: 
                 }
             }
             i -= 1;
+        }
+    }
+    if iter_var.len > 0 {
+        if t == iter_var || (t.len > iter_var.len + 1 && starts_with(t, iter_var) && (t[iter_var.len] == '.' || t[iter_var.len] == '[')) {
+            let sub = if t == iter_var { "" } else if t[iter_var.len] == '.' { t[iter_var.len + 1..] } else { t[iter_var.len..] };
+            var tmp_s: u8[>..] = [];
+            if vap_resolve_json_path(iter_node, sub, kind_out, iv_out, bv_out, tmp_s) {
+                sv_out = kboot_ddd::clip(tmp_s[..], 255);
+                return true;
+            }
+            return false;
         }
     }
     if starts_with(t, "variables.") {
@@ -1258,6 +1437,15 @@ recursive fn vap_eval_atom(expr_in: const u8[:], ob_root: json::Node?, ns_root: 
         if ok { sv_out = kboot_ddd::clip(tmp_s[..], 255); }
         return ok;
     }
+    if starts_with(t, "oldObject.") {
+        var tmp_s: u8[>..] = [];
+        if vap_resolve_json_path(old_root, t[10..], kind_out, iv_out, bv_out, tmp_s) {
+            sv_out = kboot_ddd::clip(tmp_s[..], 255);
+            return true;
+        }
+        if t == "oldObject.spec.replicas" && old_root { kind_out = 1; iv_out = 1; sv_out = "1"; return true; }
+        return false;
+    }
     if starts_with(t, "object.") {
         var tmp_s: u8[>..] = [];
         if vap_resolve_json_path(ob_root, t[7..], kind_out, iv_out, bv_out, tmp_s) {
@@ -1275,13 +1463,36 @@ recursive fn vap_eval_atom(expr_in: const u8[:], ob_root: json::Node?, ns_root: 
     }
     if starts_with(t, "string(") && ends_with(t, ")") {
         var ik: i32 = 0; var iiv: i64 = 0; var ibv = false; var isv: u8[..255] = "";
-        if vap_eval_atom(t[7..t.len - 1], ob_root, ns_root, ns, operation, params_root, vars, ik, iiv, ibv, isv, depth + 1) {
+        if vap_eval_atom(t[7..t.len - 1], ob_root, ns_root, ns, operation, params_root, vars, ik, iiv, ibv, isv, depth + 1, old_root, iter_var, iter_node) {
             kind_out = 3; sv_out = isv; return true;
         }
     }
     if starts_with(t, "size(") && ends_with(t, ")") {
+        let arg = trim(t[5..t.len - 1]);
+        let node = vap_resolve_expr_node(arg, ob_root, old_root, ns_root, params_root, iter_var, iter_node);
+        if node {
+            var cnt: i64 = 0;
+            var counted = false;
+            match node.val {
+                Arr => {
+                    var it .= node.first;
+                    while it { cnt += 1; it .= it.next; }
+                    counted = true;
+                },
+                Obj => {
+                    var it .= node.first;
+                    while it { cnt += 1; it .= it.next; }
+                    counted = true;
+                },
+                Str s => { cnt = s.s.len; counted = true; },
+                _ => {},
+            }
+            if counted {
+                kind_out = 1; iv_out = cnt; sv_out = kboot_ddd::clip(str(cnt)[..], 255); return true;
+            }
+        }
         var ik: i32 = 0; var iiv: i64 = 0; var ibv = false; var isv: u8[..255] = "";
-        if vap_eval_atom(t[5..t.len - 1], ob_root, ns_root, ns, operation, params_root, vars, ik, iiv, ibv, isv, depth + 1) {
+        if vap_eval_atom(arg, ob_root, ns_root, ns, operation, params_root, vars, ik, iiv, ibv, isv, depth + 1, old_root, iter_var, iter_node) {
             kind_out = 1; iv_out = isv.len; sv_out = kboot_ddd::clip(str(iv_out)[..], 255); return true;
         }
     }
@@ -1289,58 +1500,178 @@ recursive fn vap_eval_atom(expr_in: const u8[:], ob_root: json::Node?, ns_root: 
 }
 
 recursive fn vap_eval_bool(expr_in: const u8[:], ob_root: json::Node?, ns_root: json::Node?, ns: const u8[:],
-                           operation: const u8[:], params_root: json::Node?, vars: const VapVar[:]) -> bool {
+                           operation: const u8[:], params_root: json::Node?, vars: const VapVar[:],
+                           old_root: json::Node? = null, iter_var: const u8[:] = "", iter_node: json::Node? = null,
+                           depth: i32 = 0, steps: i64& = 0) -> bool {
+    steps += 1;
+    if !enterprise_ctx::cel_eval_budget_ok(depth, steps) { return false; }
     var t = trim(expr_in);
-    while t.len >= 2 && t[0] == '(' && t[t.len - 1] == ')' { t = trim(t[1..t.len - 1]); }
+    while t.len >= 2 && t[0] == '(' && t[t.len - 1] == ')' {
+        var pd: i32 = 0; var wraps = true; var sq = false; var dq = false;
+        for pi in t.len {
+            let pc = t[pi];
+            if pc == '\'' && !dq { sq = !sq; }
+            else if pc == '"' && !sq { dq = !dq; }
+            else if !sq && !dq {
+                if pc == '(' { pd += 1; }
+                else if pc == ')' { pd -= 1; if pd == 0 && pi + 1 < t.len { wraps = false; break; } }
+            }
+        }
+        if !wraps { break; }
+        t = trim(t[1..t.len - 1]);
+    }
     if t.len == 0 || t == "true" { return true; }
     if t == "false" { return false; }
+    var qpos: i64 = -1; var cpos: i64 = -1;
+    if cel_find_top_level_ternary(t, qpos, cpos) {
+        let cond = vap_eval_bool(t[..qpos], ob_root, ns_root, ns, operation, params_root, vars, old_root, iter_var, iter_node, depth + 1, steps);
+        let chosen = if cond { t[qpos + 1..cpos] } else { t[cpos + 1..] };
+        return vap_eval_bool(chosen, ob_root, ns_root, ns, operation, params_root, vars, old_root, iter_var, iter_node, depth + 1, steps);
+    }
     for pass in 2 {
         let sep: const u8[:] = if pass == 0 { "||" } else { "&&" };
-        var in_sq = false; var in_dq = false; var depth: i32 = 0;
+        var in_sq = false; var in_dq = false; var pdepth: i32 = 0;
         var i: i64 = 0;
         while i + 1 < t.len {
             let c = t[i];
             if c == '\'' && !in_dq { in_sq = !in_sq; }
             else if c == '"' && !in_sq { in_dq = !in_dq; }
             else if !in_sq && !in_dq {
-                if c == '(' || c == '[' { depth += 1; }
-                else if (c == ')' || c == ']') && depth > 0 { depth -= 1; }
-                else if depth == 0 && t[i] == sep[0] && t[i + 1] == sep[1] {
-                    let l = vap_eval_bool(t[..i], ob_root, ns_root, ns, operation, params_root, vars);
-                    let r = vap_eval_bool(t[i + 2..], ob_root, ns_root, ns, operation, params_root, vars);
-                    return if pass == 0 { l || r } else { l && r };
+                if c == '(' || c == '[' { pdepth += 1; }
+                else if (c == ')' || c == ']') && pdepth > 0 { pdepth -= 1; }
+                else if pdepth == 0 && t[i] == sep[0] && t[i + 1] == sep[1] {
+                    let l = vap_eval_bool(t[..i], ob_root, ns_root, ns, operation, params_root, vars, old_root, iter_var, iter_node, depth + 1, steps);
+                    if pass == 0 && l { return true; }
+                    if pass == 1 && !l { return false; }
+                    return vap_eval_bool(t[i + 2..], ob_root, ns_root, ns, operation, params_root, vars, old_root, iter_var, iter_node, depth + 1, steps);
                 }
             }
             i += 1;
         }
     }
     if t[0] == '!' && (t.len < 2 || t[1] != '=') {
-        return !vap_eval_bool(t[1..], ob_root, ns_root, ns, operation, params_root, vars);
+        return !vap_eval_bool(t[1..], ob_root, ns_root, ns, operation, params_root, vars, old_root, iter_var, iter_node, depth + 1, steps);
     }
     if starts_with(t, "has(") && ends_with(t, ")") {
-        var hk: i32 = 0; var hiv: i64 = 0; var hbv = false; var hsv: u8[..255] = "";
-        return vap_eval_atom(t[4..t.len - 1], ob_root, ns_root, ns, operation, params_root, vars, hk, hiv, hbv, hsv);
+        let arg = trim(t[4..t.len - 1]);
+        let node = vap_resolve_expr_node(arg, ob_root, old_root, ns_root, params_root, iter_var, iter_node);
+        if node {
+            match node.val { Null => { return false; }, _ => { return true; }, }
+        }
+        return false;
+    }
+    // Comprehension macros: <list>.all(x, <pred>) and <list>.exists(x, <pred>)
+    for mac in 2 {
+        let tag: const u8[:] = if mac == 0 { ".all(" } else { ".exists(" };
+        let mp = find(t, tag);
+        if mp > 0 && ends_with(t, ")") {
+            let inner = t[mp + tag.len..t.len - 1];
+            let comma = find(inner, ",");
+            if comma > 0 {
+                let vname = trim(inner[..comma]);
+                let pred = trim(inner[comma + 1..]);
+                let arr_node = vap_resolve_expr_node(t[..mp], ob_root, old_root, ns_root, params_root, iter_var, iter_node);
+                if arr_node {
+                    var is_arr = false;
+                    match arr_node.val { Arr => { is_arr = true; }, _ => {}, }
+                    if is_arr {
+                        var it .= arr_node.first;
+                        while it {
+                            if !enterprise_ctx::cel_eval_budget_ok(depth, steps) { return false; }
+                            let ok = vap_eval_bool(pred, ob_root, ns_root, ns, operation, params_root, vars, old_root, vname, it, depth + 1, steps);
+                            if mac == 0 && !ok { return false; }
+                            if mac == 1 && ok { return true; }
+                            it .= it.next;
+                        }
+                        return mac == 0;
+                    }
+                }
+                return false;
+            }
+        }
+    }
+    // Membership operator: <lhs> in <rhs> (array literal or object map)
+    {
+        var in_sq = false; var in_dq = false; var pdepth: i32 = 0;
+        var i: i64 = 0;
+        while i + 4 <= t.len {
+            let c = t[i];
+            if c == '\'' && !in_dq { in_sq = !in_sq; }
+            else if c == '"' && !in_sq { in_dq = !in_dq; }
+            else if !in_sq && !in_dq {
+                if c == '(' || c == '[' { pdepth += 1; }
+                else if (c == ')' || c == ']') && pdepth > 0 { pdepth -= 1; }
+                else if pdepth == 0 && t[i..i + 4] == " in " {
+                    var lk: i32 = 0; var liv: i64 = 0; var lbv = false; var lsv: u8[..255] = "";
+                    if !vap_eval_atom(t[..i], ob_root, ns_root, ns, operation, params_root, vars, lk, liv, lbv, lsv, depth + 1, old_root, iter_var, iter_node) {
+                        return false;
+                    }
+                    let rhs = trim(t[i + 4..]);
+                    if rhs.len >= 2 && rhs[0] == '[' && rhs[rhs.len - 1] == ']' {
+                        let body = rhs[1..rhs.len - 1];
+                        var pos: i64 = 0;
+                        while pos < body.len {
+                            var end = pos;
+                            var q1 = false; var q2 = false;
+                            while end < body.len {
+                                if body[end] == '\'' && !q2 { q1 = !q1; }
+                                else if body[end] == '"' && !q1 { q2 = !q2; }
+                                else if body[end] == ',' && !q1 && !q2 { break; }
+                                end += 1;
+                            }
+                            var ek: i32 = 0; var eiv: i64 = 0; var ebv = false; var esv: u8[..255] = "";
+                            if vap_eval_atom(body[pos..end], ob_root, ns_root, ns, operation, params_root, vars, ek, eiv, ebv, esv, depth + 1, old_root, iter_var, iter_node) {
+                                if (lk == 1 && ek == 1 && liv == eiv) || lsv[..] == esv[..] { return true; }
+                            }
+                            pos = end + 1;
+                        }
+                        return false;
+                    }
+                    let rnode = vap_resolve_expr_node(rhs, ob_root, old_root, ns_root, params_root, iter_var, iter_node);
+                    if rnode {
+                        match rnode.val {
+                            Obj => { return json::member(rnode, lsv[..]) != null; },
+                            Arr => {
+                                var it .= rnode.first;
+                                while it {
+                                    match it.val {
+                                        Str s => { if s.s == lsv[..] { return true; } },
+                                        Int n => { if lk == 1 && n.v == liv { return true; } },
+                                        _ => {},
+                                    }
+                                    it .= it.next;
+                                }
+                                return false;
+                            },
+                            _ => {},
+                        }
+                    }
+                    return false;
+                }
+            }
+            i += 1;
+        }
     }
     let ops: const u8[:][6] = ["==", "!=", ">=", "<=", ">", "<"];
     for oi in 6 {
         let op = ops[oi];
-        var in_sq = false; var in_dq = false; var depth: i32 = 0;
+        var in_sq = false; var in_dq = false; var pdepth: i32 = 0;
         var i: i64 = 0;
         while i + op.len <= t.len {
             let c = t[i];
             if c == '\'' && !in_dq { in_sq = !in_sq; }
             else if c == '"' && !in_sq { in_dq = !in_dq; }
             else if !in_sq && !in_dq {
-                if c == '(' || c == '[' { depth += 1; }
-                else if (c == ')' || c == ']') && depth > 0 { depth -= 1; }
-                else if depth == 0 && t[i..i + op.len] == op {
+                if c == '(' || c == '[' { pdepth += 1; }
+                else if (c == ')' || c == ']') && pdepth > 0 { pdepth -= 1; }
+                else if pdepth == 0 && t[i..i + op.len] == op {
                     if op.len == 1 && ((i + 1 < t.len && t[i + 1] == '=') || (i > 0 && (t[i - 1] == '!' || t[i - 1] == '=' || t[i - 1] == '<' || t[i - 1] == '>'))) {
                         i += 1; continue;
                     }
                     var lk: i32 = 0; var liv: i64 = 0; var lbv = false; var lsv: u8[..255] = "";
                     var rk: i32 = 0; var riv: i64 = 0; var rbv = false; var rsv: u8[..255] = "";
-                    let lok = vap_eval_atom(t[..i], ob_root, ns_root, ns, operation, params_root, vars, lk, liv, lbv, lsv);
-                    let rok = vap_eval_atom(t[i + op.len..], ob_root, ns_root, ns, operation, params_root, vars, rk, riv, rbv, rsv);
+                    let lok = vap_eval_atom(t[..i], ob_root, ns_root, ns, operation, params_root, vars, lk, liv, lbv, lsv, depth + 1, old_root, iter_var, iter_node);
+                    let rok = vap_eval_atom(t[i + op.len..], ob_root, ns_root, ns, operation, params_root, vars, rk, riv, rbv, rsv, depth + 1, old_root, iter_var, iter_node);
                     if lok && rok {
                         if lk == 1 && rk == 1 {
                             if op == "==" { return liv == riv; }
@@ -1364,36 +1695,45 @@ recursive fn vap_eval_bool(expr_in: const u8[:], ob_root: json::Node?, ns_root: 
             i += 1;
         }
     }
+    let mt = find(t, ".matches(");
+    if mt > 0 && ends_with(t, ")") {
+        var lk: i32 = 0; var liv: i64 = 0; var lbv = false; var lsv: u8[..255] = "";
+        if vap_eval_atom(t[..mt], ob_root, ns_root, ns, operation, params_root, vars, lk, liv, lbv, lsv, depth + 1, old_root, iter_var, iter_node) {
+            let pat = cel_strip_quotes(t[mt + 9..t.len - 1]);
+            return cel_regex_match(pat, lsv[..], steps);
+        }
+    }
     let sw = find(t, ".startsWith(");
     if sw > 0 && ends_with(t, ")") {
         var lk: i32 = 0; var liv: i64 = 0; var lbv = false; var lsv: u8[..255] = "";
-        if vap_eval_atom(t[..sw], ob_root, ns_root, ns, operation, params_root, vars, lk, liv, lbv, lsv) {
+        if vap_eval_atom(t[..sw], ob_root, ns_root, ns, operation, params_root, vars, lk, liv, lbv, lsv, depth + 1, old_root, iter_var, iter_node) {
             return starts_with(lsv[..], cel_strip_quotes(t[sw + 12..t.len - 1]));
         }
     }
     let ew = find(t, ".endsWith(");
     if ew > 0 && ends_with(t, ")") {
         var lk: i32 = 0; var liv: i64 = 0; var lbv = false; var lsv: u8[..255] = "";
-        if vap_eval_atom(t[..ew], ob_root, ns_root, ns, operation, params_root, vars, lk, liv, lbv, lsv) {
+        if vap_eval_atom(t[..ew], ob_root, ns_root, ns, operation, params_root, vars, lk, liv, lbv, lsv, depth + 1, old_root, iter_var, iter_node) {
             return ends_with(lsv[..], cel_strip_quotes(t[ew + 10..t.len - 1]));
         }
     }
     let ct = find(t, ".contains(");
     if ct > 0 && ends_with(t, ")") {
         var lk: i32 = 0; var liv: i64 = 0; var lbv = false; var lsv: u8[..255] = "";
-        if vap_eval_atom(t[..ct], ob_root, ns_root, ns, operation, params_root, vars, lk, liv, lbv, lsv) {
+        if vap_eval_atom(t[..ct], ob_root, ns_root, ns, operation, params_root, vars, lk, liv, lbv, lsv, depth + 1, old_root, iter_var, iter_node) {
             return find(lsv[..], cel_strip_quotes(t[ct + 10..t.len - 1])) >= 0;
         }
     }
     var ak: i32 = 0; var aiv: i64 = 0; var abv = false; var asv: u8[..255] = "";
-    if vap_eval_atom(t, ob_root, ns_root, ns, operation, params_root, vars, ak, aiv, abv, asv) && ak == 2 {
+    if vap_eval_atom(t, ob_root, ns_root, ns, operation, params_root, vars, ak, aiv, abv, asv, depth + 1, old_root, iter_var, iter_node) && ak == 2 {
         return abv;
     }
     return cel_eval_match_expr(t, ob_root, ns, operation);
 }
 
 fn evaluate_validating_admission_policies(db: const kboot_orm::Db&, resource: const u8[:], ns: const u8[:],
-                                          operation: const u8[:], raw_body: const u8[:]) -> kboot_ddd::DomainError {
+                                          operation: const u8[:], raw_body: const u8[:],
+                                          old_raw_body: const u8[:] = "") -> kboot_ddd::DomainError {
     var bdocs: u8[>..] = []; var bs: i64[>..] = []; var be: i64[>..] = [];
     if !generic_store::admission_documents(db,"admissionregistration.k8s.io/%/validatingadmissionpolicybindings",true,bdocs,bs,be) {
         return admission_read_error();
@@ -1411,6 +1751,12 @@ fn evaluate_validating_admission_policies(db: const kboot_orm::Db&, resource: co
     var ob_n: json::Node[>..] = []; var ob_b: u8[>..] = [];
     let ob_root, ob_pe = json::parse(raw_body, ob_n, ob_b);
     if ob_pe.len > 0 || !ob_root { return kboot_ddd::ok_err(); }
+    var old_n: json::Node[>..] = []; var old_b: u8[>..] = [];
+    var old_root: json::Node? = null;
+    if old_raw_body.len > 2 {
+        let or_, ope = json::parse(old_raw_body, old_n, old_b);
+        if ope.len == 0 && or_ { old_root .= or_; }
+    }
     let ob_labels = json::member(json::member(ob_root, "metadata"), "labels");
     for bi in bs.len {
         var bn: json::Node[>..] = []; var bb: u8[>..] = [];
@@ -1511,7 +1857,8 @@ fn evaluate_validating_admission_policies(db: const kboot_orm::Db&, resource: co
             var mci .= mcs.first;
             while mci {
                 let mce = jstr(mci, "expression");
-                if mce.len > 0 && !vap_eval_bool(mce, ob_root, ns_root, ns, operation, params_root, empty_vars[..]) {
+                var mc_steps: i64 = 0;
+                if mce.len > 0 && !vap_eval_bool(mce, ob_root, ns_root, ns, operation, params_root, empty_vars[..], old_root, "", null, 0, mc_steps) {
                     mc_ok = false; break;
                 }
                 mci .= mci.next;
@@ -1527,12 +1874,13 @@ fn evaluate_validating_admission_policies(db: const kboot_orm::Db&, resource: co
                 let vex = jstr(vi, "expression");
                 if vnm.len > 0 && vex.len > 0 && vars.len < 32 {
                     var vk: i32 = 0; var viv: i64 = 0; var vbv = false; var vsv: u8[..255] = "";
-                    let has_cmp = find(vex, "==") >= 0 || find(vex, "!=") >= 0 || find(vex, ">") >= 0 || find(vex, "<") >= 0 || find(vex, "&&") >= 0 || find(vex, "||") >= 0;
+                    let has_cmp = find(vex, "==") >= 0 || find(vex, "!=") >= 0 || find(vex, ">") >= 0 || find(vex, "<") >= 0 || find(vex, "&&") >= 0 || find(vex, "||") >= 0 || find(vex, " in ") >= 0 || find(vex, ".matches(") >= 0 || find(vex, ".all(") >= 0 || find(vex, ".exists(") >= 0;
                     if has_cmp {
-                        vbv = vap_eval_bool(vex, ob_root, ns_root, ns, operation, params_root, vars[..]);
+                        var vsteps: i64 = 0;
+                        vbv = vap_eval_bool(vex, ob_root, ns_root, ns, operation, params_root, vars[..], old_root, "", null, 0, vsteps);
                         vk = 2; vsv = if vbv { "true" } else { "false" };
                     } else {
-                        let _ = vap_eval_atom(vex, ob_root, ns_root, ns, operation, params_root, vars[..], vk, viv, vbv, vsv);
+                        let _ = vap_eval_atom(vex, ob_root, ns_root, ns, operation, params_root, vars[..], vk, viv, vbv, vsv, 0, old_root);
                     }
                     vars.push(VapVar { name: kboot_ddd::clip(vnm, 63), kind: vk, iv: viv, bv: vbv, sv: vsv });
                 }
@@ -1546,12 +1894,13 @@ fn evaluate_validating_admission_policies(db: const kboot_orm::Db&, resource: co
             while vi {
                 let expr = jstr(vi, "expression");
                 if trim(expr).len == 0 { return admission_read_error(); }
-                if !vap_eval_bool(expr, ob_root, ns_root, ns, operation, params_root, vars[..]) {
+                var val_steps: i64 = 0;
+                if !vap_eval_bool(expr, ob_root, ns_root, ns, operation, params_root, vars[..], old_root, "", null, 0, val_steps) {
                     let msg_expr = jstr(vi, "messageExpression");
                     var msg_out: u8[>..] = [];
                     if msg_expr.len > 0 {
                         var mk: i32 = 0; var miv: i64 = 0; var mbv = false; var msv: u8[..255] = "";
-                        if vap_eval_atom(msg_expr, ob_root, ns_root, ns, operation, params_root, vars[..], mk, miv, mbv, msv) {
+                        if vap_eval_atom(msg_expr, ob_root, ns_root, ns, operation, params_root, vars[..], mk, miv, mbv, msv, 0, old_root) {
                             msg_out.append(msv[..]);
                         }
                     }
@@ -1572,7 +1921,8 @@ fn evaluate_validating_admission_policies(db: const kboot_orm::Db&, resource: co
 fn evaluate_admission_webhooks(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClient&,
                                local_node: const u8[:], relay_secret: const u8[:],
                                resource: const u8[:], ns: const u8[:], raw_body: const u8[:],
-                               out_body: u8[>..]&, operation: const u8[:] = "CREATE") -> kboot_ddd::DomainError {
+                               out_body: u8[>..]&, operation: const u8[:] = "CREATE",
+                               old_raw_body: const u8[:] = "") -> kboot_ddd::DomainError {
     out_body.clear();
     out_body.append(raw_body);
     // K8s admission order: MutatingAdmissionPolicies -> MutatingWebhooks -> ValidatingAdmissionPolicies -> ValidatingWebhooks.
@@ -1587,7 +1937,7 @@ fn evaluate_admission_webhooks(db: const kboot_orm::Db&, rt: const cri_runtime::
                                          resource, ns, operation, out_body);
         if kboot_ddd::is_err(werr) { return werr; }
     }
-    let verr = evaluate_validating_admission_policies(db, resource, ns, operation, out_body[..]);
+    let verr = evaluate_validating_admission_policies(db, resource, ns, operation, out_body[..], old_raw_body);
     if kboot_ddd::is_err(verr) { return verr; }
     var val_targets: WebhookTarget[>..] = [];
     let vcerr = collect_webhook_targets(db, resource, ns, out_body[..], operation, val_targets, 2);
@@ -4254,6 +4604,8 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                 if !generic_store::doc_matches_label_selector(doc[..], lsel[..]) { continue; }
             }
             let _ = enterprise_service::cmd_delete_ingress(db, ns, items[i].name[..]);
+            var ig_del: u8[>..] = [];
+            let _ = generic_store::cmd_delete(db, "_internal/ingress-spec", "Ingress", ns, items[i].name[..], ig_del);
         }
         kboot_http::resp_json(resp, 200, "{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"status\":\"Success\"}");
         return true;
@@ -4265,6 +4617,8 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         if !check_auth(db, req, resp, admin_tok, jwt_sec, tls_sec, audit_log, "ingresses", ns, id) { return true; }
         let err = enterprise_service::cmd_delete_ingress(db, ns, name);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return true; }
+        var ig_del: u8[>..] = [];
+        let _ = generic_store::cmd_delete(db, "_internal/ingress-spec", "Ingress", ns, name, ig_del);
         kboot_http::resp_json(resp, 200, "{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"status\":\"Success\"}");
         return true;
     }
@@ -4309,6 +4663,8 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         }
         let err = enterprise_service::cmd_create_ingress(db, ns, nm, host[..], pfx[..], svc[..], sport, ing,meta_labels[..],annotations[..]);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return true; }
+        var ig_ov: u8[>..] = [];
+        let _ = generic_store::cmd_create(db, "_internal/ingress-spec", "networking.k8s.io/v1", "Ingress", ns, req.body[..], ig_ov);
         var out: u8[>..] = [];
         k8s_format::format_ingress(ing, out);
         kboot_http::resp_json(resp, 201, out[..]);
@@ -6311,7 +6667,7 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         } else { final_b.append(eff_b[..]); }
         var obj = enterprise_ctx::CustomObjectAggregate { .. };
         var adm_upd: u8[>..] = [];
-        let aerr = evaluate_admission_webhooks(db, rt, local_node, relay_secret, pl, ns, final_b[..], adm_upd, "UPDATE");
+        let aerr = evaluate_admission_webhooks(db, rt, local_node, relay_secret, pl, ns, final_b[..], adm_upd, "UPDATE", cur_json[..]);
         if kboot_ddd::is_err(aerr) { reply_err(resp, aerr); return true; }
         var pruned_upd: u8[>..] = [];
         prune_cr_doc_for_crd(db, crd, ver, adm_upd[..], pruned_upd);

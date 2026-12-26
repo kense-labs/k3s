@@ -654,3 +654,17 @@ fn host_path_allowed(path: const u8[:], blocked_root: const u8[:] = "") -> bool 
                (blocked_root.len > 0 && host_path_matches_prefix(path, blocked_root));
     return host_path_policy_ok(is_abs, has_dotdot, is_root, sens);
 }
+
+// Compute effective Kubernetes graceful termination period (seconds), clamped to [0, 3600].
+// Delete-request gracePeriodSeconds override (>= 0) takes precedence over spec.terminationGracePeriodSeconds,
+// defaulting to 30 seconds when neither is specified (< 0).
+fn effective_grace_period_sec(spec_grace: i64, delete_override: i64) -> i64
+    ensures bounded: result >= 0 && result <= 3600
+    ensures override_wins: delete_override < 0 || result == (if delete_override > 3600 { 3600 } else { delete_override })
+    ensures spec_used: delete_override >= 0 || spec_grace < 0 || result == (if spec_grace > 3600 { 3600 } else { spec_grace })
+    ensures default_30: delete_override >= 0 || spec_grace >= 0 || result == 30
+{
+    let raw = if delete_override >= 0 { delete_override } else if spec_grace >= 0 { spec_grace } else { 30 };
+    if raw > 3600 { return 3600; }
+    return raw;
+}

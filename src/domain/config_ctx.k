@@ -150,9 +150,13 @@ fn secret_write(ns: const cluster_ctx::NamespaceAggregate&, name: const u8[:],
     if kboot_ddd::is_err(err) { return err; }
     let kind = if secret_type.len > 0 { secret_type } else { "Opaque" };
     if !secret_type_valid(kind) { return kboot_ddd::err_validation("type","unsupported Secret type"); }
-    let prefix = if encrypted { "k3s:enc:v1:" } else { "k3s:plain:v1:" };
+    let valid_prefix = if encrypted {
+        starts_with(envelope, "k3s:enc:v1:") || starts_with(envelope, "k3s:enc:v2:")
+    } else {
+        starts_with(envelope, "k3s:plain:v1:")
+    };
     let limit: i64 = 2162688;
-    if !starts_with(envelope,prefix) || envelope.len > limit {
+    if !valid_prefix || envelope.len > limit {
         return kboot_ddd::err_invariant("secret_envelope","invalid Secret envelope");
     }
     if sec.meta.id.len > 0 {
@@ -490,4 +494,14 @@ fn secret_selector(sel: const u8[:], fields: bool, sec: const SecretAggregate&) 
         if !secret_term_matches(fields || found,matched,negative) { selected = false; }
     }
     return true,selected;
+}
+
+// Secret AEAD+AAD identity binding gate: v2 ChaCha20-Poly1305 requires exact (namespace, name, type) match.
+fn secret_aad_matches(is_v2: bool, ns_match: bool, name_match: bool, type_match: bool) -> bool
+    ensures v2_requires_all: !is_v2 || result == (ns_match && name_match && type_match)
+    ensures v1_legacy_compat: is_v2 || result
+    ensures exact_aad: result == (!is_v2 || (ns_match && name_match && type_match))
+{
+    if !is_v2 { return true; }
+    return ns_match && name_match && type_match;
 }

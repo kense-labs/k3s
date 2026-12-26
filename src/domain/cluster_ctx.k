@@ -452,3 +452,40 @@ fn tls_workers_ready(target: i64, started: i64, ready: i64) -> bool
     if target < 2 || target > 16 { return false; }
     return started == target && ready == target;
 }
+
+// Deterministic multi-control-plane failover ring index for Worker Agent HA.
+fn next_control_plane_index(current: i64, total: i64, step: i64) -> i64
+    requires valid_total: total >= 1 && total <= 16
+    requires valid_current: current >= 0 && current < total
+    requires valid_step: step >= 0 && step < total
+    ensures in_range: result >= 0 && result < total
+    ensures zero_identity: step != 0 || result == current
+    ensures advances: step == 0 || result != current
+{
+    let sum = current + step;
+    if sum >= total { return sum - total; }
+    return sum;
+}
+
+// CRI runtime identity gate: default mode enforces krun CRI v1 only; explicit
+// standard CRI mode accepts any valid CRI v1 runtime with a non-empty name.
+fn cri_mode_accepts(standard_cri: bool, is_krun: bool, api_v1: bool, has_name: bool) -> bool
+    ensures requires_v1: !result || (api_v1 && has_name)
+    ensures default_krun_only: standard_cri || result == (is_krun && api_v1 && has_name)
+    ensures standard_allows_any_v1: !standard_cri || result == (api_v1 && has_name)
+{
+    if !api_v1 || !has_name { return false; }
+    if standard_cri { return true; }
+    return is_krun;
+}
+
+// DNS upstream recursion gate: never forward cluster-local, reverse-arpa, or loopback resolvers.
+fn dns_upstream_allowed(is_cluster_local: bool, is_reverse_arpa: bool,
+                        is_loopback_up: bool, has_upstream: bool) -> bool
+    ensures no_cluster_leak: !is_cluster_local || !result
+    ensures no_loopback_loop: !is_loopback_up || !result
+    ensures exact_gate: result == (!is_cluster_local && !is_reverse_arpa && !is_loopback_up && has_upstream)
+{
+    if is_cluster_local || is_reverse_arpa || is_loopback_up || !has_upstream { return false; }
+    return true;
+}

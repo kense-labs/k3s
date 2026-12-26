@@ -1,0 +1,11 @@
+K_VERIFY_LOCK_V1
+FN	workload_ctx::effective_grace_period_sec	none	0dd13247daac3d28136d0869176ff2577f6b97be9956a07feeb22c2b2929e9d2	flags=none|ens:bounded=((workload_ctx::result >= 0) && (workload_ctx::result <= 3600))|ens:override_wins=((workload_ctx::delete_override < 0) || (workload_ctx::result == if (delete_override > 3600) {
+    3600
+} else {
+    delete_override
+}))|ens:spec_used=(((workload_ctx::delete_override >= 0) || (workload_ctx::spec_grace < 0)) || (workload_ctx::result == if (spec_grace > 3600) {
+    3600
+} else {
+    spec_grace
+}))|ens:default_30=(((workload_ctx::delete_override >= 0) || (workload_ctx::spec_grace >= 0)) || (workload_ctx::result == 30))
+BUNDLE_SHA256	5c1fe2d0c2837e00e6ce80257d3db23fcc1c039272a511073c9e3f8fbdd1734d

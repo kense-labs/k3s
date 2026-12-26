@@ -1022,6 +1022,11 @@ fn container(spec: json::Node?, result: Container&, deployment: bool = false) ->
         let adsv, adsok = json::as_i64(ads_node);
         if !adsok || adsv < 0 { return false; }
     }
+    let tgp_node = json::member(spec, "terminationGracePeriodSeconds");
+    if tgp_node {
+        let tgpv, tgpok = json::as_i64(tgp_node);
+        if !tgpok || tgpv < 0 { return false; }
+    }
     let ha_node = json::member(spec, "hostAliases");
     let hn_s = field(spec, "hostname");
     let sub_s = field(spec, "subdomain");
@@ -1031,7 +1036,7 @@ fn container(spec: json::Node?, result: Container&, deployment: bool = false) ->
 
     if deployment {
         if !deployment_extra(spec,c,retained) { return false; }
-        if ns_node || tols_node || aff_node || tsc_node || pc_name.len > 0 || rprobe || lprobe || sprobe || lc_node || has_init || has_sidecars || ipp.len > 0 || tmpol.len > 0 || tmpath.len > 0 || ips_node || ha_node || host_net || sctls_node || ads_node || hn_s.len > 0 || sub_s.len > 0 {
+        if ns_node || tols_node || aff_node || tsc_node || pc_name.len > 0 || rprobe || lprobe || sprobe || lc_node || has_init || has_sidecars || ipp.len > 0 || tmpol.len > 0 || tmpath.len > 0 || ips_node || ha_node || host_net || sctls_node || ads_node || tgp_node || hn_s.len > 0 || sub_s.len > 0 {
             if retained.len > 1 && retained[retained.len - 1] == '}' { retained.pop(); }
             append_raw_member(spec, "nodeSelector", retained);
             append_raw_member(spec, "tolerations", retained);
@@ -1045,6 +1050,7 @@ fn container(spec: json::Node?, result: Container&, deployment: bool = false) ->
             if sub_s.len > 0 { append_member(spec, "subdomain", retained); }
             if sctls_node { append_raw_member(pod_sc, "sysctls", retained); }
             if ads_node { append_member(spec, "activeDeadlineSeconds", retained); }
+            if tgp_node { append_member(spec, "terminationGracePeriodSeconds", retained); }
             append_raw_member(c, "readinessProbe", retained);
             append_raw_member(c, "livenessProbe", retained);
             append_raw_member(c, "startupProbe", retained);
@@ -1070,7 +1076,7 @@ fn container(spec: json::Node?, result: Container&, deployment: bool = false) ->
         }
     } else if policy.len > 0 || dns_cfg || sa_node || auto_node || ns_node || tols_node || aff_node || tsc_node || pc_name.len > 0 ||
               resources || rprobe || lprobe || sprobe || lc_node || has_init || has_sidecars || pod_non_pvc_vols || ipp.len > 0 || tmpol.len > 0 || tmpath.len > 0 || ips_node ||
-              json::member(context, "capabilities") || keep_ports || runtime_class || has_env_from_extra || ads_node || host_net || ha_node || sctls_node || hn_s.len > 0 || sub_s.len > 0 {
+              json::member(context, "capabilities") || keep_ports || runtime_class || has_env_from_extra || ads_node || tgp_node || host_net || ha_node || sctls_node || hn_s.len > 0 || sub_s.len > 0 {
         retained.push('{');
         append_member(spec,"dnsPolicy",retained);
         if host_net { append_raw_member(spec,"hostNetwork",retained); }
@@ -1083,6 +1089,7 @@ fn container(spec: json::Node?, result: Container&, deployment: bool = false) ->
         append_member(spec,"automountServiceAccountToken",retained);
         if runtime_class { append_member(spec,"runtimeClassName",retained); }
         if ads_node { append_member(spec,"activeDeadlineSeconds",retained); }
+        if tgp_node { append_member(spec,"terminationGracePeriodSeconds",retained); }
         if has_env_from_extra { append_raw_member(c,"envFrom",retained); }
         if ipp.len > 0 { append_member(c, "imagePullPolicy", retained); }
         if tmpol.len > 0 { append_member(c, "terminationMessagePolicy", retained); }
@@ -1287,4 +1294,20 @@ fn append_sources(cm: const u8[:], sec: const u8[:], out: u8[>..]&) {
         out.append("}}");
     }
     out.push(']');
+}
+
+fn pod_grace_period_sec(extra: const u8[:]) -> i64 {
+    var spec_g: i64 = -1;
+    var del_g: i64 = -1;
+    if extra.len > 2 && (find(extra, "\"terminationGracePeriodSeconds\"") >= 0 || find(extra, "\"_deleteGracePeriodSeconds\"") >= 0) {
+        var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
+        let root, err = json::parse(extra, nodes, buf);
+        if err.len == 0 && root {
+            let sg, sok = json::as_i64(json::member(root, "terminationGracePeriodSeconds"));
+            if sok && sg >= 0 { spec_g = sg; }
+            let dg, dok = json::as_i64(json::member(root, "_deleteGracePeriodSeconds"));
+            if dok && dg >= 0 { del_g = dg; }
+        }
+    }
+    return workload_ctx::effective_grace_period_sec(spec_g, del_g);
 }

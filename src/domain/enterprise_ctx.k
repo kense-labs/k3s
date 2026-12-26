@@ -1081,3 +1081,37 @@ fn statefulset_revision_hash(sts: const StatefulSetAggregate&, out: u8[>..]&) {
         shift -= 4;
     }
 }
+
+// Server-Side Apply field ownership conflict rule:
+// A conflict occurs iff a field is already owned by a different manager, the value changes, and force is false.
+fn ssa_field_conflict(has_owner: bool, same_manager: bool, value_changed: bool, force: bool) -> bool
+    ensures forced_clears: !force || !result
+    ensures same_owner_ok: !same_manager || !result
+    ensures unchanged_ok: value_changed || !result
+    ensures exact_conflict: result == (has_owner && !same_manager && value_changed && !force)
+{
+    if force || same_manager || !value_changed { return false; }
+    return has_owner;
+}
+
+// Bounded CEL evaluation guard preventing stack/CPU DoS while preserving fail-closed semantics.
+fn cel_eval_budget_ok(depth: i64, steps: i64) -> bool
+    ensures bounded: result == (depth >= 0 && depth <= 16 && steps >= 0 && steps <= 256)
+{
+    return depth >= 0 && depth <= 16 && steps >= 0 && steps <= 256;
+}
+
+// Kubernetes Ingress PathType matching (Exact vs segment-boundary Prefix).
+fn ingress_path_matches(is_exact: bool, rule_len: i64, req_len: i64,
+                        prefix_eq: bool, rule_is_root: bool,
+                        rule_ends_slash: bool, next_is_slash: bool) -> bool
+    requires non_neg: rule_len >= 0 && req_len >= 0
+    ensures exact_only_equal: !is_exact || result == (prefix_eq && req_len == rule_len)
+    ensures prefix_requires_eq: !result || prefix_eq
+    ensures prefix_boundary: is_exact || rule_len == 0 || rule_is_root || result == (prefix_eq && (req_len == rule_len || rule_ends_slash || next_is_slash))
+{
+    if !prefix_eq { return false; }
+    if is_exact { return req_len == rule_len; }
+    if rule_len == 0 || rule_is_root { return true; }
+    return req_len == rule_len || rule_ends_slash || next_is_slash;
+}

@@ -652,6 +652,30 @@ fn release_turn() {
     sync::mutex_unlock(g_meta_mutex);
 }
 
+// Persist an uncommitted Log-First Raft journal entry inside state.db before replication.
+fn append_raft_log_entry(db: const kboot_orm::Db&, idx: i64, term: i64, rv: i64) {
+    if idx <= 0 || term <= 0 { return; }
+    let st, err = kboot_orm::db_prepare(db,
+        "INSERT OR REPLACE INTO k3s_raft_log (idx, term, rv, committed, applied, created_at_ms) VALUES (?, ?, ?, 0, 0, ?)");
+    if kboot_ddd::is_err(err) { return; }
+    defer kboot_orm::sqlite_finalize(st);
+    let _ = kboot_orm::sqlite_bind_int(st, 1, idx);
+    let _ = kboot_orm::sqlite_bind_int(st, 2, term);
+    let _ = kboot_orm::sqlite_bind_int(st, 3, rv);
+    let _ = kboot_orm::sqlite_bind_int(st, 4, kboot_ddd::now_ms());
+    let _ = kboot_orm::sqlite_step(st);
+}
+
+// Mark Raft log entries committed & applied strictly after quorum confirmation (proved invariant).
+fn commit_raft_log_up_to(db: const kboot_orm::Db&, log_idx: i64, commit_idx: i64, has_quorum: bool) {
+    if !raft_ctx::raft_log_commit_safe(log_idx, commit_idx, commit_idx, has_quorum) { return; }
+    let st, err = kboot_orm::db_prepare(db, "UPDATE k3s_raft_log SET committed=1, applied=1 WHERE idx <= ? AND committed=0");
+    if kboot_ddd::is_err(err) { return; }
+    defer kboot_orm::sqlite_finalize(st);
+    let _ = kboot_orm::sqlite_bind_int(st, 1, commit_idx);
+    let _ = kboot_orm::sqlite_step(st);
+}
+
 // Replicate current Leader DB change (4 KiB page delta, or full snapshot fallback) to quorum (`floor(N/2) + 1`).
 fn replicate_to_quorum(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path: const u8[:], send_snap: bool) -> bool {
     let started = clock_ns() / 1000000;
@@ -701,6 +725,8 @@ fn replicate_to_quorum(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_
         }
     }
     if send_snap {
+        // Persist Log-First Raft journal entry inside state.db before capturing delta/snapshot.
+        append_raft_log_entry(db, target_index, m.term, cur_rv);
         // A blocked delta staging path may still allow a full snapshot.
         // Never advance persisted commit_index or last_applied before actual peer quorum confirmation.
         if !encode_db_delta_or_snap(db, data_dir, "snap", image, delta_b64, snap_b64) &&
@@ -712,6 +738,7 @@ fn replicate_to_quorum(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_
     if peers.len <= 1 {
         if !raft_ctx::has_write_quorum(peers.len, 1) { return false; }
         if send_snap {
+            commit_raft_log_up_to(db, target_index, target_index, true);
             m.commit_index = target_index;
             m.last_applied = target_index;
             m.last_applied_term = m.term;
@@ -848,6 +875,9 @@ fn replicate_to_quorum(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_
         sync::mutex_unlock(g_meta_mutex);
     }
     if confirmed {
+        if send_snap {
+            commit_raft_log_up_to(db, target_index, final_meta.commit_index, quorum_ok);
+        }
         if send_snap && image.len > 0 {
             let _ = write_file_atomic(committed_p[..], image[..]);
         }

@@ -23,13 +23,15 @@ NEW_SPECS=(
     K3sCrossNodeNet
     K3sRaftDeltaPreVote
     K3sNetPolicyAndSched
+    K3sAgentFailoverGrace
+    K3sRaftLogSingleDb
 )
 
 TMP_CFGS="$(mktemp -d "/tmp/k3s-tla-large-XXXXXX")"
 trap 'rm -rf "$TMP_CFGS"' EXIT
 export JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:-} -Djava.io.tmpdir=$TMP_CFGS"
 
-echo "=== K3s Enterprise GA Formal Verification Suite (10 TLA+ Specs / 38 Invariants, sync=$BASE_REF) ==="
+echo "=== K3s Enterprise GA Formal Verification Suite (12 TLA+ Specs / 46 Invariants, sync=$BASE_REF) ==="
 
 echo ""
 echo "--- [1/5] Code Anchor Verification (anchors.sh) ---"
@@ -162,6 +164,29 @@ INVARIANT CidrExceptIsolation
 INVARIANT EgressDefaultDeny
 INVARIANT NoResourceOversubscription
 INVARIANT PdbMinAvailablePreserved
+CFG
+
+cat > "$TMP_CFGS/K3sAgentFailoverGrace.large.cfg" <<'CFG'
+SPECIFICATION Spec
+CONSTANTS
+    Servers = {s1, s2, s3, s4}
+    SeedServer = s1
+INVARIANT ActiveCpInKnownSet
+INVARIANT HeartbeatOnlyOnLiveServer
+INVARIANT GraceStopBeforeSandboxRemoval
+INVARIANT NoFinalizeWhileSandboxLive
+CFG
+
+cat > "$TMP_CFGS/K3sRaftLogSingleDb.large.cfg" <<'CFG'
+SPECIFICATION Spec
+CONSTANTS
+    Nodes = {n1, n2, n3, n4}
+    MaxIdx = 2
+    Namespaces = {ns1, ns2}
+INVARIANT CommitNeverExceedsLog
+INVARIANT ApplyNeverExceedsCommit
+INVARIANT CommittedHasQuorum
+INVARIANT AadTransplantRejected
 CFG
 
 for s in "${SPECS[@]}" "${NEW_SPECS[@]}"; do
@@ -329,6 +354,34 @@ run_mutant "K3sNetPolicyAndSched / PdbMinAvailablePreserved" \
     specs/tla/K3sNetPolicyAndSched.tla specs/tla/K3sNetPolicyAndSched.cfg 39 \
     '/\ healthy > MinAvail' '/\ healthy >= MinAvail'
 
+run_mutant "K3sAgentFailoverGrace / ActiveCpInKnownSet" \
+    specs/tla/K3sAgentFailoverGrace.tla specs/tla/K3sAgentFailoverGrace.cfg 56 \
+    '/\ s \in knownCps' '/\ TRUE'
+
+run_mutant "K3sAgentFailoverGrace / GraceStopBeforeSandboxRemoval" \
+    specs/tla/K3sAgentFailoverGrace.tla specs/tla/K3sAgentFailoverGrace.cfg 79 \
+    '/\ (graceSec = 0 \/ containerStopped)' '/\ TRUE'
+
+run_mutant "K3sAgentFailoverGrace / NoFinalizeWhileSandboxLive" \
+    specs/tla/K3sAgentFailoverGrace.tla specs/tla/K3sAgentFailoverGrace.cfg 87 \
+    '/\ sandboxRemoved' '/\ TRUE'
+
+run_mutant "K3sRaftLogSingleDb / CommittedHasQuorum" \
+    specs/tla/K3sRaftLogSingleDb.tla specs/tla/K3sRaftLogSingleDb.cfg 42 \
+    '/\ Quorum({n \in Nodes : logIdx[n] >= idx})' '/\ TRUE'
+
+run_mutant "K3sRaftLogSingleDb / CommitNeverExceedsLog" \
+    specs/tla/K3sRaftLogSingleDb.tla specs/tla/K3sRaftLogSingleDb.cfg 44 \
+    'IF logIdx[n] >= idx /\ commitIdx[n] < idx' 'IF commitIdx[n] < idx'
+
+run_mutant "K3sRaftLogSingleDb / ApplyNeverExceedsCommit" \
+    specs/tla/K3sRaftLogSingleDb.tla specs/tla/K3sRaftLogSingleDb.cfg 48 \
+    '/\ appliedIdx[n] < commitIdx[n]' '/\ appliedIdx[n] < MaxIdx'
+
+run_mutant "K3sRaftLogSingleDb / AadTransplantRejected" \
+    specs/tla/K3sRaftLogSingleDb.tla specs/tla/K3sRaftLogSingleDb.cfg 62 \
+    "decryptOk' = (~aadTampered /\ reqNs = secretOwner)" "decryptOk' = TRUE"
+
 echo ""
 echo "--- [5/5] Frozen Invariants & Escape-Hatch Audit ---"
 for s in "${SPECS[@]}"; do
@@ -337,4 +390,4 @@ done
 "$SCRIPTS/escape-hatches.sh" "$BASE_REF"
 
 echo ""
-echo "=== ALL 10 TLA+ SPECS (38/38 INVARIANTS) VERIFIED WITH 0 ESCAPE HATCHES ==="
+echo "=== ALL 12 TLA+ SPECS (46/46 INVARIANTS) VERIFIED WITH 0 ESCAPE HATCHES ==="

@@ -46,7 +46,7 @@ fn register_node_at(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClie
     if rver.len == 0 { rver.append("krun://offline"); }
     let corr = kboot_ddd::correlation_new("kubelet", node_name, "cluster");
     return apiserver_service::cmd_register_or_renew_node(
-        db, hub, node_name, ip, rver[..], runtime_host::architecture()[..], 60000, now_ms, corr, node, cri_runtime::ready(rt), "", kubelet_port, ip6, req_pod_cidr,
+        db, hub, node_name, ip, rver[..], runtime_host::architecture()[..], 60000, now_ms, corr, node, cri_runtime::ready(rt), "", kubelet_port, ip6, req_pod_cidr, "10.88.", "", rt.standard_cri,
     );
 }
 
@@ -1166,7 +1166,8 @@ fn cleanup_terminating_pod(db: const kboot_orm::Db&, rt: const cri_runtime::Runt
             }
         }
     }
-    let cleaned = pod.node_name.len == 0 || cri_runtime::cleanup_pod(rt,pod.node_name[..],pod.node_uid[..],pod.meta.id[..]);
+    let grace_sec = pod_wire::pod_grace_period_sec(pod.extra[..]);
+    let cleaned = pod.node_name.len == 0 || cri_runtime::cleanup_pod(rt,pod.node_name[..],pod.node_uid[..],pod.meta.id[..],grace_sec);
     if cleaned && pod.extra.len > 0 && pod.node_uid.len > 0 &&
        !configmap_projection::retire(rt.receipt_dir[..],pod) { return false; }
     if cleaned && pod.node_uid.len > 0 && rt.receipt_dir.len > 0 {

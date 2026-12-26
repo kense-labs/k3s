@@ -1,0 +1,3 @@
+K_VERIFY_LOCK_V1
+FN	cluster_ctx::next_control_plane_index	none	53839007d555892142ee131ce4e4d30523a56647673c4b11dfc5a50e7985e92c	flags=none|req:valid_total=((cluster_ctx::total >= 1) && (cluster_ctx::total <= 16))|req:valid_current=((cluster_ctx::current >= 0) && (cluster_ctx::current < cluster_ctx::total))|req:valid_step=((cluster_ctx::step >= 0) && (cluster_ctx::step < cluster_ctx::total))|ens:in_range=((cluster_ctx::result >= 0) && (cluster_ctx::result < cluster_ctx::total))|ens:zero_identity=((cluster_ctx::step != 0) || (cluster_ctx::result == cluster_ctx::current))|ens:advances=((cluster_ctx::step == 0) || (cluster_ctx::result != cluster_ctx::current))
+BUNDLE_SHA256	d73dc8a6cee163d1a5a58510f834a7cc7dd2c0e96ede223b29bd97087799b533

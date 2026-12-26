@@ -2398,29 +2398,34 @@ fn rewrite_secret_rows(db: const kboot_orm::Db&, next_state: const EncStateRecor
         }
         rows.push(kboot_orm::sqlite_col_int(scan,0));
     }
-    let read_stmt, rerr = kboot_orm::db_prepare(db, "SELECT encrypted_blob,key_id FROM k3s_secrets WHERE rowid=?");
+    let read_stmt, rerr = kboot_orm::db_prepare(db, "SELECT encrypted_blob,key_id,namespace,name,secret_type FROM k3s_secrets WHERE rowid=?");
     if kboot_ddd::is_err(rerr) { return rerr; }
     defer kboot_orm::sqlite_finalize(read_stmt);
     let ust, uerr = kboot_orm::db_prepare(db, "UPDATE k3s_secrets SET encrypted_blob=?,key_id=? WHERE rowid=?");
     if kboot_ddd::is_err(uerr) { return uerr; }
     defer kboot_orm::sqlite_finalize(ust);
     var blob: u8[>..] = []; var stored_id: u8[>..] = [];
+    var s_ns: u8[>..] = []; var s_nm: u8[>..] = []; var s_ty: u8[>..] = [];
     for row in rows {
         if kboot_orm::sqlite_bind_int(read_stmt,1,row) != 0 ||
            kboot_orm::sqlite_step(read_stmt) != kboot_orm::SQLITE_ROW {
             return kboot_ddd::err_infra("reencrypt_scan","failed reading secret");
         }
         col_s(read_stmt,0,blob); col_s(read_stmt,1,stored_id);
+        col_s(read_stmt,2,s_ns); col_s(read_stmt,3,s_nm); col_s(read_stmt,4,s_ty);
         if kboot_orm::sqlite_reset(read_stmt) != 0 || blob.len > 16383 {
             return kboot_ddd::err_infra("reencrypt_scan","invalid stored Secret");
         }
+        var aad: u8[>..] = [];
+        secret_cipher::build_secret_aad(s_ns[..], s_nm[..], s_ty[..], aad);
         var pt: u8[>..] = [];
         let derr = secret_cipher::decrypt_secret_with_fallback(cur.primary_key[..],cur.primary_key_id[..],
-            cur.prev_key[..],cur.prev_key_id[..],blob[..],pt);
+            cur.prev_key[..],cur.prev_key_id[..],blob[..],pt,aad[..]);
         if kboot_ddd::is_err(derr) { return derr; }
         let plain = starts_with(blob[..],secret_cipher::PLAIN_PREFIX);
-        if !plain && (!secret_cipher::valid_key_id(stored_id[..]) ||
-           !starts_with(blob[..],str(secret_cipher::ENVELOPE_PREFIX,stored_id[..],":")[..])) {
+        let is_v1 = starts_with(blob[..],str(secret_cipher::ENVELOPE_PREFIX,stored_id[..],":")[..]);
+        let is_v2 = starts_with(blob[..],str(secret_cipher::ENVELOPE_V2_PREFIX,stored_id[..],":")[..]);
+        if !plain && (!secret_cipher::valid_key_id(stored_id[..]) || (!is_v1 && !is_v2)) {
             return kboot_ddd::err_infra("enc_state","Secret key_id mismatch");
         }
         var new_blob: u8[>..] = [];
@@ -2428,7 +2433,11 @@ fn rewrite_secret_rows(db: const kboot_orm::Db&, next_state: const EncStateRecor
             // Preserve the legacy plaintext import bound for unexpected
             // plaintext in an enabled store. Valid rows use the API limit.
             let limit: i64 = if plain && cur.enabled { 1800 } else { secret_cipher::MAX_SECRET_BYTES };
-            let eerr = secret_cipher::encrypt_secret(next_state.primary_key[..],next_state.primary_key_id[..],pt[..],new_blob,limit);
+            let eerr = if secret_cipher::use_aead_v2() || is_v2 {
+                secret_cipher::encrypt_secret_v2(next_state.primary_key[..],next_state.primary_key_id[..],pt[..],aad[..],new_blob,limit)
+            } else {
+                secret_cipher::encrypt_secret(next_state.primary_key[..],next_state.primary_key_id[..],pt[..],new_blob,limit)
+            };
             if kboot_ddd::is_err(eerr) { return eerr; }
         } else {
             new_blob.append(secret_cipher::PLAIN_PREFIX);

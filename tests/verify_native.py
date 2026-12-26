@@ -65,6 +65,15 @@ SCOPES = {
     "raft_ctx::commit_advance_allowed": ("raft_commit_advance", ("requires_quorum", "monotonic")),
     "cluster_ctx::daemonset_node_eligible": ("daemonset_node_eligible", ("tolerates_cordon", "cordon_invariant")),
     "enterprise_ctx::pdb_desired_from_scaled": ("pdb_desired_healthy", ("non_negative", "min_exact", "max_bounded", "unset_zero")),
+    "workload_ctx::effective_grace_period_sec": ("grace_period_sec", ("bounded", "override_wins", "spec_used", "default_30")),
+    "cluster_ctx::next_control_plane_index": ("agent_cp_failover", ("in_range", "zero_identity", "advances")),
+    "cluster_ctx::cri_mode_accepts": ("cri_mode_gate", ("requires_v1", "default_krun_only", "standard_allows_any_v1")),
+    "enterprise_ctx::ssa_field_conflict": ("ssa_conflict", ("forced_clears", "same_owner_ok", "unchanged_ok", "exact_conflict")),
+    "enterprise_ctx::cel_eval_budget_ok": ("cel_budget", ("bounded",)),
+    "cluster_ctx::dns_upstream_allowed": ("dns_upstream_gate", ("no_cluster_leak", "no_loopback_loop", "exact_gate")),
+    "enterprise_ctx::ingress_path_matches": ("ingress_path_match", ("exact_only_equal", "prefix_requires_eq", "prefix_boundary")),
+    "config_ctx::secret_aad_matches": ("secret_aad_gate", ("v2_requires_all", "v1_legacy_compat", "exact_aad")),
+    "raft_ctx::raft_log_commit_safe": ("raft_log_single_db", ("requires_quorum", "commit_within_log", "applied_within_commit")),
 }
 
 

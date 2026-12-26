@@ -2743,6 +2743,89 @@ fn reconcile_pdbs(db: const kboot_orm::Db&, now_ms: i64) -> i64 {
     return ops;
 }
 
+fn gc_owner_uid_exists(db: const kboot_orm::Db&, uid: const u8[:]) -> bool {
+    let tables: const u8[:][12] = [
+        "SELECT 1 FROM k3s_generic_docs WHERE id=? LIMIT 1",
+        "SELECT 1 FROM k3s_deployments WHERE id=? LIMIT 1",
+        "SELECT 1 FROM k3s_pods WHERE id=? LIMIT 1",
+        "SELECT 1 FROM k3s_daemonsets WHERE id=? LIMIT 1",
+        "SELECT 1 FROM k3s_statefulsets WHERE id=? LIMIT 1",
+        "SELECT 1 FROM k3s_jobs WHERE id=? LIMIT 1",
+        "SELECT 1 FROM k3s_cronjobs WHERE id=? LIMIT 1",
+        "SELECT 1 FROM k3s_configmaps WHERE id=? LIMIT 1",
+        "SELECT 1 FROM k3s_secrets WHERE id=? LIMIT 1",
+        "SELECT 1 FROM k3s_services WHERE id=? LIMIT 1",
+        "SELECT 1 FROM k3s_custom_objects WHERE id=? LIMIT 1",
+        "SELECT 1 FROM k3s_pvcs WHERE id=? LIMIT 1",
+    ];
+    for ti in 12 {
+        let st, err = kboot_orm::db_prepare(db, tables[ti]);
+        if kboot_ddd::is_err(err) { continue; }
+        let _ = kboot_orm::sqlite_bind_text(st, 1, uid);
+        let found = kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW;
+        kboot_orm::sqlite_finalize(st);
+        if found { return true; }
+    }
+    return false;
+}
+
+// Cross-GVK Garbage Collector: cascades deletion of orphaned k3s_generic_docs whose ownerReferences no longer exist.
+fn reconcile_generic_gc(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&, now_ms: i64) -> i64 {
+    let st, err = kboot_orm::db_prepare(db,
+        "SELECT gvk_key, namespace, name, body_json FROM k3s_generic_docs WHERE gvk_key NOT LIKE '_internal/%' AND body_json LIKE '%ownerReferences%' LIMIT 256");
+    if kboot_ddd::is_err(err) { return 0; }
+    var gvks: u8[..127][>..] = [];
+    var nss: u8[..63][>..] = [];
+    var names: u8[..127][>..] = [];
+    var bodies: u8[..4095][>..] = [];
+    while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
+        var g: u8[>..] = []; var ns: u8[>..] = []; var nm: u8[>..] = []; var b: u8[>..] = [];
+        kboot_orm::sqlite_col_text(st, 0, g);
+        kboot_orm::sqlite_col_text(st, 1, ns);
+        kboot_orm::sqlite_col_text(st, 2, nm);
+        kboot_orm::sqlite_col_text(st, 3, b);
+        if b.len > 2 && b.len <= 4095 {
+            gvks.push(kboot_ddd::clip(g[..], 127));
+            nss.push(kboot_ddd::clip(ns[..], 63));
+            names.push(kboot_ddd::clip(nm[..], 127));
+            bodies.push(kboot_ddd::clip(b[..], 4095));
+        }
+    }
+    kboot_orm::sqlite_finalize(st);
+    var ops: i64 = 0;
+    for i in gvks.len {
+        var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
+        let root, pe = json::parse(bodies[i][..], nodes, buf);
+        if pe.len > 0 || !root { continue; }
+        let meta = json::member(root, "metadata");
+        let orefs = if meta { json::member(meta, "ownerReferences") } else { null };
+        if !orefs || !orefs.first { continue; }
+        // Skip objects already marked for deletion with finalizers still pending.
+        if json::member(meta, "deletionTimestamp") != null && json::member(meta, "finalizers") != null { continue; }
+        var any_owner_alive = false;
+        var has_uid = false;
+        var ore .= orefs.first;
+        while ore {
+            let uid_s, uok = json::as_string(json::member(ore, "uid"));
+            if uok && uid_s.len > 0 {
+                has_uid = true;
+                if gc_owner_uid_exists(db, uid_s) {
+                    any_owner_alive = true;
+                    break;
+                }
+            }
+            ore .= ore.next;
+        }
+        if has_uid && !any_owner_alive {
+            var del_out: u8[>..] = [];
+            if !kboot_ddd::is_err(generic_store::cmd_delete(db, gvks[i][..], "Object", nss[i][..], names[i][..], del_out)) {
+                ops += 1;
+            }
+        }
+    }
+    return ops;
+}
+
 // Run one lease-fenced controller-manager reconciliation cycle (with storage_dir for local-path PVCs).
 fn reconcile_controllers_ext(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                              storage_dir: const u8[:], now_ms: i64) -> i64 {
@@ -2768,8 +2851,9 @@ fn reconcile_controllers_ext(db: const kboot_orm::Db&, hub: kboot_realtime::Wake
     let n8 = reconcile_helmcharts(db, hub, now_ms, corr);
     let n9 = reconcile_pdbs(db, now_ms);
     let n2 = reconcile_pvcs(db, storage_dir, now_ms, corr);
+    let n_gc = reconcile_generic_gc(db, hub, now_ms);
     let _, _ = kboot_orm::lock_release(db, lock);
-    return n0 + n1 + n1d + n2 + n3 + n4 + n4b + n4rc + n4rs + n4ca + n4c + n5 + n6 + n7 + n8 + n9;
+    return n0 + n1 + n1d + n2 + n3 + n4 + n4b + n4rc + n4rs + n4ca + n4c + n5 + n6 + n7 + n8 + n9 + n_gc;
 }
 
 fn reconcile_controllers_once(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,

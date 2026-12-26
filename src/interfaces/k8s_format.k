@@ -710,7 +710,8 @@ fn format_pod(p: const workload_ctx::PodAggregate&, out: u8[>..]&) {
     }
     format(out, ",\"resourceVersion\":\"", p.meta.version, "\",\"generation\":", pgen, ",\"creationTimestamp\":\"", timestamp(p.meta.created_at_ms), "\"");
     if p.deletion_timestamp_ms > 0 {
-        format(out, ",\"deletionTimestamp\":\"", timestamp(p.deletion_timestamp_ms), "\",\"deletionGracePeriodSeconds\":30");
+        let del_tgp = pod_wire::pod_grace_period_sec(p.extra[..]);
+        format(out, ",\"deletionTimestamp\":\"", timestamp(p.deletion_timestamp_ms), "\",\"deletionGracePeriodSeconds\":", del_tgp);
     }
     {
         var has_uf = false;
@@ -795,7 +796,8 @@ fn format_pod(p: const workload_ctx::PodAggregate&, out: u8[>..]&) {
     json::format_string(out, p.node_name[..]);
     out.append(",\"restartPolicy\":");
     json::format_string(out, p.restart_policy[..]);
-    out.append(",\"terminationGracePeriodSeconds\":30,\"containers\":[{\"name\":");
+    let pod_tgp = pod_wire::pod_grace_period_sec(p.extra[..]);
+    format(out, ",\"terminationGracePeriodSeconds\":", pod_tgp, ",\"containers\":[{\"name\":");
     json::format_string(out,p.container_name[..]);
     out.append(",\"image\":");
     json::format_string(out, p.image[..]);
@@ -1624,6 +1626,8 @@ fn format_custom_obj(o: const enterprise_ctx::CustomObjectAggregate&, out: u8[>.
                 if fn_n { out.append(",\"finalizers\":"); pod_wire::append_raw_json(fn_n, out, 0); }
                 let ow = json::member(cm, "ownerReferences");
                 if ow { out.append(",\"ownerReferences\":"); pod_wire::append_raw_json(ow, out, 0); }
+                let mf_n = json::member(cm, "managedFields");
+                if mf_n { out.append(",\"managedFields\":"); pod_wire::append_raw_json(mf_n, out, 0); }
             }
             wrote_full_cr = true;
         }
