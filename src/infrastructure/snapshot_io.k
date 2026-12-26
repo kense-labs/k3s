@@ -332,6 +332,174 @@ fn gzip_decompress(src: const u8[:], out: u8[>..]&) -> bool {
     return crc32(out[..]) == expect_crc && ((out.len & 0xffffffff) as u32) == expect_sz;
 }
 
+fn spdy_push_dict_entry(out: u8[>..]&, s: const u8[:]) {
+    let n = s.len as u32;
+    out.push(((n >> 24) & 0xff) as u8);
+    out.push(((n >> 16) & 0xff) as u8);
+    out.push(((n >> 8) & 0xff) as u8);
+    out.push((n & 0xff) as u8);
+    out.append(s);
+}
+
+// Official SPDY/3.1 preset header dictionary (1423 bytes, Adler-32 0xe3c6a7c2).
+fn spdy_seed_dict(out: u8[>..]&) {
+    out.clear();
+    let entries: const u8[:][64] = [
+        "options","head","post","put","delete","trace","accept","accept-charset",
+        "accept-encoding","accept-language","accept-ranges","age","allow","authorization",
+        "cache-control","connection","content-base","content-encoding","content-language",
+        "content-length","content-location","content-md5","content-range","content-type",
+        "date","etag","expect","expires","from","host","if-match","if-modified-since",
+        "if-none-match","if-range","if-unmodified-since","last-modified","location",
+        "max-forwards","pragma","proxy-authenticate","proxy-authorization","range",
+        "referer","retry-after","server","te","trailer","transfer-encoding","upgrade",
+        "user-agent","vary","via","warning","www-authenticate","method","get","status",
+        "200 OK","version","HTTP/1.1","url","public","set-cookie","keep-alive",
+    ];
+    for e in entries { spdy_push_dict_entry(out, e); }
+    spdy_push_dict_entry(out, "origin");
+    out.append("100101201202205206300302303304305306307402405406407408409410411412413414415416417502504505");
+    out.append("203 Non-Authoritative Information204 No Content301 Moved Permanently400 Bad Request401 Unauthorized403 Forbidden404 Not Found500 Internal Server Error501 Not Implemented503 Service Unavailable");
+    out.append("Jan Feb Mar Apr May Jun Jul Aug Sept Oct Nov Dec 00:00:00 Mon, Tue, Wed, Thu, Fri, Sat, Sun, GMT");
+    out.append("chunked,text/html,image/png,image/jpg,image/gif,application/xml,application/xhtml+xml,text/plain,text/javascript,publicprivatemax-age=gzip,deflate,sdchcharset=utf-8charset=iso-8859-1,utf-,*,enq=0.");
+}
+
+// Inflate one SPDY/3.1 zlib-compressed (SYNC_FLUSH) header block, maintaining sliding window across frames.
+fn spdy_inflate_headers(src: const u8[:], is_first: bool, window: u8[>..]&, out: u8[>..]&) -> bool {
+    out.clear();
+    if src.len == 0 { return false; }
+    var st = InflateState { max_bytes: 131072, .. };
+    if is_first {
+        if src.len >= 2 && (src[0] & 0x0f) == 8 && (((src[0] as i32) * 256 + (src[1] as i32)) % 31) == 0 {
+            if (src[1] & 0x20) != 0 {
+                if src.len < 6 { return false; }
+                spdy_seed_dict(window);
+                st.pos = 6;
+            } else {
+                window.clear();
+                st.pos = 2;
+            }
+        } else {
+            // Allow uncompressed SPDY/3.1 header block fallback (synthetic clients/tests).
+            out.append(src);
+            return true;
+        }
+    }
+    let start_off = window.len;
+    while st.pos < src.len || st.bitcnt >= 3 {
+        let bfinal = inf_bits(st, src, 1);
+        let btype = inf_bits(st, src, 2);
+        if st.err { return false; }
+        if btype == 0 {
+            let whole = (st.bitcnt / 8) as i64;
+            if whole > 0 && st.pos >= whole { st.pos -= whole; }
+            st.bitbuf = 0; st.bitcnt = 0;
+            if st.pos + 4 > src.len { return false; }
+            let blen: i64 = src[st.pos] | ((src[st.pos + 1] as i64) << 8);
+            let nlen: i64 = src[st.pos + 2] | ((src[st.pos + 3] as i64) << 8);
+            if ((blen ^ 0xffff) & 0xffff) != nlen { return false; }
+            st.pos += 4;
+            if st.pos + blen > src.len || window.len + blen > st.max_bytes { return false; }
+            if blen > 0 {
+                window.append(src[st.pos..st.pos + blen]);
+                st.pos += blen;
+            }
+            // Empty stored block (00 00 ff ff) marks zlib Z_SYNC_FLUSH boundary.
+            if blen == 0 && st.pos >= src.len { break; }
+        } else if btype == 1 {
+            var llit: i32[288] = [0; 288];
+            for i in 0..144 { llit[i] = 8; }
+            for i in 144..256 { llit[i] = 9; }
+            for i in 256..280 { llit[i] = 7; }
+            for i in 280..288 { llit[i] = 8; }
+            var ldist: i32[30] = [5; 30];
+            var lt = HuffTable {}; var dt = HuffTable {};
+            if !huff_build(lt, llit[..], 288) || !huff_build(dt, ldist[..], 30) { return false; }
+            if !inf_codes(st, src, lt, dt, window) { return false; }
+        } else if btype == 2 {
+            let hlit = (inf_bits(st, src, 5) as i64) + 257;
+            let hdist = (inf_bits(st, src, 5) as i64) + 1;
+            let hclen = (inf_bits(st, src, 4) as i64) + 4;
+            if st.err || hlit > 286 || hdist > 30 { return false; }
+            let order: i64[19] = [16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15];
+            var clens: i32[19] = [0; 19];
+            for i in hclen { clens[order[i]] = inf_bits(st, src, 3) as i32; }
+            var ct = HuffTable {};
+            if !huff_build(ct, clens[..], 19) { return false; }
+            var all_l: i32[320] = [0; 320];
+            var idx: i64 = 0;
+            let total = hlit + hdist;
+            while idx < total {
+                let sym = inf_huff(st, src, ct);
+                if st.err || sym < 0 { return false; }
+                if sym < 16 { all_l[idx] = sym; idx += 1; }
+                else if sym == 16 {
+                    if idx == 0 { return false; }
+                    let rep = (inf_bits(st, src, 2) as i64) + 3;
+                    let prev = all_l[idx - 1];
+                    for _ in rep { if idx >= total { return false; } all_l[idx] = prev; idx += 1; }
+                } else if sym == 17 {
+                    let rep = (inf_bits(st, src, 3) as i64) + 3;
+                    for _ in rep { if idx >= total { return false; } all_l[idx] = 0; idx += 1; }
+                } else {
+                    let rep = (inf_bits(st, src, 7) as i64) + 11;
+                    for _ in rep { if idx >= total { return false; } all_l[idx] = 0; idx += 1; }
+                }
+            }
+            var lt = HuffTable {}; var dt = HuffTable {};
+            if !huff_build(lt, all_l[..hlit], hlit) || !huff_build(dt, all_l[hlit..total], hdist) { return false; }
+            if !inf_codes(st, src, lt, dt, window) { return false; }
+        } else {
+            return false;
+        }
+        if bfinal != 0 { break; }
+    }
+    if window.len > start_off {
+        out.append(window[start_off..]);
+    }
+    if window.len > 32768 {
+        let drop = window.len - 32768;
+        for i in 32768 { window[i] = window[drop + i]; }
+        window.resize(32768, 0);
+    }
+    return true;
+}
+
+// Parse SPDY/3.1 uncompressed Name/Value Header Block (u32 count, repeated u32 klen, k, u32 vlen, v).
+fn spdy_find_header(blk: const u8[:], key_lower: const u8[:], val_out: u8[>..]&) -> bool {
+    val_out.clear();
+    if blk.len < 4 { return false; }
+    let cnt: i64 = (((blk[0] as u32) << 24) | ((blk[1] as u32) << 16) | ((blk[2] as u32) << 8) | blk[3]) as i64;
+    if cnt <= 0 || cnt > 64 { return false; }
+    var p: i64 = 4;
+    for _ in cnt {
+        if p + 4 > blk.len { return false; }
+        let klen: i64 = (((blk[p] as u32) << 24) | ((blk[p+1] as u32) << 16) | ((blk[p+2] as u32) << 8) | blk[p+3]) as i64;
+        p += 4;
+        if klen < 0 || p + klen + 4 > blk.len { return false; }
+        let k = blk[p..p + klen];
+        p += klen;
+        let vlen: i64 = (((blk[p] as u32) << 24) | ((blk[p+1] as u32) << 16) | ((blk[p+2] as u32) << 8) | blk[p+3]) as i64;
+        p += 4;
+        if vlen < 0 || p + vlen > blk.len { return false; }
+        let v = blk[p..p + vlen];
+        p += vlen;
+        if k.len == key_lower.len {
+            var eq = true;
+            for i in k.len {
+                var c = k[i];
+                if c >= 'A' && c <= 'Z' { c = c + 32; }
+                if c != key_lower[i] { eq = false; break; }
+            }
+            if eq {
+                val_out.append(v);
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 // ---------------------------------------------------------------------------
 // 2. Pure-K S3 Client with AWS Signature Version 4 (AWS4-HMAC-SHA256)
 // ---------------------------------------------------------------------------

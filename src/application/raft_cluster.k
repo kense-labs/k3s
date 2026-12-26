@@ -20,6 +20,8 @@ import src.infrastructure.cri_runtime;
 import src.application.enterprise_service;
 import src.application.agent_service;
 
+let LEADER_LEASE_MS: i64 = 1200;
+
 struct RaftMeta {
     enabled: bool = false,
     term: i64 = 1,
@@ -32,6 +34,10 @@ struct RaftMeta {
     commit_index: i64 = 0,
     last_applied: i64 = 0,
     last_applied_term: i64 = 0,
+    staged_index: i64 = 0,
+    staged_term: i64 = 0,
+    staged_self: bool = false,
+    lease_until_ms: i64 = 0,
     last_rv: i64 = 0,
     last_hb_ms: i64 = 0,
     delta_applied: i64 = 0,
@@ -164,7 +170,10 @@ fn persist_meta(data_dir: const u8[:], m: const RaftMeta&) -> bool {
     json::format_string(out, m.leader_name[..]);
     out.append(",\"leaderUrl\":");
     json::format_string(out, m.leader_url[..]);
-    format(out, ",\"commitIndex\":", m.commit_index, ",\"lastApplied\":", m.last_applied, ",\"lastAppliedTerm\":", m.last_applied_term, ",\"lastRv\":", m.last_rv, ",\"lastHbMs\":", m.last_hb_ms, ",\"deltaApplied\":", m.delta_applied, ",\"snapApplied\":", m.snap_applied);
+    format(out, ",\"commitIndex\":", m.commit_index, ",\"lastApplied\":", m.last_applied, ",\"lastAppliedTerm\":", m.last_applied_term,
+           ",\"stagedIndex\":", m.staged_index, ",\"stagedTerm\":", m.staged_term, ",\"stagedSelf\":", if m.staged_self { "true" } else { "false" },
+           ",\"leaseUntilMs\":", m.lease_until_ms, ",\"lastRv\":", m.last_rv, ",\"lastHbMs\":", m.last_hb_ms,
+           ",\"deltaApplied\":", m.delta_applied, ",\"snapApplied\":", m.snap_applied);
     out.append(",\"clusterSecret\":");
     json::format_string(out, m.cluster_secret[..]);
     out.append(",\"peersCsv\":");
@@ -199,6 +208,14 @@ fn load_meta(data_dir: const u8[:], out: RaftMeta&) -> bool {
     out.commit_index = ji64(root, "commitIndex", 0);
     out.last_applied = ji64(root, "lastApplied", 0);
     out.last_applied_term = ji64(root, "lastAppliedTerm", 0);
+    out.staged_index = ji64(root, "stagedIndex", out.last_applied);
+    out.staged_term = ji64(root, "stagedTerm", out.last_applied_term);
+    let ss_n = json::member(root, "stagedSelf");
+    if ss_n {
+        let sv, sok = json::as_bool(ss_n);
+        if sok { out.staged_self = sv; }
+    }
+    out.lease_until_ms = ji64(root, "leaseUntilMs", 0);
     out.last_rv = ji64(root, "lastRv", 0);
     out.last_hb_ms = ji64(root, "lastHbMs", 0);
     out.delta_applied = ji64(root, "deltaApplied", 0);
@@ -274,6 +291,17 @@ fn is_leader_or_standalone(data_dir: const u8[:]) -> bool {
     return m.role[..] == "leader";
 }
 
+// Leader lease fencing for controllers, schedulers, and linearizable lease reads.
+fn has_valid_leader_lease(data_dir: const u8[:]) -> bool {
+    var m = RaftMeta { .. };
+    if !load_meta(data_dir, m) || !m.enabled { return true; }
+    if m.role[..] != "leader" { return false; }
+    var peers: RaftPeer[>..] = [];
+    parse_peers(m.peers_csv[..], peers);
+    if peers.len <= 1 { return true; }
+    return raft_ctx::leader_lease_active(true, kboot_ddd::now_ms(), m.lease_until_ms);
+}
+
 fn is_enabled(data_dir: const u8[:]) -> bool {
     var m = RaftMeta { .. };
     return load_meta(data_dir, m) && m.enabled;
@@ -325,6 +353,17 @@ fn committed_snap_path(data_dir: const u8[:], out: u8[>..]&) {
     format(out, data_dir, "/.raft-committed.db");
 }
 
+fn staged_snap_path(data_dir: const u8[:], out: u8[>..]&) {
+    out.clear();
+    format(out, data_dir, "/.raft-staged.db");
+}
+
+fn write_raft_file_0600(path: const u8[:], data: const u8[:]) -> bool {
+    if !write_file_atomic(path, data) { return false; }
+    let _ = chmod(path, 384);
+    return true;
+}
+
 fn encode_db_snapshot_gz_b64(db: const kboot_orm::Db&, data_dir: const u8[:], tag: const u8[:],
                              out_b64: u8[>..]&, update_base: bool = true) -> bool {
     out_b64.clear();
@@ -345,7 +384,7 @@ fn encode_db_snapshot_gz_b64(db: const kboot_orm::Db&, data_dir: const u8[:], ta
     if update_base {
         var bp: u8[>..] = [];
         base_snap_path(data_dir, bp);
-        let _ = write_file_atomic(bp[..], raw[..]);
+        let _ = write_raft_file_0600(bp[..], raw[..]);
     }
     var gz: u8[>..] = [];
     snapshot_io::gzip_compress(raw[..], gz);
@@ -403,7 +442,8 @@ fn encode_db_delta_or_snap(db: const kboot_orm::Db&, data_dir: const u8[:], tag:
             base64::encode(delta_b64_out, dgz[..]);
         }
     }
-    let _ = write_file_atomic(bp[..], raw[..]);
+    // Do NOT overwrite .raft-base.db before quorum succeeds (P0-14)!
+    // Caller updates .raft-base.db and .raft-committed.db strictly after quorum confirmation.
     if delta_b64_out.len == 0 {
         var gz: u8[>..] = [];
         snapshot_io::gzip_compress(raw[..], gz);
@@ -422,20 +462,16 @@ fn decode_gz_b64_to_file(snap_b64: const u8[:], dst_path: const u8[:], base_dir:
     if base_dir.len > 0 {
         var bp: u8[>..] = [];
         base_snap_path(base_dir, bp);
-        let _ = write_file_atomic(bp[..], raw[..]);
+        let _ = write_raft_file_0600(bp[..], raw[..]);
+        var cp: u8[>..] = [];
+        committed_snap_path(base_dir, cp);
+        let _ = write_raft_file_0600(cp[..], raw[..]);
     }
-    return write_file_atomic(dst_path, raw[..]);
+    return write_raft_file_0600(dst_path, raw[..]);
 }
 
-fn unique_apply_path(data_dir: const u8[:], out: u8[>..]&) {
-    var rb: u8[4] = [0; 4];
-    let _ = random_bytes(rb[..]);
-    let tag: u32 = rb[0] | ((rb[1] as u32) << 8) | ((rb[2] as u32) << 16) | ((rb[3] as u32) << 24);
-    out.clear();
-    format(out, data_dir, "/.raft-apply-", tag, ".db");
-}
-
-fn decode_and_apply_delta(db: const kboot_orm::Db&, data_dir: const u8[:], delta_b64: const u8[:]) -> bool {
+fn decode_delta_to_buf(data_dir: const u8[:], delta_b64: const u8[:], buf_out: u8[>..]&) -> bool {
+    buf_out.clear();
     var gz: u8[>..] = [];
     if !base64::decode(gz, delta_b64) || gz.len < 18 { return false; }
     var plain: u8[>..] = [];
@@ -449,33 +485,60 @@ fn decode_and_apply_delta(db: const kboot_orm::Db&, data_dir: const u8[:], delta
     }
     var bp: u8[>..] = [];
     base_snap_path(data_dir, bp);
-    var buf: u8[>..] = [];
-    if !read_file(bp[..], buf) || snapshot_io::crc32(buf[..]) != prev_crc { return false; }
-    buf.resize(new_len, 0);
+    if !read_file(bp[..], buf_out) || snapshot_io::crc32(buf_out[..]) != prev_crc { return false; }
+    buf_out.resize(new_len, 0);
     var pos: i64 = 16;
     for _ in count {
         let p = read_u32_le(plain[..], pos) as i64;
         pos += 4;
         let off = p * 4096;
         if off < 0 || off + 4096 > new_len { return false; }
-        for b in 4096 { buf[off + b] = plain[pos + b]; }
+        for b in 4096 { buf_out[off + b] = plain[pos + b]; }
         pos += 4096;
     }
-    if snapshot_io::crc32(buf[..]) != new_crc { return false; }
+    return snapshot_io::crc32(buf_out[..]) == new_crc;
+}
+
+fn apply_raw_db_image(db: const kboot_orm::Db&, data_dir: const u8[:], raw: const u8[:]) -> bool {
+    if raw.len < 100 { return false; }
     var tmp: u8[>..] = [];
     unique_apply_path(data_dir, tmp);
-    if !write_file_atomic(tmp[..], buf[..]) { return false; }
+    if !write_raft_file_0600(tmp[..], raw) { return false; }
     let rerr = kboot_orm::db_restore_from_file(db, tmp[..]);
     let _ = delete_file(tmp[..]);
     let _ = delete_file(str(tmp[..], "-wal")[..]);
     let _ = delete_file(str(tmp[..], "-shm")[..]);
     if kboot_ddd::is_err(rerr) { return false; }
-    let _ = write_file_atomic(bp[..], buf[..]);
+    var bp: u8[>..] = [];
+    base_snap_path(data_dir, bp);
+    let _ = write_raft_file_0600(bp[..], raw);
     var cp: u8[>..] = [];
     committed_snap_path(data_dir, cp);
-    let _ = write_file_atomic(cp[..], buf[..]);
+    let _ = write_raft_file_0600(cp[..], raw);
     schema::bump_write_epoch();
     return true;
+}
+
+fn apply_staged_to_live(db: const kboot_orm::Db&, data_dir: const u8[:]) -> bool {
+    var sp: u8[>..] = [];
+    staged_snap_path(data_dir, sp);
+    var raw: u8[>..] = [];
+    if !read_file(sp[..], raw) || raw.len < 100 { return false; }
+    return apply_raw_db_image(db, data_dir, raw[..]);
+}
+
+fn unique_apply_path(data_dir: const u8[:], out: u8[>..]&) {
+    var rb: u8[4] = [0; 4];
+    let _ = random_bytes(rb[..]);
+    let tag: u32 = rb[0] | ((rb[1] as u32) << 8) | ((rb[2] as u32) << 16) | ((rb[3] as u32) << 24);
+    out.clear();
+    format(out, data_dir, "/.raft-apply-", tag, ".db");
+}
+
+fn decode_and_apply_delta(db: const kboot_orm::Db&, data_dir: const u8[:], delta_b64: const u8[:]) -> bool {
+    var buf: u8[>..] = [];
+    if !decode_delta_to_buf(data_dir, delta_b64, buf) { return false; }
+    return apply_raw_db_image(db, data_dir, buf[..]);
 }
 
 fn decode_and_apply_snapshot(db: const kboot_orm::Db&, data_dir: const u8[:], snap_b64: const u8[:]) -> bool {
@@ -498,10 +561,10 @@ fn decode_and_apply_snapshot(db: const kboot_orm::Db&, data_dir: const u8[:], sn
     if read_file(tmp[..], raw) && raw.len > 0 {
         var bp: u8[>..] = [];
         base_snap_path(data_dir, bp);
-        let _ = write_file_atomic(bp[..], raw[..]);
+        let _ = write_raft_file_0600(bp[..], raw[..]);
         var cp: u8[>..] = [];
         committed_snap_path(data_dir, cp);
-        let _ = write_file_atomic(cp[..], raw[..]);
+        let _ = write_raft_file_0600(cp[..], raw[..]);
     }
     let _ = delete_file(tmp[..]);
     let _ = delete_file(str(tmp[..], "-wal")[..]);
@@ -554,6 +617,7 @@ fn bootstrap_join(server_url: const u8[:], token: const u8[:], ca_cert_path: con
     let snap_b64 = jstr(root, "snapGzB64");
     let term = ji64(root, "term", 1);
     let cidx = ji64(root, "commitIndex", 0);
+    let lat = ji64(root, "lastAppliedTerm", term);
     let lname = jstr(root, "leaderName");
     let lurl = jstr(root, "leaderUrl");
     let pcsv = jstr(root, "peersCsv");
@@ -562,12 +626,12 @@ fn bootstrap_join(server_url: const u8[:], token: const u8[:], ca_cert_path: con
     if !make_dir_all(data_dir) || !make_dir_all(tls_dir) || !make_dir_all(srv_dir[..]) { return false; }
     let ca_crt_p = str(tls_dir, "/server-ca.crt");
     let ca_key_p = str(tls_dir, "/server-ca.key");
-    if !write_file_atomic(ca_crt_p[..], ca_crt) || !write_file_atomic(ca_key_p[..], ca_key) || !chmod(ca_key_p[..], 384) {
+    if !write_file_atomic(ca_crt_p[..], ca_crt) || !tls_pki::write_secret_file_atomic(ca_key_p[..], ca_key) {
         return false;
     }
     if jwt_key.len == 64 {
         let jwt_p = str(srv_dir[..], "/jwt-key");
-        if !write_file_atomic(jwt_p[..], jwt_key) || !chmod(jwt_p[..], 384) { return false; }
+        if !tls_pki::write_secret_file_atomic(jwt_p[..], jwt_key) { return false; }
     }
     let lname_c: u8[..63] = kboot_ddd::clip(lname, 63);
     let lurl_c: u8[..127] = kboot_ddd::clip(if lurl.len > 0 { lurl } else { server_url }, 127);
@@ -584,6 +648,11 @@ fn bootstrap_join(server_url: const u8[:], token: const u8[:], ca_cert_path: con
         leader_url: lurl_c,
         commit_index: cidx,
         last_applied: cidx,
+        last_applied_term: lat,
+        staged_index: cidx,
+        staged_term: lat,
+        staged_self: false,
+        lease_until_ms: 0,
         last_rv: 0,
         last_hb_ms: kboot_ddd::now_ms(),
         cluster_secret: kboot_ddd::clip(token, 127),
@@ -603,6 +672,7 @@ fn step_down_to_term(data_dir: const u8[:], m: RaftMeta&, rterm: i64) {
     cur.term = rterm;
     cur.role = "follower";
     cur.voted_for = "";
+    cur.lease_until_ms = 0;
     cur.last_hb_ms = kboot_ddd::now_ms();
     if persist_meta(data_dir, cur) {
         m = cur;
@@ -676,61 +746,60 @@ fn commit_raft_log_up_to(db: const kboot_orm::Db&, log_idx: i64, commit_idx: i64
     let _ = kboot_orm::sqlite_step(st);
 }
 
-// Replicate current Leader DB change (4 KiB page delta, or full snapshot fallback) to quorum (`floor(N/2) + 1`).
-fn replicate_to_quorum(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path: const u8[:], send_snap: bool) -> bool {
-    let started = clock_ns() / 1000000;
-    let ticket = round_ticket(true);
-    if ticket <= 0 { return false; }
-    let remaining = acquire_turn(ticket,started);
-    if remaining <= 0 { return false; }
-    defer release_turn();
-    let ldb, lerr = kboot_orm::db_open_sqlite(str(data_dir, "/.raft-repl.lock"));
-    if kboot_ddd::is_err(lerr) { return false; }
-    defer kboot_orm::db_close(ldb);
-    if kboot_ddd::is_err(kboot_orm::db_exec(ldb, str("PRAGMA busy_timeout=",remaining,"; BEGIN IMMEDIATE")[..])) { return false; }
-    defer { let _ = kboot_orm::db_exec(ldb, "COMMIT"); }
-    let through = round_ticket(false);
+// Core locked Raft replication implementing two-phase commit:
+// Phase 1: Stage delta/snapshot on followers (.raft-staged.db) WITHOUT advancing follower commit_index/state.db.
+// Phase 2: Once quorum confirms Phase 1, persist leader commit_index + update .raft-base.db/.raft-committed.db,
+//          then push lightweight commitIndex advance so followers apply .raft-staged.db into state.db.
+// Caller MUST already hold `.raft-repl.lock`.
+fn replicate_locked(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path: const u8[:],
+                    send_snap: bool, ticket: i64, through: i64,
+                    quorum_peers_csv: const u8[:] = "", new_peers_csv: const u8[:] = "",
+                    allow_rollback: bool = true) -> bool {
+    let round_start_ms = kboot_ddd::now_ms();
     var m = RaftMeta { .. };
     if !load_meta(data_dir, m) || !m.enabled || m.role[..] != "leader" { return false; }
     let disk_peers_csv = m.peers_csv;
-    sync_peers_from_db(db, m);
-    let prior, available = channel::try_recv<ConfirmedRound>(g_round);
-    if available < 0 { return false; }
-    if available == 1 {
-        let same_group = m.self_name[..] == prior.meta.self_name[..] &&
-            m.self_url[..] == prior.meta.self_url[..] && m.peers_csv[..] == prior.meta.peers_csv[..] &&
-            m.cluster_secret[..] == prior.meta.cluster_secret[..];
-        if raft_ctx::covered_by_round(ticket,prior.through,m.term,prior.meta.term,
-             m.commit_index,prior.meta.commit_index,same_group,send_snap,prior.sent_image) {
-            return channel::try_send<ConfirmedRound>(g_round,prior) == 1;
+    if new_peers_csv.len > 0 {
+        m.peers_csv = kboot_ddd::clip(new_peers_csv, 1023);
+    } else if quorum_peers_csv.len == 0 {
+        sync_peers_from_db(db, m);
+    }
+    if ticket > 0 && quorum_peers_csv.len == 0 && new_peers_csv.len == 0 {
+        let prior, available = channel::try_recv<ConfirmedRound>(g_round);
+        if available < 0 { return false; }
+        if available == 1 {
+            let same_group = m.self_name[..] == prior.meta.self_name[..] &&
+                m.self_url[..] == prior.meta.self_url[..] && m.peers_csv[..] == prior.meta.peers_csv[..] &&
+                m.cluster_secret[..] == prior.meta.cluster_secret[..];
+            if raft_ctx::covered_by_round(ticket,prior.through,m.term,prior.meta.term,
+                 m.commit_index,prior.meta.commit_index,same_group,send_snap,prior.sent_image) {
+                return channel::try_send<ConfirmedRound>(g_round,prior) == 1;
+            }
         }
     }
+    let eff_quorum_csv: const u8[:] = if quorum_peers_csv.len > 0 { quorum_peers_csv } else { m.peers_csv[..] };
     var peers: RaftPeer[>..] = [];
-    parse_peers(m.peers_csv[..], peers);
+    parse_peers(eff_quorum_csv, peers);
     var delta_b64: u8[>..] = [];
     var snap_b64: u8[>..] = [];
     var image: u8[>..] = [];
     let prev_index = m.commit_index;
     let target_index = if send_snap { prev_index + 1 } else { prev_index };
     let cur_rv = if send_snap { schema::current_rv(db) } else { m.last_rv };
-    // Ensure a pre-write committed snapshot exists before overwriting .raft-base.db so quorum loss can roll back.
     var committed_p: u8[>..] = [];
     committed_snap_path(data_dir, committed_p);
+    var bp: u8[>..] = [];
+    base_snap_path(data_dir, bp);
     if send_snap && !file_exists(committed_p[..]) {
-        var bp_pre: u8[>..] = [];
-        base_snap_path(data_dir, bp_pre);
         var pre_raw: u8[>..] = [];
-        if read_file(bp_pre[..], pre_raw) && pre_raw.len > 0 {
-            let _ = write_file_atomic(committed_p[..], pre_raw[..]);
+        if read_file(bp[..], pre_raw) && pre_raw.len > 0 {
+            let _ = write_raft_file_0600(committed_p[..], pre_raw[..]);
         }
     }
     if send_snap {
-        // Persist Log-First Raft journal entry inside state.db before capturing delta/snapshot.
         append_raft_log_entry(db, target_index, m.term, cur_rv);
-        // A blocked delta staging path may still allow a full snapshot.
-        // Never advance persisted commit_index or last_applied before actual peer quorum confirmation.
         if !encode_db_delta_or_snap(db, data_dir, "snap", image, delta_b64, snap_b64) &&
-           !encode_db_snapshot_gz_b64(db, data_dir, "full", snap_b64, true) {
+           !encode_db_snapshot_gz_b64(db, data_dir, "full", snap_b64, false) {
             return false;
         }
     }
@@ -742,30 +811,41 @@ fn replicate_to_quorum(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_
             m.commit_index = target_index;
             m.last_applied = target_index;
             m.last_applied_term = m.term;
+            m.staged_index = target_index;
+            m.staged_term = m.term;
+            m.staged_self = false;
             m.last_rv = cur_rv;
-            if image.len > 0 { let _ = write_file_atomic(committed_p[..], image[..]); }
+            if image.len > 0 {
+                let _ = write_raft_file_0600(bp[..], image[..]);
+                let _ = write_raft_file_0600(committed_p[..], image[..]);
+            }
         }
+        m.lease_until_ms = round_start_ms + LEADER_LEASE_MS;
         m.last_hb_ms = kboot_ddd::now_ms();
         return save_meta(data_dir, m);
     }
 
+    // Phase 1 AppendEntries: send stagedIndex=target_index with commitIndex=prev_index
+    // (followers stage into .raft-staged.db without applying uncommitted writes to state.db).
     var body: u8[>..] = [];
     format(body, "{\"term\":", m.term, ",\"leaderName\":");
     json::format_string(body, m.self_name[..]);
     body.append(",\"leaderUrl\":");
     json::format_string(body, m.self_url[..]);
-    format(body, ",\"prevIndex\":", prev_index, ",\"commitIndex\":", target_index, ",\"lastAppliedTerm\":", m.term, ",\"peersCsv\":");
+    format(body, ",\"prevIndex\":", prev_index, ",\"stagedIndex\":", target_index, ",\"stagedTerm\":", m.term,
+           ",\"commitIndex\":", prev_index, ",\"lastAppliedTerm\":", m.last_applied_term, ",\"peersCsv\":");
     json::format_string(body, m.peers_csv[..]);
     if delta_b64.len > 0 {
         body.append(",\"deltaGzB64\":");
         json::format_string(body, delta_b64[..]);
-    } else {
+    } else if snap_b64.len > 0 {
         body.append(",\"snapGzB64\":");
         json::format_string(body, snap_b64[..]);
     }
     body.push('}');
 
     var acks: i64 = 1; // Self
+    var acked_urls: u8[..127][>..] = [];
     for i in peers.len {
         if peers[i].name[..] == m.self_name[..] { continue; }
         var phost: u8[>..] = [];
@@ -789,13 +869,15 @@ fn replicate_to_quorum(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_
                 var ok_v = false;
                 if ok_n { let v, ok2 = json::as_bool(ok_n); if ok2 { ok_v = v; } }
                 let applied = ji64(root, "applied", -1);
-                let accepted = ok_v && applied == target_index;
-                let need_catchup = (!ok_v && delta_b64.len > 0) || (ok_v && applied >= 0 && applied < target_index);
-                if accepted { acks += 1; }
+                let staged = ji64(root, "staged", applied);
+                let accepted = ok_v && (if send_snap { staged >= target_index } else { applied >= target_index });
+                let need_catchup = (!ok_v && delta_b64.len > 0) ||
+                                   (ok_v && (if send_snap { staged < target_index } else { applied >= 0 && applied < target_index }));
+                if accepted {
+                    acks += 1;
+                    acked_urls.push(peers[i].url);
+                }
                 if need_catchup {
-                    // A rejected delta must fall back to its own target image.
-                    // A second live backup could capture a later transaction at
-                    // the same index and change the base for every other peer.
                     if raft_ctx::can_capture_catchup(send_snap,delta_b64.len,snap_b64.len) {
                         let _ = encode_db_snapshot_gz_b64(db,data_dir,"catchup",snap_b64,false);
                     } else if snap_b64.len == 0 {
@@ -810,7 +892,9 @@ fn replicate_to_quorum(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_
                         json::format_string(cbody, m.self_name[..]);
                         cbody.append(",\"leaderUrl\":");
                         json::format_string(cbody, m.self_url[..]);
-                        format(cbody, ",\"commitIndex\":", target_index, ",\"lastAppliedTerm\":", m.term, ",\"peersCsv\":");
+                        format(cbody, ",\"stagedIndex\":", target_index, ",\"stagedTerm\":", m.term,
+                               ",\"commitIndex\":", if send_snap { prev_index } else { target_index },
+                               ",\"lastAppliedTerm\":", if send_snap { m.last_applied_term } else { m.term }, ",\"peersCsv\":");
                         json::format_string(cbody, m.peers_csv[..]);
                         cbody.append(",\"snapGzB64\":");
                         json::format_string(cbody, snap_b64[..]);
@@ -828,9 +912,15 @@ fn replicate_to_quorum(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_
                                     return false;
                                 }
                                 let accepted_node = json::member(croot, "ok");
-                                if accepted_node && cterm == m.term && ji64(croot, "applied", -1) == target_index {
+                                let capplied = ji64(croot, "applied", -1);
+                                let cstaged = ji64(croot, "staged", capplied);
+                                let cok = if send_snap { cstaged >= target_index } else { capplied >= target_index };
+                                if accepted_node && cterm == m.term && cok {
                                     let flag, valid = json::as_bool(accepted_node);
-                                    if flag && valid { acks += 1; }
+                                    if flag && valid {
+                                        acks += 1;
+                                        acked_urls.push(peers[i].url);
+                                    }
                                 }
                             }
                         }
@@ -841,15 +931,10 @@ fn replicate_to_quorum(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_
     }
     let quorum_ok = raft_ctx::has_write_quorum(peers.len, acks);
     if !quorum_ok {
-        // Quorum lost: never advance commit_index, and roll back local SQLite to last quorum-committed image!
-        if send_snap && file_exists(committed_p[..]) {
+        // Quorum lost: never advance commit_index or overwrite .raft-base.db.
+        // Only roll back brand-new writes staged by this leader (never an inherited prior-term stage).
+        if send_snap && allow_rollback && file_exists(committed_p[..]) {
             let _ = kboot_orm::db_restore_from_file(db, committed_p[..]);
-            var cr: u8[>..] = [];
-            if read_file(committed_p[..], cr) && cr.len > 0 {
-                var bp_rb: u8[>..] = [];
-                base_snap_path(data_dir, bp_rb);
-                let _ = write_file_atomic(bp_rb[..], cr[..]);
-            }
             schema::bump_write_epoch();
         }
         return false;
@@ -867,8 +952,12 @@ fn replicate_to_quorum(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_
                 final_meta.commit_index = target_index;
                 final_meta.last_applied = target_index;
                 final_meta.last_applied_term = final_meta.term;
+                final_meta.staged_index = target_index;
+                final_meta.staged_term = final_meta.term;
+                final_meta.staged_self = false;
                 final_meta.last_rv = cur_rv;
             }
+            final_meta.lease_until_ms = round_start_ms + LEADER_LEASE_MS;
             final_meta.last_hb_ms = kboot_ddd::now_ms();
             confirmed = persist_meta(data_dir, final_meta);
         }
@@ -877,14 +966,52 @@ fn replicate_to_quorum(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_
     if confirmed {
         if send_snap {
             commit_raft_log_up_to(db, target_index, final_meta.commit_index, quorum_ok);
+            if image.len > 0 {
+                let _ = write_raft_file_0600(bp[..], image[..]);
+                let _ = write_raft_file_0600(committed_p[..], image[..]);
+            }
+            // Phase 2 commit push: tell acked followers to apply their .raft-staged.db immediately.
+            var p2body: u8[>..] = [];
+            format(p2body, "{\"term\":", final_meta.term, ",\"leaderName\":");
+            json::format_string(p2body, final_meta.self_name[..]);
+            p2body.append(",\"leaderUrl\":");
+            json::format_string(p2body, final_meta.self_url[..]);
+            format(p2body, ",\"stagedIndex\":", target_index, ",\"stagedTerm\":", final_meta.term,
+                   ",\"commitIndex\":", target_index, ",\"lastAppliedTerm\":", final_meta.term, ",\"peersCsv\":");
+            json::format_string(p2body, final_meta.peers_csv[..]);
+            p2body.push('}');
+            for ai in acked_urls.len {
+                var ahost: u8[>..] = []; var aport: i32 = 6443;
+                if !tls_pki::parse_https_url(acked_urls[ai][..], ahost, aport) { continue; }
+                var ast: i32 = 0; var aresp: u8[>..] = [];
+                let _ = tls_pki::https_request(ahost[..], aport, ca_cert_path, "POST", "/_k3s/raft/append", final_meta.cluster_secret[..], p2body[..], ast, aresp, "", 1200);
+            }
         }
-        if send_snap && image.len > 0 {
-            let _ = write_file_atomic(committed_p[..], image[..]);
+        if ticket > 0 && quorum_peers_csv.len == 0 && new_peers_csv.len == 0 {
+            let proof = ConfirmedRound { through: through, meta: final_meta, sent_image: send_snap };
+            return channel::try_send<ConfirmedRound>(g_round,proof) == 1;
         }
-        let proof = ConfirmedRound { through: through, meta: final_meta, sent_image: send_snap };
-        return channel::try_send<ConfirmedRound>(g_round,proof) == 1;
+        return true;
     }
     return false;
+}
+
+// Replicate current Leader DB change (4 KiB page delta, or full snapshot fallback) to quorum (`floor(N/2) + 1`).
+fn replicate_to_quorum(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path: const u8[:],
+                       send_snap: bool, allow_rollback: bool = true) -> bool {
+    let started = clock_ns() / 1000000;
+    let ticket = round_ticket(true);
+    if ticket <= 0 { return false; }
+    let remaining = acquire_turn(ticket,started);
+    if remaining <= 0 { return false; }
+    defer release_turn();
+    let ldb, lerr = kboot_orm::db_open_sqlite(str(data_dir, "/.raft-repl.lock"));
+    if kboot_ddd::is_err(lerr) { return false; }
+    defer kboot_orm::db_close(ldb);
+    if kboot_ddd::is_err(kboot_orm::db_exec(ldb, str("PRAGMA busy_timeout=",remaining,"; BEGIN IMMEDIATE")[..])) { return false; }
+    defer { let _ = kboot_orm::db_exec(ldb, "COMMIT"); }
+    let through = round_ticket(false);
+    return replicate_locked(db, data_dir, ca_cert_path, send_snap, ticket, through, "", "", allow_rollback);
 }
 
 // Build a join image on a private copy first. A failed backup must not
@@ -1022,28 +1149,32 @@ fn handle_raft_rpc(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path
             return true;
         }
         var latest = RaftMeta { .. };
+        let old_peers_csv = m.peers_csv;
         if !load_meta(data_dir,latest) || latest.peers_csv[..] != m.peers_csv[..] ||
            !raft_ctx::can_publish_join(latest.enabled && latest.role[..] == "leader",m.term,m.commit_index,
                                       latest.term,latest.commit_index) ||
            !set_join_member(db,jname,jurl,purl[..],j_no_etcd) {
+            let _ = kboot_orm::db_exec(gate, "COMMIT");
             kboot_http::resp_json(resp,503,"{\"error\":\"membership changed\"}");
             return true;
         }
         sync_peers_from_db(db, m);
-        m.commit_index += 1;
-        m.last_applied = m.commit_index;
-        m.last_applied_term = m.term;
-        m.last_rv = schema::current_rv(db);
-        if !save_meta(data_dir,m) {
-            kboot_http::resp_json(resp,500,"{\"error\":\"cannot persist membership\"}");
+        // Replicate new membership change to a quorum of the OLD configuration and update
+        // .raft-base.db + .raft-committed.db BEFORE returning the join snapshot to the new member!
+        if !replicate_locked(db, data_dir, ca_cert_path, true, 0, 0, old_peers_csv[..], m.peers_csv[..], true) {
+            let _ = kboot_orm::db_exec(gate, "COMMIT");
+            kboot_http::resp_json(resp, 503, "{\"error\":\"failed committing membership join to old quorum\"}");
             return true;
         }
+        let _ = load_meta(data_dir, m);
+        // Re-encode the post-commit snapshot so the joiner's DB matches the committed base image!
+        let _ = encode_db_snapshot_gz_b64(db, data_dir, "join-final", snap_b64, false);
         let _ = kboot_orm::db_exec(gate, "COMMIT");
         var out: u8[>..] = [];
         out.append("{\"caCrt\":"); json::format_string(out, ca_crt[..]);
         out.append(",\"caKey\":"); json::format_string(out, ca_key[..]);
         out.append(",\"jwtKey\":"); json::format_string(out, trim(jwt_key[..]));
-        format(out, ",\"term\":", m.term, ",\"commitIndex\":", m.commit_index, ",\"leaderName\":");
+        format(out, ",\"term\":", m.term, ",\"commitIndex\":", m.commit_index, ",\"lastAppliedTerm\":", m.last_applied_term, ",\"leaderName\":");
         json::format_string(out, m.self_name[..]);
         out.append(",\"leaderUrl\":"); json::format_string(out, m.self_url[..]);
         out.append(",\"peersCsv\":"); json::format_string(out, m.peers_csv[..]);
@@ -1099,13 +1230,15 @@ fn handle_raft_rpc(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path
         let rterm = ji64(root, "term", 0);
         if rterm < m.term {
             var out: u8[>..] = [];
-            format(out, "{\"ok\":false,\"term\":", m.term, ",\"applied\":", m.last_applied, "}");
+            format(out, "{\"ok\":false,\"term\":", m.term, ",\"staged\":", m.staged_index, ",\"applied\":", m.last_applied, "}");
             kboot_http::resp_json(resp, 200, out[..]);
             return true;
         }
         let lname = jstr(root, "leaderName");
         let lurl = jstr(root, "leaderUrl");
         let cidx = ji64(root, "commitIndex", m.commit_index);
+        let sidx = ji64(root, "stagedIndex", cidx);
+        let sterm = ji64(root, "stagedTerm", rterm);
         let pidx = ji64(root, "prevIndex", -1);
         let lterm_applied = ji64(root, "lastAppliedTerm", rterm);
         let pcsv = jstr(root, "peersCsv");
@@ -1115,37 +1248,91 @@ fn handle_raft_rpc(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path
         if rterm > m.term { m.voted_for = ""; }
         m.term = rterm;
         m.role = "follower";
+        m.lease_until_ms = 0;
         if lname.len > 0 { m.leader_name = kboot_ddd::clip(lname, 63); }
         if lurl.len > 0 { m.leader_url = kboot_ddd::clip(lurl, 127); }
         if pcsv.len > 0 { m.peers_csv = kboot_ddd::clip(pcsv, 1023); }
         m.last_hb_ms = kboot_ddd::now_ms();
         var ok = true;
+        var sp: u8[>..] = [];
+        staged_snap_path(data_dir, sp);
         if delta_b64.len > 0 {
-            if pidx == m.last_applied && decode_and_apply_delta(db, data_dir, delta_b64) {
-                m.commit_index = cidx;
-                m.last_applied = cidx;
-                m.last_applied_term = lterm_applied;
-                m.last_rv = schema::current_rv(db);
-                m.delta_applied += 1;
+            var dbuf: u8[>..] = [];
+            if pidx == m.last_applied && decode_delta_to_buf(data_dir, delta_b64, dbuf) {
+                if sidx > cidx {
+                    // Phase 1: durably stage image WITHOUT advancing commit_index or mutating live state.db!
+                    ok = write_raft_file_0600(sp[..], dbuf[..]);
+                    if ok {
+                        m.staged_index = sidx;
+                        m.staged_term = sterm;
+                        m.staged_self = false;
+                        m.delta_applied += 1;
+                    }
+                } else {
+                    ok = apply_raw_db_image(db, data_dir, dbuf[..]);
+                    if ok {
+                        m.commit_index = cidx;
+                        m.last_applied = cidx;
+                        m.last_applied_term = lterm_applied;
+                        if cidx >= m.staged_index {
+                            let _ = write_raft_file_0600(sp[..], dbuf[..]);
+                            m.staged_index = cidx;
+                            m.staged_term = lterm_applied;
+                            m.staged_self = false;
+                        }
+                        m.last_rv = schema::current_rv(db);
+                        m.delta_applied += 1;
+                    }
+                }
             } else {
                 ok = false;
             }
-        } else if snap_b64.len > 0 && (cidx > m.last_applied || lterm_applied > m.last_applied_term || rterm > old_term) {
-            ok = decode_and_apply_snapshot(db, data_dir, snap_b64);
-            if ok {
-                m.commit_index = cidx;
-                m.last_applied = cidx;
-                m.last_applied_term = lterm_applied;
-                m.last_rv = schema::current_rv(db);
-                m.snap_applied += 1;
+        } else if snap_b64.len > 0 {
+            if sidx > cidx {
+                // Phase 1 full snapshot fallback: stage to .raft-staged.db without advancing commit_index!
+                ok = decode_gz_b64_to_file(snap_b64, sp[..], "");
+                if ok {
+                    m.staged_index = sidx;
+                    m.staged_term = sterm;
+                    m.staged_self = false;
+                    m.snap_applied += 1;
+                }
+            } else if cidx > m.last_applied || lterm_applied > m.last_applied_term || rterm > old_term {
+                ok = decode_and_apply_snapshot(db, data_dir, snap_b64);
+                if ok {
+                    m.commit_index = cidx;
+                    m.last_applied = cidx;
+                    m.last_applied_term = lterm_applied;
+                    if cidx >= m.staged_index {
+                        m.staged_index = cidx;
+                        m.staged_term = lterm_applied;
+                        m.staged_self = false;
+                    }
+                    m.last_rv = schema::current_rv(db);
+                    m.snap_applied += 1;
+                }
             }
-        } else if delta_b64.len == 0 && snap_b64.len == 0 {
-            // Heartbeat: only update commit_index when local state already covers cidx.
-            if cidx <= m.last_applied { m.commit_index = cidx; }
+        } else {
+            // Phase 2 commit push or Heartbeat: apply staged image strictly up to proved bound.
+            let eff_staged = if m.staged_index >= m.commit_index { m.staged_index } else { m.commit_index };
+            let next_c = if eff_staged >= 0 && cidx >= 0 && m.commit_index >= 0 {
+                raft_ctx::raft_follower_commit_bound(eff_staged, cidx, m.commit_index)
+            } else { m.commit_index };
+            if next_c > m.commit_index && next_c == m.staged_index && file_exists(sp[..]) {
+                if apply_staged_to_live(db, data_dir) {
+                    m.commit_index = next_c;
+                    m.last_applied = next_c;
+                    m.last_applied_term = lterm_applied;
+                    m.staged_self = false;
+                    m.last_rv = schema::current_rv(db);
+                } else {
+                    ok = false;
+                }
+            }
         }
         if !persist_meta(data_dir, m) { ok = false; }
         var out: u8[>..] = [];
-        format(out, "{\"ok\":", if ok { "true" } else { "false" }, ",\"term\":", m.term, ",\"applied\":", m.last_applied, "}");
+        format(out, "{\"ok\":", if ok { "true" } else { "false" }, ",\"term\":", m.term, ",\"staged\":", m.staged_index, ",\"applied\":", m.last_applied, "}");
         kboot_http::resp_json(resp, 200, out[..]);
         return true;
     }
@@ -1155,8 +1342,11 @@ fn handle_raft_rpc(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path
         let ccommit = ji64(root, "lastCommitIndex", 0);
         let cterm = ji64(root, "lastAppliedTerm", m.last_applied_term);
         let now_ms = kboot_ddd::now_ms();
-        let active_leader = m.role[..] == "leader" || (m.leader_name.len > 0 && now_ms - m.last_hb_ms < 1000);
-        let up_to_date = raft_ctx::candidate_log_up_to_date(cterm, ccommit, m.last_applied_term, m.last_applied);
+        let active_leader = (m.role[..] == "leader" && (m.lease_until_ms == 0 || now_ms < m.lease_until_ms)) ||
+                            (m.leader_name.len > 0 && now_ms - m.last_hb_ms < 1000);
+        let loc_idx = if m.staged_index > m.last_applied { m.staged_index } else { m.last_applied };
+        let loc_term = if m.staged_index > m.last_applied { m.staged_term } else { m.last_applied_term };
+        let up_to_date = raft_ctx::candidate_log_up_to_date(cterm, ccommit, loc_term, loc_idx);
         let granted = !active_leader && next_term > m.term && up_to_date && cname.len > 0;
         var out: u8[>..] = [];
         format(out, "{\"preVoteGranted\":", if granted { "true" } else { "false" }, ",\"term\":", m.term, "}");
@@ -1164,9 +1354,6 @@ fn handle_raft_rpc(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path
         return true;
     }
     if req.path[..] == "/_k3s/raft/enc-sync" {
-        if secret_cipher::external_keys() {
-            kboot_http::resp_json(resp,403,"{}"); return true;
-        }
         if m.role[..] != "leader" {
             kboot_http::resp_json(resp, 409, "{\"error\":\"not leader\"}");
             return true;
@@ -1178,14 +1365,21 @@ fn handle_raft_rpc(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path
                 kboot_http::resp_json(resp, 404, "{\"error\":\"no enc state\"}");
                 return true;
             }
+            // When external KEK is configured, NEVER transmit plaintext DEKs over RPC — send wrapped DEKs!
+            var wire_pk: u8[>..] = []; var wire_prev: u8[>..] = [];
+            if !secret_cipher::store_key(cur.primary_key_id[..], cur.primary_key[..], wire_pk) ||
+               !secret_cipher::store_key(cur.prev_key_id[..], cur.prev_key[..], wire_prev) {
+                kboot_http::resp_json(resp, 500, "{\"error\":\"wrap enc state failed\"}");
+                return true;
+            }
             var out: u8[>..] = [];
             format(out, "{\"enabled\":", if cur.enabled { "true" } else { "false" }, ",\"stage\":");
             json::format_string(out, cur.stage[..]);
             out.append(",\"provider\":"); json::format_string(out, cur.provider[..]);
             out.append(",\"primaryKeyId\":"); json::format_string(out, cur.primary_key_id[..]);
-            out.append(",\"primaryKey\":"); json::format_string(out, cur.primary_key[..]);
+            out.append(",\"primaryKey\":"); json::format_string(out, wire_pk[..]);
             out.append(",\"prevKeyId\":"); json::format_string(out, cur.prev_key_id[..]);
-            out.append(",\"prevKey\":"); json::format_string(out, cur.prev_key[..]);
+            out.append(",\"prevKey\":"); json::format_string(out, wire_prev[..]);
             out.push('}');
             kboot_http::resp_json(resp, 200, out[..]);
             return true;
@@ -1198,24 +1392,51 @@ fn handle_raft_rpc(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path
             }
             let en, eok = json::as_bool(json::member(root, "enabled"));
             if eok { cur.enabled = en; }
+            if secret_cipher::external_keys() && !cur.enabled {
+                kboot_http::resp_json(resp, 403, "{\"error\":\"external KEK forbids disabling encryption\"}");
+                return true;
+            }
             let stg = jstr(root, "stage");
             if stg.len > 0 { cur.stage = kboot_ddd::clip(stg, 31); }
             let prv = jstr(root, "provider");
             if prv.len > 0 { cur.provider = kboot_ddd::clip(prv, 31); }
             let pkid = jstr(root, "primaryKeyId");
             if pkid.len > 0 { cur.primary_key_id = kboot_ddd::clip(pkid, 31); }
-            let pk = jstr(root, "primaryKey");
-            if pk.len > 0 { cur.primary_key = kboot_ddd::clip(pk, 127); }
+            let pk_in = jstr(root, "primaryKey");
+            if pk_in.len > 0 {
+                if secret_cipher::external_keys() {
+                    var unwrapped: u8[>..] = [];
+                    if !secret_cipher::open_key(cur.primary_key_id[..], pk_in, unwrapped) {
+                        kboot_http::resp_json(resp, 403, "{\"error\":\"wrapped primaryKey rejected by external KEK\"}");
+                        return true;
+                    }
+                    cur.primary_key = kboot_ddd::clip(unwrapped[..], 127);
+                } else {
+                    cur.primary_key = kboot_ddd::clip(pk_in, 127);
+                }
+            }
             cur.prev_key_id = kboot_ddd::clip(jstr(root, "prevKeyId"), 31);
-            cur.prev_key = kboot_ddd::clip(jstr(root, "prevKey"), 127);
+            let prev_in = jstr(root, "prevKey");
+            if prev_in.len > 0 && secret_cipher::external_keys() {
+                var unwrapped_p: u8[>..] = [];
+                if !secret_cipher::open_key(cur.prev_key_id[..], prev_in, unwrapped_p) {
+                    kboot_http::resp_json(resp, 403, "{\"error\":\"wrapped prevKey rejected by external KEK\"}");
+                    return true;
+                }
+                cur.prev_key = kboot_ddd::clip(unwrapped_p[..], 127);
+            } else {
+                cur.prev_key = kboot_ddd::clip(prev_in, 127);
+            }
             let apply_v, apply_ok = json::as_bool(json::member(root, "apply"));
             var cnt: i64 = 0;
             if apply_ok && apply_v {
+                let _ = schema::secure_secret_rewrite(db);
                 let aerr = enterprise_service::cmd_apply_enc_state(db, cur, cnt);
                 if kboot_ddd::is_err(aerr) {
                     kboot_http::resp_json(resp, 500, "{\"error\":\"apply enc failed\"}");
                     return true;
                 }
+                let _ = schema::truncate_secret_wal(db);
             } else {
                 let serr = enterprise_service::cmd_save_enc_state(db, cur);
                 if kboot_ddd::is_err(serr) {
@@ -1228,7 +1449,10 @@ fn handle_raft_rpc(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path
             if nname.len > 0 && ehash.len > 0 {
                 let _ = enterprise_service::cmd_upsert_enc_node_hash(db, nname, ehash);
             }
-            let _ = replicate_to_quorum(db, data_dir, ca_cert_path, true);
+            if !replicate_to_quorum(db, data_dir, ca_cert_path, true) {
+                kboot_http::resp_json(resp, 503, "{\"error\":\"failed replicating enc-sync to raft quorum\"}");
+                return true;
+            }
             var out: u8[>..] = [];
             format(out, "{\"ok\":true,\"count\":", cnt, "}");
             kboot_http::resp_json(resp, 200, out[..]);
@@ -1241,7 +1465,10 @@ fn handle_raft_rpc(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path
             return true;
         }
         let _ = enterprise_service::cmd_upsert_enc_node_hash(db, nname, ehash);
-        let _ = replicate_to_quorum(db, data_dir, ca_cert_path, true);
+        if !replicate_to_quorum(db, data_dir, ca_cert_path, true) {
+            kboot_http::resp_json(resp, 503, "{\"error\":\"failed replicating enc hash to raft quorum\"}");
+            return true;
+        }
         kboot_http::resp_json(resp, 200, "{\"ok\":true}");
         return true;
     }
@@ -1257,7 +1484,10 @@ fn handle_raft_rpc(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path
             return true;
         }
         let _ = enterprise_service::cmd_upsert_enc_node_hash(db, nname, ehash);
-        let _ = replicate_to_quorum(db, data_dir, ca_cert_path, true);
+        if !replicate_to_quorum(db, data_dir, ca_cert_path, true) {
+            kboot_http::resp_json(resp, 503, "{\"error\":\"failed replicating enc hash to raft quorum\"}");
+            return true;
+        }
         kboot_http::resp_json(resp, 200, "{\"ok\":true}");
         return true;
     }
@@ -1271,15 +1501,30 @@ fn handle_raft_rpc(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path
             kboot_http::resp_json(resp, 400, "{\"error\":\"invalid member name\"}");
             return true;
         }
+        let gate, gate_error = kboot_orm::db_open_sqlite(str(data_dir,"/.raft-repl.lock"));
+        if kboot_ddd::is_err(gate_error) {
+            kboot_http::resp_json(resp,503,"{\"error\":\"membership unavailable\"}");
+            return true;
+        }
+        defer kboot_orm::db_close(gate);
+        if kboot_ddd::is_err(kboot_orm::db_exec(gate,"PRAGMA busy_timeout=5000; BEGIN IMMEDIATE")) ||
+           !load_meta(data_dir,m) || !m.enabled || m.role[..] != "leader" {
+            kboot_http::resp_json(resp,503,"{\"error\":\"membership unavailable\"}");
+            return true;
+        }
+        defer { let _ = kboot_orm::db_exec(gate, "COMMIT"); }
+        // Capture OLD peer set BEFORE deletion so minority partitions CANNOT shrink quorum!
+        let old_peers_csv = m.peers_csv;
         if !enterprise_service::cmd_delete_cluster_member(db, target) {
             kboot_http::resp_json(resp, 404, "{\"error\":\"member not found\"}");
             return true;
         }
         sync_peers_from_db(db, m);
-        if !save_meta(data_dir, m) || !replicate_to_quorum(db, data_dir, ca_cert_path, true) {
-            kboot_http::resp_json(resp, 503, "{\"error\":\"failed committing membership removal to quorum\"}");
+        if !replicate_locked(db, data_dir, ca_cert_path, true, 0, 0, old_peers_csv[..], m.peers_csv[..], true) {
+            kboot_http::resp_json(resp, 503, "{\"error\":\"failed committing membership removal to old quorum\"}");
             return true;
         }
+        let _ = load_meta(data_dir, m);
         var out: u8[>..] = [];
         out.append("{\"removed\":"); json::format_string(out, target);
         out.append(",\"peersCsv\":"); json::format_string(out, m.peers_csv[..]);
@@ -1298,8 +1543,11 @@ fn handle_raft_rpc(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path
                 m.term = rterm;
                 m.voted_for = "";
                 m.role = "follower";
+                m.lease_until_ms = 0;
             }
-            let up_to_date = raft_ctx::candidate_log_up_to_date(cterm, ccommit, m.last_applied_term, m.last_applied);
+            let loc_idx = if m.staged_index > m.last_applied { m.staged_index } else { m.last_applied };
+            let loc_term = if m.staged_index > m.last_applied { m.staged_term } else { m.last_applied_term };
+            let up_to_date = raft_ctx::candidate_log_up_to_date(cterm, ccommit, loc_term, loc_idx);
             if (m.voted_for.len == 0 || m.voted_for[..] == cname) && up_to_date && cname.len > 0 {
                 m.voted_for = kboot_ddd::clip(cname, 63);
                 m.last_hb_ms = kboot_ddd::now_ms();
@@ -1316,15 +1564,40 @@ fn handle_raft_rpc(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path
     return true;
 }
 
-// Background Raft heartbeat, PreVote anti-disruption & leader election tick.
+fn step_down_on_lease_expiry(data_dir: const u8[:], expect_term: i64) {
+    if g_meta_mutex.h == 0 { return; }
+    sync::mutex_lock(g_meta_mutex);
+    defer sync::mutex_unlock(g_meta_mutex);
+    var cur = RaftMeta { .. };
+    if !load_meta(data_dir, cur) || !cur.enabled || cur.role[..] != "leader" || cur.term != expect_term { return; }
+    let now = kboot_ddd::now_ms();
+    if cur.lease_until_ms > 0 && now < cur.lease_until_ms { return; }
+    cur.role = "follower";
+    cur.leader_name = "";
+    cur.leader_url = "";
+    cur.lease_until_ms = 0;
+    let _ = persist_meta(data_dir, cur);
+    write_stderr(str("k3s raft: leader ", cur.self_name[..], " lease expired in term ", cur.term, ", stepping down to follower\n"));
+}
+
+// Background Raft heartbeat, PreVote anti-disruption, leader lease step-down & leader election tick.
 fn tick(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path: const u8[:], now_ms: i64) {
     var m = RaftMeta { .. };
     if !load_meta(data_dir, m) || !m.enabled { return; }
     if m.role[..] == "leader" {
+        var peers: RaftPeer[>..] = [];
+        parse_peers(m.peers_csv[..], peers);
         let cur_rv = schema::current_rv(db);
         let dirty = cur_rv != m.last_rv;
-        if dirty || now_ms - m.last_hb_ms >= 500 {
-            let _ = replicate_to_quorum(db, data_dir, ca_cert_path, dirty);
+        let lease_due = peers.len > 1 && m.lease_until_ms > 0 && now_ms >= m.lease_until_ms;
+        if dirty || lease_due || now_ms - m.last_hb_ms >= 500 {
+            let ok = replicate_to_quorum(db, data_dir, ca_cert_path, dirty);
+            if !ok && peers.len > 1 {
+                let after_ms = kboot_ddd::now_ms();
+                if (m.lease_until_ms > 0 && after_ms >= m.lease_until_ms) || (after_ms - m.last_hb_ms >= 1500) {
+                    step_down_on_lease_expiry(data_dir, m.term);
+                }
+            }
         }
         return;
     }
@@ -1336,12 +1609,14 @@ fn tick(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path: const u8[
     parse_peers(m.peers_csv[..], peers);
     upsert_peer(peers, m.self_name[..], m.self_url[..]);
     let needed = quorum_size(peers.len);
+    let cand_idx = if m.staged_index > m.last_applied { m.staged_index } else { m.last_applied };
+    let cand_term = if m.staged_index > m.last_applied { m.staged_term } else { m.last_applied_term };
 
     // Phase 1: PreVote (does NOT bump term or disrupt healthy cluster when partitioned node reconnects)
     var pv_body: u8[>..] = [];
     format(pv_body, "{\"nextTerm\":", m.term + 1, ",\"candidateName\":");
     json::format_string(pv_body, m.self_name[..]);
-    format(pv_body, ",\"lastCommitIndex\":", m.last_applied, ",\"lastAppliedTerm\":", m.last_applied_term, "}");
+    format(pv_body, ",\"lastCommitIndex\":", cand_idx, ",\"lastAppliedTerm\":", cand_term, "}");
     var pre_votes: i64 = 1;
     for i in peers.len {
         if peers[i].name[..] == m.self_name[..] { continue; }
@@ -1365,8 +1640,6 @@ fn tick(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path: const u8[
         }
     }
     if pre_votes < needed {
-        // Never refresh last_hb_ms on a failed PreVote: doing so makes this follower falsely
-        // believe a leader is still alive and deny PreVotes from a more up-to-date peer.
         return;
     }
 
@@ -1375,6 +1648,7 @@ fn tick(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path: const u8[
     m.term += 1;
     m.role = "candidate";
     m.voted_for = m.self_name;
+    m.lease_until_ms = 0;
     m.last_hb_ms = now_ms;
     if !publish_campaign(data_dir,campaign,m,true) { return; }
 
@@ -1383,7 +1657,7 @@ fn tick(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path: const u8[
     json::format_string(vbody, m.self_name[..]);
     vbody.append(",\"candidateUrl\":");
     json::format_string(vbody, m.self_url[..]);
-    format(vbody, ",\"lastCommitIndex\":", m.last_applied, ",\"lastAppliedTerm\":", m.last_applied_term, "}");
+    format(vbody, ",\"lastCommitIndex\":", cand_idx, ",\"lastAppliedTerm\":", cand_term, "}");
 
     var votes: i64 = 1; // Self vote
     for i in peers.len {
@@ -1411,13 +1685,25 @@ fn tick(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path: const u8[
     }
     if votes >= needed {
         let candidate = m;
+        let has_inherited = m.staged_index > m.commit_index;
         m.role = "leader";
         m.leader_name = m.self_name;
         m.leader_url = m.self_url;
+        m.lease_until_ms = kboot_ddd::now_ms() + LEADER_LEASE_MS;
         m.last_hb_ms = kboot_ddd::now_ms();
+        if has_inherited { m.staged_term = m.term; m.staged_self = false; }
         if !publish_campaign(data_dir,candidate,m,false) { return; }
         write_stderr(str("k3s raft: node ", m.self_name[..], " elected LEADER for term ", m.term, " (votes=", votes, "/", peers.len, ")\n"));
-        let _ = replicate_to_quorum(db, data_dir, ca_cert_path, true);
+        // If we inherited an uncommitted staged entry from a prior term, restore and replicate it
+        // in our new term without rolling it back (it may already have been committed by the prior leader).
+        if has_inherited {
+            var sp_inh: u8[>..] = [];
+            staged_snap_path(data_dir, sp_inh);
+            if file_exists(sp_inh[..]) {
+                let _ = apply_staged_to_live(db, data_dir);
+            }
+        }
+        let _ = replicate_to_quorum(db, data_dir, ca_cert_path, true, !has_inherited);
     }
 }
 
@@ -1490,17 +1776,25 @@ fn fetch_leader_enc_state(data_dir: const u8[:], ca_cert_path: const u8[:], out:
     let root, perr = json::parse(resp[..], nodes, buf);
     if perr.len > 0 || !root { return false; }
     let en, eok = json::as_bool(json::member(root, "enabled"));
-    let pk = jstr(root, "primaryKey");
-    if pk.len < 16 { return false; }
+    let stg_c: u8[..31] = kboot_ddd::clip(jstr(root, "stage"), 31);
+    let prv_c: u8[..31] = kboot_ddd::clip(jstr(root, "provider"), 31);
+    let pkid_c: u8[..31] = kboot_ddd::clip(jstr(root, "primaryKeyId"), 31);
+    let prev_kid_c: u8[..31] = kboot_ddd::clip(jstr(root, "prevKeyId"), 31);
+    let pk_wire_c: u8[..320] = kboot_ddd::clip(jstr(root, "primaryKey"), 320);
+    let prev_wire_c: u8[..320] = kboot_ddd::clip(jstr(root, "prevKey"), 320);
+    var pk_raw: u8[>..] = [];
+    if !secret_cipher::open_key(pkid_c[..], pk_wire_c[..], pk_raw) || pk_raw.len < 16 { return false; }
+    var prev_raw: u8[>..] = [];
+    if prev_wire_c.len > 0 && !secret_cipher::open_key(prev_kid_c[..], prev_wire_c[..], prev_raw) { return false; }
     out = enterprise_service::EncStateRecord {
         exists: true,
         enabled: eok && en,
-        stage: kboot_ddd::clip(jstr(root, "stage"), 31),
-        provider: kboot_ddd::clip(jstr(root, "provider"), 31),
-        primary_key_id: kboot_ddd::clip(jstr(root, "primaryKeyId"), 31),
-        primary_key: kboot_ddd::clip(pk, 127),
-        prev_key_id: kboot_ddd::clip(jstr(root, "prevKeyId"), 31),
-        prev_key: kboot_ddd::clip(jstr(root, "prevKey"), 127),
+        stage: stg_c,
+        provider: prv_c,
+        primary_key_id: pkid_c,
+        primary_key: kboot_ddd::clip(pk_raw[..], 127),
+        prev_key_id: prev_kid_c,
+        prev_key: kboot_ddd::clip(prev_raw[..], 127),
     };
     return true;
 }
@@ -1509,15 +1803,20 @@ fn push_enc_state_to_leader(data_dir: const u8[:], ca_cert_path: const u8[:],
                             st: const enterprise_service::EncStateRecord&, apply: bool,
                             node_name: const u8[:], hash: const u8[:], cnt_out: i64&) -> bool {
     cnt_out = 0;
+    var wire_pk: u8[>..] = []; var wire_prev: u8[>..] = [];
+    if !secret_cipher::store_key(st.primary_key_id[..], st.primary_key[..], wire_pk) ||
+       !secret_cipher::store_key(st.prev_key_id[..], st.prev_key[..], wire_prev) {
+        return false;
+    }
     var body: u8[>..] = [];
     format(body, "{\"action\":\"set-state\",\"enabled\":", if st.enabled { "true" } else { "false" },
            ",\"apply\":", if apply { "true" } else { "false" }, ",\"stage\":");
     json::format_string(body, st.stage[..]);
     body.append(",\"provider\":"); json::format_string(body, st.provider[..]);
     body.append(",\"primaryKeyId\":"); json::format_string(body, st.primary_key_id[..]);
-    body.append(",\"primaryKey\":"); json::format_string(body, st.primary_key[..]);
+    body.append(",\"primaryKey\":"); json::format_string(body, wire_pk[..]);
     body.append(",\"prevKeyId\":"); json::format_string(body, st.prev_key_id[..]);
-    body.append(",\"prevKey\":"); json::format_string(body, st.prev_key[..]);
+    body.append(",\"prevKey\":"); json::format_string(body, wire_prev[..]);
     body.append(",\"nodeName\":"); json::format_string(body, node_name);
     body.append(",\"hash\":"); json::format_string(body, hash);
     body.push('}');
@@ -1538,6 +1837,51 @@ fn report_enc_hash_to_leader(data_dir: const u8[:], ca_cert_path: const u8[:], n
     let _ = call_leader_enc_rpc(data_dir, ca_cert_path, body[..], true, resp);
 }
 
+struct RaftFollowerAgentStop { stop: bool = true, }
+
+// Isolated OS thread for Raft Follower kubelet/agent reconciliation so blocking image pulls,
+// initContainers, or preStop hooks NEVER stall raft_bg_loop heartbeats or elections.
+thread_fn raft_follower_agent_loop(data_dir: u8[], ca_cert_path: u8[],
+                                   node_name: u8[], node_ip: u8[], node_ip6: u8[],
+                                   local_kport: i32, rt: cri_runtime::RuntimeClient) {
+    var next_trim_ms: i64 = 0;
+    loop {
+        let _, stopped = qpoll<RaftFollowerAgentStop>();
+        if stopped { return; }
+        let now = kboot_ddd::now_ms();
+        if !is_leader_or_standalone(data_dir[..]) {
+            var rm = RaftMeta { .. };
+            if load_meta(data_dir[..], rm) && rm.leader_url.len > 0 {
+                var lhost: u8[>..] = [];
+                var lport: i32 = 6443;
+                if tls_pki::parse_https_url(rm.leader_url[..], lhost, lport) {
+                    let acfg = agent_service::AgentConfig {
+                        server_host: kboot_ddd::clip(lhost[..], 127),
+                        node_ip: kboot_ddd::clip(node_ip[..], 63),
+                        node_ip6: kboot_ddd::clip(node_ip6[..], 63),
+                        server_port: lport,
+                        ca_cert_path: kboot_ddd::clip(ca_cert_path[..], 255),
+                        token: rm.cluster_secret,
+                        node_name: kboot_ddd::clip(node_name[..], 63),
+                        kubelet_port: local_kport,
+                        ..
+                    };
+                    var nuid: u8[>..] = [];
+                    let hst = agent_service::heartbeat_node(acfg, rt, nuid);
+                    if (hst == 200 || hst == 201) && nuid.len > 0 {
+                        let _ = agent_service::sync_agent_once(acfg, rt, nuid[..]);
+                    }
+                }
+            }
+        }
+        if next_trim_ms == 0 || now >= next_trim_ms {
+            let _ = trim_memory();
+            next_trim_ms = now + 60000;
+        }
+        sleep_ms(300);
+    }
+}
+
 thread_fn raft_bg_loop(db_path: u8[], data_dir: u8[], ca_cert_path: u8[],
                        node_name: u8[], node_ip: u8[], node_ip6: u8[], local_kport: i32,
                        disable_agent: bool, rt: cri_runtime::RuntimeClient,
@@ -1545,10 +1889,12 @@ thread_fn raft_bg_loop(db_path: u8[], data_dir: u8[], ca_cert_path: u8[],
     var bg_db, oerr = kboot_orm::db_open_sqlite(db_path[..]);
     if kboot_ddd::is_err(oerr) { return; }
     defer kboot_orm::db_close(bg_db);
+    let _ = schema::configure_connection(bg_db, 512);
     var next_agent_ms: i64 = 0;
     var next_cp_ms: i64 = 0;
     var next_sync_ms: i64 = 0;
     var next_enc_ms: i64 = 0;
+    var next_trim_ms: i64 = 0;
     loop {
         let _, stopped = qpoll<RaftBgStop>();
         if stopped { return; }
@@ -1578,31 +1924,12 @@ thread_fn raft_bg_loop(db_path: u8[], data_dir: u8[], ca_cert_path: u8[],
             }
             next_enc_ms = kboot_ddd::now_ms() + 1500;
         }
-        if !is_leader_or_standalone(data_dir[..]) && (now >= next_agent_ms || (drive_cp && now >= next_cp_ms) || (disable_etcd && now >= next_sync_ms)) {
+        if !is_leader_or_standalone(data_dir[..]) && ((drive_cp && now >= next_cp_ms) || (disable_etcd && now >= next_sync_ms)) {
             var rm = RaftMeta { .. };
             if load_meta(data_dir[..], rm) && rm.leader_url.len > 0 {
                 var lhost: u8[>..] = [];
                 var lport: i32 = 6443;
                 if tls_pki::parse_https_url(rm.leader_url[..], lhost, lport) {
-                    if !disable_agent && now >= next_agent_ms {
-                        let acfg = agent_service::AgentConfig {
-                            server_host: kboot_ddd::clip(lhost[..], 127),
-                            node_ip: kboot_ddd::clip(node_ip[..], 63),
-                            node_ip6: kboot_ddd::clip(node_ip6[..], 63),
-                            server_port: lport,
-                            ca_cert_path: kboot_ddd::clip(ca_cert_path[..], 255),
-                            token: rm.cluster_secret,
-                            node_name: kboot_ddd::clip(node_name[..], 63),
-                            kubelet_port: local_kport,
-                            ..
-                        };
-                        var nuid: u8[>..] = [];
-                        let hst = agent_service::heartbeat_node(acfg, rt, nuid);
-                        if (hst == 200 || hst == 201) && nuid.len > 0 {
-                            let _ = agent_service::sync_agent_once(acfg, rt, nuid[..]);
-                        }
-                        next_agent_ms = kboot_ddd::now_ms() + 300;
-                    }
                     if drive_cp && now >= next_cp_ms {
                         var rst: i32 = 0; var rbody: u8[>..] = [];
                         let _ = tls_pki::https_request(lhost[..], lport, ca_cert_path[..], "POST", "/k3s/reconcile?force=1", rm.cluster_secret[..], "{}", rst, rbody, "X-Raft-Forwarded: 1\r\n", 4000);
@@ -1614,6 +1941,11 @@ thread_fn raft_bg_loop(db_path: u8[], data_dir: u8[], ca_cert_path: u8[],
                     }
                 }
             }
+        }
+        if next_trim_ms == 0 || now >= next_trim_ms {
+            schema::shrink_conn_memory(bg_db);
+            let _ = trim_memory();
+            next_trim_ms = now + 60000;
         }
         sleep_ms(120);
     }
@@ -1646,6 +1978,7 @@ thread_fn raft_replicate_once_thread(ch: channel::ByteChannel, db_path: u8[], da
     var rdb, oerr = kboot_orm::db_open_sqlite(db_path[..]);
     var ok = false;
     if !kboot_ddd::is_err(oerr) {
+        let _ = schema::configure_connection(rdb, 512);
         ok = replicate_to_quorum(rdb, data_dir[..], ca_cert_path[..], send_snap);
         kboot_orm::db_close(rdb);
     }
@@ -1673,12 +2006,13 @@ thread_fn raft_forward_thread(ch: channel::ByteChannel, lhost: u8[], lport: i32,
     var st: i32 = 0;
     var fresp: u8[>..] = [];
     let err = tls_pki::https_request(lhost[..], lport, ca_cert_path[..], method[..], full_path[..], bearer[..], body[..], st, fresp, xhdrs[..], 10000);
-    if !kboot_ddd::is_err(err) && st >= 200 && st < 300 && data_dir.len > 0 {
+    if !kboot_ddd::is_err(err) && st >= 200 && st < 300 && data_dir.len > 0 && method[..] != "GET" {
         var fm = RaftMeta { .. };
         if load_meta(data_dir[..], fm) && fm.enabled && fm.role[..] != "leader" {
             let fdbp = str(data_dir[..], "/state.db");
             var fdb, oerr = kboot_orm::db_open_sqlite(fdbp[..]);
             if !kboot_ddd::is_err(oerr) {
+                let _ = schema::configure_connection(fdb, 512);
                 let _ = pull_snapshot_from_leader(fdb, data_dir[..], ca_cert_path[..], lhost[..], lport, fm);
                 kboot_orm::db_close(fdb);
             }
@@ -1686,7 +2020,7 @@ thread_fn raft_forward_thread(ch: channel::ByteChannel, lhost: u8[], lport: i32,
     }
     var packed: u8[>..] = [];
     if kboot_ddd::is_err(err) || st == 0 {
-        packed.append("503\n{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"status\":\"Failure\",\"message\":\"failed forwarding write to raft leader\",\"code\":503}");
+        packed.append("503\n{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"status\":\"Failure\",\"message\":\"failed forwarding request to raft leader\",\"code\":503}");
     } else {
         format(packed, st, "\n");
         packed.append(fresp[..]);
@@ -1695,14 +2029,15 @@ thread_fn raft_forward_thread(ch: channel::ByteChannel, lhost: u8[], lport: i32,
     channel::close(ch);
 }
 
-// Non-blocking Follower->Leader write forwarder split into sync start + async await + sync finish.
+// Non-blocking Follower->Leader forwarder for writes AND linearizable reads (allow_get=true).
 // Returns: 0 = not forwarded, 1 = immediate error written to resp, 2 = spawned OS thread (caller awaits `ch`).
 fn start_forward_mutation(data_dir: const u8[:], ca_cert_path: const u8[:],
                           tls_internal_secret: const u8[:],
                           req: const kboot_http::RequestSync&, resp: kboot_http::ResponseSync&,
-                          ch: channel::ByteChannel, tid_out: i64&) -> i32 {
+                          ch: channel::ByteChannel, tid_out: i64&, allow_get: bool = false) -> i32 {
     tid_out = -1;
-    if data_dir.len == 0 || req.method[..] == "GET" || req.method[..] == "HEAD" || req.method[..] == "OPTIONS" { return 0; }
+    if data_dir.len == 0 || req.method[..] == "HEAD" || req.method[..] == "OPTIONS" { return 0; }
+    if req.method[..] == "GET" && !allow_get { return 0; }
     if starts_with(req.path[..], "/_k3s/") || ends_with(req.path[..], "/selfsubjectaccessreviews") { return 0; }
     if kboot_http::req_header(req, "X-Raft-Forwarded") == "1" { return 0; }
     let ah = kboot_http::req_header(req, "Authorization");

@@ -177,7 +177,7 @@ fn main() {
     assert(!kboot_ddd::is_err(enterprise_service::cmd_save_enc_state(db,keys,true)));
     var sec = config_ctx::SecretAggregate { .. };
     assert(!kboot_ddd::is_err(apiserver_service::cmd_write_secret(db, hub, "work", "db-creds", "Opaque", "{\"PASS\":\"topsecret777\"}", corr, sec)));
-    assert(find(sec.encrypted_blob[..], "topsecret777") < 0 && starts_with(sec.encrypted_blob[..], "k3s:enc:v1:k1:"));
+    assert(find(sec.encrypted_blob[..], "topsecret777") < 0 && starts_with(sec.encrypted_blob[..], "k3s:enc:v2:k1:"));
 
     var sec_meta = config_ctx::SecretAggregate { .. };
     var dec: u8[>..] = [];

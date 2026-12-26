@@ -15,10 +15,25 @@ let ENVELOPE_PREFIX: const u8[:] = "k3s:enc:v1:";
 let ENVELOPE_V2_PREFIX: const u8[:] = "k3s:enc:v2:";
 let PLAIN_PREFIX: const u8[:] = "k3s:plain:v1:";
 
+// Default to ChaCha20-Poly1305 AEAD+AAD (k3s:enc:v2); opt back into v1 only if explicitly requested.
 fn use_aead_v2() -> bool {
     var mode: u8[>..] = [];
-    if !env("K3S_SECRET_CIPHER", mode) || mode.len == 0 { return false; }
-    return mode[..] == "v2" || mode[..] == "aead-v2" || mode[..] == "chacha20-poly1305";
+    if env("K3S_SECRET_CIPHER", mode) && (mode[..] == "v1" || mode[..] == "legacy-v1") {
+        return false;
+    }
+    return true;
+}
+
+var g_reject_v1: bool = false;
+
+fn set_reject_v1(reject: bool) {
+    g_reject_v1 = reject;
+}
+
+fn reject_v1_enabled() -> bool {
+    if g_reject_v1 { return true; }
+    var v: u8[>..] = [];
+    return env("K3S_SECRETS_ENCRYPTION_REJECT_V1", v) && (v[..] == "1" || v[..] == "true");
 }
 
 fn build_secret_aad(ns: const u8[:], name: const u8[:], secret_type: const u8[:], out: u8[>..]&) {
@@ -263,6 +278,9 @@ fn decrypt_secret_with_fallback(primary_key: const u8[:], primary_kid: const u8[
             return decrypt_secret_v2(prev_key, prev_kid, envelope, aad, out);
         }
         return e1;
+    }
+    if reject_v1_enabled() {
+        return kboot_ddd::err_unauthorized("legacy k3s:enc:v1 secret envelopes are rejected (--secrets-encryption-reject-v1)");
     }
     let e1 = decrypt_secret(primary_key, primary_kid, envelope, out);
     if !kboot_ddd::is_err(e1) { return e1; }

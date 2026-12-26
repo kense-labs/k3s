@@ -177,6 +177,20 @@ fn append_env(raw: const u8[:], out: u8[>..]&) {
     out.push(']');
 }
 
+fn baseline_cap_allowed(cap: const u8[:]) -> bool {
+    return cap == "AUDIT_WRITE" || cap == "CHOWN" || cap == "DAC_OVERRIDE" || cap == "FOWNER" ||
+           cap == "FSETID" || cap == "KILL" || cap == "MKNOD" || cap == "NET_BIND_SERVICE" ||
+           cap == "SETFCAP" || cap == "SETGID" || cap == "SETPCAP" || cap == "SETUID" || cap == "SYS_CHROOT";
+}
+
+fn baseline_sysctl_allowed(name: const u8[:]) -> bool {
+    return name == "kernel.shm_rmid_forced" || name == "net.ipv4.ip_local_port_range" ||
+           name == "net.ipv4.tcp_syncookies" || name == "net.ipv4.ping_group_range" ||
+           name == "net.ipv4.ip_unprivileged_port_start" || name == "net.ipv4.ip_local_reserved_ports" ||
+           name == "net.ipv4.tcp_keepalive_time" || name == "net.ipv4.tcp_fin_timeout" ||
+           name == "net.ipv4.tcp_keepalive_intvl" || name == "net.ipv4.tcp_keepalive_probes";
+}
+
 fn read_context(node: json::Node?, pod: bool, security: workload_ctx::PodSecurityPosture&, deployment: bool = false) -> bool {
     if !node { return true; }
     match node.val { Obj => {}, _ => { return false; }, }
@@ -185,8 +199,18 @@ fn read_context(node: json::Node?, pod: bool, security: workload_ctx::PodSecurit
         let key = item.key;
         if !pod && key == "capabilities" {
             if !valid_capabilities(item) { return false; }
+            let adds = json::member(item, "add");
+            if adds {
+                var ac .= adds.first;
+                while ac {
+                    let cs, cok = json::as_string(ac);
+                    if cok && !baseline_cap_allowed(cs) { security.unsafe_caps = true; }
+                    ac .= ac.next;
+                }
+            }
         } else if key == "seccompProfile" {
             if !valid_seccomp_profile(item) { return false; }
+            if field(item, "type") == "Unconfined" { security.unconfined_seccomp = true; }
         } else if key == "seLinuxOptions" || key == "windowsOptions" {
             match item.val { Obj => {}, _ => { return false; }, }
         } else if pod && key == "fsGroup" {
@@ -205,9 +229,16 @@ fn read_context(node: json::Node?, pod: bool, security: workload_ctx::PodSecurit
             if !ok || (s != "OnRootMismatch" && s != "Always") { return false; }
         } else if pod && key == "sysctls" {
             if !array(item) { return false; }
+            var sc_it .= item.first;
+            while sc_it {
+                let sn = field(sc_it, "name");
+                if sn.len > 0 && !baseline_sysctl_allowed(sn) { security.unsafe_sysctls = true; }
+                sc_it .= sc_it.next;
+            }
         } else if !pod && key == "procMount" {
             let s, ok = json::as_string(item);
             if !ok || (s != "Default" && s != "Unmasked") { return false; }
+            if s == "Unmasked" { security.unmasked_proc = true; }
         } else if key == "runAsUser" || key == "runAsGroup" {
             let n, ok = json::as_i64(item);
             if !ok || n < 0 || n > 2147483647 { return false; }
@@ -944,8 +975,41 @@ fn container(spec: json::Node?, result: Container&, deployment: bool = false) ->
     let pod_sc = json::member(spec,"securityContext");
     let sctls_node = if pod_sc { json::member(pod_sc, "sysctls") } else { null };
     let context = json::member(c,"securityContext");
+    if host > 0 { security.has_host_port = true; }
     if !read_context(pod_sc,true,security) ||
        !read_context(context,false,security,deployment) { return false; }
+    // Validate securityContext & hostPort across all sidecar containers and initContainers (prevent PSA bypass).
+    var sc_psa .= c.next;
+    while sc_psa {
+        var sub_sec = workload_ctx::PodSecurityPosture { .. };
+        if !read_context(json::member(sc_psa, "securityContext"), false, sub_sec, deployment) { return false; }
+        if sub_sec.privileged { security.privileged = true; }
+        if sub_sec.unsafe_caps { security.unsafe_caps = true; }
+        if sub_sec.unconfined_seccomp { security.unconfined_seccomp = true; }
+        if sub_sec.unmasked_proc { security.unmasked_proc = true; }
+        let sp_ports = json::member(sc_psa, "ports");
+        if sp_ports {
+            var pi .= sp_ports.first;
+            while pi {
+                let hpv, hpok = json::as_i64(json::member(pi, "hostPort"));
+                if hpok && hpv > 0 { security.has_host_port = true; }
+                pi .= pi.next;
+            }
+        }
+        sc_psa .= sc_psa.next;
+    }
+    if init_c {
+        var ic_psa .= init_c.first;
+        while ic_psa {
+            var sub_sec = workload_ctx::PodSecurityPosture { .. };
+            if !read_context(json::member(ic_psa, "securityContext"), false, sub_sec, deployment) { return false; }
+            if sub_sec.privileged { security.privileged = true; }
+            if sub_sec.unsafe_caps { security.unsafe_caps = true; }
+            if sub_sec.unconfined_seccomp { security.unconfined_seccomp = true; }
+            if sub_sec.unmasked_proc { security.unmasked_proc = true; }
+            ic_psa .= ic_psa.next;
+        }
+    }
     var retained: u8[>..] = [];
     let policy = field(spec,"dnsPolicy");
     let dns_cfg = json::member(spec,"dnsConfig");
@@ -1001,11 +1065,31 @@ fn container(spec: json::Node?, result: Container&, deployment: bool = false) ->
     let spec_vols = json::member(spec, "volumes");
     let c_mounts = json::member(c, "volumeMounts");
     var pod_non_pvc_vols = false;
-    if !deployment && spec_vols {
+    if spec_vols {
         match spec_vols.val { Arr => {}, _ => { return false; }, }
-        if spec_vols.first && !json::member(spec_vols.first, "persistentVolumeClaim") {
+        var vchk .= spec_vols.first;
+        while vchk {
+            if json::member(vchk, "hostPath") { security.has_host_path = true; }
+            vchk .= vchk.next;
+        }
+        if !deployment && spec_vols.first && !json::member(spec_vols.first, "persistentVolumeClaim") {
             if !valid_volumes(spec_vols, c_mounts, true) { return false; }
             pod_non_pvc_vols = true;
+        }
+        // Validate volumeMounts on sidecars and initContainers as well.
+        var sc_vm .= c.next;
+        while sc_vm {
+            let sm = json::member(sc_vm, "volumeMounts");
+            if !deployment && sm && sm.first && !valid_volumes(spec_vols, sm, true) { return false; }
+            sc_vm .= sc_vm.next;
+        }
+        if init_c {
+            var ic_vm .= init_c.first;
+            while ic_vm {
+                let im = json::member(ic_vm, "volumeMounts");
+                if !deployment && im && im.first && !valid_volumes(spec_vols, im, true) { return false; }
+                ic_vm .= ic_vm.next;
+            }
         }
     }
 

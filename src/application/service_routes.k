@@ -13,6 +13,7 @@ import src.infrastructure.cri_runtime;
 import src.infrastructure.tls_pki;
 import src.application.apiserver_service;
 import src.application.controller_service;
+import src.application.generic_store;
 
 // Managed krun only. knix resolves remote addresses as <network>/<ip hex>/[tu]<port>.
 // Pin a public listener to the immutable sandbox generation, not its reusable IP.
@@ -65,40 +66,54 @@ fn collect(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClient&, node
             if pods.len == 0 { return true; }
         }
         kboot_auth::hex_encode(ip[..],hex);
-        // Yield Services that have any remote-node Pod to the cross-node overlay mesh bridge
-        // so round-robin load-balancing reaches Pods across all nodes without dir conflicts.
+        var smeta: u8[>..] = [];
+        let has_smeta, _ = generic_store::qry_get(db, "_internal/svc-meta", svc.ns[..], svc.name[..], smeta);
+        var sm_nodes: json::Node[>..] = []; var sm_buf: u8[>..] = [];
+        var full_sel: json::Node? = null;
+        if has_smeta && smeta.len > 2 {
+            let smr, sme = json::parse(smeta[..], sm_nodes, sm_buf);
+            if sme.len == 0 && smr {
+                let sn = json::member(json::member(smr, "spec"), "selector");
+                if sn && sn.first { full_sel .= sn; }
+            }
+        }
+        // Yield Services that have remote-node Pods OR >1 local Pod to the overlay mesh bridge
+        // so round-robin load-balancing distributes across ALL ready Pods (multi-label aware).
         var has_remote = false;
+        var local_cnt: i64 = 0;
+        var single_local_idx: i64 = -1;
         for j in pods.len {
             let p = pods[j];
-            if p.ns[..] == svc.ns[..] && p.node_name[..] != node &&
-               controller_service::label_matches(p.labels_json[..],svc.selector_key[..],svc.selector_val[..]) {
+            if p.ns[..] != svc.ns[..] { continue; }
+            let matched = if full_sel { controller_service::selector_map_matches(p.labels_json[..], full_sel) }
+                          else { controller_service::label_matches(p.labels_json[..], svc.selector_key[..], svc.selector_val[..]) };
+            if !matched { continue; }
+            if p.node_name[..] != node {
                 has_remote = true;
                 break;
             }
+            local_cnt += 1;
+            single_local_idx = j;
         }
-        if has_remote { continue; }
-        for j in pods.len {
-            let p = pods[j];
-            if p.node_name[..] != node || p.ns[..] != svc.ns[..] || !controller_service::label_matches(p.labels_json[..],svc.selector_key[..],svc.selector_val[..]) { continue; }
-            var path: u8[>..] = [];
-            if !sandbox(rt,p,path) { continue; }
-            let dir = str(path[..39],hex[..]);
-            if svc.ports_json.len == 0 {
-                add(routes,dir[..],path[39..],"TCP",svc.port,svc.target_port);
-            } else {
-                var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
-                let ports, err = json::parse(svc.ports_json[..],nodes,buf);
-                if err.len > 0 || !ports { return false; }
-                var cur = ports.first;
-                while cur {
-                    let proto, _ = json::as_string(json::member(cur,"protocol"));
-                    let port, _ = json::as_i64(json::member(cur,"port"));
-                    let target, _ = json::as_i64(json::member(cur,"targetPort"));
-                    add(routes,dir[..],path[39..],proto,port,target);
-                    cur .= cur.next;
-                }
+        if has_remote || local_cnt != 1 || single_local_idx < 0 { continue; }
+        let p = pods[single_local_idx];
+        var path: u8[>..] = [];
+        if !sandbox(rt,p,path) { continue; }
+        let dir = str(path[..39],hex[..]);
+        if svc.ports_json.len == 0 {
+            add(routes,dir[..],path[39..],"TCP",svc.port,svc.target_port);
+        } else {
+            var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
+            let ports, err = json::parse(svc.ports_json[..],nodes,buf);
+            if err.len > 0 || !ports { return false; }
+            var cur = ports.first;
+            while cur {
+                let proto, _ = json::as_string(json::member(cur,"protocol"));
+                let port, _ = json::as_i64(json::member(cur,"port"));
+                let target, _ = json::as_i64(json::member(cur,"targetPort"));
+                add(routes,dir[..],path[39..],proto,port,target);
+                cur .= cur.next;
             }
-            break;
         }
     }
     return true;

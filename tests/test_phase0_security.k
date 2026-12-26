@@ -106,8 +106,10 @@ fn test_network_policy_selectors_and_spoofing() {
 
     // matchExpressions on namespaceSelector & podSelector must be enforced and unknown ops fail closed.
     let spec_expr = "{\"podSelector\":{},\"policyTypes\":[\"Ingress\"],\"ingress\":[{\"from\":[{\"podSelector\":{\"matchExpressions\":[{\"key\":\"role\",\"operator\":\"In\",\"values\":[\"frontend\"]}]}}]}]}";
-    assert(!enterprise_ctx::netpol_eval_spec(spec_expr, "{}", 8080, "default", sel, valid, false, "10.42.0.5", "{\"role\":\"backend\"}", false, "{}"));
-    assert(enterprise_ctx::netpol_eval_spec(spec_expr, "{}", 8080, "default", sel, valid, false, "10.42.0.5", "{\"role\":\"frontend\"}", false, "{}"));
+    assert(!enterprise_ctx::netpol_eval_spec(spec_expr, "{}", 8080, "default", sel, valid, false, "10.42.0.5", "{\"role\":\"backend\"}", false, "{}", "default"));
+    assert(enterprise_ctx::netpol_eval_spec(spec_expr, "{}", 8080, "default", sel, valid, false, "10.42.0.5", "{\"role\":\"frontend\"}", false, "{}", "default"));
+    // Wave B: podSelector-only peer MUST NOT match across namespaces (peer_ns != policy_ns).
+    assert(!enterprise_ctx::netpol_eval_spec(spec_expr, "{}", 8080, "default", sel, valid, false, "10.42.0.5", "{\"role\":\"frontend\"}", false, "{}", "other-ns"));
 }
 
 fn test_encrypted_node_relay_and_no_udp_ssrf() {

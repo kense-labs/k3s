@@ -41,7 +41,7 @@ fn allows(db: const kboot_orm::Db&, ns: const u8[:], labels: const u8[:], port: 
         if kboot_orm::sqlite_col_text(stmt,0,spec) != 1 { return false; }
         var selected = false;
         var valid = false;
-        let hit = enterprise_ctx::netpol_eval_spec(spec[..],labels,port,peer_ns,selected,valid,egress,peer_ip,peer_labels,udp,peer_ns_doc[..]);
+        let hit = enterprise_ctx::netpol_eval_spec(spec[..],labels,port,peer_ns,selected,valid,egress,peer_ip,peer_labels,udp,peer_ns_doc[..],ns);
         if !valid { return false; }
         if selected {
             isolated = true;

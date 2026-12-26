@@ -54,7 +54,7 @@ def check(tmp):
             assert primary.startswith("k3s:dek:v1:k3s:enc:v1:")
             assert not prev or prev.startswith("k3s:dek:v1:k3s:enc:v1:")
             row, = conn.execute("SELECT encrypted_blob FROM k3s_secrets WHERE name='wrapped'").fetchone()
-            assert row.startswith("k3s:enc:v1:")
+            assert row.startswith("k3s:enc:v2:")
         for f in (path,Path(str(path)+"-wal")):
             if f.exists():
                 raw = f.read_bytes()

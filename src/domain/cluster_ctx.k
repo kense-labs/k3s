@@ -391,6 +391,15 @@ fn dns_proxy_ready(tcp_port: i64, udp_port: i64) -> bool
     return udp_port == tcp_port;
 }
 
+// Node relay administrative verbs (EXEC/LOGS/POD_RESIZE) require per-node control-plane admin auth.
+fn relay_op_allowed(is_admin_op: bool, is_admin_caller: bool) -> bool
+    ensures admin_only: !is_admin_op || result == is_admin_caller
+    ensures peer_data_ok: is_admin_op || result
+{
+    if is_admin_op { return is_admin_caller; }
+    return true;
+}
+
 // Reading a mounted source requires a current, live registration even when
 // the scheduler has not yet reconciled the expired lease.
 fn may_read_pod_source(registered: bool, same_uid: bool, ready: bool, expires_ms: i64, now_ms: i64) -> bool

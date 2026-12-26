@@ -56,18 +56,21 @@ fn write_file_text(path: const u8[:], data: const u8[:]) -> bool {
     return write_file(path, data);
 }
 
-// Atomically publish a secret file with 0600 permissions BEFORE it becomes visible at `path`.
+// Atomically publish a secret file with 0600 permissions BEFORE any secret bytes are written,
+// and fsync(fd) + rename + fsync(dir) for power-loss durability (Raft term/vote & private keys).
 fn write_secret_file_atomic(path: const u8[:], data: const u8[:]) -> bool {
     var rnd: u8[8] = [0; 8];
     var hex: u8[>..] = [];
-    if random_bytes(rnd[..]) {
-        kboot_auth::hex_encode(rnd[..], hex);
-    } else {
-        format(hex, kboot_ddd::now_ms());
-    }
+    if !random_bytes(rnd[..]) { return false; }
+    kboot_auth::hex_encode(rnd[..], hex);
     let tmp = str(path, ".sec.", hex[..]);
-    if !write_file(tmp[..], data) { return false; }
-    if !chmod(tmp[..], 384) || !rename_file(tmp[..], path) {
+    if !write_file(tmp[..], "") { return false; }
+    if !chmod(tmp[..], 384) {
+        let _ = delete_file(tmp[..]);
+        return false;
+    }
+    // tmp already exists with mode 0600, so write_file_atomic fchmod's its new fd to 0600 BEFORE writing bytes and calls fsync(fd)+fsync(dir).
+    if !write_file_atomic(tmp[..], data) || !rename_file(tmp[..], path) {
         let _ = delete_file(tmp[..]);
         return false;
     }
@@ -1174,6 +1177,11 @@ fn https_request_on_fd(fd: i64, sni_host: const u8[:], port: i32, ca_der: const 
 
 // Perform a kubelet HTTPS readiness/liveness GET probe over an already-connected pod socket.
 fn https_probe_fd(fd: i64, path: const u8[:]) -> bool {
+    if path.len == 0 || path.len > 1024 || path[0] != '/' { return false; }
+    for i in path.len {
+        let c = path[i];
+        if c == '\r' || c == '\n' || c == 0 || c == ' ' || c == '\t' { return false; }
+    }
     var ch = crypto_tls::Channel { .. };
     var empty_ca: u8[>..] = [];
     if !crypto_tls::tls13_client_handshake(fd, "localhost", empty_ca[..], ch, empty_ca[..], true) { return false; }

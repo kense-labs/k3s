@@ -152,7 +152,7 @@ fn audit_unavailable(resp: kboot_http::ResponseSync&) {
 fn check_auth(db: const kboot_orm::Db&, req: const kboot_http::RequestSync&, resp: kboot_http::ResponseSync&,
               admin_tok: const u8[:], jwt_sec: const u8[:], tls_sec: const u8[:],
               audit_log: const u8[:], resource: const u8[:], req_ns: const u8[:],
-              id_out: auth_middleware::AuthIdentity&) -> bool {
+              id_out: auth_middleware::AuthIdentity&, explicit_name: const u8[:] = "") -> bool {
     let id = auth_middleware::authenticate_full(db, req, admin_tok, jwt_sec, tls_sec, kboot_ddd::now_sec());
     if !id.authenticated {
         let _ = record_access(resp,audit_log,id,req,resource,401);
@@ -164,7 +164,8 @@ fn check_auth(db: const kboot_orm::Db&, req: const kboot_http::RequestSync&, res
         reply_auth(resp, 403, "RBAC policy denied impersonation");
         return false;
     }
-    let req_name = kboot_http::req_param(req, "name");
+    let param_nm = kboot_http::req_param(req, "name");
+    let req_name: const u8[:] = if explicit_name.len > 0 { explicit_name } else { param_nm };
     let api_grp = extract_api_group_from_path(req.path[..]);
     if !auth_middleware::authorize_full(db, id, req.method[..], resource, req_ns, req_name, api_grp, req.path[..]) ||
        (id.role[..] == "system:nodes" && resource == "pods" && req.path[..] != "/api/v1/pods" && req.path[..] != "/internal/agent/http-hook" && req.path[..] != "/_k3s/overlay/topology" && req.path[..] != "/_k3s/overlay/allow") {
@@ -205,9 +206,34 @@ fn reply_worker_error(resp: kboot_http::ResponseSync&, code: i32) {
     else { reply_auth(resp,403,"wrong node identity"); }
 }
 
-fn webhook_matches_rules(wh: json::Node?, resource: const u8[:], operation: const u8[:]) -> bool {
+fn webhook_ssrf_blocked_host(host: const u8[:]) -> bool {
+    if host.len == 0 || host == "0.0.0.0" || host == "::" ||
+       starts_with(host, "169.254.") || starts_with(host, "fe80:") || starts_with(host, "FE80:") ||
+       starts_with(host, "fd00:ec2::") || host == "100.100.100.200" ||
+       host == "metadata.google.internal" || host == "metadata.azure.internal" {
+        return true;
+    }
+    var deny_lo: u8[>..] = [];
+    if env("K3S_WEBHOOK_DENY_LOOPBACK", deny_lo) && deny_lo[..] == "1" {
+        if host == "localhost" || host == "::1" || starts_with(host, "127.") { return true; }
+    }
+    return false;
+}
+
+fn webhook_default_api_group(resource: const u8[:]) -> const u8[:] {
+    let sl = find(resource, "/");
+    let base = if sl > 0 { resource[..sl] } else { resource };
+    if base == "deployments" || base == "replicasets" || base == "daemonsets" || base == "statefulsets" { return "apps"; }
+    if base == "jobs" || base == "cronjobs" { return "batch"; }
+    if base == "ingresses" || base == "networkpolicies" { return "networking.k8s.io"; }
+    if base == "roles" || base == "rolebindings" || base == "clusterroles" || base == "clusterrolebindings" { return "rbac.authorization.k8s.io"; }
+    return "";
+}
+
+fn webhook_matches_rules(wh: json::Node?, resource: const u8[:], operation: const u8[:], api_group: const u8[:] = "") -> bool {
     let rules = json::member(wh, "rules");
     if !rules || !rules.first { return false; }
+    let eff_group: const u8[:] = if api_group.len > 0 { api_group } else { webhook_default_api_group(resource) };
     var r .= rules.first;
     while r {
         var op_ok = false;
@@ -218,6 +244,17 @@ fn webhook_matches_rules(wh: json::Node?, resource: const u8[:], operation: cons
                 let ov, ok = json::as_string(o);
                 if ok && (ov == "*" || ov == operation) { op_ok = true; break; }
                 o .= o.next;
+            }
+        }
+        var grp_ok = true;
+        let grps = json::member(r, "apiGroups");
+        if grps {
+            grp_ok = false;
+            var g .= grps.first;
+            while g {
+                let gv, gok = json::as_string(g);
+                if gok && (gv == "*" || gv == eff_group) { grp_ok = true; break; }
+                g .= g.next;
             }
         }
         var res_ok = false;
@@ -232,7 +269,7 @@ fn webhook_matches_rules(wh: json::Node?, resource: const u8[:], operation: cons
                 rs .= rs.next;
             }
         }
-        if op_ok && res_ok { return true; }
+        if op_ok && grp_ok && res_ok { return true; }
         r .= r.next;
     }
     return false;
@@ -257,6 +294,12 @@ fn validate_webhook_config_body(raw_body: const u8[:]) -> kboot_ddd::DomainError
         if u.len > 0 && svc { return kboot_ddd::err_validation("clientConfig", "exactly one of url or service must be specified"); }
         if u.len == 0 && !svc { return kboot_ddd::err_validation("clientConfig", "webhook clientConfig.url or clientConfig.service required"); }
         if u.len > 0 && !starts_with(u, "https://") { return kboot_ddd::err_validation("clientConfig.url", "webhook url must use https"); }
+        if u.len > 0 {
+            var wh_h: u8[>..] = []; var wh_p: i32 = 443;
+            if !tls_pki::parse_https_url(u, wh_h, wh_p) || webhook_ssrf_blocked_host(wh_h[..]) {
+                return kboot_ddd::err_validation("clientConfig.url", "webhook url host is blocked by SSRF policy");
+            }
+        }
         if svc {
             if jstr(svc, "name").len == 0 || jstr(svc, "namespace").len == 0 {
                 return kboot_ddd::err_validation("clientConfig.service", "service name and namespace are required");
@@ -416,11 +459,21 @@ fn resolve_webhook_service_endpoint(db: const kboot_orm::Db&, svc_ns: const u8[:
     return false;
 }
 
+fn er_req_is_dry_run(req: const kboot_http::RequestSync&) -> bool {
+    var dq: u8[>..] = [];
+    if er_query_param(req.query[..], "dryRun", dq) && dq[..] == "All" { return true; }
+    if req.method[..] == "DELETE" && req.body.len > 2 && find(req.body[..], "\"dryRun\"") >= 0 && find(req.body[..], "\"All\"") >= 0 {
+        return true;
+    }
+    return false;
+}
+
 fn call_webhook_endpoint(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClient&,
                          local_node: const u8[:], relay_secret: const u8[:],
                          t: const WebhookTarget&, uid_s: const u8[:],
                          resource: const u8[:], ns: const u8[:],
-                         operation: const u8[:], work_body: u8[>..]&) -> kboot_ddd::DomainError {
+                         operation: const u8[:], work_body: u8[>..]&,
+                         dry_run: bool = false) -> kboot_ddd::DomainError {
     let sl_pos = find(resource, "/");
     let base_res: const u8[:] = if sl_pos > 0 { resource[..sl_pos] } else { resource };
     let sub_res: const u8[:] = if sl_pos > 0 && sl_pos + 1 < resource.len { resource[sl_pos + 1..] } else { "" };
@@ -470,6 +523,7 @@ fn call_webhook_endpoint(db: const kboot_orm::Db&, rt: const cri_runtime::Runtim
     json::format_string(rev_req, ns);
     rev_req.append(",\"operation\":");
     json::format_string(rev_req, operation);
+    if dry_run { rev_req.append(",\"dryRun\":true"); } else { rev_req.append(",\"dryRun\":false"); }
     if operation == "DELETE" {
         rev_req.append(",\"object\":null,\"oldObject\":");
         rev_req.append(if work_body.len > 0 { work_body[..] } else { "{}" });
@@ -490,6 +544,10 @@ fn call_webhook_endpoint(db: const kboot_orm::Db&, rt: const cri_runtime::Runtim
         fd = net_services::connect_service(rt, db, t.svc_ns[..], t.svc_name[..], kboot_ddd::now_ms(), pip, dial_port, "", str(t.port)[..], local_node, relay_secret);
         format(sni, t.svc_name[..], ".", t.svc_ns[..], ".svc");
     } else {
+        if webhook_ssrf_blocked_host(t.host[..]) {
+            if t.fp[..] == "Ignore" { return kboot_ddd::ok_err(); }
+            return kboot_ddd::err_forbidden("admission webhook host blocked by SSRF policy");
+        }
         fd = net::connect_tcp(t.host[..], t.port, t.timeout_ms);
         sni.append(t.host[..]);
     }
@@ -514,7 +572,11 @@ fn call_webhook_endpoint(db: const kboot_orm::Db&, rt: const cri_runtime::Runtim
         return kboot_ddd::err_infra("admission", "invalid AdmissionReview response");
     }
     let allowed_v, ok_a = json::as_bool(json::member(resp_n, "allowed"));
-    if ok_a && !allowed_v {
+    if !ok_a {
+        if t.fp[..] == "Ignore" { return kboot_ddd::ok_err(); }
+        return kboot_ddd::err_infra("admission", "invalid AdmissionReview response: missing boolean allowed");
+    }
+    if !allowed_v {
         let st_n = json::member(resp_n, "status");
         var msg = jstr(st_n, "message");
         if msg.len == 0 { msg = jstr(st_n, "reason"); }
@@ -551,6 +613,7 @@ struct WebhookTarget {
     timeout_ms: i32 = 10000,
     has_ca: bool = true,
     ca_der: u8[..2047] = "",
+    side_effects: u8[..31] = "None",
 }
 
 fn label_selector_node_matches(sel: json::Node?, labels: json::Node?, fallback_ns: const u8[:] = "") -> bool {
@@ -709,7 +772,8 @@ fn admission_read_error() -> kboot_ddd::DomainError {
 
 fn collect_webhook_targets(db: const kboot_orm::Db&, resource: const u8[:], ns: const u8[:],
                            raw_body: const u8[:], operation: const u8[:],
-                           targets: WebhookTarget[>..]&, phase_filter: i32 = 0) -> kboot_ddd::DomainError {
+                           targets: WebhookTarget[>..]&, phase_filter: i32 = 0,
+                           dry_run: bool = false) -> kboot_ddd::DomainError {
     targets.clear();
     var ns_doc: u8[>..] = [];
     if ns.len > 0 {
@@ -749,6 +813,8 @@ fn collect_webhook_targets(db: const kboot_orm::Db&, resource: const u8[:], ns: 
                 if ns.len > 0 && !label_selector_node_matches(json::member(w, "namespaceSelector"), ns_labels, ns) { w .= w.next; continue; }
                 if !label_selector_node_matches(json::member(w, "objectSelector"), ob_labels) { w .= w.next; continue; }
                 if !webhook_match_conditions_ok(w, ob_root, ns, operation) { w .= w.next; continue; }
+                let se_raw = jstr(w, "sideEffects");
+                if dry_run && (se_raw == "Some" || se_raw == "Unknown") { w .= w.next; continue; }
                 let fp_raw = jstr(w, "failurePolicy");
                 let fp: const u8[:] = if fp_raw == "Ignore" { "Ignore" } else { "Fail" };
                 let timeout_s = jint(w, "timeoutSeconds", 10);
@@ -799,6 +865,7 @@ fn collect_webhook_targets(db: const kboot_orm::Db&, resource: const u8[:], ns: 
                     timeout_ms: timeout_ms,
                     has_ca: ca_ok,
                     ca_der: kboot_ddd::clip(ca_der_buf[..], 2047),
+                    side_effects: kboot_ddd::clip(if se_raw.len > 0 { se_raw } else { "None" }, 31),
                 });
                 w .= w.next;
             }
@@ -1136,7 +1203,7 @@ struct VapVar {
     kind: i32 = 0, // 0=none, 1=int, 2=bool, 3=str
     iv: i64 = 0,
     bv: bool = false,
-    sv: u8[..255] = "",
+    sv: u8[..4095] = "",
 }
 
 fn vap_resolve_node(root: json::Node?, path: const u8[:]) -> json::Node? {
@@ -1198,15 +1265,18 @@ fn vap_resolve_expr_node(expr: const u8[:], ob_root: json::Node?, old_root: json
     return null;
 }
 
-fn vap_resolve_json_path(root: json::Node?, path: const u8[:], kind_out: i32&, iv_out: i64&, bv_out: bool&, sv_out: u8[>..]&) -> bool {
-    kind_out = 0; iv_out = 0; bv_out = false; sv_out.clear();
+fn vap_resolve_json_path(root: json::Node?, path: const u8[:], kind_out: i32&, iv_out: i64&, bv_out: bool&, sv_out: u8[..4095]&) -> bool {
+    kind_out = 0; iv_out = 0; bv_out = false; sv_out = "";
     let cur = vap_resolve_node(root, path);
     guard cur else { return false; }
     match cur.val {
         Null => { return false; },
-        Int n => { kind_out = 1; iv_out = n.v; format(sv_out, n.v); return true; },
-        Bool b => { kind_out = 2; bv_out = b.v; sv_out.append(if b.v { "true" } else { "false" }); return true; },
-        Str s => { kind_out = 3; sv_out.append(s.s); return true; },
+        Int n => { kind_out = 1; iv_out = n.v; sv_out = kboot_ddd::clip(str(n.v)[..], 4095); return true; },
+        Bool b => { kind_out = 2; bv_out = b.v; sv_out = if b.v { "true" } else { "false" }; return true; },
+        Str s => {
+            if s.s.len > 4095 { return false; }
+            kind_out = 3; sv_out = kboot_ddd::clip(s.s, 4095); return true;
+        },
         _ => { kind_out = 3; return true; },
     }
 }
@@ -1334,7 +1404,7 @@ fn cel_find_top_level_ternary(t: const u8[:], q_out: i64&, c_out: i64&) -> bool 
 
 recursive fn vap_eval_atom(expr_in: const u8[:], ob_root: json::Node?, ns_root: json::Node?, ns: const u8[:],
                            operation: const u8[:], params_root: json::Node?, vars: const VapVar[:],
-                           kind_out: i32&, iv_out: i64&, bv_out: bool&, sv_out: u8[..255]&, depth: i32 = 0,
+                           kind_out: i32&, iv_out: i64&, bv_out: bool&, sv_out: u8[..4095]&, depth: i32 = 0,
                            old_root: json::Node? = null, iter_var: const u8[:] = "", iter_node: json::Node? = null) -> bool {
     kind_out = 0; iv_out = 0; bv_out = false; sv_out = "";
     if !enterprise_ctx::cel_eval_budget_ok(depth, 1) { return false; }
@@ -1359,16 +1429,18 @@ recursive fn vap_eval_atom(expr_in: const u8[:], ob_root: json::Node?, ns_root: 
     if cel_find_top_level_ternary(t, qpos, cpos) {
         var bsteps: i64 = 0;
         let cond = vap_eval_bool(t[..qpos], ob_root, ns_root, ns, operation, params_root, vars, old_root, iter_var, iter_node, depth + 1, bsteps);
+        if bsteps >= 1000000 || !enterprise_ctx::cel_eval_budget_ok(depth + 1, bsteps) { return false; }
         let chosen = if cond { t[qpos + 1..cpos] } else { t[cpos + 1..] };
         return vap_eval_atom(chosen, ob_root, ns_root, ns, operation, params_root, vars, kind_out, iv_out, bv_out, sv_out, depth + 1, old_root, iter_var, iter_node);
     }
     if t == "true" { kind_out = 2; bv_out = true; sv_out = "true"; return true; }
     if t == "false" { kind_out = 2; bv_out = false; sv_out = "false"; return true; }
     if (t[0] == '\'' && t[t.len - 1] == '\'') || (t[0] == '"' && t[t.len - 1] == '"') {
-        kind_out = 3; sv_out = kboot_ddd::clip(t[1..t.len - 1], 255); return true;
+        if t.len - 2 > 4095 { return false; }
+        kind_out = 3; sv_out = kboot_ddd::clip(t[1..t.len - 1], 4095); return true;
     }
     let nv, nok = parse_int(t);
-    if nok { kind_out = 1; iv_out = nv; sv_out = kboot_ddd::clip(str(nv)[..], 255); return true; }
+    if nok { kind_out = 1; iv_out = nv; sv_out = kboot_ddd::clip(str(nv)[..], 4095); return true; }
     for op_pass in 2 {
         var in_sq = false; var in_dq = false; var pdepth: i32 = 0;
         var i = t.len - 1;
@@ -1382,21 +1454,23 @@ recursive fn vap_eval_atom(expr_in: const u8[:], ob_root: json::Node?, ns_root: 
                 else if pdepth == 0 {
                     let match_op = if op_pass == 0 { (c == '+' || c == '-') } else { (c == '%' || c == '*' || c == '/') };
                     if match_op {
-                        var lk: i32 = 0; var liv: i64 = 0; var lbv = false; var lsv: u8[..255] = "";
-                        var rk: i32 = 0; var riv: i64 = 0; var rbv = false; var rsv: u8[..255] = "";
+                        var lk: i32 = 0; var liv: i64 = 0; var lbv = false; var lsv: u8[..4095] = "";
+                        var rk: i32 = 0; var riv: i64 = 0; var rbv = false; var rsv: u8[..4095] = "";
                         if vap_eval_atom(t[..i], ob_root, ns_root, ns, operation, params_root, vars, lk, liv, lbv, lsv, depth + 1, old_root, iter_var, iter_node) &&
                            vap_eval_atom(t[i + 1..], ob_root, ns_root, ns, operation, params_root, vars, rk, riv, rbv, rsv, depth + 1, old_root, iter_var, iter_node) {
                             if c == '+' && (lk == 3 || rk == 3) {
-                                kind_out = 3; sv_out = kboot_ddd::clip(str(lsv[..], rsv[..])[..], 255); return true;
+                                if lsv.len + rsv.len > 4095 { return false; }
+                                kind_out = 3; sv_out = kboot_ddd::clip(str(lsv[..], rsv[..])[..], 4095); return true;
                             }
                             if lk == 1 && rk == 1 {
+                                if (c == '/' || c == '%') && (riv == 0 || (riv == -1 && liv == -9223372036854775807 - 1)) { return false; }
                                 kind_out = 1;
                                 if c == '+' { iv_out = liv + riv; }
                                 else if c == '-' { iv_out = liv - riv; }
                                 else if c == '*' { iv_out = liv * riv; }
-                                else if c == '/' { iv_out = if riv != 0 { liv / riv } else { 0 }; }
-                                else if c == '%' { iv_out = if riv != 0 { liv % riv } else { 0 }; }
-                                sv_out = kboot_ddd::clip(str(iv_out)[..], 255);
+                                else if c == '/' { iv_out = liv / riv; }
+                                else if c == '%' { iv_out = liv % riv; }
+                                sv_out = kboot_ddd::clip(str(iv_out)[..], 4095);
                                 return true;
                             }
                         }
@@ -1409,12 +1483,7 @@ recursive fn vap_eval_atom(expr_in: const u8[:], ob_root: json::Node?, ns_root: 
     if iter_var.len > 0 {
         if t == iter_var || (t.len > iter_var.len + 1 && starts_with(t, iter_var) && (t[iter_var.len] == '.' || t[iter_var.len] == '[')) {
             let sub = if t == iter_var { "" } else if t[iter_var.len] == '.' { t[iter_var.len + 1..] } else { t[iter_var.len..] };
-            var tmp_s: u8[>..] = [];
-            if vap_resolve_json_path(iter_node, sub, kind_out, iv_out, bv_out, tmp_s) {
-                sv_out = kboot_ddd::clip(tmp_s[..], 255);
-                return true;
-            }
-            return false;
+            return vap_resolve_json_path(iter_node, sub, kind_out, iv_out, bv_out, sv_out);
         }
     }
     if starts_with(t, "variables.") {
@@ -1428,41 +1497,28 @@ recursive fn vap_eval_atom(expr_in: const u8[:], ob_root: json::Node?, ns_root: 
         return false;
     }
     if t == "namespaceObject.metadata.name" || t == "request.namespace" {
-        kind_out = 3; sv_out = kboot_ddd::clip(ns, 255); return true;
+        if ns.len > 4095 { return false; }
+        kind_out = 3; sv_out = kboot_ddd::clip(ns, 4095); return true;
     }
-    if t == "request.operation" { kind_out = 3; sv_out = kboot_ddd::clip(operation, 255); return true; }
+    if t == "request.operation" { kind_out = 3; sv_out = kboot_ddd::clip(operation, 4095); return true; }
     if starts_with(t, "namespaceObject.") {
-        var tmp_s: u8[>..] = [];
-        let ok = vap_resolve_json_path(ns_root, t[16..], kind_out, iv_out, bv_out, tmp_s);
-        if ok { sv_out = kboot_ddd::clip(tmp_s[..], 255); }
-        return ok;
+        return vap_resolve_json_path(ns_root, t[16..], kind_out, iv_out, bv_out, sv_out);
     }
     if starts_with(t, "oldObject.") {
-        var tmp_s: u8[>..] = [];
-        if vap_resolve_json_path(old_root, t[10..], kind_out, iv_out, bv_out, tmp_s) {
-            sv_out = kboot_ddd::clip(tmp_s[..], 255);
-            return true;
-        }
+        if vap_resolve_json_path(old_root, t[10..], kind_out, iv_out, bv_out, sv_out) { return true; }
         if t == "oldObject.spec.replicas" && old_root { kind_out = 1; iv_out = 1; sv_out = "1"; return true; }
         return false;
     }
     if starts_with(t, "object.") {
-        var tmp_s: u8[>..] = [];
-        if vap_resolve_json_path(ob_root, t[7..], kind_out, iv_out, bv_out, tmp_s) {
-            sv_out = kboot_ddd::clip(tmp_s[..], 255);
-            return true;
-        }
+        if vap_resolve_json_path(ob_root, t[7..], kind_out, iv_out, bv_out, sv_out) { return true; }
         if t == "object.spec.replicas" { kind_out = 1; iv_out = 1; sv_out = "1"; return true; }
         return false;
     }
     if starts_with(t, "params.") {
-        var tmp_s: u8[>..] = [];
-        let ok = vap_resolve_json_path(params_root, t[7..], kind_out, iv_out, bv_out, tmp_s);
-        if ok { sv_out = kboot_ddd::clip(tmp_s[..], 255); }
-        return ok;
+        return vap_resolve_json_path(params_root, t[7..], kind_out, iv_out, bv_out, sv_out);
     }
     if starts_with(t, "string(") && ends_with(t, ")") {
-        var ik: i32 = 0; var iiv: i64 = 0; var ibv = false; var isv: u8[..255] = "";
+        var ik: i32 = 0; var iiv: i64 = 0; var ibv = false; var isv: u8[..4095] = "";
         if vap_eval_atom(t[7..t.len - 1], ob_root, ns_root, ns, operation, params_root, vars, ik, iiv, ibv, isv, depth + 1, old_root, iter_var, iter_node) {
             kind_out = 3; sv_out = isv; return true;
         }
@@ -1488,12 +1544,12 @@ recursive fn vap_eval_atom(expr_in: const u8[:], ob_root: json::Node?, ns_root: 
                 _ => {},
             }
             if counted {
-                kind_out = 1; iv_out = cnt; sv_out = kboot_ddd::clip(str(cnt)[..], 255); return true;
+                kind_out = 1; iv_out = cnt; sv_out = kboot_ddd::clip(str(cnt)[..], 4095); return true;
             }
         }
-        var ik: i32 = 0; var iiv: i64 = 0; var ibv = false; var isv: u8[..255] = "";
+        var ik: i32 = 0; var iiv: i64 = 0; var ibv = false; var isv: u8[..4095] = "";
         if vap_eval_atom(arg, ob_root, ns_root, ns, operation, params_root, vars, ik, iiv, ibv, isv, depth + 1, old_root, iter_var, iter_node) {
-            kind_out = 1; iv_out = isv.len; sv_out = kboot_ddd::clip(str(iv_out)[..], 255); return true;
+            kind_out = 1; iv_out = isv.len; sv_out = kboot_ddd::clip(str(iv_out)[..], 4095); return true;
         }
     }
     return false;
@@ -1504,7 +1560,7 @@ recursive fn vap_eval_bool(expr_in: const u8[:], ob_root: json::Node?, ns_root: 
                            old_root: json::Node? = null, iter_var: const u8[:] = "", iter_node: json::Node? = null,
                            depth: i32 = 0, steps: i64& = 0) -> bool {
     steps += 1;
-    if !enterprise_ctx::cel_eval_budget_ok(depth, steps) { return false; }
+    if !enterprise_ctx::cel_eval_budget_ok(depth, steps) { steps = 1000000; return false; }
     var t = trim(expr_in);
     while t.len >= 2 && t[0] == '(' && t[t.len - 1] == ')' {
         var pd: i32 = 0; var wraps = true; var sq = false; var dq = false;
@@ -1525,6 +1581,7 @@ recursive fn vap_eval_bool(expr_in: const u8[:], ob_root: json::Node?, ns_root: 
     var qpos: i64 = -1; var cpos: i64 = -1;
     if cel_find_top_level_ternary(t, qpos, cpos) {
         let cond = vap_eval_bool(t[..qpos], ob_root, ns_root, ns, operation, params_root, vars, old_root, iter_var, iter_node, depth + 1, steps);
+        if steps >= 1000000 || !enterprise_ctx::cel_eval_budget_ok(depth + 1, steps) { steps = 1000000; return false; }
         let chosen = if cond { t[qpos + 1..cpos] } else { t[cpos + 1..] };
         return vap_eval_bool(chosen, ob_root, ns_root, ns, operation, params_root, vars, old_root, iter_var, iter_node, depth + 1, steps);
     }
@@ -1541,6 +1598,7 @@ recursive fn vap_eval_bool(expr_in: const u8[:], ob_root: json::Node?, ns_root: 
                 else if (c == ')' || c == ']') && pdepth > 0 { pdepth -= 1; }
                 else if pdepth == 0 && t[i] == sep[0] && t[i + 1] == sep[1] {
                     let l = vap_eval_bool(t[..i], ob_root, ns_root, ns, operation, params_root, vars, old_root, iter_var, iter_node, depth + 1, steps);
+                    if steps >= 1000000 || !enterprise_ctx::cel_eval_budget_ok(depth + 1, steps) { steps = 1000000; return false; }
                     if pass == 0 && l { return true; }
                     if pass == 1 && !l { return false; }
                     return vap_eval_bool(t[i + 2..], ob_root, ns_root, ns, operation, params_root, vars, old_root, iter_var, iter_node, depth + 1, steps);
@@ -1550,7 +1608,10 @@ recursive fn vap_eval_bool(expr_in: const u8[:], ob_root: json::Node?, ns_root: 
         }
     }
     if t[0] == '!' && (t.len < 2 || t[1] != '=') {
-        return !vap_eval_bool(t[1..], ob_root, ns_root, ns, operation, params_root, vars, old_root, iter_var, iter_node, depth + 1, steps);
+        let sub = vap_eval_bool(t[1..], ob_root, ns_root, ns, operation, params_root, vars, old_root, iter_var, iter_node, depth + 1, steps);
+        let ok_b = enterprise_ctx::cel_eval_budget_ok(depth + 1, steps);
+        if !ok_b { steps = 1000000; }
+        return enterprise_ctx::cel_not_safe(sub, steps >= 1000000, ok_b);
     }
     if starts_with(t, "has(") && ends_with(t, ")") {
         let arg = trim(t[4..t.len - 1]);
@@ -1602,7 +1663,7 @@ recursive fn vap_eval_bool(expr_in: const u8[:], ob_root: json::Node?, ns_root: 
                 if c == '(' || c == '[' { pdepth += 1; }
                 else if (c == ')' || c == ']') && pdepth > 0 { pdepth -= 1; }
                 else if pdepth == 0 && t[i..i + 4] == " in " {
-                    var lk: i32 = 0; var liv: i64 = 0; var lbv = false; var lsv: u8[..255] = "";
+                    var lk: i32 = 0; var liv: i64 = 0; var lbv = false; var lsv: u8[..4095] = "";
                     if !vap_eval_atom(t[..i], ob_root, ns_root, ns, operation, params_root, vars, lk, liv, lbv, lsv, depth + 1, old_root, iter_var, iter_node) {
                         return false;
                     }
@@ -1619,7 +1680,7 @@ recursive fn vap_eval_bool(expr_in: const u8[:], ob_root: json::Node?, ns_root: 
                                 else if body[end] == ',' && !q1 && !q2 { break; }
                                 end += 1;
                             }
-                            var ek: i32 = 0; var eiv: i64 = 0; var ebv = false; var esv: u8[..255] = "";
+                            var ek: i32 = 0; var eiv: i64 = 0; var ebv = false; var esv: u8[..4095] = "";
                             if vap_eval_atom(body[pos..end], ob_root, ns_root, ns, operation, params_root, vars, ek, eiv, ebv, esv, depth + 1, old_root, iter_var, iter_node) {
                                 if (lk == 1 && ek == 1 && liv == eiv) || lsv[..] == esv[..] { return true; }
                             }
@@ -1668,8 +1729,8 @@ recursive fn vap_eval_bool(expr_in: const u8[:], ob_root: json::Node?, ns_root: 
                     if op.len == 1 && ((i + 1 < t.len && t[i + 1] == '=') || (i > 0 && (t[i - 1] == '!' || t[i - 1] == '=' || t[i - 1] == '<' || t[i - 1] == '>'))) {
                         i += 1; continue;
                     }
-                    var lk: i32 = 0; var liv: i64 = 0; var lbv = false; var lsv: u8[..255] = "";
-                    var rk: i32 = 0; var riv: i64 = 0; var rbv = false; var rsv: u8[..255] = "";
+                    var lk: i32 = 0; var liv: i64 = 0; var lbv = false; var lsv: u8[..4095] = "";
+                    var rk: i32 = 0; var riv: i64 = 0; var rbv = false; var rsv: u8[..4095] = "";
                     let lok = vap_eval_atom(t[..i], ob_root, ns_root, ns, operation, params_root, vars, lk, liv, lbv, lsv, depth + 1, old_root, iter_var, iter_node);
                     let rok = vap_eval_atom(t[i + op.len..], ob_root, ns_root, ns, operation, params_root, vars, rk, riv, rbv, rsv, depth + 1, old_root, iter_var, iter_node);
                     if lok && rok {
@@ -1697,7 +1758,7 @@ recursive fn vap_eval_bool(expr_in: const u8[:], ob_root: json::Node?, ns_root: 
     }
     let mt = find(t, ".matches(");
     if mt > 0 && ends_with(t, ")") {
-        var lk: i32 = 0; var liv: i64 = 0; var lbv = false; var lsv: u8[..255] = "";
+        var lk: i32 = 0; var liv: i64 = 0; var lbv = false; var lsv: u8[..4095] = "";
         if vap_eval_atom(t[..mt], ob_root, ns_root, ns, operation, params_root, vars, lk, liv, lbv, lsv, depth + 1, old_root, iter_var, iter_node) {
             let pat = cel_strip_quotes(t[mt + 9..t.len - 1]);
             return cel_regex_match(pat, lsv[..], steps);
@@ -1705,26 +1766,26 @@ recursive fn vap_eval_bool(expr_in: const u8[:], ob_root: json::Node?, ns_root: 
     }
     let sw = find(t, ".startsWith(");
     if sw > 0 && ends_with(t, ")") {
-        var lk: i32 = 0; var liv: i64 = 0; var lbv = false; var lsv: u8[..255] = "";
+        var lk: i32 = 0; var liv: i64 = 0; var lbv = false; var lsv: u8[..4095] = "";
         if vap_eval_atom(t[..sw], ob_root, ns_root, ns, operation, params_root, vars, lk, liv, lbv, lsv, depth + 1, old_root, iter_var, iter_node) {
             return starts_with(lsv[..], cel_strip_quotes(t[sw + 12..t.len - 1]));
         }
     }
     let ew = find(t, ".endsWith(");
     if ew > 0 && ends_with(t, ")") {
-        var lk: i32 = 0; var liv: i64 = 0; var lbv = false; var lsv: u8[..255] = "";
+        var lk: i32 = 0; var liv: i64 = 0; var lbv = false; var lsv: u8[..4095] = "";
         if vap_eval_atom(t[..ew], ob_root, ns_root, ns, operation, params_root, vars, lk, liv, lbv, lsv, depth + 1, old_root, iter_var, iter_node) {
             return ends_with(lsv[..], cel_strip_quotes(t[ew + 10..t.len - 1]));
         }
     }
     let ct = find(t, ".contains(");
     if ct > 0 && ends_with(t, ")") {
-        var lk: i32 = 0; var liv: i64 = 0; var lbv = false; var lsv: u8[..255] = "";
+        var lk: i32 = 0; var liv: i64 = 0; var lbv = false; var lsv: u8[..4095] = "";
         if vap_eval_atom(t[..ct], ob_root, ns_root, ns, operation, params_root, vars, lk, liv, lbv, lsv, depth + 1, old_root, iter_var, iter_node) {
             return find(lsv[..], cel_strip_quotes(t[ct + 10..t.len - 1])) >= 0;
         }
     }
-    var ak: i32 = 0; var aiv: i64 = 0; var abv = false; var asv: u8[..255] = "";
+    var ak: i32 = 0; var aiv: i64 = 0; var abv = false; var asv: u8[..4095] = "";
     if vap_eval_atom(t, ob_root, ns_root, ns, operation, params_root, vars, ak, aiv, abv, asv, depth + 1, old_root, iter_var, iter_node) && ak == 2 {
         return abv;
     }
@@ -1750,7 +1811,7 @@ fn evaluate_validating_admission_policies(db: const kboot_orm::Db&, resource: co
     let ns_labels = if ns_pe.len == 0 && ns_root { json::member(json::member(ns_root, "metadata"), "labels") } else { null };
     var ob_n: json::Node[>..] = []; var ob_b: u8[>..] = [];
     let ob_root, ob_pe = json::parse(raw_body, ob_n, ob_b);
-    if ob_pe.len > 0 || !ob_root { return kboot_ddd::ok_err(); }
+    if ob_pe.len > 0 || !ob_root { return kboot_ddd::err_validation("validatingadmissionpolicy", "unparseable admission object body"); }
     var old_n: json::Node[>..] = []; var old_b: u8[>..] = [];
     var old_root: json::Node? = null;
     if old_raw_body.len > 2 {
@@ -1873,7 +1934,7 @@ fn evaluate_validating_admission_policies(db: const kboot_orm::Db&, resource: co
                 let vnm = jstr(vi, "name");
                 let vex = jstr(vi, "expression");
                 if vnm.len > 0 && vex.len > 0 && vars.len < 32 {
-                    var vk: i32 = 0; var viv: i64 = 0; var vbv = false; var vsv: u8[..255] = "";
+                    var vk: i32 = 0; var viv: i64 = 0; var vbv = false; var vsv: u8[..4095] = "";
                     let has_cmp = find(vex, "==") >= 0 || find(vex, "!=") >= 0 || find(vex, ">") >= 0 || find(vex, "<") >= 0 || find(vex, "&&") >= 0 || find(vex, "||") >= 0 || find(vex, " in ") >= 0 || find(vex, ".matches(") >= 0 || find(vex, ".all(") >= 0 || find(vex, ".exists(") >= 0;
                     if has_cmp {
                         var vsteps: i64 = 0;
@@ -1899,7 +1960,7 @@ fn evaluate_validating_admission_policies(db: const kboot_orm::Db&, resource: co
                     let msg_expr = jstr(vi, "messageExpression");
                     var msg_out: u8[>..] = [];
                     if msg_expr.len > 0 {
-                        var mk: i32 = 0; var miv: i64 = 0; var mbv = false; var msv: u8[..255] = "";
+                        var mk: i32 = 0; var miv: i64 = 0; var mbv = false; var msv: u8[..4095] = "";
                         if vap_eval_atom(msg_expr, ob_root, ns_root, ns, operation, params_root, vars[..], mk, miv, mbv, msv, 0, old_root) {
                             msg_out.append(msv[..]);
                         }
@@ -1922,30 +1983,30 @@ fn evaluate_admission_webhooks(db: const kboot_orm::Db&, rt: const cri_runtime::
                                local_node: const u8[:], relay_secret: const u8[:],
                                resource: const u8[:], ns: const u8[:], raw_body: const u8[:],
                                out_body: u8[>..]&, operation: const u8[:] = "CREATE",
-                               old_raw_body: const u8[:] = "") -> kboot_ddd::DomainError {
+                               old_raw_body: const u8[:] = "", dry_run: bool = false) -> kboot_ddd::DomainError {
     out_body.clear();
     out_body.append(raw_body);
     // K8s admission order: MutatingAdmissionPolicies -> MutatingWebhooks -> ValidatingAdmissionPolicies -> ValidatingWebhooks.
     let merr = evaluate_mutating_admission_policies(db, resource, ns, operation, out_body);
     if kboot_ddd::is_err(merr) { return merr; }
     var mut_targets: WebhookTarget[>..] = [];
-    let mcerr = collect_webhook_targets(db, resource, ns, out_body[..], operation, mut_targets, 1);
+    let mcerr = collect_webhook_targets(db, resource, ns, out_body[..], operation, mut_targets, 1, dry_run);
     if kboot_ddd::is_err(mcerr) { return mcerr; }
     for ti in mut_targets.len {
         let uid_s = str("adm-m-", ti);
         let werr = call_webhook_endpoint(db, rt, local_node, relay_secret, mut_targets[ti], uid_s[..],
-                                         resource, ns, operation, out_body);
+                                         resource, ns, operation, out_body, dry_run);
         if kboot_ddd::is_err(werr) { return werr; }
     }
     let verr = evaluate_validating_admission_policies(db, resource, ns, operation, out_body[..], old_raw_body);
     if kboot_ddd::is_err(verr) { return verr; }
     var val_targets: WebhookTarget[>..] = [];
-    let vcerr = collect_webhook_targets(db, resource, ns, out_body[..], operation, val_targets, 2);
+    let vcerr = collect_webhook_targets(db, resource, ns, out_body[..], operation, val_targets, 2, dry_run);
     if kboot_ddd::is_err(vcerr) { return vcerr; }
     for ti in val_targets.len {
         let uid_s = str("adm-v-", ti);
         let werr = call_webhook_endpoint(db, rt, local_node, relay_secret, val_targets[ti], uid_s[..],
-                                         resource, ns, operation, out_body);
+                                         resource, ns, operation, out_body, dry_run);
         if kboot_ddd::is_err(werr) { return werr; }
     }
     return kboot_ddd::ok_err();
@@ -2962,6 +3023,15 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         if m_lbls { pod_wire::append_raw_json(m_lbls, lbls_j, 0); }
         let agg_n = json::member(root, "aggregationRule");
         if is_cluster && agg_n { pod_wire::append_raw_json(agg_n, agg_j, 0); }
+        // RBAC privilege-escalation prevention: non-admins must hold `escalate` on roles/clusterroles.
+        if id.role[..] != "system:masters" && id.role[..] != "admin" {
+            let esc_res: const u8[:] = if is_cluster { "clusterroles" } else { "roles" };
+            let can_esc = enterprise_service::authorize_dynamic_rbac(db, id.subject[..], "ESCALATE", esc_res, ns, id.role[..], nm, "rbac.authorization.k8s.io", "");
+            if !can_esc {
+                reply_auth(resp, 403, "RBAC privilege escalation denied: caller lacks escalate permission on role");
+                return true;
+            }
+        }
         let err = enterprise_service::cmd_create_role(db, is_cluster, ns, nm, verbs[..], rescs[..], role, rules_j[..], lbls_j[..], agg_j[..]);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return true; }
         var out: u8[>..] = [];
@@ -3030,6 +3100,17 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         var nm = jstr(json::member(root, "metadata"), "name");
         if nm.len == 0 { nm = jstr(root, "name"); }
         let rname = jstr(json::member(root, "roleRef"), "name");
+        let rkind = jstr(json::member(root, "roleRef"), "kind");
+        // RBAC bind-escalation prevention: non-admins must hold `bind` on target role/clusterrole.
+        if id.role[..] != "system:masters" && id.role[..] != "admin" {
+            let bind_res: const u8[:] = if is_cluster || rkind == "ClusterRole" { "clusterroles" } else { "roles" };
+            let bind_ns: const u8[:] = if bind_res == "clusterroles" { "" } else { ns };
+            let can_bind = enterprise_service::authorize_dynamic_rbac(db, id.subject[..], "BIND", bind_res, bind_ns, id.role[..], rname, "rbac.authorization.k8s.io", "");
+            if !can_bind {
+                reply_auth(resp, 403, "RBAC privilege escalation denied: caller lacks bind permission on roleRef");
+                return true;
+            }
+        }
         var subj: u8[>..] = []; var subjs_j: u8[>..] = [];
         let subjs = json::member(root, "subjects");
         if subjs {
@@ -3048,7 +3129,7 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
             }
         }
         var rb = enterprise_ctx::RbacBindingAggregate { .. };
-        let err = enterprise_service::cmd_create_role_binding(db, is_cluster, ns, nm, rname, subj[..], rb, subjs_j[..]);
+        let err = enterprise_service::cmd_create_role_binding(db, is_cluster, ns, nm, rname, subj[..], rb, subjs_j[..], rkind);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return true; }
         var out: u8[>..] = [];
         format_rbac_binding_json(rb, out);
@@ -3493,7 +3574,13 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         let vcts = json::member(spec, "volumeClaimTemplates");
         if vcts && vcts.first {
             let vn = jstr(json::member(vcts.first, "metadata"), "name");
-            if vn.len > 0 { vct_nm = kboot_ddd::clip(vn, 63); }
+            if vn.len > 0 {
+                if vn.len + 1 + nm.len + 2 > 63 {
+                    reply_err(resp, kboot_ddd::err_validation("volumeClaimTemplates", "generated PVC name (<claim>-<sts>-0) exceeds 63-byte DNS label limit"));
+                    return true;
+                }
+                vct_nm = kboot_ddd::clip(vn, 63);
+            }
             let tctrs = json::member(tpl_spec, "containers");
             if tctrs && tctrs.first {
                 let vms = json::member(tctrs.first, "volumeMounts");
@@ -3503,13 +3590,14 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                 }
             }
         }
+        let sts_ustrat = jstr(json::member(spec, "updateStrategy"), "type");
         let part = jint(json::member(json::member(spec, "updateStrategy"), "rollingUpdate"), "partition", 0);
         var sts = enterprise_ctx::StatefulSetAggregate { .. };
         let err = enterprise_service::cmd_create_statefulset(db, ns, nm, svc_name, replicas, c.image[..], c.command[..], c.args[..], c.env[..], sk[..], sv[..], c.port, c.security, sts, vct_nm[..], vct_mp[..], vct_mb, part);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return true; }
         let tpl_lbls = json::member(json::member(json::member(spec, "template"), "metadata"), "labels");
         let tpl_node = jstr(tpl_spec, "nodeName");
-        if c.extra.len > 2 || (tpl_lbls && tpl_lbls.first) || c.host > 0 || tpl_node.len > 0 {
+        if c.extra.len > 2 || (tpl_lbls && tpl_lbls.first) || c.host > 0 || tpl_node.len > 0 || sts_ustrat == "OnDelete" {
             var sx_doc: u8[>..] = []; var sx_out: u8[>..] = [];
             sx_doc.append("{\"metadata\":{\"name\":"); json::format_string(sx_doc, nm);
             sx_doc.append(",\"namespace\":"); json::format_string(sx_doc, ns);
@@ -3517,6 +3605,7 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
             if c.extra.len > 2 { sx_doc.append(",\"extra\":"); sx_doc.append(c.extra[..]); }
             if c.host > 0 { format(sx_doc, ",\"hostPort\":", c.host); }
             if tpl_node.len > 0 { sx_doc.append(",\"nodeName\":"); json::format_string(sx_doc, tpl_node); }
+            if sts_ustrat == "OnDelete" { sx_doc.append(",\"updateStrategy\":\"OnDelete\""); }
             if tpl_lbls && tpl_lbls.first {
                 sx_doc.append(",\"templateLabels\":");
                 generic_store::write_json(tpl_lbls, sx_doc, 0);
@@ -3970,6 +4059,8 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         let j_cmode = jstr(spec, "completionMode");
         let j_blpi = jint(spec, "backoffLimitPerIndex", -1);
         let j_mfi = jint(spec, "maxFailedIndexes", -1);
+        let j_ads = jint(spec, "activeDeadlineSeconds", -1);
+        let j_ttl = jint(spec, "ttlSecondsAfterFinished", -1);
         let j_spol = json::member(spec, "successPolicy");
         let has_spol = j_spol && json::member(j_spol, "rules");
         let j_fpol = json::member(spec, "podFailurePolicy");
@@ -3980,7 +4071,7 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         var j_ml_s: u8[>..] = []; var j_ma_s: u8[>..] = [];
         if j_mlbls && j_mlbls.first { generic_store::write_json(j_mlbls, j_ml_s, 0); }
         if j_manns && j_manns.first { generic_store::write_json(j_manns, j_ma_s, 0); }
-        if is_sus || (j_tlbls && j_tlbls.first) || j_ml_s.len > 2 || j_ma_s.len > 2 || (j_rp.len > 0 && j_rp != "Never") || j_cmode == "Indexed" || j_blpi >= 0 || has_spol || has_fpol || c.extra.len > 2 {
+        if is_sus || (j_tlbls && j_tlbls.first) || j_ml_s.len > 2 || j_ma_s.len > 2 || (j_rp.len > 0 && j_rp != "Never") || j_cmode == "Indexed" || j_blpi >= 0 || j_ads >= 0 || j_ttl >= 0 || has_spol || has_fpol || c.extra.len > 2 {
             var jm_doc: u8[>..] = [];
             jm_doc.append("{\"metadata\":{\"name\":"); json::format_string(jm_doc, job.name[..]);
             jm_doc.append(",\"namespace\":"); json::format_string(jm_doc, ns);
@@ -3989,6 +4080,8 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
             if j_cmode.len > 0 { jm_doc.append(",\"completionMode\":"); json::format_string(jm_doc, j_cmode); }
             if j_blpi >= 0 { format(jm_doc, ",\"backoffLimitPerIndex\":", j_blpi); }
             if j_mfi >= 0 { format(jm_doc, ",\"maxFailedIndexes\":", j_mfi); }
+            if j_ads >= 0 { format(jm_doc, ",\"activeDeadlineSeconds\":", j_ads); }
+            if j_ttl >= 0 { format(jm_doc, ",\"ttlSecondsAfterFinished\":", j_ttl); }
             if has_spol {
                 jm_doc.append(",\"hasSuccessPolicy\":true,\"successPolicy\":");
                 generic_store::write_json(j_spol, jm_doc, 0);
@@ -4247,8 +4340,10 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         let sus_v, sus_ok = json::as_bool(json::member(spec, "suspend"));
         let is_sus = sus_ok && sus_v;
         var c = pod_wire::Container { .. };
-        if !pod_wire::container(json::member(json::member(json::member(json::member(spec,"jobTemplate"),"spec"),"template"),"spec"),c) ||
-           c.cm.len > 0 || c.secret.len > 0 || c.host > 0 || c.port > 0 || c.env.len > 2 {
+        let jt_n = json::member(spec, "jobTemplate");
+        let jt_spec = json::member(jt_n, "spec");
+        if !pod_wire::container(json::member(json::member(jt_spec,"template"),"spec"),c) ||
+           c.cm.len > 0 || c.secret.len > 0 || c.host > 0 || c.port > 0 {
             reply_err(resp,kboot_ddd::err_validation("spec.template","invalid or unsupported container")); return true;
         }
         var cj = enterprise_ctx::CronJobAggregate { .. };
@@ -4257,16 +4352,38 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         let cj_meta = json::member(root, "metadata");
         let cj_lbls = if cj_meta { json::member(cj_meta, "labels") } else { null };
         let cj_anns = if cj_meta { json::member(cj_meta, "annotations") } else { null };
+        let cj_shl = jint(spec, "successfulJobsHistoryLimit", 3);
+        let cj_fhl = jint(spec, "failedJobsHistoryLimit", 1);
+        let jt_comp = jint(jt_spec, "completions", 1);
+        let jt_para = jint(jt_spec, "parallelism", 1);
+        let jt_bl = jint(jt_spec, "backoffLimit", 6);
+        let jt_ads = jint(jt_spec, "activeDeadlineSeconds", -1);
+        let jt_ttl = jint(jt_spec, "ttlSecondsAfterFinished", -1);
+        let jt_rp = jstr(json::member(json::member(jt_spec, "template"), "spec"), "restartPolicy");
+        let jt_tlbls = json::member(json::member(json::member(jt_spec, "template"), "metadata"), "labels");
         var base_cj: u8[>..] = [];
         k8s_format::format_cronjob(cj, base_cj);
         var out: u8[>..] = [];
-        if (cj_lbls && cj_lbls.first) || (cj_anns && cj_anns.first) {
+        let need_ov = (cj_lbls && cj_lbls.first) || (cj_anns && cj_anns.first) ||
+                      c.env.len > 2 || c.extra.len > 2 || jt_comp != 1 || jt_para != 1 ||
+                      jt_bl != 1 || jt_ads >= 0 || jt_ttl >= 0 || cj_shl != 3 || cj_fhl != 1 ||
+                      jt_rp.len > 0 || (jt_tlbls && jt_tlbls.first);
+        if need_ov {
             var ov_doc: u8[>..] = [];
             ov_doc.append("{\"metadata\":{\"name\":"); json::format_string(ov_doc, cj.name[..]);
             ov_doc.append(",\"namespace\":"); json::format_string(ov_doc, ns);
             ov_doc.append(",\"uid\":"); json::format_string(ov_doc, cj.meta.id[..]);
             if cj_lbls && cj_lbls.first { ov_doc.append(",\"labels\":"); generic_store::write_json(cj_lbls, ov_doc, 0); }
             if cj_anns && cj_anns.first { ov_doc.append(",\"annotations\":"); generic_store::write_json(cj_anns, ov_doc, 0); }
+            ov_doc.append("},\"_cjSpec\":{\"successfulJobsHistoryLimit\":");
+            format(ov_doc, cj_shl, ",\"failedJobsHistoryLimit\":", cj_fhl,
+                   ",\"completions\":", jt_comp, ",\"parallelism\":", jt_para,
+                   ",\"backoffLimit\":", jt_bl, ",\"activeDeadlineSeconds\":", jt_ads,
+                   ",\"ttlSecondsAfterFinished\":", jt_ttl);
+            if jt_rp.len > 0 { ov_doc.append(",\"restartPolicy\":"); json::format_string(ov_doc, jt_rp); }
+            if c.env.len > 2 { ov_doc.append(",\"envJson\":"); json::format_string(ov_doc, c.env[..]); }
+            if c.extra.len > 2 { ov_doc.append(",\"extra\":"); ov_doc.append(c.extra[..]); }
+            if jt_tlbls && jt_tlbls.first { ov_doc.append(",\"templateLabels\":"); generic_store::write_json(jt_tlbls, ov_doc, 0); }
             ov_doc.append("}}");
             var cdum: u8[>..] = [];
             let _ = generic_store::cmd_create(db, "_internal/cronjob-ov", "batch/v1", "CronJob", ns, ov_doc[..], cdum);
@@ -4650,6 +4767,14 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                 }
             }
         }
+        if svc.len == 0 {
+            let db_svc = json::member(json::member(json::member(root, "spec"), "defaultBackend"), "service");
+            let dsn = jstr(db_svc, "name");
+            if dsn.len > 0 {
+                svc = kboot_ddd::clip(dsn, 63);
+                sport = jint(json::member(db_svc, "port"), "number", 0);
+            }
+        }
         if sport <= 0 && svc.len > 0 {
             var bsvc_rec = config_ctx::ServiceAggregate { .. };
             let found_svc, _ = apiserver_service::qry_get_service(db, ns, svc[..], bsvc_rec);
@@ -5018,7 +5143,7 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         var id = auth_middleware::AuthIdentity { .. };
         if !check_auth(db, req, resp, admin_tok, jwt_sec, tls_sec, audit_log, "customresourcedefinitions", "", id) { return true; }
         var adm_crd: u8[>..] = [];
-        let werr = evaluate_admission_webhooks(db, rt, local_node, relay_secret, "customresourcedefinitions", "", req.body[..], adm_crd, "CREATE");
+        let werr = evaluate_admission_webhooks(db, rt, local_node, relay_secret, "customresourcedefinitions", "", req.body[..], adm_crd, "CREATE", "", er_req_is_dry_run(req));
         if kboot_ddd::is_err(werr) { reply_err(resp, werr); return true; }
         let crd_body: const u8[:] = if adm_crd.len > 2 { adm_crd[..] } else { req.body[..] };
         var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
@@ -5584,6 +5709,10 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         let name = kboot_http::req_param(req, "name");
         var id = auth_middleware::AuthIdentity { .. };
         if !check_auth(db, req, resp, admin_tok, jwt_sec, tls_sec, audit_log, "pods/eviction", ns, id) { return true; }
+        let ev_own_tx, ev_berr = schema::tx_begin(db);
+        if kboot_ddd::is_err(ev_berr) { reply_err(resp, ev_berr); return true; }
+        var ev_committed = false;
+        defer { if !ev_committed { schema::tx_rollback(db, ev_own_tx); } }
         var pod = workload_ctx::PodAggregate { .. };
         let found, gerr = apiserver_service::qry_get_pod(db, ns, name, pod);
         if kboot_ddd::is_err(gerr) { reply_err(resp, gerr); return true; }
@@ -5618,6 +5747,9 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                 }
             }
         }
+        let ev_cerr = schema::tx_commit(db, ev_own_tx);
+        if kboot_ddd::is_err(ev_cerr) { reply_err(resp, ev_cerr); return true; }
+        ev_committed = true;
         kboot_http::resp_json(resp, 201, "{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"status\":\"Success\"}");
         return true;
     }
@@ -5665,6 +5797,9 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                     emitted += 1;
                 }
             } else {
+                var pdoc: u8[>..] = [];
+                let pfound, _ = generic_store::qry_get(db, "discovery.k8s.io/v1/endpointslices", eps[i].ns[..], str(eps[i].name[..], "-v4")[..], pdoc);
+                if pfound { continue; }
                 var es_item: u8[>..] = [];
                 k8s_format::format_endpoint_slice(eps[i], abuf[..], es_item, spj, spn);
                 if lsel.len > 0 && !generic_store::doc_matches_label_selector(es_item[..], lsel[..]) { continue; }
@@ -5683,6 +5818,9 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         let name = kboot_http::req_param(req, "name");
         var id = auth_middleware::AuthIdentity { .. };
         if !check_auth(db, req, resp, admin_tok, jwt_sec, tls_sec, audit_log, "endpointslices", ns, id) { return true; }
+        var gdoc: u8[>..] = [];
+        let gfound, _ = generic_store::qry_get(db, "discovery.k8s.io/v1/endpointslices", ns, name, gdoc);
+        if gfound { kboot_http::resp_json(resp, 200, gdoc[..]); return true; }
         var eps: apiserver_service::EndpointRecord[>..] = [];
         var abuf: u8[>..] = [];
         let _ = apiserver_service::qry_list_endpoints(db, ns, eps, abuf);
@@ -5708,9 +5846,6 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                 }
             }
         }
-        var gdoc: u8[>..] = [];
-        let gfound, _ = generic_store::qry_get(db, "discovery.k8s.io/v1/endpointslices", ns, name, gdoc);
-        if gfound { kboot_http::resp_json(resp, 200, gdoc[..]); return true; }
         reply_err(resp, kboot_ddd::err_not_found("endpointslice", name));
         return true;
     }
@@ -6374,7 +6509,16 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
             if kboot_ddd::is_err(err) { reply_err(resp, err); return true; }
             if !found { reply_err(resp, kboot_ddd::err_not_found(pl, name)); return true; }
         } else {
-            let err = enterprise_service::cmd_update_custom_object_status(db, grp, ver, pl, ns, name, req.body[..], obj);
+            var exp_rv: i64 = 0;
+            {
+                var sn: json::Node[>..] = []; var sb: u8[>..] = [];
+                let sr, spe = json::parse(req.body[..], sn, sb);
+                if spe.len == 0 && sr {
+                    let rvs = jstr(json::member(sr, "metadata"), "resourceVersion");
+                    if rvs.len > 0 { let p, pok = parse_int(rvs); if pok && p > 0 { exp_rv = p; } }
+                }
+            }
+            let err = enterprise_service::cmd_update_custom_object_status(db, grp, ver, pl, ns, name, req.body[..], obj, exp_rv);
             if kboot_ddd::is_err(err) { reply_err(resp, err); return true; }
         }
         var out: u8[>..] = [];
@@ -6429,7 +6573,7 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         var id = auth_middleware::AuthIdentity { .. };
         if !check_auth(db, req, resp, admin_tok, jwt_sec, tls_sec, audit_log, pl, "", id) { return true; }
         var adm_cr: u8[>..] = [];
-        let aerr = evaluate_admission_webhooks(db, rt, local_node, relay_secret, pl, "", req.body[..], adm_cr, "CREATE");
+        let aerr = evaluate_admission_webhooks(db, rt, local_node, relay_secret, pl, "", req.body[..], adm_cr, "CREATE", "", er_req_is_dry_run(req));
         if kboot_ddd::is_err(aerr) { reply_err(resp, aerr); return true; }
         let fverr = check_cr_field_validation(db, req, adm_cr[..], crd);
         if kboot_ddd::is_err(fverr) { reply_bad_request(resp, fverr.message[..]); return true; }
@@ -6439,7 +6583,7 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
         let root, perr = json::parse(eff_cr, nodes, buf);
         if perr.len > 0 { reply_err(resp, kboot_ddd::err_validation("body", perr)); return true; }
-        let nm = kboot_ddd::clip(jstr(json::member(root, "metadata"), "name"), 63);
+        let nm = kboot_ddd::clip(jstr(json::member(root, "metadata"), "name"), 253);
         var obj = enterprise_ctx::CustomObjectAggregate { .. };
         let err = enterprise_service::cmd_create_custom_object(db, crd, "", nm[..], eff_cr, obj);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return true; }
@@ -6496,11 +6640,22 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
             if ce.len == 0 && cr && pe.len == 0 && pr { generic_store::merge_json_nodes(cr, pr, final_b, 0); }
             else { final_b.append(eff_b[..]); }
         } else { final_b.append(eff_b[..]); }
+        var exp_rv: i64 = 0;
+        {
+            var rn0: json::Node[>..] = []; var rb0: u8[>..] = [];
+            let rr0, rpe0 = json::parse(req.body[..], rn0, rb0);
+            if rpe0.len == 0 && rr0 {
+                let rvs = jstr(json::member(rr0, "metadata"), "resourceVersion");
+                if rvs.len > 0 { let p, pok = parse_int(rvs); if pok && p > 0 { exp_rv = p; } }
+            }
+        }
         var obj = enterprise_ctx::CustomObjectAggregate { .. };
-        let uerr = enterprise_service::cmd_update_custom_object(db, crd, "", name, final_b[..], obj);
+        let uerr = enterprise_service::cmd_update_custom_object(db, crd, "", name, final_b[..], obj, exp_rv);
         if kboot_ddd::is_err(uerr) { reply_err(resp, uerr); return true; }
+        var chk_after = enterprise_ctx::CustomObjectAggregate { .. };
+        let still_exists, _ = enterprise_service::qry_get_custom_object(db, grp, ver, pl, "", name, chk_after);
         var out: u8[>..] = []; k8s_format::format_custom_obj(obj, out);
-        record_cr_watch_events(db, rt, local_node, relay_secret, crd, grp, pl, "", name, "MODIFIED", obj, out[..]);
+        record_cr_watch_events(db, rt, local_node, relay_secret, crd, grp, pl, "", name, if still_exists { "MODIFIED" } else { "DELETED" }, obj, out[..]);
         kboot_http::resp_json(resp, 200, out[..]);
         return true;
     }
@@ -6536,10 +6691,18 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         let sf, _ = enterprise_service::qry_get_custom_object(db, grp, ver, pl, "", name, snap_obj);
         if sf { k8s_format::format_custom_obj(snap_obj, snap_json); }
         var adm_del: u8[>..] = [];
-        let aerr = evaluate_admission_webhooks(db, rt, local_node, relay_secret, pl, "", if snap_json.len > 2 { snap_json[..] } else { "{}" }, adm_del, "DELETE");
+        let aerr = evaluate_admission_webhooks(db, rt, local_node, relay_secret, pl, "", if snap_json.len > 2 { snap_json[..] } else { "{}" }, adm_del, "DELETE", "", er_req_is_dry_run(req));
         if kboot_ddd::is_err(aerr) { reply_err(resp, aerr); return true; }
         let err = enterprise_service::cmd_delete_custom_object(db, grp, ver, pl, "", name);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return true; }
+        var after_del = enterprise_ctx::CustomObjectAggregate { .. };
+        let still_term, _ = enterprise_service::qry_get_custom_object(db, grp, ver, pl, "", name, after_del);
+        if still_term {
+            var term_j: u8[>..] = []; k8s_format::format_custom_obj(after_del, term_j);
+            record_cr_watch_events(db, rt, local_node, relay_secret, crd, grp, pl, "", name, "MODIFIED", after_del, term_j[..]);
+            kboot_http::resp_json(resp, 200, term_j[..]);
+            return true;
+        }
         if snap_json.len > 2 {
             record_cr_watch_events(db, rt, local_node, relay_secret, crd, grp, pl, "", name, "DELETED", snap_obj, snap_json[..]);
         }
@@ -6607,10 +6770,18 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         let sf, _ = enterprise_service::qry_get_custom_object(db, grp, ver, pl, ns, name, snap_obj);
         if sf { k8s_format::format_custom_obj(snap_obj, snap_json); }
         var adm_del: u8[>..] = [];
-        let aerr = evaluate_admission_webhooks(db, rt, local_node, relay_secret, pl, ns, if snap_json.len > 2 { snap_json[..] } else { "{}" }, adm_del, "DELETE");
+        let aerr = evaluate_admission_webhooks(db, rt, local_node, relay_secret, pl, ns, if snap_json.len > 2 { snap_json[..] } else { "{}" }, adm_del, "DELETE", "", er_req_is_dry_run(req));
         if kboot_ddd::is_err(aerr) { reply_err(resp, aerr); return true; }
         let err = enterprise_service::cmd_delete_custom_object(db, grp, ver, pl, ns, name);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return true; }
+        var after_del = enterprise_ctx::CustomObjectAggregate { .. };
+        let still_term, _ = enterprise_service::qry_get_custom_object(db, grp, ver, pl, ns, name, after_del);
+        if still_term {
+            var term_j: u8[>..] = []; k8s_format::format_custom_obj(after_del, term_j);
+            record_cr_watch_events(db, rt, local_node, relay_secret, crd, grp, pl, ns, name, "MODIFIED", after_del, term_j[..]);
+            kboot_http::resp_json(resp, 200, term_j[..]);
+            return true;
+        }
         if snap_json.len > 2 {
             record_cr_watch_events(db, rt, local_node, relay_secret, crd, grp, pl, ns, name, "DELETED", snap_obj, snap_json[..]);
         }
@@ -6665,17 +6836,28 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
             if ce.len == 0 && cr && pe.len == 0 && pr { generic_store::merge_json_nodes(cr, pr, final_b, 0); }
             else { final_b.append(eff_b[..]); }
         } else { final_b.append(eff_b[..]); }
+        var exp_rv: i64 = 0;
+        {
+            var rn0: json::Node[>..] = []; var rb0: u8[>..] = [];
+            let rr0, rpe0 = json::parse(req.body[..], rn0, rb0);
+            if rpe0.len == 0 && rr0 {
+                let rvs = jstr(json::member(rr0, "metadata"), "resourceVersion");
+                if rvs.len > 0 { let p, pok = parse_int(rvs); if pok && p > 0 { exp_rv = p; } }
+            }
+        }
         var obj = enterprise_ctx::CustomObjectAggregate { .. };
         var adm_upd: u8[>..] = [];
-        let aerr = evaluate_admission_webhooks(db, rt, local_node, relay_secret, pl, ns, final_b[..], adm_upd, "UPDATE", cur_json[..]);
+        let aerr = evaluate_admission_webhooks(db, rt, local_node, relay_secret, pl, ns, final_b[..], adm_upd, "UPDATE", cur_json[..], er_req_is_dry_run(req));
         if kboot_ddd::is_err(aerr) { reply_err(resp, aerr); return true; }
         var pruned_upd: u8[>..] = [];
         prune_cr_doc_for_crd(db, crd, ver, adm_upd[..], pruned_upd);
         let eff_upd: const u8[:] = if pruned_upd.len > 2 { pruned_upd[..] } else { adm_upd[..] };
-        let uerr = enterprise_service::cmd_update_custom_object(db, crd, ns, name, eff_upd, obj);
+        let uerr = enterprise_service::cmd_update_custom_object(db, crd, ns, name, eff_upd, obj, exp_rv);
         if kboot_ddd::is_err(uerr) { reply_err(resp, uerr); return true; }
+        var chk_after = enterprise_ctx::CustomObjectAggregate { .. };
+        let still_exists, _ = enterprise_service::qry_get_custom_object(db, grp, ver, pl, ns, name, chk_after);
         var out: u8[>..] = []; k8s_format::format_custom_obj(obj, out);
-        record_cr_watch_events(db, rt, local_node, relay_secret, crd, grp, pl, ns, name, "MODIFIED", obj, out[..]);
+        record_cr_watch_events(db, rt, local_node, relay_secret, crd, grp, pl, ns, name, if still_exists { "MODIFIED" } else { "DELETED" }, obj, out[..]);
         kboot_http::resp_json(resp, 200, out[..]);
         return true;
     }
@@ -6722,7 +6904,7 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         var id = auth_middleware::AuthIdentity { .. };
         if !check_auth(db, req, resp, admin_tok, jwt_sec, tls_sec, audit_log, pl, ns, id) { return true; }
         var adm_cr: u8[>..] = [];
-        let aerr = evaluate_admission_webhooks(db, rt, local_node, relay_secret, pl, ns, req.body[..], adm_cr, "CREATE");
+        let aerr = evaluate_admission_webhooks(db, rt, local_node, relay_secret, pl, ns, req.body[..], adm_cr, "CREATE", "", er_req_is_dry_run(req));
         if kboot_ddd::is_err(aerr) { reply_err(resp, aerr); return true; }
         let fverr = check_cr_field_validation(db, req, adm_cr[..], crd);
         if kboot_ddd::is_err(fverr) { reply_bad_request(resp, fverr.message[..]); return true; }
@@ -6732,7 +6914,7 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
         let root, perr = json::parse(eff_cr, nodes, buf);
         if perr.len > 0 { reply_err(resp, kboot_ddd::err_validation("body", perr)); return true; }
-        let nm = kboot_ddd::clip(jstr(json::member(root, "metadata"), "name"), 63);
+        let nm = kboot_ddd::clip(jstr(json::member(root, "metadata"), "name"), 253);
         var obj = enterprise_ctx::CustomObjectAggregate { .. };
         let err = enterprise_service::cmd_create_custom_object(db, crd, ns, nm[..], eff_cr, obj);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return true; }
@@ -7086,8 +7268,118 @@ fn check_strict_request_fields(req: const kboot_http::RequestSync&, body: const 
     return kboot_ddd::ok_err();
 }
 
+fn schema_as_i64(n: json::Node?) -> i64, bool {
+    if !n { return 0, false; }
+    match n.val {
+        Int x => { return x.v, true; },
+        _ => { return 0, false; },
+    }
+}
+
+fn schema_as_f64(n: json::Node?) -> f64, bool {
+    if !n { return 0.0, false; }
+    match n.val {
+        Int x => { return x.v as f64, true; },
+        Num f => { return f.v, true; },
+        _ => { return 0.0, false; },
+    }
+}
+
 recursive fn check_schema_enum(obj: json::Node?, schema_n: json::Node?, depth: i32, err_out: u8[>..]&) -> bool {
     if !obj || !schema_n || depth > 10 { return true; }
+    let nullable_v, nullable_ok = json::as_bool(json::member(schema_n, "nullable"));
+    let is_null_v = match obj.val { Null => true, _ => false };
+    if is_null_v && nullable_ok && nullable_v { return true; }
+    let int_or_str, ios_ok = json::as_bool(json::member(schema_n, "x-kubernetes-int-or-string"));
+    let want_t = jstr(schema_n, "type");
+    if want_t.len > 0 && !(ios_ok && int_or_str) && !is_null_v {
+        var tok = true;
+        if want_t == "string" {
+            match obj.val { Str => {}, _ => { tok = false; } }
+        } else if want_t == "boolean" {
+            match obj.val { Bool => {}, _ => { tok = false; } }
+        } else if want_t == "object" {
+            match obj.val { Obj => {}, _ => { tok = false; } }
+        } else if want_t == "array" {
+            match obj.val { Arr => {}, _ => { tok = false; } }
+        } else if want_t == "integer" {
+            match obj.val { Int => {}, _ => { tok = false; } }
+        } else if want_t == "number" {
+            match obj.val { Int => {}, Num => {}, _ => { tok = false; } }
+        }
+        if !tok {
+            format(err_out, "Invalid value: expected type ", want_t);
+            return false;
+        }
+    }
+    match obj.val {
+        Str s => {
+            let sv = s.s;
+            let min_l, has_minl = schema_as_i64(json::member(schema_n, "minLength"));
+            if has_minl && sv.len < min_l {
+                format(err_out, "Invalid value: string length ", sv.len, " < minLength ", min_l);
+                return false;
+            }
+            let max_l, has_maxl = schema_as_i64(json::member(schema_n, "maxLength"));
+            if has_maxl && sv.len > max_l {
+                format(err_out, "Invalid value: string length ", sv.len, " > maxLength ", max_l);
+                return false;
+            }
+        },
+        Int n => {
+            let iv = n.v;
+            let min_n, has_min = schema_as_i64(json::member(schema_n, "minimum"));
+            if has_min && iv < min_n {
+                format(err_out, "Invalid value: ", iv, " < minimum ", min_n);
+                return false;
+            } else if !has_min {
+                let min_f, has_minf = schema_as_f64(json::member(schema_n, "minimum"));
+                if has_minf && (iv as f64) < min_f {
+                    format(err_out, "Invalid value: ", iv, " < minimum");
+                    return false;
+                }
+            }
+            let max_n, has_max = schema_as_i64(json::member(schema_n, "maximum"));
+            if has_max && iv > max_n {
+                format(err_out, "Invalid value: ", iv, " > maximum ", max_n);
+                return false;
+            } else if !has_max {
+                let max_f, has_maxf = schema_as_f64(json::member(schema_n, "maximum"));
+                if has_maxf && (iv as f64) > max_f {
+                    format(err_out, "Invalid value: ", iv, " > maximum");
+                    return false;
+                }
+            }
+        },
+        Num f => {
+            let fv = f.v;
+            let min_f, has_minf = schema_as_f64(json::member(schema_n, "minimum"));
+            if has_minf && fv < min_f {
+                err_out.append("Invalid value: number below minimum");
+                return false;
+            }
+            let max_f, has_maxf = schema_as_f64(json::member(schema_n, "maximum"));
+            if has_maxf && fv > max_f {
+                err_out.append("Invalid value: number above maximum");
+                return false;
+            }
+        },
+        Obj => {
+            let req_n = json::member(schema_n, "required");
+            if req_n && req_n.first {
+                var ri .= req_n.first;
+                while ri {
+                    let rk, rkok = json::as_string(ri);
+                    if rkok && rk.len > 0 && !json::member(obj, rk) {
+                        format(err_out, "Required value: missing required field \"", rk, "\"");
+                        return false;
+                    }
+                    ri .= ri.next;
+                }
+            }
+        },
+        _ => {},
+    }
     let enum_n = json::member(schema_n, "enum");
     if enum_n && enum_n.first {
         var actual_j: u8[>..] = [];
@@ -7134,11 +7426,11 @@ recursive fn check_schema_enum(obj: json::Node?, schema_n: json::Node?, depth: i
 }
 
 fn check_cr_field_validation(db: const kboot_orm::Db&, req: const kboot_http::RequestSync&, body: const u8[:], crd: const enterprise_ctx::CrdAggregate&) -> kboot_ddd::DomainError {
-    // Always validate OpenAPI schema enum constraints (regardless of fieldValidation query param).
+    // Always validate OpenAPI v3 schema constraints (type, min/max, minLength/maxLength, required, enum).
     {
         var crd_doc_e: u8[>..] = [];
         let has_ce, _ = generic_store::qry_get(db, "apiextensions.k8s.io/v1/customresourcedefinitions", "", crd.name[..], crd_doc_e);
-        if has_ce && crd_doc_e.len > 2 && find(crd_doc_e[..], "\"enum\"") >= 0 {
+        if has_ce && crd_doc_e.len > 2 && find(crd_doc_e[..], "\"openAPIV3Schema\"") >= 0 {
             var cn: json::Node[>..] = []; var cb: u8[>..] = [];
             let cr, ce = json::parse(crd_doc_e[..], cn, cb);
             let vers = if ce.len == 0 && cr { json::member(json::member(cr, "spec"), "versions") } else { null };
@@ -7525,7 +7817,8 @@ fn handle_builtin_generic(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub
         return false;
     }
     var id = auth_middleware::AuthIdentity { .. };
-    if !check_auth(db, req, resp, admin_tok, jwt_sec, tls_sec, audit_log, plural[..], ns[..], id) { return true; }
+    let eff_res: u8[>..] = if sub.len > 0 { str(plural[..], "/", sub[..]) } else { str(plural[..]) };
+    if !check_auth(db, req, resp, admin_tok, jwt_sec, tls_sec, audit_log, eff_res[..], ns[..], id, name[..]) { return true; }
     let m = req.method[..];
     if m == "GET" && name.len == 0 {
         var lsel: u8[>..] = []; let _ = er_query_param(req.query[..], "labelSelector", lsel);

@@ -931,8 +931,11 @@ fn format_pod(p: const workload_ctx::PodAggregate&, out: u8[>..]&) {
     if is_running {
         format(out, ",\"state\":{\"running\":{\"startedAt\":\"", timestamp(p.meta.created_at_ms), "\"}}");
     } else if !init_failed && (p.phase[..] == "Succeeded" || p.phase[..] == "Failed") {
+        let term_reason: const u8[:] = if p.exit_code == 0 { "Completed" }
+            else if find(p.message[..], "OOMKilled") >= 0 { "OOMKilled" }
+            else { "Error" };
         format(out,",\"state\":{\"terminated\":{\"exitCode\":",p.exit_code,",\"reason\":");
-        json::format_string(out,if p.exit_code == 0 { "Completed" } else { "Error" });
+        json::format_string(out, term_reason);
         out.append(",\"message\":");
         let tmsg: const u8[:] = if p.message[..] == "completed (exit 0)" { "" } else { p.message[..] };
         json::format_string(out, tmsg);
@@ -940,7 +943,9 @@ fn format_pod(p: const workload_ctx::PodAggregate&, out: u8[>..]&) {
         json::format_string(out,cid_uri[..]);
         out.append("}}");
     } else {
-        let wreason: const u8[:] = if find(p.message[..], "CreateContainerConfigError") >= 0 || find(p.extra[..], "\"subPathExpr\":\"/") >= 0 || (find(p.extra[..], "\"subPathExpr\"") >= 0 && (find(p.extra[..], "`") >= 0 || find(p.env_json[..], "`") >= 0 || find(p.env_json[..], ":\"/") >= 0 || find(p.env_json[..], ":\"..\"") >= 0 || find(p.env_json[..], "../") >= 0 || find(p.extra[..], "\"subPathExpr\":\"..") >= 0 || find(p.extra[..], "../") >= 0)) { "CreateContainerConfigError" }
+        let wreason: const u8[:] = if p.message[..] == "ImagePullBackOff" { "ImagePullBackOff" }
+            else if p.restart_count > 0 && p.backoff_until_ms > kboot_ddd::now_ms() { "CrashLoopBackOff" }
+            else if find(p.message[..], "CreateContainerConfigError") >= 0 || find(p.extra[..], "\"subPathExpr\":\"/") >= 0 || (find(p.extra[..], "\"subPathExpr\"") >= 0 && (find(p.extra[..], "`") >= 0 || find(p.env_json[..], "`") >= 0 || find(p.env_json[..], ":\"/") >= 0 || find(p.env_json[..], ":\"..\"") >= 0 || find(p.env_json[..], "../") >= 0 || find(p.extra[..], "\"subPathExpr\":\"..") >= 0 || find(p.extra[..], "../") >= 0)) { "CreateContainerConfigError" }
             else if find(p.extra[..], "\"initContainers\"") >= 0 { "PodInitializing" }
             else { "ContainerCreating" };
         out.append(",\"state\":{\"waiting\":{\"reason\":");
@@ -948,8 +953,11 @@ fn format_pod(p: const workload_ctx::PodAggregate&, out: u8[>..]&) {
         out.append("}}");
     }
     if p.restart_count > 0 && !init_failed {
+        let last_reason: const u8[:] = if p.exit_code == 0 { "Completed" }
+            else if find(p.message[..], "OOMKilled") >= 0 { "OOMKilled" }
+            else { "Error" };
         format(out, ",\"lastState\":{\"terminated\":{\"exitCode\":", p.exit_code, ",\"reason\":");
-        json::format_string(out, if p.exit_code == 0 { "Completed" } else { "Error" });
+        json::format_string(out, last_reason);
         out.append("}}");
     }
     let has_any_res = p.extra.len > 2 && find(p.extra[..], "\"resources\":") >= 0;
@@ -1142,6 +1150,9 @@ fn format_deployment(d: const workload_ctx::DeploymentAggregate&, out: u8[>..]&)
     if wrote_ann { out.push(','); }
     format(out, "\"deployment.kubernetes.io/revision\":\"", dep_revision_num(d), "\"}}");
     format(out, ",\"spec\":{\"replicas\":", d.replicas);
+    if find(d.extra[..], "\"paused\":true") >= 0 {
+        out.append(",\"paused\":true");
+    }
     if find(d.extra[..], "\"type\":\"Recreate\"") >= 0 {
         out.append(",\"strategy\":{\"type\":\"Recreate\"}");
     } else if d.extra.len > 2 && find(d.extra[..], "\"strategy\":") >= 0 {
@@ -1245,8 +1256,34 @@ fn format_configmap_fields(meta: const kboot_ddd::AggregateMeta&, ns: const u8[:
     let cm_rv: i64 = if rv > 0 { rv } else { meta.version };
     format(out, ",\"resourceVersion\":\"", cm_rv, "\",\"creationTimestamp\":\"", timestamp(meta.created_at_ms), "\"},\"immutable\":");
     out.append(if immutable { "true" } else { "false" });
-    out.append(",\"data\":");
-    out.append(data);
+    if find(data, "\"__k3s_bin__:") >= 0 && data.len >= 2 && data[0] == '{' {
+        var r = json::reader(data);
+        var scratch: u8[>..] = [];
+        var d_out: u8[>..] = [];
+        var b_out: u8[>..] = [];
+        json::each_member(r) { key =>
+            scratch.clear();
+            let val = json::read_string(r, scratch);
+            if starts_with(key, "__k3s_bin__:") {
+                if b_out.len > 0 { b_out.push(','); }
+                json::format_string(b_out, key[12..]);
+                b_out.push(':');
+                json::format_string(b_out, val);
+            } else {
+                if d_out.len > 0 { d_out.push(','); }
+                json::format_string(d_out, key);
+                d_out.push(':');
+                json::format_string(d_out, val);
+            }
+        }
+        out.append(",\"data\":{"); out.append(d_out[..]); out.push('}');
+        if b_out.len > 0 {
+            out.append(",\"binaryData\":{"); out.append(b_out[..]); out.push('}');
+        }
+    } else {
+        out.append(",\"data\":");
+        out.append(data);
+    }
     out.push('}');
 }
 
@@ -1279,19 +1316,24 @@ fn format_secret(s: const config_ctx::SecretAggregate&, data_json: const u8[:], 
     json::format_string(out, s.secret_type[..]);
     out.append(",\"data\":{");
     if data_json.len >= 2 && data_json[0] == '{' {
+        let already_b64 = find(data_json, "\"__k3s_b64__\":\"1\"") >= 0;
         var r = json::reader(data_json);
         var scratch: u8[>..] = [];
         var cnt: i64 = 0;
         json::each_member(r) { key =>
             scratch.clear();
             let val = json::read_string(r, scratch);
-            if key.len > 0 {
+            if key.len > 0 && key != "__k3s_b64__" {
                 if cnt > 0 { out.push(','); }
                 json::format_string(out, key);
                 out.push(':');
-                var b64: u8[>..] = [];
-                base64::encode(b64, val);
-                json::format_string(out, b64[..]);
+                if already_b64 {
+                    json::format_string(out, val);
+                } else {
+                    var b64: u8[>..] = [];
+                    base64::encode(b64, val);
+                    json::format_string(out, b64[..]);
+                }
                 cnt += 1;
             }
         }
@@ -1624,6 +1666,8 @@ fn format_custom_obj(o: const enterprise_ctx::CustomObjectAggregate&, out: u8[>.
                 if an { out.append(",\"annotations\":"); pod_wire::append_raw_json(an, out, 0); }
                 let fn_n = json::member(cm, "finalizers");
                 if fn_n { out.append(",\"finalizers\":"); pod_wire::append_raw_json(fn_n, out, 0); }
+                let dt_n = json::member(cm, "deletionTimestamp");
+                if dt_n { out.append(",\"deletionTimestamp\":"); pod_wire::append_raw_json(dt_n, out, 0); }
                 let ow = json::member(cm, "ownerReferences");
                 if ow { out.append(",\"ownerReferences\":"); pod_wire::append_raw_json(ow, out, 0); }
                 let mf_n = json::member(cm, "managedFields");

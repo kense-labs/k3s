@@ -50,6 +50,7 @@ struct RbacBindingAggregate {
     ns: u8[..63] = "",
     name: u8[..63] = "",
     role_name: u8[..63] = "",
+    role_ref_kind: u8[..15] = "",
     // Primary subject e.g. "system:serviceaccount:demo:reader" or "alice"
     subject_name: u8[..127] = "",
     // Full multi-subject JSON array `[{"kind":"ServiceAccount","name":"...","namespace":"..."}]`
@@ -71,6 +72,8 @@ fn csv_contains_or_star(csv: const u8[:], token: const u8[:]) -> bool {
 
 fn http_method_to_verb(method: const u8[:], is_list: bool) -> const u8[:] {
     if method == "IMPERSONATE" { return "impersonate"; }
+    if method == "ESCALATE" { return "escalate"; }
+    if method == "BIND" { return "bind"; }
     if method == "POST" { return "create"; }
     if method == "PUT" { return "update"; }
     if method == "PATCH" { return "patch"; }
@@ -126,6 +129,34 @@ fn impersonation_allowed(is_admin: bool, has_user: bool, user_allowed: bool,
     return true;
 }
 
+// Non-resource URL rules must NEVER authorize Kubernetes API resource endpoints.
+fn rbac_non_resource_gate(has_resource: bool, has_path: bool, matched_nru: bool) -> bool
+    ensures resource_never_nru: !has_resource || !result
+    ensures exact: result == (!has_resource && has_path && matched_nru)
+{
+    if has_resource || !has_path { return false; }
+    return matched_nru;
+}
+
+// Fail-closed CEL negation gate: error or budget exhaustion must NEVER flip to ALLOW.
+fn cel_not_safe(sub_val: bool, sub_err: bool, budget_ok: bool) -> bool
+    ensures fail_closed_err: !sub_err || !result
+    ensures fail_closed_budget: budget_ok || !result
+    ensures exact: result == (!sub_err && budget_ok && !sub_val)
+{
+    if sub_err || !budget_ok { return false; }
+    return !sub_val;
+}
+
+// NetworkPolicy podSelector without namespaceSelector MUST match only the policy's own namespace.
+fn netpol_pod_selector_same_ns(has_ns_sel: bool, has_pod_sel: bool, same_ns: bool) -> bool
+    ensures same_ns_required: !has_pod_sel || has_ns_sel || result == same_ns
+    ensures exact: result == (has_ns_sel || !has_pod_sel || same_ns)
+{
+    if has_pod_sel && !has_ns_sel { return same_ns; }
+    return true;
+}
+
 @kboot_ddd::Policy("rbac_dynamic_evaluation", "enterprise")
 fn rbac_role_allows(role: const RbacRoleAggregate&, method: const u8[:],
                     resource: const u8[:], req_ns: const u8[:],
@@ -136,10 +167,10 @@ fn rbac_role_allows(role: const RbacRoleAggregate&, method: const u8[:],
             return false;
         }
     }
-    let collection = resource == "secrets" && req_name.len == 0 && req_path.len > 0;
+    let collection = req_name.len == 0 && req_path.len > 0 && resource.len > 0;
     let v_get = if collection && method == "DELETE" { "deletecollection" }
                 else if collection && method == "GET" { "list" } else { http_method_to_verb(method, false) };
-    let v_list = if resource == "secrets" { v_get } else { http_method_to_verb(method, true) };
+    let v_list = if resource == "secrets" || req_name.len > 0 { v_get } else { http_method_to_verb(method, true) };
     if role.rules_json.len > 0 {
         var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
         let rules, err = json::parse(role.rules_json[..], nodes, buf);
@@ -149,16 +180,17 @@ fn rbac_role_allows(role: const RbacRoleAggregate&, method: const u8[:],
                 let verb_arr = json::member(cur, "verbs");
                 let verb_ok = json_array_matches_or_star(verb_arr, v_get) ||
                               json_array_matches_or_star(verb_arr, v_list) ||
-                              (resource != "secrets" && method == "GET" && json_array_matches_or_star(verb_arr, "watch"));
+                              (resource != "secrets" && req_name.len == 0 && method == "GET" && json_array_matches_or_star(verb_arr, "watch"));
                 let nru_arr = json::member(cur, "nonResourceURLs");
-                if verb_ok && req_path.len > 0 && nru_arr && json_array_matches_or_star(nru_arr, req_path) {
+                if verb_ok && nru_arr && rbac_non_resource_gate(resource.len > 0, req_path.len > 0, json_array_matches_or_star(nru_arr, req_path)) {
                     return true;
                 }
                 let res_arr = json::member(cur, "resources");
                 let ag_arr = json::member(cur, "apiGroups");
                 let rn_arr = json::member(cur, "resourceNames");
                 let res_ok = json_array_matches_or_star(res_arr, resource);
-                let has_ag = ag_arr != null && ag_arr.first != null;
+                // Explicit empty `apiGroups: []` matches NOTHING (fail-closed); only omitted `apiGroups` falls back.
+                let has_ag = ag_arr != null;
                 let ag_ok = rbac_group_allowed(has_ag, json_array_matches_group(ag_arr, api_group));
                 let rn_ok = !rn_arr || !rn_arr.first || (req_name.len > 0 && json_array_matches_or_star(rn_arr, req_name));
                 if res_ok && ag_ok && rn_ok && verb_ok { return true; }
@@ -465,12 +497,13 @@ fn cron_atom_matches(field: const u8[:], value: i64) -> bool {
     return ok && value == exact;
 }
 
-fn cron_field_matches(field: const u8[:], value: i64) -> bool {
+fn cron_field_matches(field: const u8[:], value: i64, is_dow: bool = false) -> bool {
     var p: i64 = 0;
     while p < field.len {
         var e = p;
         while e < field.len && field[e] != ',' { e += 1; }
-        if cron_atom_matches(field[p..e], value) { return true; }
+        let tok = field[p..e];
+        if cron_atom_matches(tok, value) || (is_dow && value == 0 && cron_atom_matches(tok, 7)) { return true; }
         p = e + 1;
     }
     return false;
@@ -515,10 +548,15 @@ fn cron_matches_epoch_minute(expr: const u8[:], epoch_min: i64) -> bool {
     if p_idx < 5 { return false; }
     if !cron_field_matches(parts[0][..], min_val) { return false; }
     if !cron_field_matches(parts[1][..], hr_val) { return false; }
-    if !cron_field_matches(parts[2][..], dom_val) { return false; }
     if !cron_field_matches(parts[3][..], mon_val) { return false; }
-    if !cron_field_matches(parts[4][..], dow_val) { return false; }
-    return true;
+    let dom_wild = parts[2][..] == "*" || parts[2][..] == "?";
+    let dow_wild = parts[4][..] == "*" || parts[4][..] == "?";
+    let dom_ok = cron_field_matches(parts[2][..], dom_val);
+    let dow_ok = cron_field_matches(parts[4][..], dow_val, true);
+    if !dom_wild && !dow_wild {
+        return dom_ok || dow_ok;
+    }
+    return dom_ok && dow_ok;
 }
 
 // ---------------------------------------------------------------------------
@@ -593,7 +631,7 @@ struct CustomObjectAggregate {
     plural: u8[..63] = "",
     kind: u8[..63] = "",
     ns: u8[..63] = "default",
-    name: u8[..63] = "",
+    name: u8[..253] = "",
     spec_len: i64 = 0,
     raw_json: u8[>..] = [],
 }
@@ -605,7 +643,7 @@ struct CustomObjectRow {
     plural: u8[..63] = "",
     kind: u8[..63] = "",
     ns: u8[..63] = "default",
-    name: u8[..63] = "",
+    name: u8[..253] = "",
     spec_start: i64 = 0,
     spec_end: i64 = 0,
     status_start: i64 = 0,
@@ -830,19 +868,25 @@ fn netpol_selector_matches(sel: json::Node?, labels: json::Node?, fallback_ns: c
 }
 
 fn netpol_peer_allows(peer: json::Node?, peer_ns: const u8[:], peer_ip: const u8[:],
-                      peer_labels: json::Node?, peer_ns_labels: json::Node? = null) -> bool {
+                      peer_labels: json::Node?, peer_ns_labels: json::Node? = null,
+                      policy_ns: const u8[:] = "") -> bool {
     let ipb = json::member(peer, "ipBlock");
     if ipb {
         let cidr, ok = json::as_string(json::member(ipb, "cidr"));
         if ok && (cidr == "0.0.0.0/0" || (peer_ip.len > 0 && ip_in_cidr(peer_ip, cidr))) {
             var excluded = false;
             let exc = json::member(ipb, "except");
-            if exc && peer_ip.len > 0 {
-                var ex .= exc.first;
-                while ex {
-                    let ec, eok = json::as_string(ex);
-                    if eok && ip_in_cidr(peer_ip, ec) { excluded = true; break; }
-                    ex .= ex.next;
+            if exc && exc.first {
+                if peer_ip.len == 0 {
+                    // Fail closed when ipBlock.except is specified but peer IP is unknown.
+                    excluded = true;
+                } else {
+                    var ex .= exc.first;
+                    while ex {
+                        let ec, eok = json::as_string(ex);
+                        if eok && ip_in_cidr(peer_ip, ec) { excluded = true; break; }
+                        ex .= ex.next;
+                    }
                 }
             }
             if !excluded { return true; }
@@ -853,6 +897,8 @@ fn netpol_peer_allows(peer: json::Node?, peer_ns: const u8[:], peer_ip: const u8
     if !ns_sel && !pod_sel { return false; }
     // External (non-Pod) sources have empty peer_ns and never satisfy pod/namespace selectors.
     if peer_ns.len == 0 { return false; }
+    let same_ns = policy_ns.len > 0 && peer_ns == policy_ns;
+    if !netpol_pod_selector_same_ns(ns_sel != null, pod_sel != null, same_ns) { return false; }
     if ns_sel {
         if !netpol_selector_matches(ns_sel, peer_ns_labels, peer_ns) { return false; }
     }
@@ -912,10 +958,10 @@ fn netpol_eval_spec(spec_json: const u8[:], pod_labels_json: const u8[:],
                     dst_port: i32, peer_ns: const u8[:], selected_out: bool&, valid_out: bool&,
                     is_egress: bool = false, peer_ip: const u8[:] = "",
                     peer_labels_json: const u8[:] = "{}", udp: bool = false,
-                    peer_ns_doc_json: const u8[:] = "{}") -> bool {
+                    peer_ns_doc_json: const u8[:] = "{}", policy_ns: const u8[:] = "") -> bool {
     selected_out = false;
     valid_out = false;
-    if spec_json.len > 2047 { return false; }
+    if spec_json.len > 65535 { return false; }
     var sn: json::Node[>..] = []; var sb: u8[>..] = [];
     let spec, serr = json::parse(spec_json, sn, sb);
     if serr.len > 0 || !spec || !valid_policy_spec(spec) { return false; }
@@ -985,7 +1031,7 @@ fn netpol_eval_spec(spec_json: const u8[:], pod_labels_json: const u8[:],
         if !peers || !peers.first { return true; }
         var peer .= peers.first;
         while peer {
-            if netpol_peer_allows(peer, peer_ns, peer_ip, peer_lbls, peer_ns_lbls) { return true; }
+            if netpol_peer_allows(peer, peer_ns, peer_ip, peer_lbls, peer_ns_lbls, policy_ns) { return true; }
             peer .= peer.next;
         }
         rule .= rule.next;
@@ -1061,11 +1107,11 @@ fn statefulset_create(ns: const cluster_ctx::NamespaceAggregate&, name: const u8
 
 // Deterministic Kubernetes-style ControllerRevision hash from StatefulSet pod template fields so
 // rolling back to an earlier template reuses its exact prior revision string.
-fn statefulset_revision_hash(sts: const StatefulSetAggregate&, out: u8[>..]&) {
+fn statefulset_revision_hash(sts: const StatefulSetAggregate&, out: u8[>..]&, extra: const u8[:] = "") {
     out.clear();
     var h: u64 = 14695981039346656037;
-    let parts: const u8[:][4] = [sts.image[..], sts.command[..], sts.args[..], sts.env_json[..]];
-    for p in 4 {
+    let parts: const u8[:][5] = [sts.image[..], sts.command[..], sts.args[..], sts.env_json[..], extra];
+    for p in 5 {
         for i in parts[p].len {
             h = (h ^ parts[p][i]) * 1099511628211;
         }

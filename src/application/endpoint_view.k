@@ -81,7 +81,7 @@ fn write_ports_array(pnode: json::Node?, out: u8[>..]&) {
     out.push(']');
 }
 
-fn format_endpoints(ep: const apiserver_service::EndpointRecord&, addresses: const u8[:], out: u8[>..]&) {
+fn format_endpoints(ep: const apiserver_service::EndpointRecord&, addresses: const u8[:], out: u8[>..]&, not_ready: const u8[:] = "") {
     out.append("{\"apiVersion\":\"v1\",\"kind\":\"Endpoints\",\"metadata\":{\"name\":");
     json::format_string(out, ep.name[..]);
     out.append(",\"namespace\":");
@@ -92,8 +92,12 @@ fn format_endpoints(ep: const apiserver_service::EndpointRecord&, addresses: con
         var an: json::Node[>..] = []; var ab: u8[>..] = [];
         let arr, aerr = json::parse(raw_addrs, an, ab);
         if aerr.len == 0 && arr && arr.first {
+            // Unbounded multi-group subset builder (no 4095-byte per-group truncation limit).
             var grp_ports: u8[..1023][>..] = [];
-            var grp_addrs: u8[..4095][>..] = [];
+            var item_grp: i64[>..] = [];
+            var item_clean: u8[>..] = [];
+            var item_starts: i64[>..] = [];
+            var item_ends: i64[>..] = [];
             var it .= arr.first;
             while it {
                 var pkey: u8[>..] = [];
@@ -114,28 +118,35 @@ fn format_endpoints(ep: const apiserver_service::EndpointRecord&, addresses: con
                 for gi in grp_ports.len {
                     if grp_ports[gi][..] == pkey[..] { gidx = gi; break; }
                 }
-                var a_clean: u8[>..] = [];
-                write_addr_without_ports(it, a_clean);
                 if gidx < 0 {
                     var pk_c: u8[..1023] = "";
                     let pkn = if pkey.len > 1023 { 1023 } else { pkey.len };
                     pk_c.append(pkey[..pkn]);
+                    gidx = grp_ports.len;
                     grp_ports.push(pk_c);
-                    var ga_c: u8[..4095] = "";
-                    let gan = if a_clean.len > 4095 { 4095 } else { a_clean.len };
-                    ga_c.append(a_clean[..gan]);
-                    grp_addrs.push(ga_c);
-                } else if grp_addrs[gidx].len + 1 + a_clean.len <= 4095 {
-                    grp_addrs[gidx].push(',');
-                    grp_addrs[gidx].append(a_clean[..]);
                 }
+                item_grp.push(gidx);
+                item_starts.push(item_clean.len);
+                write_addr_without_ports(it, item_clean);
+                item_ends.push(item_clean.len);
                 it .= it.next;
             }
             for gi in grp_ports.len {
                 if gi > 0 { out.push(','); }
                 out.append("{\"addresses\":[");
-                out.append(grp_addrs[gi][..]);
-                out.append("],\"ports\":");
+                var first_a = true;
+                for ii in item_grp.len {
+                    if item_grp[ii] != gi { continue; }
+                    if !first_a { out.push(','); }
+                    first_a = false;
+                    out.append(item_clean[item_starts[ii]..item_ends[ii]]);
+                }
+                out.append("]");
+                if gi == 0 && not_ready.len > 2 {
+                    out.append(",\"notReadyAddresses\":");
+                    out.append(not_ready);
+                }
+                out.append(",\"ports\":");
                 out.append(grp_ports[gi][..]);
                 out.push('}');
             }
@@ -145,6 +156,10 @@ fn format_endpoints(ep: const apiserver_service::EndpointRecord&, addresses: con
     }
     out.append("{\"addresses\":");
     out.append(raw_addrs);
+    if not_ready.len > 2 {
+        out.append(",\"notReadyAddresses\":");
+        out.append(not_ready);
+    }
     out.append(",\"ports\":[");
     if ep.ports_json.len > 0 { append_extended_ports(ep.ports_json[..],false,out); }
     else {

@@ -1,0 +1,3 @@
+K_VERIFY_LOCK_V1
+FN	enterprise_ctx::netpol_pod_selector_same_ns	none	5959b7690a9158e3c0209e249cbb31f7c61b68d0fb46f0cffcae735749469b0e	flags=none|ens:same_ns_required=((!enterprise_ctx::has_pod_sel || enterprise_ctx::has_ns_sel) || (enterprise_ctx::result == enterprise_ctx::same_ns))|ens:exact=(enterprise_ctx::result == ((enterprise_ctx::has_ns_sel || !enterprise_ctx::has_pod_sel) || enterprise_ctx::same_ns))
+BUNDLE_SHA256	9985acac940e2c34d4595026fdd4df999ca26c6419a32d783a438aa57cda1ff9

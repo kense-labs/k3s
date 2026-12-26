@@ -25,13 +25,16 @@ NEW_SPECS=(
     K3sNetPolicyAndSched
     K3sAgentFailoverGrace
     K3sRaftLogSingleDb
+    K3sRaftUncommittedRollback
+    K3sLeaderLeaseFencing
+    K3sKrunSupShutdown
 )
 
 TMP_CFGS="$(mktemp -d "/tmp/k3s-tla-large-XXXXXX")"
 trap 'rm -rf "$TMP_CFGS"' EXIT
 export JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:-} -Djava.io.tmpdir=$TMP_CFGS"
 
-echo "=== K3s Enterprise GA Formal Verification Suite (12 TLA+ Specs / 46 Invariants, sync=$BASE_REF) ==="
+echo "=== K3s Enterprise GA Formal Verification Suite (15 TLA+ Specs / 56 Invariants, sync=$BASE_REF) ==="
 
 echo ""
 echo "--- [1/5] Code Anchor Verification (anchors.sh) ---"
@@ -187,6 +190,38 @@ INVARIANT CommitNeverExceedsLog
 INVARIANT ApplyNeverExceedsCommit
 INVARIANT CommittedHasQuorum
 INVARIANT AadTransplantRejected
+CFG
+
+cat > "$TMP_CFGS/K3sRaftUncommittedRollback.large.cfg" <<'CFG'
+SPECIFICATION Spec
+CONSTANTS
+    Servers = {s1, s2, s3, s4}
+    MaxTerm = 2
+    MaxIdx = 2
+INVARIANT FollowerCommitBoundedByStaged
+INVARIANT CommittedAlwaysQuorumReplicated
+INVARIANT CommittedDurablyHeldByQuorum
+INVARIANT NoDuplicateLeaderPerTerm
+CFG
+
+cat > "$TMP_CFGS/K3sLeaderLeaseFencing.large.cfg" <<'CFG'
+SPECIFICATION Spec
+CONSTANTS
+    Servers = {s1, s2, s3, s4}
+    MaxTerm = 2
+    MaxTick = 3
+INVARIANT AtMostOneValidLease
+INVARIANT NoSplitBrainReconcile
+INVARIANT ReconcileRequiresValidLease
+CFG
+
+cat > "$TMP_CFGS/K3sKrunSupShutdown.large.cfg" <<'CFG'
+SPECIFICATION Spec
+CONSTANTS
+    MaxSlots = 3
+INVARIANT NoOrphanSupAfterKrunExit
+INVARIANT SupReapRequiresZeroSlots
+INVARIANT IdleShutdownOnlyWhenZeroSlots
 CFG
 
 for s in "${SPECS[@]}" "${NEW_SPECS[@]}"; do
@@ -382,6 +417,46 @@ run_mutant "K3sRaftLogSingleDb / AadTransplantRejected" \
     specs/tla/K3sRaftLogSingleDb.tla specs/tla/K3sRaftLogSingleDb.cfg 62 \
     "decryptOk' = (~aadTampered /\ reqNs = secretOwner)" "decryptOk' = TRUE"
 
+run_mutant "K3sRaftUncommittedRollback / FollowerCommitBoundedByStaged" \
+    specs/tla/K3sRaftUncommittedRollback.tla specs/tla/K3sRaftUncommittedRollback.cfg 117 \
+    "stagedIdx' = [stagedIdx EXCEPT ![f] = IF commitIdx[l] > stagedIdx[f] THEN commitIdx[l] ELSE stagedIdx[f]]" "UNCHANGED stagedIdx"
+
+run_mutant "K3sRaftUncommittedRollback / CommittedAlwaysQuorumReplicated" \
+    specs/tla/K3sRaftUncommittedRollback.tla specs/tla/K3sRaftUncommittedRollback.cfg 89 \
+    "committedEver' = committedEver \cup {idx}" "UNCHANGED committedEver"
+
+run_mutant "K3sRaftUncommittedRollback / CommittedDurablyHeldByQuorum" \
+    specs/tla/K3sRaftUncommittedRollback.tla specs/tla/K3sRaftUncommittedRollback.cfg 97 \
+    '/\ stagedOrigin[l] = "self"' '/\ TRUE'
+
+run_mutant "K3sRaftUncommittedRollback / NoDuplicateLeaderPerTerm" \
+    specs/tla/K3sRaftUncommittedRollback.tla specs/tla/K3sRaftUncommittedRollback.cfg 130 \
+    '/\ Quorum(V)' '/\ TRUE'
+
+run_mutant "K3sLeaderLeaseFencing / AtMostOneValidLease" \
+    specs/tla/K3sLeaderLeaseFencing.tla specs/tla/K3sLeaderLeaseFencing.cfg 73 \
+    '/\ \A s \in Servers : ~HasValidLease(s)' '/\ TRUE'
+
+run_mutant "K3sLeaderLeaseFencing / NoSplitBrainReconcile" \
+    specs/tla/K3sLeaderLeaseFencing.tla specs/tla/K3sLeaderLeaseFencing.cfg 83 \
+    '/\ HasValidLease(s)' '/\ TRUE'
+
+run_mutant "K3sLeaderLeaseFencing / ReconcileRequiresValidLease" \
+    specs/tla/K3sLeaderLeaseFencing.tla specs/tla/K3sLeaderLeaseFencing.cfg 64 \
+    "reconciling' = [s \in Servers |-> reconciling[s] /\ role[s] = \"leader\" /\ nt < leaseUntil[s]]" "UNCHANGED reconciling"
+
+run_mutant "K3sKrunSupShutdown / NoOrphanSupAfterKrunExit" \
+    specs/tla/K3sKrunSupShutdown.tla specs/tla/K3sKrunSupShutdown.cfg 78 \
+    '/\ supState \in {"absent", "reaped"}' '/\ TRUE'
+
+run_mutant "K3sKrunSupShutdown / SupReapRequiresZeroSlots" \
+    specs/tla/K3sKrunSupShutdown.tla specs/tla/K3sKrunSupShutdown.cfg 56 \
+    'supState'\'' = IF slots = 0 THEN "shutting_down" ELSE "running"' 'supState'\'' = IF slots = 0 THEN "shutting_down" ELSE "reaped"'
+
+run_mutant "K3sKrunSupShutdown / IdleShutdownOnlyWhenZeroSlots" \
+    specs/tla/K3sKrunSupShutdown.tla specs/tla/K3sKrunSupShutdown.cfg 56 \
+    'supState'\'' = IF slots = 0 THEN "shutting_down" ELSE "running"' 'supState'\'' = "shutting_down"'
+
 echo ""
 echo "--- [5/5] Frozen Invariants & Escape-Hatch Audit ---"
 for s in "${SPECS[@]}"; do
@@ -390,4 +465,4 @@ done
 "$SCRIPTS/escape-hatches.sh" "$BASE_REF"
 
 echo ""
-echo "=== ALL 12 TLA+ SPECS (46/46 INVARIANTS) VERIFIED WITH 0 ESCAPE HATCHES ==="
+echo "=== ALL 15 TLA+ SPECS (56/56 INVARIANTS) VERIFIED WITH 0 ESCAPE HATCHES ==="

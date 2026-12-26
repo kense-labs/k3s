@@ -1,0 +1,3 @@
+K_VERIFY_LOCK_V1
+FN	workload_ctx::statefulset_scaledown_unready_excess	none	fa6e8ac65cc40e59b7f30186e0a93c8b2961920536e1ad1b56d7f35c1dcbb8f2	flags=none|ens:terminating_blocks=(!workload_ctx::is_terminating || !workload_ctx::result)|ens:excess_allowed=((workload_ctx::is_terminating || (workload_ctx::ord < workload_ctx::replicas)) || workload_ctx::result)|ens:lower_requires_ready=((workload_ctx::is_terminating || (workload_ctx::ord >= workload_ctx::replicas)) || (workload_ctx::result == (workload_ctx::is_running && workload_ctx::is_ready)))
+BUNDLE_SHA256	7ebadc71c45d68f997a207393d409a321bdab6b632c8d21ef3e0ec6431cdba13

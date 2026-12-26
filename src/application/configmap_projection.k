@@ -127,22 +127,71 @@ fn put(dir: const u8[:], name: const u8[:], value: const u8[:], overwrite: bool 
 }
 
 fn remove_stale_files(dir: const u8[:], keep_nl: const u8[:]) {
-    var entries: u8[>..] = [];
-    if stat_kind(dir, false) != 2 || !list_dir(dir, entries) { return; }
-    var pos: i64 = 0;
-    while pos < entries.len {
-        var end = pos;
-        while end < entries.len && entries[end] != '\n' { end += 1; }
-        let name = entries[pos..end];
-        if name.len > 0 && name != "." && name != ".." && !contains(name, 47) {
-            let needle = str("\n", name, "\n");
-            if find(keep_nl, needle[..]) < 0 {
-                let child = str(dir, "/", name);
-                if stat_kind(child[..], false) == 1 { let _ = delete_file(child[..]); }
+    if stat_kind(dir, false) != 2 { return; }
+    var qdirs: u8[..511][>..] = [];
+    var qrels: u8[..255][>..] = [];
+    qdirs.push(kboot_ddd::clip(dir, 511));
+    qrels.push("");
+    var qi: i64 = 0;
+    while qi < qdirs.len && qi < 512 {
+        let cur_dir = qdirs[qi][..];
+        let cur_rel = qrels[qi][..];
+        qi += 1;
+        var entries: u8[>..] = [];
+        if stat_kind(cur_dir, false) != 2 || !list_dir(cur_dir, entries) { continue; }
+        var pos: i64 = 0;
+        while pos < entries.len {
+            var end = pos;
+            while end < entries.len && entries[end] != '\n' { end += 1; }
+            let name = entries[pos..end];
+            if name.len > 0 && name != "." && name != ".." && !contains(name, 47) {
+                let child = str(cur_dir, "/", name);
+                let rel = if cur_rel.len > 0 { str(cur_rel, "/", name) } else { str(name) };
+                let ck = stat_kind(child[..], false);
+                if ck == 1 {
+                    let needle = str("\n", rel[..], "\n");
+                    if find(keep_nl, needle[..]) < 0 {
+                        let _ = delete_file(child[..]);
+                    }
+                } else if ck == 2 && qdirs.len < 512 {
+                    qdirs.push(kboot_ddd::clip(child[..], 511));
+                    qrels.push(kboot_ddd::clip(rel[..], 255));
+                }
             }
+            pos = end + 1;
         }
-        pos = end + 1;
     }
+    var ri = qdirs.len - 1;
+    while ri >= 1 {
+        let _ = delete_dir(qdirs[ri][..]);
+        ri -= 1;
+    }
+}
+
+fn lookup_kv_value(data: json::Node?, key: const u8[:], is_cm: bool, sec_b64: bool, val_out: u8[>..]&) -> bool {
+    val_out.clear();
+    let direct = json::member(data, key);
+    if direct {
+        let raw, ok = json::as_string(direct);
+        if !ok { return false; }
+        if !is_cm && sec_b64 {
+            return base64::decode(val_out, raw);
+        }
+        val_out.append(raw);
+        return true;
+    }
+    if is_cm {
+        var bkey: u8[>..] = [];
+        bkey.append("__k3s_bin__:");
+        bkey.append(key);
+        let bn = json::member(data, bkey[..]);
+        if bn {
+            let raw, ok = json::as_string(bn);
+            if !ok { return false; }
+            return base64::decode(val_out, raw);
+        }
+    }
+    return false;
 }
 
 fn materialize_kv(keep: u8[>..]&, db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:],
@@ -154,6 +203,7 @@ fn materialize_kv(keep: u8[>..]&, db: const kboot_orm::Db&, ns: const u8[:], nam
     let data, failure = json::parse(raw_j, nodes, buf);
     if failure.len > 0 || !data { return false; }
     match data.val { Obj => {}, _ => { return false; }, }
+    let sec_b64 = !is_cm && pod_wire::field(data, "__k3s_b64__") == "1";
     let fmode = mode_or_default(json::member(source, "defaultMode"), fallback_mode);
     if sub_path.len > 0 {
         let out_name: const u8[:] = if sub_target_name.len > 0 { sub_target_name } else { sub_path };
@@ -164,27 +214,39 @@ fn materialize_kv(keep: u8[>..]&, db: const kboot_orm::Db&, ns: const u8[:], nam
                 if pod_wire::field(it, "path") == sub_path {
                     let k = pod_wire::field(it, "key");
                     let imode = mode_or_default(json::member(it, "mode"), fmode);
-                    let v, ok = json::as_string(json::member(data, k));
-                    if ok { return put(dir, out_name, v, overwrite, imode); }
+                    var v: u8[>..] = [];
+                    if lookup_kv_value(data, k, is_cm, sec_b64, v) { return put(dir, out_name, v[..], overwrite, imode); }
                     return optional;
                 }
                 it .= it.next;
             }
         }
-        let value, ok = json::as_string(json::member(data, sub_path));
-        if ok { return put(dir, out_name, value, overwrite, fmode); }
+        var value: u8[>..] = [];
+        if lookup_kv_value(data, sub_path, is_cm, sec_b64, value) { return put(dir, out_name, value[..], overwrite, fmode); }
         return optional;
     }
     let items = json::member(source, "items");
     if items && !array(items) { return false; }
     var entry .= data.first;
     while entry {
+        if !is_cm && entry.key == "__k3s_b64__" { entry .= entry.next; continue; }
         let value, ok = json::as_string(entry);
         let original = json::member(data, entry.key);
         if !ok || !original || original != entry { return false; }
         if !items {
-            if !put(dir, entry.key, value, overwrite, fmode) { return false; }
-            keep.append(entry.key); keep.push('\n');
+            if is_cm && starts_with(entry.key, "__k3s_bin__:") {
+                let bname = entry.key[12..];
+                var dec: u8[>..] = [];
+                if !base64::decode(dec, value) || !put(dir, bname, dec[..], overwrite, fmode) { return false; }
+                keep.append(bname); keep.push('\n');
+            } else if !is_cm && sec_b64 {
+                var dec: u8[>..] = [];
+                if !base64::decode(dec, value) || !put(dir, entry.key, dec[..], overwrite, fmode) { return false; }
+                keep.append(entry.key); keep.push('\n');
+            } else {
+                if !put(dir, entry.key, value, overwrite, fmode) { return false; }
+                keep.append(entry.key); keep.push('\n');
+            }
         }
         entry .= entry.next;
     }
@@ -199,9 +261,9 @@ fn materialize_kv(keep: u8[>..]&, db: const kboot_orm::Db&, ns: const u8[:], nam
         let path = pod_wire::field(item, "path");
         let imode = mode_or_default(json::member(item, "mode"), fmode);
         if !leaf(key) || !rel_path(path) { return false; }
-        let value, ok = json::as_string(json::member(data, key));
-        if ok {
-            if !put(dir, path, value, overwrite, imode) { return false; }
+        var value: u8[>..] = [];
+        if lookup_kv_value(data, key, is_cm, sec_b64, value) {
+            if !put(dir, path, value[..], overwrite, imode) { return false; }
             keep.append(path); keep.push('\n');
         } else if is_cm && found && ns == "kube-system" && name == "coredns" && key == "NodeHosts" {
             var hosts: u8[>..] = [];
@@ -586,13 +648,13 @@ fn populate(db: const kboot_orm::Db&, pod: const workload_ctx::PodAggregate&, vo
         } else if json::member(volume, "hostPath") {
             let hp_n = json::member(volume, "hostPath");
             let hp = pod_wire::field(hp_n, "path");
-            if !safe_host_path(hp) { return false; }
+            if !safe_host_path(hp, parent_dir(root)) { return false; }
             let hpt = pod_wire::field(hp_n, "type");
             if stat_kind(hp, false) == 0 {
                 if hpt == "FileOrCreate" { let _ = write_file_atomic(hp, ""); let _ = chmod(hp, 416); }
                 else if hpt == "DirectoryOrCreate" { let _ = make_dir_all(hp); let _ = chmod(hp, 488); }
             }
-            if stat_kind(hp, false) == 1 {
+            if stat_kind(hp, false) == 1 && stat_size(hp, false) <= 4194304 {
                 var fb: u8[>..] = [];
                 if read_file(hp, fb) {
                     let bn = base_name(path);
@@ -612,6 +674,41 @@ fn populate(db: const kboot_orm::Db&, pod: const workload_ctx::PodAggregate&, vo
         mount .= mount.next;
     }
     return mounted_any;
+}
+
+// Validate emptyDir/subPath segment-by-segment without following symlinks (prevents CVE-2017-1002101).
+fn safe_subpath_under(vol_root: const u8[:], sp: const u8[:], out: u8[>..]&) -> bool {
+    out.clear();
+    var root_real: u8[>..] = [];
+    if !realpath(vol_root, root_real) || root_real.len == 0 { return false; }
+    out.append(root_real[..]);
+    if sp.len == 0 { return true; }
+    if sp[0] == '/' || contains(sp, 0) { return false; }
+    var pos: i64 = 0;
+    while pos < sp.len {
+        var end = pos;
+        while end < sp.len && sp[end] != '/' { end += 1; }
+        let seg = sp[pos..end];
+        if seg == "." || seg == ".." { return false; }
+        if seg.len > 0 {
+            out.push('/');
+            out.append(seg);
+            let k = stat_kind(out[..], false);
+            if k == 3 { return false; }
+            if k == 0 {
+                if !make_dir(out[..]) { return false; }
+                let _ = chmod(out[..], 511);
+            } else if k != 1 && k != 2 {
+                return false;
+            }
+            var seg_real: u8[>..] = [];
+            if !realpath(out[..], seg_real) || !workload_ctx::host_path_matches_prefix(seg_real[..], root_real[..]) {
+                return false;
+            }
+        }
+        pos = end + 1;
+    }
+    return true;
 }
 
 // Validate hostPath against domain policy AND canonicalize existing path/nearest parent to block symlink escapes.
@@ -742,26 +839,13 @@ fn project_multi_mount_list(db: const kboot_orm::Db&, pod: const workload_ctx::P
         let proj_n = json::member(v, "projected");
         if ed_n {
             is_rw_vol = true;
-            format(hpath, parent, "/vol_", mname);
-            if stat_kind(hpath[..], false) == 0 {
-                if !make_dir(hpath[..]) { return false; }
-                let _ = chmod(hpath[..], 511);
+            var vol_root: u8[>..] = [];
+            format(vol_root, parent, "/vol_", mname);
+            if stat_kind(vol_root[..], false) == 0 {
+                if !make_dir(vol_root[..]) { return false; }
+                let _ = chmod(vol_root[..], 511);
             }
-            if sp.len > 0 {
-                var sp_pos: i64 = 0;
-                while sp_pos < sp.len {
-                    var sp_end = sp_pos;
-                    while sp_end < sp.len && sp[sp_end] != '/' { sp_end += 1; }
-                    if sp_end > sp_pos {
-                        hpath.push('/'); hpath.append(sp[sp_pos..sp_end]);
-                        if stat_kind(hpath[..], false) == 0 {
-                            if !make_dir(hpath[..]) { return false; }
-                            let _ = chmod(hpath[..], 511);
-                        }
-                    }
-                    sp_pos = sp_end + 1;
-                }
-            }
+            if !safe_subpath_under(vol_root[..], sp, hpath) { return false; }
         } else if hp_n {
             let hp = pod_wire::field(hp_n, "path");
             if !safe_host_path(hp, parent_dir(parent)) { return false; }
@@ -1070,7 +1154,8 @@ fn project(db: const kboot_orm::Db&, data_dir: const u8[:], pod: workload_ctx::P
 }
 
 // Live ConfigMap/Secret/Projected volume hot-reload: atomically updates files inside the running Pod's snapshot tree.
-fn refresh(db: const kboot_orm::Db&, data_dir: const u8[:], pod: const workload_ctx::PodAggregate&) -> bool {
+fn refresh(db: const kboot_orm::Db&, data_dir: const u8[:], pod: const workload_ctx::PodAggregate&,
+           jwt_secret: const u8[:] = "") -> bool {
     if pod.extra.len <= 2 { return false; }
     if find(pod.extra[..], "\"configMap\"") < 0 && find(pod.extra[..], "\"secret\"") < 0 &&
        find(pod.extra[..], "\"projected\"") < 0 && find(pod.extra[..], "\"downwardAPI\"") < 0 {
@@ -1087,19 +1172,19 @@ fn refresh(db: const kboot_orm::Db&, data_dir: const u8[:], pod: const workload_
     if stat_kind(root[..], false) != 2 {
         if stat_kind(parent[..], false) != 2 { return false; }
         var dummy_bind: u8[>..] = [];
-        return project_multi_emptydir(db, data_dir, pod, spec, volumes, mounts, dummy_bind);
+        return project_multi_emptydir(db, data_dir, pod, spec, volumes, mounts, dummy_bind, jwt_secret);
     }
     if !mounts || !array(mounts) || !mounts.first { return false; }
     var base_buf: u8[>..] = [];
     compute_mount_base(spec, mounts, base_buf);
-    var ok = populate(db, pod, volumes, mounts, base_buf[..], root[..], true);
+    var ok = populate(db, pod, volumes, mounts, base_buf[..], root[..], true, jwt_secret);
     let sidecars = json::member(spec, "sidecars");
     if ok && sidecars {
         var sc .= sidecars.first;
         while sc && ok {
             let sm = json::member(sc, "volumeMounts");
             if sm && sm.first {
-                ok = populate(db, pod, volumes, sm, base_buf[..], root[..], true);
+                ok = populate(db, pod, volumes, sm, base_buf[..], root[..], true, jwt_secret);
             }
             sc .= sc.next;
         }

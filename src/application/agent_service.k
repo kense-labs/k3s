@@ -143,7 +143,8 @@ fn agent_https_request(cfg: const AgentConfig&, method: const u8[:], path: const
 }
 
 fn heartbeat_node_ext(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClient&,
-                      node_uid: u8[>..]&, relay_secret_out: u8[>..]&, pod_cidr_out: u8[>..]&) -> i32 {
+                      node_uid: u8[>..]&, relay_secret_out: u8[>..]&, pod_cidr_out: u8[>..]&,
+                      relay_admin_out: u8[>..]&) -> i32 {
     var rt_ver: u8[>..] = [];
     if rt.socket_path.len == 0 || kboot_ddd::is_err(cri_runtime::version(rt, rt_ver)) {
         rt_ver.clear(); rt_ver.append("krun://agent-offline");
@@ -193,10 +194,13 @@ fn heartbeat_node_ext(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeCli
         if node_uid.len == 0 { node_uid.append(uid); }
         else if node_uid[..] != uid { return 403; }
         let rs = jstr(root, "relaySecret");
+        let ras = jstr(root, "relayAdminSecret");
         let pc = jstr(json::member(root, "spec"), "podCIDR");
         let rs_c: u8[..63] = kboot_ddd::clip(rs, 63);
+        let ras_c: u8[..63] = kboot_ddd::clip(ras, 63);
         let pc_c: u8[..31] = kboot_ddd::clip(pc, 31);
         if rs_c.len > 0 { relay_secret_out.clear(); relay_secret_out.append(rs_c[..]); }
+        if ras_c.len > 0 { relay_admin_out.clear(); relay_admin_out.append(ras_c[..]); }
         if pc_c.len > 0 { pod_cidr_out.clear(); pod_cidr_out.append(pc_c[..]); }
         // Persist dynamically discovered Raft control planes for seamless failover.
         let cps = json::member(root, "controlPlanes");
@@ -220,7 +224,8 @@ fn heartbeat_node_ext(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeCli
 fn heartbeat_node(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClient&, node_uid: u8[>..]&) -> i32 {
     var rs: u8[>..] = [];
     var pc: u8[>..] = [];
-    return heartbeat_node_ext(cfg, rt, node_uid, rs, pc);
+    var ras: u8[>..] = [];
+    return heartbeat_node_ext(cfg, rt, node_uid, rs, pc, ras);
 }
 
 fn fetch_environment(cfg: const AgentConfig&, ns: const u8[:], name: const u8[:],
@@ -603,6 +608,7 @@ fn project_remote_mount_list(cfg: const AgentConfig&, rt: const cri_runtime::Run
         var v .= volumes.first;
         while v && jstr(v, "name") != mname { v .= v.next; }
         var is_ed_vol = false;
+        var is_pvc_vol = false;
         var host_path_direct: u8[>..] = [];
         if v {
             let cm_n = json::member(v, "configMap");
@@ -612,13 +618,32 @@ fn project_remote_mount_list(cfg: const AgentConfig&, rt: const cri_runtime::Run
             let ed_n = json::member(v, "emptyDir");
             let hp_n = json::member(v, "hostPath");
             let img_n = json::member(v, "image");
+            let pvc_n = json::member(v, "persistentVolumeClaim");
             if ed_n {
                 is_ed_vol = true;
                 let _ = chmod(target[..], 511);
+            } else if pvc_n {
+                let cname_p = jstr(pvc_n, "claimName");
+                if !safe_leaf(cname_p) || !safe_leaf(pod.ns[..]) { return false; }
+                let storage_base = if rt.receipt_dir.len > 0 { str(rt.receipt_dir[..], "/storage") } else { str(root, "/pvc") };
+                if stat_kind(storage_base[..], false) == 0 { let _ = make_dir_all(storage_base[..]); }
+                let pvc_dir = str(storage_base[..], "/", pod.ns[..], "_", cname_p);
+                if stat_kind(pvc_dir[..], false) == 0 {
+                    if !make_dir(pvc_dir[..]) { return false; }
+                    let _ = chmod(pvc_dir[..], 511);
+                }
+                if stat_kind(pvc_dir[..], false) != 2 { return false; }
+                host_path_direct.append(pvc_dir[..]);
+                is_pvc_vol = true;
             } else if hp_n {
                 let hp = jstr(hp_n, "path");
                 let hpt = jstr(hp_n, "type");
-                var hp_ok = workload_ctx::host_path_allowed(hp);
+                var blocked_root: u8[>..] = [];
+                var ls_r: i64 = root.len - 1;
+                while ls_r > 0 && root[ls_r] != '/' { ls_r -= 1; }
+                let b_raw: const u8[:] = if ls_r > 0 { root[..ls_r] } else { root };
+                if !realpath(b_raw, blocked_root) { blocked_root.clear(); blocked_root.append(b_raw); }
+                var hp_ok = workload_ctx::host_path_allowed(hp, blocked_root[..]);
                 if hp_ok {
                     var probe: u8[>..] = [];
                     probe.append(hp);
@@ -626,7 +651,7 @@ fn project_remote_mount_list(cfg: const AgentConfig&, rt: const cri_runtime::Run
                     var found_real = false;
                     while probe.len > 1 {
                         if realpath(probe[..], resolved) {
-                            hp_ok = workload_ctx::host_path_allowed(resolved[..]);
+                            hp_ok = workload_ctx::host_path_allowed(resolved[..], blocked_root[..]);
                             found_real = true;
                             break;
                         }
@@ -725,26 +750,42 @@ fn project_remote_mount_list(cfg: const AgentConfig&, rt: const cri_runtime::Run
         if host_path_direct.len > 0 {
             hpath.append(host_path_direct[..]);
         } else if is_ed_vol {
-            format(hpath, root, "/vol_", mname);
-            if stat_kind(hpath[..], false) == 0 { let _ = make_dir(hpath[..]); let _ = chmod(hpath[..], 511); }
-            if sp.len > 0 && find(sp, "..") < 0 {
+            var vol_root: u8[>..] = [];
+            format(vol_root, root, "/vol_", mname);
+            if stat_kind(vol_root[..], false) == 0 { let _ = make_dir(vol_root[..]); let _ = chmod(vol_root[..], 511); }
+            var root_real: u8[>..] = [];
+            if !realpath(vol_root[..], root_real) || root_real.len == 0 { return false; }
+            hpath.append(root_real[..]);
+            if sp.len > 0 {
+                if sp[0] == '/' || contains(sp, 0) { return false; }
                 var sp_pos: i64 = 0;
                 while sp_pos < sp.len {
                     var sp_end = sp_pos;
                     while sp_end < sp.len && sp[sp_end] != '/' { sp_end += 1; }
-                    if sp_end > sp_pos {
-                        hpath.push('/'); hpath.append(sp[sp_pos..sp_end]);
-                        if stat_kind(hpath[..], false) == 0 { let _ = make_dir(hpath[..]); let _ = chmod(hpath[..], 511); }
+                    let seg = sp[sp_pos..sp_end];
+                    if seg == "." || seg == ".." { return false; }
+                    if seg.len > 0 {
+                        hpath.push('/'); hpath.append(seg);
+                        let k = stat_kind(hpath[..], false);
+                        if k == 3 { return false; }
+                        if k == 0 { let _ = make_dir(hpath[..]); let _ = chmod(hpath[..], 511); }
+                        else if k != 1 && k != 2 { return false; }
+                        var seg_real: u8[>..] = [];
+                        if !realpath(hpath[..], seg_real) || !workload_ctx::host_path_matches_prefix(seg_real[..], root_real[..]) {
+                            return false;
+                        }
                     }
                     sp_pos = sp_end + 1;
                 }
             }
-        } else if sp.len > 0 && find(sp, "..") < 0 {
+        } else if sp.len > 0 {
+            if sp[0] == '/' || find(sp, "..") >= 0 || contains(sp, 0) { return false; }
             format(hpath, target[..], "/", sp);
+            if stat_kind(hpath[..], false) == 3 { return false; }
         } else {
             hpath.append(target[..]);
         }
-        let ro_flag: u8 = if (ro_ok && ro_v) || !is_ed_vol { '1' } else { '0' };
+        let ro_flag: u8 = if (ro_ok && ro_v) || (!is_ed_vol && !is_pvc_vol && host_path_direct.len == 0) { '1' } else { '0' };
         multi_out.append(cname); multi_out.push('\t');
         multi_out.append(mpath); multi_out.push('\t');
         multi_out.append(hpath[..]); multi_out.push('\t');
@@ -1051,6 +1092,130 @@ fn run_lifecycle_hook(rt: const cri_runtime::RuntimeClient&, cfg: const AgentCon
     }
 }
 
+// Per-Pod exponential ImagePullBackOff cache for Worker Agent (fixed-size: zero shrink).
+var g_agent_bo_uids: u8[..63][128] = [""; 128];
+var g_agent_bo_until: i64[128] = [0; 128];
+var g_agent_bo_steps: i64[128] = [0; 128];
+var g_agent_bo_len: i64 = 0;
+
+fn agent_backoff_active(uid: const u8[:], now_ms: i64) -> bool {
+    for i in g_agent_bo_len {
+        if g_agent_bo_uids[i][..] == uid { return g_agent_bo_until[i] > now_ms; }
+    }
+    return false;
+}
+
+fn agent_backoff_record(uid: const u8[:], now_ms: i64) {
+    for i in g_agent_bo_len {
+        if g_agent_bo_uids[i][..] == uid {
+            g_agent_bo_steps[i] += 1;
+            g_agent_bo_until[i] = now_ms + workload_ctx::crash_loop_backoff_ms(g_agent_bo_steps[i]);
+            return;
+        }
+    }
+    if g_agent_bo_len < 128 {
+        g_agent_bo_uids[g_agent_bo_len] = kboot_ddd::clip(uid, 63);
+        g_agent_bo_steps[g_agent_bo_len] = 1;
+        g_agent_bo_until[g_agent_bo_len] = now_ms + workload_ctx::crash_loop_backoff_ms(1);
+        g_agent_bo_len += 1;
+    }
+}
+
+fn agent_backoff_clear(uid: const u8[:]) {
+    for i in g_agent_bo_len {
+        if g_agent_bo_uids[i][..] == uid {
+            g_agent_bo_steps[i] = 0;
+            g_agent_bo_until[i] = 0;
+            return;
+        }
+    }
+}
+
+fn resolve_remote_pull_auth(cfg: const AgentConfig&, pod: const workload_ctx::PodAggregate&, auth_pb: u8[>..]&) {
+    auth_pb.clear();
+    if pod.extra.len <= 2 || find(pod.extra[..], "\"imagePullSecrets\"") < 0 { return; }
+    var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
+    let root, perr = json::parse(pod.extra[..], nodes, buf);
+    let ips = if perr.len == 0 && root { json::member(root, "imagePullSecrets") } else { null };
+    if !ips || !ips.first { return; }
+    var cur .= ips.first;
+    while cur {
+        let sname, ok = json::as_string(cur);
+        if ok && sname.len > 0 && safe_leaf(sname) && safe_leaf(pod.ns[..]) {
+            var st: i32 = 0; var resp: u8[>..] = [];
+            let spath = str("/api/v1/namespaces/", pod.ns[..], "/secrets/", sname);
+            let err = agent_https_request(cfg, "GET", spath[..], "", st, resp, "X-Agent-Relay: 1\r\n");
+            if !kboot_ddd::is_err(err) && st == 200 && resp.len > 2 {
+                var sn: json::Node[>..] = []; var sb: u8[>..] = [];
+                let sr, se = json::parse(resp[..], sn, sb);
+                let data_n = if se.len == 0 && sr { json::member(sr, "data") } else { null };
+                if data_n {
+                    let b64_dc = jstr(data_n, ".dockerconfigjson");
+                    if b64_dc.len > 0 {
+                        var dc: u8[>..] = [];
+                        if base64::decode(dc, b64_dc) && cri_runtime::encode_dockerconfig_auth(dc[..], pod.image[..], auth_pb) {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        cur .= cur.next;
+    }
+}
+
+fn gc_agent_orphans(rt: const cri_runtime::RuntimeClient&, node_name: const u8[:], node_uid: const u8[:], live_uids_nl: const u8[:]) -> i64 {
+    var removed: i64 = 0;
+    var ids: u8[..127][>..] = []; var uids: u8[..127][>..] = [];
+    if cri_runtime::list_owned(rt, node_name, node_uid, ids, uids) {
+        for i in ids.len {
+            let needle = str("\n", uids[i][..], "\n");
+            if find(live_uids_nl, needle[..]) < 0 {
+                if cri_runtime::remove_sandbox(rt, ids[i][..]) { removed += 1; }
+                let _ = retire_identity(rt.receipt_dir[..], uids[i][..]);
+            }
+        }
+    }
+    // Reclaim orphan projected volume trees under /.k3s-identities/.k3s-agent-vol-<uid>
+    if rt.receipt_dir.len > 0 {
+        let parent = str(rt.receipt_dir[..], "/.k3s-identities");
+        var ents: u8[>..] = [];
+        if stat_kind(parent[..], false) == 2 && list_dir(parent[..], ents) {
+            var pos: i64 = 0;
+            while pos < ents.len {
+                var end = pos;
+                while end < ents.len && ents[end] != '\n' { end += 1; }
+                let nm = ents[pos..end];
+                if starts_with(nm, ".k3s-agent-vol-") && nm.len > 15 {
+                    let vuid = nm[15..];
+                    let needle = str("\n", vuid, "\n");
+                    if find(live_uids_nl, needle[..]) < 0 {
+                        let _ = controller_service::remove_volume_tree(str(parent[..], "/", nm)[..]);
+                    }
+                }
+                pos = end + 1;
+            }
+        }
+    }
+    return removed;
+}
+
+fn agent_current_cp(cfg: const AgentConfig&, host_out: u8[>..]&, port_out: i32&) {
+    host_out.clear();
+    port_out = cfg.server_port;
+    var hosts: u8[..127][>..] = [];
+    var ports: i32[>..] = [];
+    agent_collect_endpoints(cfg, hosts, ports);
+    if hosts.len == 0 {
+        host_out.append(cfg.server_host[..]);
+        return;
+    }
+    var idx: i64 = if cfg.active_cp.h != 0 { sync::atomic_i64_load(cfg.active_cp) } else { 0 };
+    if idx < 0 || idx >= hosts.len { idx = 0; }
+    host_out.append(hosts[idx][..]);
+    port_out = ports[idx];
+}
+
 fn sync_agent_once(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClient&, node_uid: const u8[:]) -> i64 {
     var status: i32 = 0;
     var resp: u8[>..] = [];
@@ -1070,6 +1235,9 @@ fn sync_agent_once(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClient
     var ops: i64 = 0;
     var failed_imgs: u8[>..] = [];
     failed_imgs.push('\n');
+    var live_uids_nl: u8[>..] = [];
+    live_uids_nl.push('\n');
+    let sync_now_ms = kboot_ddd::now_ms();
     var start_failures: i64 = 0;
     for pass in 2 {
     var item = items.first;
@@ -1082,6 +1250,7 @@ fn sync_agent_once(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClient
             let p_ns = jstr(meta, "namespace");
             let p_name = jstr(meta, "name");
             let p_uid = jstr(meta, "uid");
+            if pass == 0 && p_uid.len > 0 { live_uids_nl.append(p_uid); live_uids_nl.push('\n'); }
             let p_rv = jstr(meta, "resourceVersion");
             let ver_n, _ = parse_int(p_rv);
             if p_uid.len == 0 || ver_n <= 0 { item .= item.next; continue; }
@@ -1159,6 +1328,14 @@ fn sync_agent_once(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClient
                     if !kboot_ddd::is_err(ferr) && fst == 200 { ops += 1; }
                 }
             } else if is_pending_sched {
+                if agent_backoff_active(p_uid, sync_now_ms) { item .= item.next; continue; }
+                // Also respect server-recorded CrashLoopBackOff / ImagePullBackOff waiting state.
+                if cstats && cstats.first {
+                    let w_rsn = jstr(json::member(json::member(cstats.first, "state"), "waiting"), "reason");
+                    if w_rsn == "CrashLoopBackOff" || w_rsn == "ImagePullBackOff" {
+                        item .= item.next; continue;
+                    }
+                }
                 if !listed {
                     available = cri_runtime::worker_inventory(rt,node_name,node_uid,inventory);
                     listed = true;
@@ -1272,11 +1449,14 @@ fn sync_agent_once(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClient
                             sbody_f.append(assignment[..]);
                             sbody_f.append(",\"phase\":\"Failed\",\"containerID\":\"\",\"exitCode\":1,\"message\":\"Pod failed due to conflicting hostPort\"}");
                             var sst_f: i32 = 0; var sresp_f: u8[>..] = [];
-                            let _ = agent_https_request(cfg, "POST", spath_f[..], sbody_f[..], sst_f, sresp_f, "X-Agent-Relay: 1\r\n");
+                            let _ = agent_https_request(cfg, "PUT", spath_f[..], sbody_f[..], sst_f, sresp_f, "X-Agent-Relay: 1\r\n");
                             item .= item.next; continue;
                         }
                     }
-                    if recovered || cri_runtime::start_pod(rt,pod,cm[..],sec[..],bind_dir[..],cfg.node_ip[..],cid,kst,sa_dir[..]) {
+                    var pull_auth: u8[>..] = [];
+                    if !recovered { resolve_remote_pull_auth(cfg, pod, pull_auth); }
+                    if recovered || cri_runtime::start_pod(rt,pod,cm[..],sec[..],bind_dir[..],cfg.node_ip[..],cid,kst,sa_dir[..],pull_auth[..]) {
+                        agent_backoff_clear(p_uid);
                         let phase,code,obs_msg = runtime_ctx::observation(true,kst,"",true);
                         if phase.len == 0 { item .= item.next; continue; }
                         let is_init_fail = starts_with(kst.id[..], "init-failed");
@@ -1371,6 +1551,7 @@ fn sync_agent_once(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClient
                     } else {
                         start_failures += 1;
                         failed_imgs.append(pod.image[..]); failed_imgs.push('\n');
+                        if kst.image_rejected { agent_backoff_record(p_uid, sync_now_ms); }
                         write_stderr(str("k3s agent: start_pod failed for ", p_ns, "/", p_name, " image=", pod.image[..], "\n"));
                     }
                 } else {
@@ -1495,6 +1676,7 @@ fn sync_agent_once(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClient
         item .= item.next;
     }
     }
+    ops += gc_agent_orphans(rt, cfg.node_name[..], node_uid, live_uids_nl[..]);
     return ops;
 }
 
@@ -1614,7 +1796,16 @@ thread_fn agent_lb_conn_thread(cfd: i64, rt: cri_runtime::RuntimeClient, local_n
     let got_peer = net::peer_addr(cfd, peer_ip, peer_port);
     if tgt.lb_ranges.len >= 4 && tgt.lb_ranges[..] != "[]" {
         if !got_peer || !net_services::lb_source_allowed(tgt.lb_ranges[..], peer_ip[..]) {
-            let _ = net::write_all(cfd, "HTTP/1.1 403 Forbidden\r\nContent-Length: 45\r\nConnection: close\r\n\r\nk3s proxy: blocked by loadBalancerSourceRanges\n");
+            if net::poll_read(cfd, 30) > 0 {
+                var probe: u8[>..] = [];
+                let pn = net::read_some(cfd, probe, 8);
+                if pn >= 4 && (starts_with(probe[..], "GET ") || starts_with(probe[..], "POST") ||
+                               starts_with(probe[..], "PUT ") || starts_with(probe[..], "HEAD") ||
+                               starts_with(probe[..], "DELE") || starts_with(probe[..], "PATC") ||
+                               starts_with(probe[..], "OPTI")) {
+                    let _ = net::write_all(cfd, "HTTP/1.1 403 Forbidden\r\nContent-Length: 45\r\nConnection: close\r\n\r\nk3s proxy: blocked by loadBalancerSourceRanges\n");
+                }
+            }
             return;
         }
     }
@@ -2014,33 +2205,49 @@ thread_fn agent_tcp_fwd_thread(cfd: i64, dst_host: u8[], dst_port: i32) {
 
 struct AgentProxyStop { stop: bool = true, }
 
-// Dedicated OS thread accepting 10.43.0.1:443 API connections so blocking sync_agent_once
-// (image pulls / init containers) never stalls TLS handshakes from Pods running on agent nodes.
-thread_fn agent_api_proxy_thread(api_fd: i64, dst_host: u8[], dst_port: i32) {
+// Dedicated OS thread accepting 10.43.0.1:443 API connections with live active_cp failover so
+// blocking sync_agent_once never stalls TLS handshakes and leader failover redirects seamlessly.
+thread_fn agent_api_proxy_thread(api_fd: i64, cfg: AgentConfig) {
     loop {
         let capi = net::accept(api_fd, 50);
         let _, stopped = qpoll<AgentProxyStop>();
         let shutdown = tls_pki::shutdown_requested();
         if cluster_ctx::proxy_should_forward(capi,stopped,shutdown) {
-            var dh: u8[>..] = []; dh.append(dst_host[..]);
-            let worker = thread_spawn(agent_tcp_fwd_thread, capi, dh[..], dst_port);
+            var dh: u8[>..] = []; var dp: i32 = cfg.server_port;
+            agent_current_cp(cfg, dh, dp);
+            let worker = thread_spawn(agent_tcp_fwd_thread, capi, dh[..], dp);
             if !cluster_ctx::proxy_thread_started(worker) { net::close(capi); }
         } else if capi > 0 { net::close(capi); }
         if stopped { break; }
-        // Stop accepting immediately on a signal. The owner sends exactly one
-        // message on every return path, including credential and CRI failures.
         if shutdown { let _ = qget<AgentProxyStop>(); break; }
     }
 }
+
+struct AgentSyncStop { stop: bool = true, }
 
 // Dedicated OS thread running pod lifecycle reconciliation (image pulls, initContainers,
 // postStart/preStop exec hooks) so blocking CRI operations never stall the main thread's
 // overlay/ClusterIP accept loop or Node lease heartbeats.
 thread_fn agent_sync_thread(cfg: AgentConfig, rt: cri_runtime::RuntimeClient, sync_uid: u8[]) {
     let interval = if cfg.tick_ms >= 100 { cfg.tick_ms } else { 500 };
+    var next_trim_ns: i64 = 0;
     while !tls_pki::shutdown_requested() {
+        let _, stp = qpoll<AgentSyncStop>();
+        if stp { return; }
         let _ = sync_agent_once(cfg, rt, sync_uid[..]);
-        sleep_ms(interval);
+        let tnow = clock_ns();
+        if tnow >= next_trim_ns {
+            let _ = trim_memory();
+            next_trim_ns = tnow + 60000000000;
+        }
+        var waited: i64 = 0;
+        while waited < interval && !tls_pki::shutdown_requested() {
+            let _, stp2 = qpoll<AgentSyncStop>();
+            if stp2 { return; }
+            let step = if interval - waited > 50 { 50 } else { interval - waited };
+            sleep_ms(step);
+            waited += step;
+        }
     }
 }
 
@@ -2079,8 +2286,7 @@ fn run_agent_forever(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClie
     let interval = if cfg.tick_ms >= 100 { cfg.tick_ms } else { 500 };
     var proxy_tid: i64 = -1;
     if cfg.api_proxy_fd > 0 {
-        var api_dh: u8[>..] = []; api_dh.append(cfg.server_host[..]);
-        proxy_tid = thread_spawn(agent_api_proxy_thread, cfg.api_proxy_fd, api_dh[..], cfg.server_port);
+        proxy_tid = thread_spawn(agent_api_proxy_thread, cfg.api_proxy_fd, cfg);
         if !cluster_ctx::proxy_thread_started(proxy_tid) { write_stderr("k3s agent: cannot start API proxy\n"); return 1; }
     }
     defer {
@@ -2089,7 +2295,15 @@ fn run_agent_forever(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClie
             thread_wait(proxy_tid);
         }
     }
+    var sync_tid: i64 = -1;
+    defer {
+        if cluster_ctx::proxy_thread_started(sync_tid) {
+            qput(AgentSyncStop { .. });
+            thread_wait(sync_tid);
+        }
+    }
     var next_hb: i64 = 0;
+    var last_hb_ok_ms: i64 = 0;
     while !tls_pki::shutdown_requested() {
         if runtime_host::stopped(child) {
             write_stderr("k3s agent: managed krun exited unexpectedly\n");
@@ -2103,41 +2317,52 @@ fn run_agent_forever(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClie
                 return 1;
             }
             if status == 200 || status == 201 {
+                last_hb_ok_ms = now;
                 if !joined {
                     write_stderr(str("k3s agent joined https://", cfg.server_host[..], ":", cfg.server_port, " node=", cfg.node_name[..], " krun=", rt.socket_path[..], "\n"));
                     joined = true;
                     var suid: u8[>..] = []; suid.append(node_uid[..]);
-                    let _ = thread_spawn(agent_sync_thread, cfg, rt, suid[..]);
+                    sync_tid = thread_spawn(agent_sync_thread, cfg, rt, suid[..]);
                 }
                 sync_agent_overlay(cfg, overlay, last_manifest, lb_active);
+            } else if joined && last_hb_ok_ms > 0 && now - last_hb_ok_ms > 20000 && node_uid.len > 0 {
+                // Lease expired + control-plane evacuation threshold crossed: self-fence local sandboxes
+                // so partitioned worker pods cannot dual-run after being rescheduled onto healthy nodes.
+                let _ = gc_agent_orphans(rt, cfg.node_name[..], node_uid[..], "\n");
+                last_hb_ok_ms = 0;
+                write_stderr(str("k3s agent: node lease lost >20s; self-fenced local sandboxes on ", cfg.node_name[..], "\n"));
             }
             next_hb = now + interval;
         }
         if ing80_fd > 0 {
             let c80 = net::accept(ing80_fd, 0);
             if c80 > 0 {
-                var dh: u8[>..] = []; dh.append(cfg.server_host[..]);
+                var dh: u8[>..] = []; var dp: i32 = 80;
+                agent_current_cp(cfg, dh, dp);
                 let _ = thread_spawn(agent_tcp_fwd_thread, c80, dh[..], 80);
             }
         }
         if ing80_fd6 > 0 {
             let c80_6 = net::accept(ing80_fd6, 0);
             if c80_6 > 0 {
-                var dh: u8[>..] = []; dh.append(cfg.server_host[..]);
+                var dh: u8[>..] = []; var dp: i32 = 80;
+                agent_current_cp(cfg, dh, dp);
                 let _ = thread_spawn(agent_tcp_fwd_thread, c80_6, dh[..], 80);
             }
         }
         if ing443_fd > 0 {
             let c443 = net::accept(ing443_fd, 0);
             if c443 > 0 {
-                var dh: u8[>..] = []; dh.append(cfg.server_host[..]);
+                var dh: u8[>..] = []; var dp: i32 = 443;
+                agent_current_cp(cfg, dh, dp);
                 let _ = thread_spawn(agent_tcp_fwd_thread, c443, dh[..], 443);
             }
         }
         if ing443_fd6 > 0 {
             let c443_6 = net::accept(ing443_fd6, 0);
             if c443_6 > 0 {
-                var dh: u8[>..] = []; dh.append(cfg.server_host[..]);
+                var dh: u8[>..] = []; var dp: i32 = 443;
+                agent_current_cp(cfg, dh, dp);
                 let _ = thread_spawn(agent_tcp_fwd_thread, c443_6, dh[..], 443);
             }
         }

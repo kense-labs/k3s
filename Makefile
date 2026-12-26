@@ -52,6 +52,11 @@ test: build
 	K3S_BIN="$(CURDIR)/build/k3s" KRUN_BIN="$(CURDIR)/build/runtime/krun" KRUN_KNIX_BIN="$(CURDIR)/build/runtime/knix" "$(TLS_PYTHON)" -B tests/wave2_ssa_smp_cel_gc.py
 	K3S_BIN="$(CURDIR)/build/k3s" KRUN_BIN="$(CURDIR)/build/runtime/krun" KRUN_KNIX_BIN="$(CURDIR)/build/runtime/knix" "$(TLS_PYTHON)" -B tests/wave3_net_dns_ingress.py
 	K3S_BIN="$(CURDIR)/build/k3s" KRUN_BIN="$(CURDIR)/build/runtime/krun" KRUN_KNIX_BIN="$(CURDIR)/build/runtime/knix" "$(TLS_PYTHON)" -B tests/wave4_aead_aad_raft.py
+	K3S_BIN="$(CURDIR)/build/k3s" KRUN_BIN="$(CURDIR)/build/runtime/krun" KRUN_KNIX_BIN="$(CURDIR)/build/runtime/knix" "$(TLS_PYTHON)" -B tests/waveA_soak_hygiene.py
+	K3S_BIN="$(CURDIR)/build/k3s" KRUN_BIN="$(CURDIR)/build/runtime/krun" KRUN_KNIX_BIN="$(CURDIR)/build/runtime/knix" "$(TLS_PYTHON)" -B tests/waveB_security_isolation.py
+	K3S_BIN="$(CURDIR)/build/k3s" KRUN_BIN="$(CURDIR)/build/runtime/krun" KRUN_KNIX_BIN="$(CURDIR)/build/runtime/knix" "$(TLS_PYTHON)" -B tests/waveC_raft_durability_crypto.py
+	K3S_BIN="$(CURDIR)/build/k3s" KRUN_BIN="$(CURDIR)/build/runtime/krun" KRUN_KNIX_BIN="$(CURDIR)/build/runtime/knix" "$(TLS_PYTHON)" -B tests/waveD_api_helm_ssa.py
+	K3S_BIN="$(CURDIR)/build/k3s" KRUN_BIN="$(CURDIR)/build/runtime/krun" KRUN_KNIX_BIN="$(CURDIR)/build/runtime/knix" "$(TLS_PYTHON)" -B tests/waveE_controllers_runtime_net.py
 
 .PHONY: probe-clusterip probe-coredns
 probe-clusterip: build

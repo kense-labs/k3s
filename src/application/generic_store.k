@@ -364,18 +364,25 @@ fn doc_matches_field_selector(doc_json: const u8[:], ns: const u8[:], name: cons
     return true;
 }
 
+fn record_watch_event_checked(db: const kboot_orm::Db&, rv: i64, gvk_key: const u8[:],
+                              ns: const u8[:], name: const u8[:], ev_type: const u8[:], obj_json: const u8[:]) -> bool {
+    let st, err = kboot_orm::db_prepare(db, "INSERT OR REPLACE INTO k3s_watch_events (rv, gvk_key, namespace, name, ev_type, obj_json) VALUES (?, ?, ?, ?, ?, ?)");
+    if kboot_ddd::is_err(err) { return false; }
+    defer kboot_orm::sqlite_finalize(st);
+    if kboot_orm::sqlite_bind_int(st, 1, rv) != 0 ||
+       kboot_orm::sqlite_bind_text(st, 2, gvk_key) != 0 ||
+       kboot_orm::sqlite_bind_text(st, 3, ns) != 0 ||
+       kboot_orm::sqlite_bind_text(st, 4, name) != 0 ||
+       kboot_orm::sqlite_bind_text(st, 5, ev_type) != 0 ||
+       kboot_orm::sqlite_bind_text(st, 6, obj_json) != 0 {
+        return false;
+    }
+    return kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_DONE;
+}
+
 fn record_watch_event(db: const kboot_orm::Db&, rv: i64, gvk_key: const u8[:],
                       ns: const u8[:], name: const u8[:], ev_type: const u8[:], obj_json: const u8[:]) {
-    let st, err = kboot_orm::db_prepare(db, "INSERT OR REPLACE INTO k3s_watch_events (rv, gvk_key, namespace, name, ev_type, obj_json) VALUES (?, ?, ?, ?, ?, ?)");
-    if kboot_ddd::is_err(err) { return; }
-    let _ = kboot_orm::sqlite_bind_int(st, 1, rv);
-    let _ = kboot_orm::sqlite_bind_text(st, 2, gvk_key);
-    let _ = kboot_orm::sqlite_bind_text(st, 3, ns);
-    let _ = kboot_orm::sqlite_bind_text(st, 4, name);
-    let _ = kboot_orm::sqlite_bind_text(st, 5, ev_type);
-    let _ = kboot_orm::sqlite_bind_text(st, 6, obj_json);
-    let _ = kboot_orm::sqlite_step(st);
-    kboot_orm::sqlite_finalize(st);
+    let _ = record_watch_event_checked(db, rv, gvk_key, ns, name, ev_type, obj_json);
 }
 
 fn prune_watch_events(db: const kboot_orm::Db&, keep_window: i64) {
@@ -575,9 +582,17 @@ fn cmd_create(db: const kboot_orm::Db&, gvk_key: const u8[:], api_ver: const u8[
     if own_tx {
         let berr = kboot_orm::db_begin(db);
         if kboot_ddd::is_err(berr) { return berr; }
+    } else {
+        let sperr = kboot_orm::db_exec(db, "SAVEPOINT gs_create_sp");
+        if kboot_ddd::is_err(sperr) { return sperr; }
     }
     var committed = false;
-    defer { if own_tx && !committed { let _ = kboot_orm::db_rollback(db); } }
+    defer {
+        if !committed {
+            if own_tx { let _ = kboot_orm::db_rollback(db); }
+            else { let _ = kboot_orm::db_exec(db, "ROLLBACK TO SAVEPOINT gs_create_sp; RELEASE SAVEPOINT gs_create_sp"); }
+        }
+    }
     let rv, rerr = schema::next_rv(db);
     if kboot_ddd::is_err(rerr) { return rerr; }
     if !normalize_doc(raw_body, api_ver, kind, ns, nm[..], meta.id[..], rv, 1, meta.created_at_ms, out_doc) {
@@ -609,10 +624,16 @@ fn cmd_create(db: const kboot_orm::Db&, gvk_key: const u8[:], api_ver: const u8[
         out_doc.clear();
         return kboot_ddd::err_not_found("namespace",ns);
     }
-    record_watch_event(db, rv, gvk_key, ns, nm[..], "ADDED", out_doc[..]);
+    if !record_watch_event_checked(db, rv, gvk_key, ns, nm[..], "ADDED", out_doc[..]) {
+        out_doc.clear();
+        return kboot_ddd::err_infra("watch_event", "failed recording watch event");
+    }
     if own_tx {
         let cerr = kboot_orm::db_commit(db);
         if kboot_ddd::is_err(cerr) { out_doc.clear(); return cerr; }
+    } else {
+        let rerr2 = kboot_orm::db_exec(db, "RELEASE SAVEPOINT gs_create_sp");
+        if kboot_ddd::is_err(rerr2) { out_doc.clear(); return rerr2; }
     }
     committed = true;
     return kboot_ddd::ok_err();
@@ -665,6 +686,11 @@ fn qry_list_json(db: const kboot_orm::Db&, gvk_key: const u8[:], api_ver: const 
                  ns: const u8[:], label_sel: const u8[:], field_sel: const u8[:],
                  limit_n: i64, cont_offset: i64, out_json: u8[>..]&, fixed_rv: i64 = 0) -> kboot_ddd::DomainError {
     out_json.clear();
+    let own_read_tx = kboot_orm::orm_in_autocommit(db.handle);
+    if own_read_tx {
+        let _ = kboot_orm::db_exec(db, "BEGIN");
+    }
+    defer { if own_read_tx { let _ = kboot_orm::db_exec(db, "COMMIT"); } }
     let sql: const u8[:] = if ns.len > 0 {
         "SELECT namespace, name, body_json FROM k3s_generic_docs WHERE gvk_key=? AND namespace=? ORDER BY name ASC"
     } else {
@@ -719,9 +745,17 @@ fn cmd_update(db: const kboot_orm::Db&, gvk_key: const u8[:], api_ver: const u8[
     if own_tx {
         let berr_tx = kboot_orm::db_begin(db);
         if kboot_ddd::is_err(berr_tx) { return berr_tx; }
+    } else {
+        let sperr = kboot_orm::db_exec(db, "SAVEPOINT gs_update_sp");
+        if kboot_ddd::is_err(sperr) { return sperr; }
     }
     var committed = false;
-    defer { if own_tx && !committed { let _ = kboot_orm::db_rollback(db); } }
+    defer {
+        if !committed {
+            if own_tx { let _ = kboot_orm::db_rollback(db); }
+            else { let _ = kboot_orm::db_exec(db, "ROLLBACK TO SAVEPOINT gs_update_sp; RELEASE SAVEPOINT gs_update_sp"); }
+        }
+    }
     let qst, qerr = kboot_orm::db_prepare(db, "SELECT id, body_json, version, created_at_ms, rv FROM k3s_generic_docs WHERE gvk_key=? AND namespace=? AND name=?");
     if kboot_ddd::is_err(qerr) { return qerr; }
     let _ = kboot_orm::sqlite_bind_text(qst, 1, gvk_key);
@@ -807,20 +841,31 @@ fn cmd_update(db: const kboot_orm::Db&, gvk_key: const u8[:], api_ver: const u8[
     }
     if !starts_with(gvk_key, "_internal/") && doc_has_deletion_timestamp(out_doc[..]) && !doc_has_finalizers(out_doc[..]) {
         let dst, derr = kboot_orm::db_prepare(db, "DELETE FROM k3s_generic_docs WHERE gvk_key=? AND namespace=? AND name=?");
-        if !kboot_ddd::is_err(derr) {
-            let _ = kboot_orm::sqlite_bind_text(dst, 1, gvk_key);
-            let _ = kboot_orm::sqlite_bind_text(dst, 2, ns);
-            let _ = kboot_orm::sqlite_bind_text(dst, 3, name);
-            let _ = kboot_orm::sqlite_step(dst);
-            kboot_orm::sqlite_finalize(dst);
-            record_watch_event(db, rv, gvk_key, ns, name, "DELETED", out_doc[..]);
+        if kboot_ddd::is_err(derr) { out_doc.clear(); return derr; }
+        defer kboot_orm::sqlite_finalize(dst);
+        let _ = kboot_orm::sqlite_bind_text(dst, 1, gvk_key);
+        let _ = kboot_orm::sqlite_bind_text(dst, 2, ns);
+        let _ = kboot_orm::sqlite_bind_text(dst, 3, name);
+        if kboot_orm::sqlite_step(dst) != kboot_orm::SQLITE_DONE {
+            out_doc.clear();
+            return kboot_ddd::err_infra("doc_delete", "failed finalizing document");
+        }
+        if !record_watch_event_checked(db, rv, gvk_key, ns, name, "DELETED", out_doc[..]) {
+            out_doc.clear();
+            return kboot_ddd::err_infra("watch_event", "failed recording watch event");
         }
     } else {
-        record_watch_event(db, rv, gvk_key, ns, name, "MODIFIED", out_doc[..]);
+        if !record_watch_event_checked(db, rv, gvk_key, ns, name, "MODIFIED", out_doc[..]) {
+            out_doc.clear();
+            return kboot_ddd::err_infra("watch_event", "failed recording watch event");
+        }
     }
     if own_tx {
         let cerr = kboot_orm::db_commit(db);
         if kboot_ddd::is_err(cerr) { out_doc.clear(); return cerr; }
+    } else {
+        let rerr2 = kboot_orm::db_exec(db, "RELEASE SAVEPOINT gs_update_sp");
+        if kboot_ddd::is_err(rerr2) { out_doc.clear(); return rerr2; }
     }
     committed = true;
     return kboot_ddd::ok_err();
@@ -849,9 +894,17 @@ fn cmd_delete(db: const kboot_orm::Db&, gvk_key: const u8[:], kind: const u8[:],
     if own_tx {
         let berr_tx = kboot_orm::db_begin(db);
         if kboot_ddd::is_err(berr_tx) { return berr_tx; }
+    } else {
+        let sperr = kboot_orm::db_exec(db, "SAVEPOINT gs_delete_sp");
+        if kboot_ddd::is_err(sperr) { return sperr; }
     }
     var committed = false;
-    defer { if own_tx && !committed { let _ = kboot_orm::db_rollback(db); } }
+    defer {
+        if !committed {
+            if own_tx { let _ = kboot_orm::db_rollback(db); }
+            else { let _ = kboot_orm::db_exec(db, "ROLLBACK TO SAVEPOINT gs_delete_sp; RELEASE SAVEPOINT gs_delete_sp"); }
+        }
+    }
     let qst, qerr = kboot_orm::db_prepare(db, "SELECT id, body_json, version, created_at_ms FROM k3s_generic_docs WHERE gvk_key=? AND namespace=? AND name=?");
     if kboot_ddd::is_err(qerr) { return qerr; }
     let _ = kboot_orm::sqlite_bind_text(qst, 1, gvk_key);
@@ -905,13 +958,19 @@ fn cmd_delete(db: const kboot_orm::Db&, gvk_key: const u8[:], kind: const u8[:],
                     }
                     out_doc.clear();
                     out_doc.append(updated[..]);
-                    record_watch_event(db, rv, gvk_key, ns, name, "MODIFIED", out_doc[..]);
+                    if !record_watch_event_checked(db, rv, gvk_key, ns, name, "MODIFIED", out_doc[..]) {
+                        out_doc.clear();
+                        return kboot_ddd::err_infra("watch_event", "failed recording watch event");
+                    }
                 }
             }
         }
         if own_tx {
             let cerr = kboot_orm::db_commit(db);
             if kboot_ddd::is_err(cerr) { out_doc.clear(); return cerr; }
+        } else {
+            let rerr2 = kboot_orm::db_exec(db, "RELEASE SAVEPOINT gs_delete_sp");
+            if kboot_ddd::is_err(rerr2) { out_doc.clear(); return rerr2; }
         }
         committed = true;
         return kboot_ddd::ok_err();
@@ -933,10 +992,16 @@ fn cmd_delete(db: const kboot_orm::Db&, gvk_key: const u8[:], kind: const u8[:],
         out_doc.clear();
         return kboot_ddd::err_not_found(kind, name);
     }
-    record_watch_event(db, drv, gvk_key, ns, name, "DELETED", out_doc[..]);
+    if !record_watch_event_checked(db, drv, gvk_key, ns, name, "DELETED", out_doc[..]) {
+        out_doc.clear();
+        return kboot_ddd::err_infra("watch_event", "failed recording watch event");
+    }
     if own_tx {
         let cerr = kboot_orm::db_commit(db);
         if kboot_ddd::is_err(cerr) { out_doc.clear(); return cerr; }
+    } else {
+        let rerr2 = kboot_orm::db_exec(db, "RELEASE SAVEPOINT gs_delete_sp");
+        if kboot_ddd::is_err(rerr2) { out_doc.clear(); return rerr2; }
     }
     committed = true;
     return kboot_ddd::ok_err();

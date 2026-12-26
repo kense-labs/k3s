@@ -499,6 +499,12 @@ fn main() {
     var sts = enterprise_ctx::StatefulSetAggregate { .. };
     let sts_sec = workload_ctx::PodSecurityPosture { .. };
     assert(!kboot_ddd::is_err(enterprise_service::cmd_create_statefulset(db, "default", "db", "db-hl", 2, "alpine:3.10", "", "", "{}", "app", "db", 5432, sts_sec, sts)));
+    // Wave E: StatefulSet must respect the active hard_pods=2 ResourceQuota in default before quota is cleared.
+    let _ = controller_service::reconcile_controllers_once(db, hub, now + 45000);
+    var sts_p0_q = workload_ctx::PodAggregate { .. };
+    let f_p0_q, _ = apiserver_service::qry_get_pod(db, "default", "db-0", sts_p0_q);
+    assert(!f_p0_q);
+    assert(!kboot_ddd::is_err(kboot_orm::db_exec(db, "DELETE FROM k3s_resource_quotas WHERE namespace='default'")));
     assert(controller_service::reconcile_controllers_once(db, hub, now + 50000) >= 1);
     var sts_p0 = workload_ctx::PodAggregate { .. }; var sts_p1 = workload_ctx::PodAggregate { .. };
     let f_p0, _ = apiserver_service::qry_get_pod(db, "default", "db-0", sts_p0);

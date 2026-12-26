@@ -29,7 +29,21 @@ fn read_security(stmt: u64, col: i32) -> workload_ctx::PodSecurityPosture {
 }
 
 fn migrate_all(db: const kboot_orm::Db&) -> kboot_ddd::DomainError {
-    if db.driver[..] != "postgres" { let _ = kboot_orm::db_exec(db, "PRAGMA busy_timeout=15000;"); }
+    if db.driver[..] != "postgres" {
+        let _ = kboot_orm::db_exec(db, "PRAGMA busy_timeout=15000;");
+        // Enable incremental auto_vacuum on brand-new stores before tables are created.
+        let st_chk, e_chk = kboot_orm::db_prepare(db, "SELECT count(*) FROM sqlite_master");
+        if !kboot_ddd::is_err(e_chk) {
+            var ntables: i64 = 1;
+            if kboot_orm::sqlite_step(st_chk) == kboot_orm::SQLITE_ROW {
+                ntables = kboot_orm::sqlite_col_int(st_chk, 0);
+            }
+            kboot_orm::sqlite_finalize(st_chk);
+            if ntables == 0 {
+                let _ = kboot_orm::db_exec(db, "PRAGMA auto_vacuum=INCREMENTAL; VACUUM;");
+            }
+        }
+    }
     let begin = kboot_orm::db_begin(db);
     if kboot_ddd::is_err(begin) { return begin; }
     var committed = false;
@@ -514,6 +528,7 @@ CREATE TABLE IF NOT EXISTS k3s_watch_events (
     PRIMARY KEY (rv, gvk_key)
 );
 CREATE INDEX IF NOT EXISTS idx_k3s_wev_gvk ON k3s_watch_events(gvk_key, rv);
+CREATE INDEX IF NOT EXISTS idx_k3s_wev_lookup ON k3s_watch_events(gvk_key, namespace, name, rv DESC);
 INSERT INTO k3s_generic_docs (id,gvk_key,namespace,name,body_json,rv,version,created_at_ms,updated_at_ms) VALUES
     ('gdoc_sys_servicecidr_kubernetes','networking.k8s.io/v1/servicecidrs','','kubernetes','{"apiVersion":"networking.k8s.io/v1","kind":"ServiceCIDR","metadata":{"name":"kubernetes","uid":"scidr_sys_kubernetes","resourceVersion":"1","creationTimestamp":"2026-01-01T00:00:00Z"},"spec":{"cidrs":["10.43.0.0/16"]},"status":{"conditions":[{"type":"Ready","status":"True","reason":"ServiceCIDRReady","message":"default ServiceCIDR is ready"}]}}',1,1,1700000000000,1700000000000),
     ('gdoc_sys_ingclass_traefik','networking.k8s.io/v1/ingressclasses','','traefik','{"apiVersion":"networking.k8s.io/v1","kind":"IngressClass","metadata":{"name":"traefik","uid":"ingc_sys_traefik","resourceVersion":"1","creationTimestamp":"2026-01-01T00:00:00Z","annotations":{"ingressclass.kubernetes.io/is-default-class":"true"}},"spec":{"controller":"traefik.io/ingress-controller"}}',1,1,1700000000000,1700000000000),
@@ -533,6 +548,8 @@ CREATE TABLE IF NOT EXISTS k3s_events (
     created_at_ms INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_k3s_events_ns ON k3s_events(namespace, created_at_ms DESC);
+CREATE INDEX IF NOT EXISTS idx_k3s_events_time ON k3s_events(created_at_ms DESC);
+CREATE INDEX IF NOT EXISTS idx_k3s_events_lookup ON k3s_events(namespace, involved_name, reason);
 
 CREATE TABLE IF NOT EXISTS k3s_join_tokens (
     id TEXT PRIMARY KEY,
@@ -780,6 +797,11 @@ CREATE TABLE IF NOT EXISTS k3s_deployment_revisions (
         let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_services ADD COLUMN external_traffic_policy TEXT NOT NULL DEFAULT 'Cluster'");
         if kboot_ddd::is_err(added) { return added; }
     }
+    let rb_kind = kboot_orm::db_exec(db, "SELECT role_ref_kind FROM k3s_role_bindings WHERE 0");
+    if kboot_ddd::is_err(rb_kind) {
+        let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_role_bindings ADD COLUMN role_ref_kind TEXT NOT NULL DEFAULT ''");
+        if kboot_ddd::is_err(added) { return added; }
+    }
     let svc_eip = kboot_orm::db_exec(db, "SELECT external_ips FROM k3s_services WHERE 0");
     if kboot_ddd::is_err(svc_eip) {
         let added = kboot_orm::db_exec(db, "ALTER TABLE k3s_services ADD COLUMN external_ips TEXT NOT NULL DEFAULT ''");
@@ -943,11 +965,26 @@ ON CONFLICT(name) DO NOTHING;
 }
 
 var g_write_epoch: sync::AtomicI64 = sync::AtomicI64 { .. };
+var g_raft_durability: sync::AtomicI64 = sync::AtomicI64 { .. };
 
 fn init_write_epoch() {
     if g_write_epoch.h == 0 {
         g_write_epoch = sync::atomic_i64_new(1);
     }
+    if g_raft_durability.h == 0 {
+        g_raft_durability = sync::atomic_i64_new(0);
+    }
+}
+
+fn set_raft_durability_default(enabled: bool) {
+    init_write_epoch();
+    if g_raft_durability.h != 0 {
+        sync::atomic_i64_store(g_raft_durability, if enabled { 1 } else { 0 });
+    }
+}
+
+fn raft_durability_enabled() -> bool {
+    return g_raft_durability.h != 0 && sync::atomic_i64_load(g_raft_durability) != 0;
 }
 
 fn bump_write_epoch() {
@@ -964,8 +1001,56 @@ fn write_epoch() -> i64 {
 // Enable strict WAL fsync durability (`PRAGMA synchronous=FULL`) for Raft HA servers so power loss
 // cannot roll back SQLite commits behind persisted `raft-meta.json`.
 fn enable_raft_durability(db: const kboot_orm::Db&) -> bool {
+    set_raft_durability_default(true);
     if db.driver[..] == "postgres" { return true; }
     return !kboot_ddd::is_err(kboot_orm::db_exec(db, "PRAGMA synchronous=FULL;"));
+}
+
+// Bound per-connection SQLite page cache + WAL size and enforce per-connection Raft durability.
+fn configure_connection(db: const kboot_orm::Db&, cache_kib: i64 = 512, force_raft_durable: bool = false) -> bool {
+    if db.driver[..] == "postgres" { return true; }
+    let eff_kib = if cache_kib >= 128 && cache_kib <= 8192 { cache_kib } else { 512 };
+    let prag = str("PRAGMA cache_size=-", eff_kib, "; PRAGMA journal_size_limit=8388608;");
+    if kboot_ddd::is_err(kboot_orm::db_exec(db, prag[..])) { return false; }
+    if force_raft_durable || raft_durability_enabled() {
+        if kboot_ddd::is_err(kboot_orm::db_exec(db, "PRAGMA synchronous=FULL;")) { return false; }
+    }
+    return true;
+}
+
+fn shrink_conn_memory(db: const kboot_orm::Db&) {
+    if db.driver[..] != "postgres" {
+        let _ = kboot_orm::db_exec(db, "PRAGMA shrink_memory;");
+    }
+}
+
+// Prune tables that otherwise grow monotonically across 72h+ soak runs.
+fn prune_unbounded_tables(db: const kboot_orm::Db&, keep_outbox: i64 = 1024, keep_raft_log: i64 = 512, keep_dep_revs: i64 = 10) {
+    if keep_outbox >= 0 {
+        let st, pe = kboot_orm::db_prepare(db, "DELETE FROM _kboot_outbox WHERE rowid <= COALESCE((SELECT MAX(rowid) FROM _kboot_outbox), 0) - ?");
+        if !kboot_ddd::is_err(pe) {
+            let _ = kboot_orm::sqlite_bind_int(st, 1, keep_outbox);
+            let _ = kboot_orm::sqlite_step(st);
+            kboot_orm::sqlite_finalize(st);
+        }
+    }
+    if keep_raft_log >= 0 {
+        let st, pe = kboot_orm::db_prepare(db, "DELETE FROM k3s_raft_log WHERE committed = 1 AND applied = 1 AND idx <= COALESCE((SELECT MAX(idx) FROM k3s_raft_log WHERE committed = 1 AND applied = 1), 0) - ?");
+        if !kboot_ddd::is_err(pe) {
+            let _ = kboot_orm::sqlite_bind_int(st, 1, keep_raft_log);
+            let _ = kboot_orm::sqlite_step(st);
+            kboot_orm::sqlite_finalize(st);
+        }
+    }
+    let _ = kboot_orm::db_exec(db, "DELETE FROM k3s_deployment_revisions WHERE NOT EXISTS (SELECT 1 FROM k3s_deployments d WHERE d.namespace = k3s_deployment_revisions.namespace AND d.name = k3s_deployment_revisions.name)");
+    if keep_dep_revs > 0 {
+        let st, pe = kboot_orm::db_prepare(db, "DELETE FROM k3s_deployment_revisions WHERE revision < (SELECT MAX(r2.revision) - ? FROM k3s_deployment_revisions r2 WHERE r2.namespace = k3s_deployment_revisions.namespace AND r2.name = k3s_deployment_revisions.name)");
+        if !kboot_ddd::is_err(pe) {
+            let _ = kboot_orm::sqlite_bind_int(st, 1, keep_dep_revs - 1);
+            let _ = kboot_orm::sqlite_step(st);
+            kboot_orm::sqlite_finalize(st);
+        }
+    }
 }
 
 // Atomically bump and return the monotonic cluster-wide resourceVersion.
@@ -1002,6 +1087,39 @@ fn secure_secret_rewrite(db: const kboot_orm::Db&) -> bool {
     defer kboot_orm::sqlite_finalize(stmt);
     return kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_ROW &&
         kboot_orm::sqlite_col_int(stmt,0) == 1 && kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_DONE;
+}
+
+// Savepoint-aware transaction helpers so unified ?dryRun=All and nested commands stay atomic.
+fn tx_begin(db: const kboot_orm::Db&) -> bool, kboot_ddd::DomainError {
+    if db.driver[..] == "postgres" || kboot_orm::orm_in_autocommit(db.handle) {
+        return true, kboot_orm::db_begin(db);
+    }
+    return false, kboot_orm::db_exec(db, "SAVEPOINT k3s_sp");
+}
+
+fn tx_commit(db: const kboot_orm::Db&, own_tx: bool) -> kboot_ddd::DomainError {
+    if own_tx { return kboot_orm::db_commit(db); }
+    return kboot_orm::db_exec(db, "RELEASE SAVEPOINT k3s_sp");
+}
+
+fn tx_rollback(db: const kboot_orm::Db&, own_tx: bool) {
+    if own_tx {
+        let _ = kboot_orm::db_rollback(db);
+    } else {
+        let _ = kboot_orm::db_exec(db, "ROLLBACK TO SAVEPOINT k3s_sp; RELEASE SAVEPOINT k3s_sp");
+    }
+}
+
+fn dry_run_begin(db: const kboot_orm::Db&) -> bool {
+    if db.driver[..] == "postgres" { return !kboot_ddd::is_err(kboot_orm::db_begin(db)); }
+    if !kboot_orm::orm_in_autocommit(db.handle) { return false; }
+    return !kboot_ddd::is_err(kboot_orm::db_exec(db, "BEGIN IMMEDIATE"));
+}
+
+fn dry_run_rollback(db: const kboot_orm::Db&) {
+    if db.driver[..] == "postgres" || !kboot_orm::orm_in_autocommit(db.handle) {
+        let _ = kboot_orm::db_exec(db, "ROLLBACK");
+    }
 }
 
 fn secret_checkpoint_attempt(db: const kboot_orm::Db&, retries: i64, retry_busy: bool&) -> bool {
@@ -1044,5 +1162,6 @@ fn checkpoint_idle(db: const kboot_orm::Db&) {
         if frames > 4096 {
             let _ = kboot_orm::db_exec(db, "PRAGMA wal_checkpoint(TRUNCATE)");
         }
+        let _ = kboot_orm::db_exec(db, "PRAGMA incremental_vacuum(64); PRAGMA shrink_memory;");
     }
 }

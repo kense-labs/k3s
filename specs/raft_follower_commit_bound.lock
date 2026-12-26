@@ -1,0 +1,3 @@
+K_VERIFY_LOCK_V1
+FN	raft_ctx::raft_follower_commit_bound	none	d36cd13e21db39ce09741861445225f2499dbf25012e3c2c3a4f0bd551dd10c1	flags=none|req:valid=((((raft_ctx::staged_idx >= 0) && (raft_ctx::leader_commit >= 0)) && (raft_ctx::current_commit >= 0)) && (raft_ctx::current_commit <= raft_ctx::staged_idx))|ens:monotonic=(raft_ctx::result >= raft_ctx::current_commit)|ens:bounded_by_staged=(raft_ctx::result <= raft_ctx::staged_idx)|ens:bounded_by_leader=((raft_ctx::leader_commit < raft_ctx::current_commit) || (raft_ctx::result <= raft_ctx::leader_commit))
+BUNDLE_SHA256	c76a203452dfa9bda81b73ffdc38e56e0b50cdda3f34dec4babad93a753a328c

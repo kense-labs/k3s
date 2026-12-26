@@ -102,14 +102,49 @@ fn unquote_single(s: const u8[:], out: u8[>..]&) {
     }
 }
 
-recursive fn emit_scalar(raw_val: const u8[:], out: u8[>..]&) {
+fn unquote_double(s: const u8[:], out: u8[>..]&) -> bool {
+    out.clear();
+    if s.len < 2 || s[0] != '"' || s[s.len - 1] != '"' { return false; }
+    var i: i64 = 1;
+    while i + 1 < s.len {
+        let c = s[i];
+        if c == '"' {
+            // Unescaped interior quote (e.g. `"a", "injected": "b"`) — reject as quoted string.
+            return false;
+        }
+        if c == '\\' {
+            if i + 2 >= s.len { return false; }
+            let n = s[i + 1];
+            if n == 'n' { out.push('\n'); }
+            else if n == 'r' { out.push('\r'); }
+            else if n == 't' { out.push('\t'); }
+            else if n == '\\' { out.push('\\'); }
+            else if n == '"' { out.push('"'); }
+            else if n == '/' { out.push('/'); }
+            else { out.push(n); }
+            i += 2;
+        } else {
+            out.push(c);
+            i += 1;
+        }
+    }
+    return true;
+}
+
+recursive fn emit_scalar(raw_val: const u8[:], out: u8[>..]&, depth: i64 = 0) {
     let v = trim(raw_val);
+    if depth > 32 { out.append("null"); return; }
     if v.len == 0 || v == "null" || v == "~" { out.append("null"); return; }
     if v == "true" || v == "false" { out.append(v); return; }
     if is_yaml_int(v) { out.append(v); return; }
     if v.len >= 2 && v[0] == '"' && v[v.len - 1] == '"' {
-        // Already a JSON-compatible double-quoted string
-        out.append(v);
+        var dq: u8[>..] = [];
+        if unquote_double(v, dq) {
+            json::format_string(out, dq[..]);
+            return;
+        }
+        // Treat malformed/injection-attempt double quotes as an opaque literal string.
+        json::format_string(out, v);
         return;
     }
     if v.len >= 2 && v[0] == '\'' && v[v.len - 1] == '\'' {
@@ -119,13 +154,14 @@ recursive fn emit_scalar(raw_val: const u8[:], out: u8[>..]&) {
         return;
     }
     if (v[0] == '{' && v[v.len - 1] == '}') || (v[0] == '[' && v[v.len - 1] == ']') {
-        emit_flow(v, out);
+        emit_flow(v, out, depth + 1);
         return;
     }
     json::format_string(out, v);
 }
 
-recursive fn emit_flow(flow: const u8[:], out: u8[>..]&) {
+recursive fn emit_flow(flow: const u8[:], out: u8[>..]&, depth: i64 = 0) {
+    if depth > 32 { out.append("null"); return; }
     let s = trim(flow);
     if s.len < 2 { json::format_string(out, s); return; }
     let is_obj = s[0] == '{';
@@ -134,7 +170,7 @@ recursive fn emit_flow(flow: const u8[:], out: u8[>..]&) {
     var pos: i64 = 0;
     var first = true;
     while pos < inner.len {
-        var in_sq = false; var in_dq = false; var esc = false; var depth: i64 = 0;
+        var in_sq = false; var in_dq = false; var esc = false; var nest: i64 = 0;
         let start = pos;
         while pos < inner.len {
             let c = inner[pos];
@@ -143,9 +179,9 @@ recursive fn emit_flow(flow: const u8[:], out: u8[>..]&) {
             if c == '\'' && !in_dq { in_sq = !in_sq; }
             else if c == '"' && !in_sq { in_dq = !in_dq; }
             else if !in_sq && !in_dq {
-                if c == '{' || c == '[' { depth += 1; }
-                else if (c == '}' || c == ']') && depth > 0 { depth -= 1; }
-                else if c == ',' && depth == 0 { break; }
+                if c == '{' || c == '[' { nest += 1; }
+                else if (c == '}' || c == ']') && nest > 0 { nest -= 1; }
+                else if c == ',' && nest == 0 { break; }
             }
             pos += 1;
         }
@@ -159,13 +195,13 @@ recursive fn emit_flow(flow: const u8[:], out: u8[>..]&) {
             if col > 0 {
                 emit_key(trim(item[..col]), out);
                 out.push(':');
-                emit_scalar(trim(item[col + 1..]), out);
+                emit_scalar(trim(item[col + 1..]), out, depth + 1);
             } else {
                 json::format_string(out, item);
                 out.append(":null");
             }
         } else {
-            emit_scalar(item, out);
+            emit_scalar(item, out, depth + 1);
         }
     }
     out.push(if is_obj { '}' } else { ']' });
@@ -173,7 +209,12 @@ recursive fn emit_flow(flow: const u8[:], out: u8[>..]&) {
 
 fn emit_key(raw_key: const u8[:], out: u8[>..]&) {
     let k = trim(raw_key);
-    if k.len >= 2 && k[0] == '"' && k[k.len - 1] == '"' { out.append(k); return; }
+    if k.len >= 2 && k[0] == '"' && k[k.len - 1] == '"' {
+        var dq: u8[>..] = [];
+        if unquote_double(k, dq) { json::format_string(out, dq[..]); return; }
+        json::format_string(out, k);
+        return;
+    }
     if k.len >= 2 && k[0] == '\'' && k[k.len - 1] == '\'' {
         var tmp: u8[>..] = [];
         unquote_single(k, tmp);
@@ -350,6 +391,7 @@ fn yaml_doc_to_json(doc: const u8[:], out: u8[>..]&) -> bool {
     }
     var lines: YamlLine[>..] = [];
     var pos: i64 = 0;
+    var blk_parent_ind: i64 = -1;
     while pos < doc.len {
         let ls = pos;
         while pos < doc.len && doc[pos] != '\n' { pos += 1; }
@@ -357,9 +399,24 @@ fn yaml_doc_to_json(doc: const u8[:], out: u8[>..]&) -> bool {
         if pos < doc.len { pos += 1; }
         var ind: i64 = 0;
         while ls + ind < le && doc[ls + ind] == ' ' { ind += 1; }
-        let clean = strip_comment(doc[ls..le]);
+        let raw_line = doc[ls..le];
+        if blk_parent_ind >= 0 {
+            if trim(raw_line).len == 0 || ind > blk_parent_ind {
+                lines.push(YamlLine { indent: if trim(raw_line).len == 0 { blk_parent_ind + 1 } else { ind }, start: ls, end: le });
+                continue;
+            }
+            blk_parent_ind = -1;
+        }
+        let clean = strip_comment(raw_line);
         if clean.len == 0 { continue; }
         lines.push(YamlLine { indent: ind, start: ls, end: le });
+        let col = find_colon(clean);
+        if col > 0 {
+            let rv = trim(clean[col + 1..]);
+            if rv == "|" || rv == "|-" || rv == "|+" || rv == ">" || rv == ">-" || rv == ">+" {
+                blk_parent_ind = ind;
+            }
+        }
     }
     if lines.len == 0 { return false; }
     var idx: i64 = 0;

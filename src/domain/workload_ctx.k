@@ -26,6 +26,12 @@ struct PodSecurityPosture {
     deny_escalation: bool = false,
     read_only_root_fs: bool = false,
     host_network: bool = false,
+    has_host_path: bool = false,
+    has_host_port: bool = false,
+    unsafe_caps: bool = false,
+    unconfined_seccomp: bool = false,
+    unmasked_proc: bool = false,
+    unsafe_sysctls: bool = false,
 }
 
 @kboot_ddd::Policy("pod", "pod_security_admission")
@@ -35,6 +41,28 @@ fn spec_pod_security(ns_level: const u8[:], posture: const PodSecurityPosture&) 
     }
     if posture.host_network && ns_level != "privileged" {
         return kboot_ddd::spec_fail("hostNetwork is forbidden in baseline and restricted namespaces");
+    }
+    if ns_level != "privileged" {
+        if posture.unsafe_caps {
+            return kboot_ddd::spec_fail("non-baseline Linux capabilities are forbidden in baseline and restricted namespaces");
+        }
+        if posture.unconfined_seccomp {
+            return kboot_ddd::spec_fail("Unconfined seccompProfile is forbidden in baseline and restricted namespaces");
+        }
+        if posture.unmasked_proc {
+            return kboot_ddd::spec_fail("procMount=Unmasked is forbidden in baseline and restricted namespaces");
+        }
+        if posture.unsafe_sysctls {
+            return kboot_ddd::spec_fail("unsafe sysctls are forbidden in baseline and restricted namespaces");
+        }
+    }
+    if ns_level == "restricted" {
+        if posture.has_host_path {
+            return kboot_ddd::spec_fail("hostPath volumes are forbidden in restricted namespaces");
+        }
+        if posture.has_host_port {
+            return kboot_ddd::spec_fail("hostPort is forbidden in restricted namespaces");
+        }
     }
     if posture.uid < -1 || posture.uid > 2147483647 || posture.gid < -1 || posture.gid > 2147483647 ||
        (posture.gid >= 0 && posture.uid < 0) || (posture.run_as_non_root && posture.uid <= 0) {
@@ -269,7 +297,7 @@ fn pod_mark_running(pod: PodAggregate&, container_id: const u8[:], pod_ip: const
 
 fn pod_observe(pod: PodAggregate&, phase: const u8[:], cid: const u8[:], ip: const u8[:],
                code: i64, msg: const u8[:], events: kboot_ddd::EventCollector&,
-               corr: const kboot_ddd::CorrelationContext&) -> kboot_ddd::DomainError {
+               corr: const kboot_ddd::CorrelationContext&, now_ms: i64 = 0) -> kboot_ddd::DomainError {
     if code < 0 || code > 255 || msg.len > 255 {
         return kboot_ddd::err_validation("status","invalid exit code or message");
     }
@@ -288,17 +316,25 @@ fn pod_observe(pod: PodAggregate&, phase: const u8[:], cid: const u8[:], ip: con
     }
     let address = phase == "Running" && code == 0 && ip.len > 0 && pod.pod_ip.len == 0;
     var restarted = false;
+    let prev_updated = pod.meta.updated_at_ms;
     if address {
         pod.pod_ip = kboot_ddd::clip(ip,63);
+        pod.backoff_until_ms = 0;
     } else if terminal {
         pod.exit_code = code;
         pod.message = kboot_ddd::clip(msg,255);
         let should_restart = pod.restart_policy[..] == "Always" || (pod.restart_policy[..] == "OnFailure" && code != 0);
         if should_restart {
+            let ran_stable = now_ms > 0 && prev_updated > 0 && now_ms - prev_updated >= 600000;
             pod.restart_count += 1;
             pod.phase = "Scheduled";
             pod.runtime_container_id = "";
             pod.pod_ip = "";
+            if ran_stable || pod.restart_count <= 1 || now_ms <= 0 {
+                pod.backoff_until_ms = 0;
+            } else {
+                pod.backoff_until_ms = now_ms + crash_loop_backoff_ms(pod.restart_count - 1);
+            }
             restarted = true;
         } else {
             pod.phase = kboot_ddd::clip(phase,31);
@@ -637,21 +673,40 @@ fn host_path_matches_prefix(path: const u8[:], prefix: const u8[:]) -> bool {
     return path.len == prefix.len || path[prefix.len] == '/';
 }
 
+// Bidirectional containment gate: reject both paths inside a sensitive root AND ancestors of a sensitive root (e.g. /etc, /var).
+fn host_path_overlap_gate(path_inside_sens: bool, sens_inside_path: bool) -> bool
+    ensures symmetric: result == (path_inside_sens || sens_inside_path)
+    ensures blocks_descendant: !path_inside_sens || result
+    ensures blocks_ancestor: !sens_inside_path || result
+{
+    return path_inside_sens || sens_inside_path;
+}
+
+fn host_path_overlaps(path: const u8[:], sensitive: const u8[:]) -> bool {
+    if path.len == 0 || sensitive.len == 0 { return false; }
+    return host_path_overlap_gate(host_path_matches_prefix(path, sensitive), host_path_matches_prefix(sensitive, path));
+}
+
 fn host_path_allowed(path: const u8[:], blocked_root: const u8[:] = "") -> bool {
     if path.len == 0 || contains(path, 0) { return false; }
     let is_abs = path[0] == '/';
     let has_dotdot = find(path, "/../") >= 0 || ends_with(path, "/..") || path == "..";
     let is_root = path == "/";
-    let sens = host_path_matches_prefix(path, "/var/lib/rancher/k3s") ||
-               host_path_matches_prefix(path, "/etc/rancher/k3s") ||
-               host_path_matches_prefix(path, "/proc") ||
-               host_path_matches_prefix(path, "/sys") ||
-               host_path_matches_prefix(path, "/dev") ||
-               host_path_matches_prefix(path, "/root") ||
-               host_path_matches_prefix(path, "/etc/shadow") ||
-               host_path_matches_prefix(path, "/etc/gshadow") ||
-               host_path_matches_prefix(path, "/etc/sudoers") ||
-               (blocked_root.len > 0 && host_path_matches_prefix(path, blocked_root));
+    let sens = host_path_overlaps(path, "/var/lib/rancher/k3s") ||
+               host_path_overlaps(path, "/etc/rancher/k3s") ||
+               host_path_overlaps(path, "/etc/kubernetes") ||
+               host_path_overlaps(path, "/etc/ssh") ||
+               host_path_overlaps(path, "/etc/passwd") ||
+               host_path_overlaps(path, "/etc/shadow") ||
+               host_path_overlaps(path, "/etc/gshadow") ||
+               host_path_overlaps(path, "/etc/sudoers") ||
+               host_path_overlaps(path, "/proc") ||
+               host_path_overlaps(path, "/sys") ||
+               host_path_overlaps(path, "/dev") ||
+               host_path_overlaps(path, "/root") ||
+               host_path_overlaps(path, "/run") ||
+               host_path_overlaps(path, "/var/run") ||
+               (blocked_root.len > 0 && host_path_overlaps(path, blocked_root));
     return host_path_policy_ok(is_abs, has_dotdot, is_root, sens);
 }
 
@@ -667,4 +722,52 @@ fn effective_grace_period_sec(spec_grace: i64, delete_override: i64) -> i64
     let raw = if delete_override >= 0 { delete_override } else if spec_grace >= 0 { spec_grace } else { 30 };
     if raw > 3600 { return 3600; }
     return raw;
+}
+
+// Exponential CrashLoopBackOff delay: 10s, 20s, 40s, 80s, 160s, capped at 300s (Kubernetes standard).
+fn crash_loop_backoff_ms(step: i64) -> i64 {
+    if step <= 0 { return 0; }
+    var delay_s: i64 = 10;
+    let shifts = if step - 1 > 5 { 5 } else { step - 1 };
+    for _ in shifts { delay_s *= 2; }
+    if delay_s > 300 { delay_s = 300; }
+    return delay_s * 1000;
+}
+
+// Unified Deployment RollingUpdate/Recreate stale-Pod deletion budget for all replicas >= 1.
+// Guarantees replicas==1 with maxUnavailable==0 never drops the sole ready old Pod before a new Pod is Ready.
+fn deployment_rollout_budget(replicas: i64, ready_new: i64, ready_stale: i64, max_unavail: i64, is_recreate: bool, stale_count: i64) -> i64
+    requires bounded_inputs: replicas >= 0 && replicas <= 100000 && ready_new >= 0 && ready_new <= 100000 && ready_stale >= 0 && ready_stale <= 100000 && max_unavail >= 0 && max_unavail <= 100000 && stale_count >= 0 && stale_count <= 100000
+    ensures non_negative: result >= 0
+    ensures bounded_stale: result <= stale_count
+    ensures zero_unavail_single: is_recreate || replicas != 1 || max_unavail != 0 || ready_new != 0 || ready_stale > 1 || result == 0
+    ensures recreate_full: !is_recreate || result == stale_count
+{
+    if is_recreate { return stale_count; }
+    let min_avail = if replicas > max_unavail { replicas - max_unavail } else { 0 };
+    let can_drop = ready_new + ready_stale - min_avail;
+    if can_drop <= 0 { return 0; }
+    if can_drop > stale_count { return stale_count; }
+    return can_drop;
+}
+
+fn clamped_deployment_rollout_budget(replicas: i64, ready_new: i64, ready_stale: i64, max_unavail: i64, is_recreate: bool, stale_count: i64) -> i64 {
+    let r = if replicas < 0 { 0 } else if replicas > 100000 { 100000 } else { replicas };
+    let rn = if ready_new < 0 { 0 } else if ready_new > 100000 { 100000 } else { ready_new };
+    let rs = if ready_stale < 0 { 0 } else if ready_stale > 100000 { 100000 } else { ready_stale };
+    let mu = if max_unavail < 0 { 0 } else if max_unavail > 100000 { 100000 } else { max_unavail };
+    let sc = if stale_count < 0 { 0 } else if stale_count > 100000 { 100000 } else { stale_count };
+    return deployment_rollout_budget(r, rn, rs, mu, is_recreate, sc);
+}
+
+// StatefulSet scale-down readiness gate: returns true iff this Pod permits scale-down to proceed.
+// Excess ordinals (>= replicas) that are not terminating NEVER deadlock scale-down even if unready/Pending.
+fn statefulset_scaledown_unready_excess(ord: i64, replicas: i64, is_running: bool, is_ready: bool, is_terminating: bool) -> bool
+    ensures terminating_blocks: !is_terminating || !result
+    ensures excess_allowed: is_terminating || ord < replicas || result
+    ensures lower_requires_ready: is_terminating || ord >= replicas || result == (is_running && is_ready)
+{
+    if is_terminating { return false; }
+    if ord >= replicas { return true; }
+    return is_running && is_ready;
 }

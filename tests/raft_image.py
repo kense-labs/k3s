@@ -42,7 +42,7 @@ def exercise(root):
                 self.send_error(404)
                 return
             req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            index = req["commitIndex"]
+            index = req.get("stagedIndex", req["commitIndex"])
             calls.append(index)
             if refuse.is_set():
                 self.send_error(503)
@@ -50,17 +50,31 @@ def exercise(root):
             ok = True
             if req.get("deltaGzB64") and not rejected:
                 delta = gzip.decompress(base64.b64decode(req["deltaGzB64"]))
-                image = (root/".raft-base.db").read_bytes()
-                assert zlib.crc32(image) == struct.unpack_from("<I", delta, 4)[0]
+                base_crc, target_crc, target_len, n_pages = struct.unpack_from("<IIII", delta, 0)
+                base_img = (root/".raft-base.db").read_bytes()
+                # Wave C P0-14: .raft-base.db must still hold the previous committed base before quorum!
+                assert zlib.crc32(base_img) == base_crc, "leader prematurely overwrote .raft-base.db before quorum"
+                image = bytearray(base_img[:target_len])
+                if len(image) < target_len:
+                    image.extend(b"\x00" * (target_len - len(image)))
+                pos = 16
+                for _ in range(n_pages):
+                    pidx = struct.unpack_from("<I", delta, pos)[0]
+                    pos += 4
+                    image[pidx * 4096:(pidx + 1) * 4096] = delta[pos:pos + 4096]
+                    pos += 4096
+                assert zlib.crc32(image) == target_crc
                 with closing(sqlite3.connect(root/"state.db")) as db:
                     db.execute("CREATE TABLE later_write(id INTEGER PRIMARY KEY)")
                     db.commit()
-                rejected[index] = image
+                rejected[index] = bytes(image)
                 ok = False
             elif req.get("snapGzB64") and index in rejected:
                 retries[index] = gzip.decompress(base64.b64decode(req["snapGzB64"]))
                 done.set()
-            data = json.dumps(dict(term=req["term"], ok=ok, applied=index if ok else index-1)).encode()
+            data = json.dumps(dict(term=req["term"], ok=ok,
+                                   staged=index if ok else index-1,
+                                   applied=req["commitIndex"] if ok else index-1)).encode()
             self.send_response(200)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()

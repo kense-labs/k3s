@@ -1,0 +1,3 @@
+K_VERIFY_LOCK_V1
+FN	raft_ctx::leader_lease_active	none	c9577948c283c44220ab26dcfc7fc78ceb8248929ac28518f1d0bff5f7701391	flags=none|ens:active_only_when_leader_and_unexpired=(raft_ctx::result == ((raft_ctx::is_leader && (raft_ctx::now_ms >= 0)) && (raft_ctx::lease_until_ms > raft_ctx::now_ms)))
+BUNDLE_SHA256	52fae38f7cf71431096e2304728dac0ec3538fdb1f0ae007f1dbea70da68c19b

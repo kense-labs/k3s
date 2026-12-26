@@ -17,6 +17,16 @@ fn derive_relay_secret(jwt_secret: const u8[:]) -> u8[..63] {
     return kboot_ddd::clip(hex[..], 63);
 }
 
+// Per-node control-plane admin secret: allows CP -> node EXEC/LOGS/POD_RESIZE while
+// preventing any compromised worker node from invoking admin verbs on other nodes or CP.
+fn derive_node_admin_secret(jwt_secret: const u8[:], node_name: const u8[:]) -> u8[..63] {
+    var hex: u8[>..] = [];
+    var msg: u8[>..] = [];
+    format(msg, "k3s-node-relay-admin-v1:", node_name);
+    kboot_auth::hmac_sha256_hex(jwt_secret, msg[..], hex);
+    return kboot_ddd::clip(hex[..], 63);
+}
+
 fn ct_eq(a: const u8[:], b: const u8[:]) -> bool {
     if a.len == 0 || a.len != b.len { return false; }
     var diff: u8 = 0;
@@ -139,9 +149,11 @@ fn relay_install_keys(ch: crypto_tls::Channel&, secret: const u8[:], shared: con
 
 // Ephemeral X25519 + mutual HMAC-SHA256 authenticated handshake -> ChaCha20-Poly1305 AEAD channel.
 // Never sends `secret` on the wire; prevents passive sniffing, replay, and active MITM.
-fn relay_server_handshake(fd: i64, secret: const u8[:], ch: crypto_tls::Channel&) -> bool {
+fn relay_server_handshake(fd: i64, peer_secret: const u8[:], admin_secret: const u8[:],
+                          ch: crypto_tls::Channel&, is_admin_out: bool&) -> bool {
     crypto_tls::reset(ch);
-    if secret.len == 0 { return false; }
+    is_admin_out = false;
+    if peer_secret.len == 0 && admin_secret.len == 0 { return false; }
     var c_msg: u8[>..] = [];
     if !read_exact(fd, 112, c_msg) { return false; }
     let c_pub = c_msg[0..32];
@@ -151,9 +163,23 @@ fn relay_server_handshake(fd: i64, secret: const u8[:], ch: crypto_tls::Channel&
     c_in.append("k3s-relay-c2s-v2|");
     c_in.append(c_pub);
     c_in.append(c_nonce);
-    var exp_c: u8[>..] = [];
-    kboot_auth::hmac_sha256_hex(secret, c_in[..], exp_c);
-    if !ct_eq(c_mac, exp_c[..]) { return false; }
+    var active_sec: u8[>..] = [];
+    if admin_secret.len > 0 {
+        var exp_a: u8[>..] = [];
+        kboot_auth::hmac_sha256_hex(admin_secret, c_in[..], exp_a);
+        if ct_eq(c_mac, exp_a[..]) {
+            is_admin_out = true;
+            active_sec.append(admin_secret);
+        }
+    }
+    if active_sec.len == 0 && peer_secret.len > 0 {
+        var exp_p: u8[>..] = [];
+        kboot_auth::hmac_sha256_hex(peer_secret, c_in[..], exp_p);
+        if ct_eq(c_mac, exp_p[..]) {
+            active_sec.append(peer_secret);
+        }
+    }
+    if active_sec.len == 0 { return false; }
 
     var s_priv: u8[32] = [0; 32];
     var s_nonce: u8[16] = [0; 16];
@@ -173,7 +199,7 @@ fn relay_server_handshake(fd: i64, secret: const u8[:], ch: crypto_tls::Channel&
     s_in.append(s_pub[..]);
     s_in.append(s_nonce[..]);
     var s_mac: u8[>..] = [];
-    kboot_auth::hmac_sha256_hex(secret, s_in[..], s_mac);
+    kboot_auth::hmac_sha256_hex(active_sec[..], s_in[..], s_mac);
     if s_mac.len != 64 { return false; }
 
     var wire: u8[>..] = [];
@@ -181,7 +207,7 @@ fn relay_server_handshake(fd: i64, secret: const u8[:], ch: crypto_tls::Channel&
     wire.append(s_nonce[..]);
     wire.append(s_mac[..]);
     if !net::write_all(fd, wire[..]) { return false; }
-    relay_install_keys(ch, secret, shared[..], c_nonce, s_nonce[..], true);
+    relay_install_keys(ch, active_sec[..], shared[..], c_nonce, s_nonce[..], true);
     return true;
 }
 
@@ -341,16 +367,23 @@ thread_fn relay_dial_bridge_thread(plain_fd: i64, tls_fd: i64, ch_in: crypto_tls
     pump_pair_encrypted(tls_fd, ch, rbuf, plain_fd);
 }
 
-fn handle_relay_conn(cfd: i64, rt: const cri_runtime::RuntimeClient&, secret: const u8[:]) {
+fn handle_relay_conn(cfd: i64, rt: const cri_runtime::RuntimeClient&,
+                     peer_secret: const u8[:], admin_secret: const u8[:]) {
     defer net::close(cfd);
     let _ = net::set_timeout(cfd, 10000, 10000);
     var ch = crypto_tls::Channel { .. };
-    if !relay_server_handshake(cfd, secret, ch) { return; }
+    var is_admin = false;
+    if !relay_server_handshake(cfd, peer_secret, admin_secret, ch, is_admin) { return; }
     var rbuf: u8[>..] = [];
     var line: u8[>..] = [];
     if !enc_read_line(cfd, ch, rbuf, line, 65536) { return; }
     var pos: i64 = 0;
     let op = next_tok(line[..], pos);
+    let is_admin_op = op == "LOGS" || op == "POD_RESIZE" || op == "EXEC";
+    if !cluster_ctx::relay_op_allowed(is_admin_op, is_admin) {
+        let _ = enc_write_all(cfd, ch, "ERR forbidden\n");
+        return;
+    }
     if op == "DIAL" {
         let cid = next_tok(line[..], pos);
         let pod_uid = next_tok(line[..], pos);
@@ -512,20 +545,26 @@ struct RelayStop { stop: bool }
 struct RelayPool {
     ch: channel::Channel<i64> = channel::Channel<i64> { .. },
     accept_tid: i64 = -1,
-    workers: i64[8] = [0; 8],
+    workers: i64[16] = [0; 16],
     active: bool = false,
 }
 
-thread_fn relay_worker_thread(ch: channel::Channel<i64>, rt: cri_runtime::RuntimeClient, secret: u8[]) {
-    task_scope(relay_receive(ch,rt,secret[..])) { sc => sc.join(); }
+thread_fn relay_worker_thread(ch: channel::Channel<i64>, rt: cri_runtime::RuntimeClient, secret: u8[], admin_secret: u8[]) {
+    task_scope(relay_receive(ch,rt,secret[..],admin_secret[..])) { sc => sc.join(); }
 }
 
 // A closed channel drains queued descriptors before the worker exits.
-async fn relay_receive(ch: channel::Channel<i64>, rt: cri_runtime::RuntimeClient, secret: const u8[:]) {
+async fn relay_receive(ch: channel::Channel<i64>, rt: cri_runtime::RuntimeClient, secret: const u8[:], admin_secret: const u8[:]) {
+    var next_trim_ns: i64 = 0;
     loop {
         let cfd, received = await channel::recv_async<i64>(ch);
         if !received { return; }
-        if cfd > 0 { handle_relay_conn(cfd,rt,secret); }
+        if cfd > 0 { handle_relay_conn(cfd,rt,secret,admin_secret); }
+        let tnow = clock_ns();
+        if tnow >= next_trim_ns {
+            let _ = trim_memory();
+            next_trim_ns = tnow + 60000000000;
+        }
     }
 }
 
@@ -543,13 +582,15 @@ thread_fn relay_accept_thread(lfd: i64, ch: channel::Channel<i64>) {
 
 // Spawn accept + worker threads directly from the caller (main) thread so all workers
 // inherit initialized module globals (zero nested thread_spawn) and clean shutdown reaping.
-fn start_relay_pool(lfd: i64, rt: const cri_runtime::RuntimeClient&, secret: const u8[:], pool: RelayPool&) {
-    pool.ch = channel::open<i64>(64);
+fn start_relay_pool(lfd: i64, rt: const cri_runtime::RuntimeClient&, secret: const u8[:], pool: RelayPool&, admin_secret: const u8[:] = "") {
+    pool.ch = channel::open<i64>(256);
     pool.accept_tid = thread_spawn(relay_accept_thread, lfd, pool.ch);
-    for i in 8 {
+    for i in 16 {
         var sc: u8[>..] = [];
         sc.append(secret);
-        pool.workers[i] = thread_spawn(relay_worker_thread, pool.ch, rt, sc[..]);
+        var asc: u8[>..] = [];
+        asc.append(admin_secret);
+        pool.workers[i] = thread_spawn(relay_worker_thread, pool.ch, rt, sc[..], asc[..]);
     }
     pool.active = true;
 }
@@ -559,7 +600,7 @@ fn stop_relay_pool(pool: RelayPool&) {
     qput(RelayStop { stop: true });
     if cluster_ctx::proxy_thread_started(pool.accept_tid) { thread_wait(pool.accept_tid); }
     channel::close(pool.ch);
-    for i in 8 {
+    for i in 16 {
         if cluster_ctx::proxy_thread_started(pool.workers[i]) { thread_wait(pool.workers[i]); }
     }
     channel::release(pool.ch);

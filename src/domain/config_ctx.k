@@ -130,14 +130,19 @@ struct SecretAggregate {
     meta: kboot_ddd::AggregateMeta = kboot_ddd::AggregateMeta { .. },
     ns: u8[..63] = "default",
     name: u8[..253] = "",
-    secret_type: u8[..63] = "Opaque",
+    secret_type: u8[..127] = "Opaque",
     encrypted_blob: u8[..255] = "",
     key_id: u8[..31] = "k1",
     immutable: bool = false,
 }
 
+// Accept any valid Kubernetes Secret type (Opaque, helm.sh/release.v1, kubernetes.io/*, custom vendor types).
 fn secret_type_valid(t: const u8[:]) -> bool {
-    return t == "Opaque" || t == "kubernetes.io/tls" || t == "bootstrap.kubernetes.io/token" || t == "kubernetes.io/dockerconfigjson" || t == "kubernetes.io/basic-auth" || t == "kubernetes.io/service-account-token";
+    if t.len == 0 || t.len > 127 { return false; }
+    for ch in t {
+        if ch <= 32 || ch >= 127 || ch == '"' || ch == '\\' { return false; }
+    }
+    return true;
 }
 
 fn secret_write(ns: const cluster_ctx::NamespaceAggregate&, name: const u8[:],
@@ -171,7 +176,7 @@ fn secret_write(ns: const cluster_ctx::NamespaceAggregate&, name: const u8[:],
         sec.meta = kboot_ddd::aggregate_create("sec");
         sec.ns = ns.name;
         sec.name = lbl.raw;
-        sec.secret_type = kboot_ddd::clip(kind,63);
+        sec.secret_type = kboot_ddd::clip(kind,127);
     }
     sec.encrypted_blob = kboot_ddd::clip(envelope,255);
     sec.key_id = kboot_ddd::clip(key_id,31);

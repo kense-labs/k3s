@@ -40,6 +40,7 @@ struct ContainerState {
     sandbox_id: u8[..127] = "",
     log_path: u8[..1023] = "",
     status: u8[..31] = "",
+    reason: u8[..63] = "",
     running: bool = false,
     exit_code: i64 = 0,
     ip_address: u8[..63] = "",
@@ -63,6 +64,7 @@ fn observation(exists: bool, st: const ContainerState&, known_ip: const u8[:], i
     if !exists { return "Failed",137,"container vanished in krun"; }
     if st.status[..] == "exited" {
         if st.exit_code == 0 { return "Succeeded",0,"completed (exit 0)"; }
+        if st.reason[..] == "OOMKilled" { return "Failed",st.exit_code,"OOMKilled"; }
         return "Failed",st.exit_code,"exited non-zero";
     }
     if st.running && (initial || (known_ip.len == 0 && st.ip_address.len > 0)) { return "Running",0,""; }

@@ -375,8 +375,46 @@ fn decode_raw_ext(buf: const u8[:], out: u8[>..]&) -> bool {
     var raw: u8[>..] = [];
     if !api_write::pb_part(buf, 1, raw) { return false; }
     if raw.len == 0 { out.append("{}"); return true; }
+    // Validate RawExtension bytes are well-formed JSON before splicing into output.
+    var nodes: json::Node[>..] = []; var jbuf: u8[>..] = [];
+    let root, perr = json::parse(raw[..], nodes, jbuf);
+    if perr.len > 0 || !root { return false; }
     out.append(raw[..]);
     return true;
+}
+
+fn format_ieee_f64(bits: u64, out: u8[>..]&) {
+    let neg = ((bits >> 63) & 1) != 0;
+    let exp_raw = ((bits >> 52) & 0x7ff) as i64;
+    let frac = bits & 0x000fffffffffffff;
+    if exp_raw == 0x7ff { out.append("0"); return; } // NaN / Inf not valid JSON numbers
+    if exp_raw == 0 && frac == 0 { out.append("0"); return; }
+    let exp = if exp_raw == 0 { -1022 } else { exp_raw - 1023 };
+    var mant: f64 = (frac as f64) / 4503599627370496.0;
+    if exp_raw != 0 { mant += 1.0; }
+    var val: f64 = mant;
+    var e = exp;
+    while e > 0 { val *= 2.0; e -= 1; }
+    while e < 0 { val *= 0.5; e += 1; }
+    if neg { val = -val; }
+    format(out, val);
+}
+
+fn format_ieee_f32(bits: u32, out: u8[>..]&) {
+    let neg = ((bits >> 31) & 1) != 0;
+    let exp_raw = ((bits >> 23) & 0xff) as i64;
+    let frac = bits & 0x007fffff;
+    if exp_raw == 0xff { out.append("0"); return; }
+    if exp_raw == 0 && frac == 0 { out.append("0"); return; }
+    let exp = if exp_raw == 0 { -126 } else { exp_raw - 127 };
+    var mant: f64 = (frac as f64) / 8388608.0;
+    if exp_raw != 0 { mant += 1.0; }
+    var val: f64 = mant;
+    var e = exp;
+    while e > 0 { val *= 2.0; e -= 1; }
+    while e < 0 { val *= 0.5; e += 1; }
+    if neg { val = -val; }
+    format(out, val);
 }
 
 recursive fn decode_single_val(buf: const u8[:], val_pos: i64, wt: u32, f: const FieldDef&, out: u8[>..]&, depth: i32) -> i64, bool {
@@ -416,12 +454,15 @@ recursive fn decode_single_val(buf: const u8[:], val_pos: i64, wt: u32, f: const
     if f.kind == K_FLOAT {
         if wt == 1 {
             if val_pos + 8 > buf.len { return val_pos, false; }
-            out.append("0");
+            let lo: u64 = (buf[val_pos] as u64) | ((buf[val_pos + 1] as u64) << 8) | ((buf[val_pos + 2] as u64) << 16) | ((buf[val_pos + 3] as u64) << 24);
+            let hi: u64 = (buf[val_pos + 4] as u64) | ((buf[val_pos + 5] as u64) << 8) | ((buf[val_pos + 6] as u64) << 16) | ((buf[val_pos + 7] as u64) << 24);
+            format_ieee_f64(lo | (hi << 32), out);
             return val_pos + 8, true;
         }
         if wt == 5 {
             if val_pos + 4 > buf.len { return val_pos, false; }
-            out.append("0");
+            let bits: u32 = (buf[val_pos] as u32) | ((buf[val_pos + 1] as u32) << 8) | ((buf[val_pos + 2] as u32) << 16) | ((buf[val_pos + 3] as u32) << 24);
+            format_ieee_f32(bits, out);
             return val_pos + 4, true;
         }
         return val_pos, false;

@@ -963,6 +963,12 @@ fn create_pod_container(rt: const RuntimeClient&, pod: const workload_ctx::PodAg
         if !ok || kboot_ddd::is_err(failure) || network.ip_address.len == 0 { return -1; }
         assigned.pod_ip = network.ip_address;
     }
+    // Release .k3s-start.db lock once RunPodSandbox has committed + receipt is on disk,
+    // so long-running initContainers never block concurrent Pod launches or cleanup on this node.
+    if start_lock.handle != 0 {
+        kboot_orm::db_close(start_lock);
+        start_lock = kboot_orm::Db { .. };
+    }
     // Execute `initContainers` sequentially to exit 0 inside the Pod sandbox before creating main container.
     if !readonly && assigned.extra.len > 2 && find(assigned.extra[..], "\"initContainers\"") >= 0 {
         var inodes: json::Node[>..] = []; var ibuf: u8[>..] = [];
@@ -1381,6 +1387,7 @@ fn inspect_with_info(rt: const RuntimeClient&, cid: const u8[:], expected_uid: c
             st.running = num == 1;
             st.status = if num == 0 { "created" } else if num == 1 { "running" } else if num == 2 { "exited" } else { "unknown" };
         } else if tag == 7 { st.exit_code = num as i64; }
+        else if tag == 10 { st.reason = kboot_ddd::clip(val[..], 63); }
         else if tag == 15 { st.log_path = kboot_ddd::clip(val[..],1023); }
     }
     return inspect_sandbox(rt,sid[..],expected_uid,node,st,verbose,info,node_uid);
@@ -1412,6 +1419,7 @@ struct WorkerContainer {
     uid: u8[..63] = "",
     cid: u8[..127] = "",
     sid: u8[..127] = "",
+    cname: u8[..63] = "",
 }
 
 fn worker_inventory(rt: const RuntimeClient&, node: const u8[:], node_uid: const u8[:],
@@ -1427,7 +1435,7 @@ fn worker_inventory(rt: const RuntimeClient&, node: const u8[:], node_uid: const
     if rpc(rt,"ListContainers",req[..],data,err) != 0 { return false; }
     var pos: i64 = 0; var tag: u32 = 0; var number: u64 = 0;
     var item: u8[>..] = []; var sid: u8[>..] = []; var cid: u8[>..] = [];
-    var uid: u8[>..] = []; var v: u8[>..] = [];
+    var uid: u8[>..] = []; var v: u8[>..] = []; var cname: u8[>..] = [];
     while pos < data.len {
         if !krun_client::field(data[..],pos,tag,number,item) || tag != 1 ||
            !value(item[..],1,cid,true) || !is_safe_container_id(cid[..]) ||
@@ -1436,18 +1444,29 @@ fn worker_inventory(rt: const RuntimeClient&, node: const u8[:], node_uid: const
            !label(item[..],8,"k3s.io/node",v) || v[..] != node ||
            !label(item[..],8,"k3s.io/node-uid",v) || v[..] != node_uid ||
            !label(item[..],8,"k3s.io/uid",uid) || uid.len == 0 || uid.len > 63 { return false; }
-        entries.push(WorkerContainer { uid: uid[..], cid: cid[..], sid: sid[..] });
+        cname.clear();
+        let _ = label(item[..], 8, "k3s.io/container", cname);
+        entries.push(WorkerContainer { uid: uid[..], cid: cid[..], sid: sid[..], cname: kboot_ddd::clip(cname[..], 63) });
     }
     return true;
 }
 
 fn recover_start(rt: const RuntimeClient&, entries: const WorkerContainer[:],
                  pod: const workload_ctx::PodAggregate&, st: runtime_ctx::ContainerState&) -> bool {
+    let want_cname: const u8[:] = if pod.container_name.len > 0 { pod.container_name[..] } else { "main" };
     var candidate: i64 = -1;
+    var exact_matched = false;
     for i in entries.len {
         if entries[i].uid[..] != pod.meta.id[..] { continue; }
-        if candidate >= 0 { return false; }
-        candidate = i;
+        if entries[i].cname.len > 0 {
+            if entries[i].cname[..] != want_cname { continue; }
+            if exact_matched { return false; }
+            candidate = i;
+            exact_matched = true;
+        } else if !exact_matched {
+            if candidate >= 0 { return false; }
+            candidate = i;
+        }
     }
     if candidate < 0 { return true; }
     let record = entries[candidate];
@@ -1539,10 +1558,8 @@ fn list_owned(rt: const RuntimeClient&, node: const u8[:], node_uid: const u8[:]
 
 fn cleanup_pod(rt: const RuntimeClient&, node: const u8[:], node_uid: const u8[:], uid: const u8[:], grace_sec: i64 = 0) -> bool {
     if uid.len == 0 { return false; }
-    var start_lock = kboot_orm::Db { .. };
-    defer kboot_orm::db_close(start_lock);
-    if rt.receipt_dir.len > 0 && !lock_receipts(rt,start_lock) { return false; }
-    // Honor terminationGracePeriodSeconds by calling StopContainer(cid, grace_sec) before tearing down sandboxes.
+    // Run graceful StopContainer BEFORE acquiring .k3s-start.db lock so a 30s grace period
+    // never blocks concurrent Pod starts on the same node.
     if grace_sec > 0 {
         var ctrs: WorkerContainer[>..] = [];
         if worker_inventory(rt, node, node_uid, ctrs, uid) {
@@ -1551,6 +1568,9 @@ fn cleanup_pod(rt: const RuntimeClient&, node: const u8[:], node_uid: const u8[:
             }
         }
     }
+    var start_lock = kboot_orm::Db { .. };
+    defer kboot_orm::db_close(start_lock);
+    if rt.receipt_dir.len > 0 && !lock_receipts(rt,start_lock) { return false; }
     var ids: u8[..127][>..] = []; var uids: u8[..127][>..] = [];
     if !list_owned(rt,node,node_uid,ids,uids) { return false; }
     for i in ids.len {

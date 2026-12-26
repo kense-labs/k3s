@@ -1,0 +1,3 @@
+K_VERIFY_LOCK_V1
+FN	enterprise_ctx::rbac_non_resource_gate	none	4721a11059af035b920e1c42cc4d26cd9fc94800c50a0de64de97a9b950c0dda	flags=none|ens:resource_never_nru=(!enterprise_ctx::has_resource || !enterprise_ctx::result)|ens:exact=(enterprise_ctx::result == ((!enterprise_ctx::has_resource && enterprise_ctx::has_path) && enterprise_ctx::matched_nru))
+BUNDLE_SHA256	ed04893dcb67c3512b9e6968179b51c45eb65726a9cf541d6dbceac7a7ea284b

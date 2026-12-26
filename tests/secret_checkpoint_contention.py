@@ -50,7 +50,7 @@ def exercise(root):
                     deadline = time.monotonic() + 5
                     while time.monotonic() < deadline:
                         current = db.execute(query).fetchall()
-                        if len(current)==len(rows) and all(v.startswith("k3s:enc:v1:") for v, in current):
+                        if len(current)==len(rows) and all(v.startswith("k3s:enc:v2:") for v, in current):
                             break
                         time.sleep(.002)
                     else:

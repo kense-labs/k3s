@@ -222,8 +222,8 @@ for p in glob.glob(db + "*") + [audit]:
     data = open(p, "rb").read()
     assert plain not in data, f"LEAK: plaintext in {p}"
     assert b64 not in data, f"LEAK: base64 in {p}"
-    if b"k3s:enc:v1:k1:" in data: found_enc = True
-assert found_enc, "k3s:enc:v1:k1: envelope not found in SQLite"
+    if b"k3s:enc:v2:k1:" in data or b"k3s:enc:v1:k1:" in data: found_enc = True
+assert found_enc, "k3s:enc:v2:k1: envelope not found in SQLite"
 assert b"audit.k8s.io/v1" in open(audit, "rb").read(), "Audit log missing entries"
 PYEOF
     echo "  [OK] Secret encrypted-at-rest & Audit Log JSONL verified (0 plaintext/b64 leaks)"

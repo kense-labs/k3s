@@ -338,6 +338,10 @@ fn commit_pod_start(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClie
         return false;
     }
     pod = saved;
+    if saved.phase[..] == "Scheduled" {
+        // Container exited before initial inspect and policy requested restart; clean dead container so next tick recreates it.
+        let _ = cri_runtime::cleanup_pod(rt, pod.node_name[..], pod.node_uid[..], pod.meta.id[..]);
+    }
     if phase == "Running" {
         if rt.private_kubelet && pod.host_port > 0 && !cri_runtime::publish_host_ports(rt,pod,state) {
             write_stderr("k3s: host port publication pending reconciliation\n");
@@ -364,8 +368,11 @@ fn resolve_pull_auth(db: const kboot_orm::Db&, pod: const workload_ctx::PodAggre
                 var sn: json::Node[>..] = []; var sb: u8[>..] = [];
                 let sroot, sperr = json::parse(plain[..], sn, sb);
                 if sperr.len == 0 && sroot {
-                    let dcfg = pod_wire::field(sroot, ".dockerconfigjson");
-                    if dcfg.len > 2 && cri_runtime::encode_dockerconfig_auth(dcfg, pod.image[..], auth_pb) { return; }
+                    let is_b64 = apiserver_service::secret_plain_is_b64(plain[..]);
+                    let dcfg_raw = pod_wire::field(sroot, ".dockerconfigjson");
+                    var dcfg: u8[>..] = [];
+                    if dcfg_raw.len > 0 && apiserver_service::decode_secret_map_value(is_b64, dcfg_raw, dcfg) &&
+                       dcfg.len > 2 && cri_runtime::encode_dockerconfig_auth(dcfg[..], pod.image[..], auth_pb) { return; }
                 }
             }
         }
@@ -801,8 +808,15 @@ fn eval_exec_probe(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClien
         var nd = cluster_ctx::NodeAggregate { .. };
         let f_nd, nerr = apiserver_service::qry_get_node(db, pod.node_name[..], nd);
         if kboot_ddd::is_err(nerr) || !f_nd || nd.kubelet_port <= 0 || nd.internal_ip.len == 0 { return false; }
+        var exec_sec: u8[>..] = [];
+        if rt.jwt_secret.len > 0 {
+            let ns_sec = node_relay::derive_node_admin_secret(rt.jwt_secret[..], pod.node_name[..]);
+            exec_sec.append(ns_sec[..]);
+        } else {
+            exec_sec.append(relay_secret);
+        }
         let rerr = node_relay::remote_exec_container(
-            nd.internal_ip[..], nd.kubelet_port as! i32, relay_secret,
+            nd.internal_ip[..], nd.kubelet_port as! i32, exec_sec[..],
             pod.runtime_container_id[..], pod.meta.id[..], pod.node_name[..],
             pod.node_uid[..], cmd_j[..], ob, eb, ec, pod.container_name[..],
         );
@@ -1012,6 +1026,42 @@ fn eval_probe(rt: const cri_runtime::RuntimeClient&, pod: const workload_ctx::Po
     return true;
 }
 
+// Per-container probe state tracker (fixed-size ring: zero shrink, tracks real started_at_ms & startupProbe gate).
+struct PodProbeState {
+    pod_id: u8[..63] = "",
+    cid: u8[..63] = "",
+    started_at_ms: i64 = 0,
+    startup_passed: bool = false,
+    startup_fails: i64 = 0,
+}
+var g_probe_states: PodProbeState[256] = [PodProbeState { .. }; 256];
+var g_probe_next_slot: i64 = 0;
+
+fn probe_state_slot(pod_id: const u8[:], cid: const u8[:], fallback_ms: i64) -> i64 {
+    let cid_key = kboot_ddd::clip(cid, 63);
+    for i in 256 {
+        if g_probe_states[i].pod_id[..] == pod_id {
+            if g_probe_states[i].cid[..] != cid_key {
+                g_probe_states[i].cid = cid_key;
+                g_probe_states[i].started_at_ms = fallback_ms;
+                g_probe_states[i].startup_passed = false;
+                g_probe_states[i].startup_fails = 0;
+            }
+            return i;
+        }
+    }
+    let idx = g_probe_next_slot % 256;
+    g_probe_next_slot += 1;
+    g_probe_states[idx] = PodProbeState {
+        pod_id: kboot_ddd::clip(pod_id, 63),
+        cid: cid_key,
+        started_at_ms: fallback_ms,
+        startup_passed: false,
+        startup_fails: 0,
+    };
+    return idx;
+}
+
 fn inspect_running_pod(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClient&,
                        hub: kboot_realtime::WakeHub&, pod: const workload_ctx::PodAggregate&,
                        corr: const kboot_ddd::CorrelationContext&,
@@ -1049,22 +1099,50 @@ fn inspect_running_pod(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeC
                 }
             }
         }
-        // Live hot-reload projected ConfigMap/Secret volumes inside running containers without restart.
+        // Live hot-reload projected ConfigMap/Secret/SA volumes inside running containers without restart.
         if pod.extra.len > 2 && find(pod.extra[..], "\"volumes\"") >= 0 {
-            let _ = configmap_projection::refresh(db, rt.receipt_dir[..], pod);
+            let _ = configmap_projection::refresh(db, rt.receipt_dir[..], pod, rt.jwt_secret[..]);
         }
-        // Container is healthy in krun; evaluate configured readinessProbe & livenessProbe.
+        // Container is healthy in krun; evaluate startupProbe (gating readiness/liveness), readinessProbe & livenessProbe.
         if pod.extra.len > 2 && pod.pod_ip.len > 0 &&
-           (find(pod.extra[..], "\"readinessProbe\"") >= 0 || find(pod.extra[..], "\"livenessProbe\"") >= 0) {
+           (find(pod.extra[..], "\"startupProbe\"") >= 0 || find(pod.extra[..], "\"readinessProbe\"") >= 0 || find(pod.extra[..], "\"livenessProbe\"") >= 0) {
             var pnodes: json::Node[>..] = []; var pbuf: u8[>..] = [];
             let ex, perr = json::parse(pod.extra[..], pnodes, pbuf);
             if perr.len == 0 && ex {
                 let now = kboot_ddd::now_ms();
+                let pslot = probe_state_slot(pod.meta.id[..], pod.runtime_container_id[..], now);
+                let started_ms = g_probe_states[pslot].started_at_ms;
+                let sp = json::member(ex, "startupProbe");
+                if sp && !g_probe_states[pslot].startup_passed {
+                    let sdelay_s, sdok = json::as_i64(json::member(sp, "initialDelaySeconds"));
+                    let sdelay_ms = if sdok && sdelay_s > 0 { sdelay_s * 1000 } else { 0 };
+                    let sft_v, sft_ok = json::as_i64(json::member(sp, "failureThreshold"));
+                    let sft: i64 = if sft_ok && sft_v >= 1 { sft_v } else { 30 };
+                    if pod.ready != 0 {
+                        let _ = apiserver_service::cmd_set_pod_ready(db, pod.meta.id[..], 0, now);
+                    }
+                    if now - started_ms >= sdelay_ms {
+                        if eval_probe(rt, pod, ex, sp) {
+                            g_probe_states[pslot].startup_passed = true;
+                            g_probe_states[pslot].startup_fails = 0;
+                        } else {
+                            g_probe_states[pslot].startup_fails += 1;
+                            if g_probe_states[pslot].startup_fails >= sft {
+                                g_probe_states[pslot].startup_fails = 0;
+                                let _ = cri_runtime::cleanup_pod(rt, pod.node_name[..], pod.node_uid[..], pod.meta.id[..]);
+                                let _ = apiserver_service::cmd_restart_pod_liveness(db, pod.meta.id[..], now);
+                                enterprise_service::emit_k8s_event(db, pod.ns[..], "Pod", pod.name[..], "Unhealthy", "Startup probe failed; restarting container", "Warning");
+                                return true;
+                            }
+                        }
+                    }
+                    return false;
+                }
                 let rp = json::member(ex, "readinessProbe");
                 if rp {
                     let rdelay_s, rdok = json::as_i64(json::member(rp, "initialDelaySeconds"));
                     let rdelay_ms = if rdok && rdelay_s > 0 { rdelay_s * 1000 } else { 0 };
-                    let ok = if now - pod.meta.created_at_ms < rdelay_ms { false } else { eval_probe(rt, pod, ex, rp) };
+                    let ok = if now - started_ms < rdelay_ms { false } else { eval_probe(rt, pod, ex, rp) };
                     let want_rdy: i64 = if ok { 1 } else { 0 };
                     if want_rdy != pod.ready {
                         let _ = apiserver_service::cmd_set_pod_ready(db, pod.meta.id[..], want_rdy, now);
@@ -1078,7 +1156,7 @@ fn inspect_running_pod(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeC
                     let ft_v, ft_ok = json::as_i64(json::member(lp, "failureThreshold"));
                     let ft: i64 = if ft_ok && ft_v >= 1 { ft_v } else { 3 };
                     let tries: i64 = if ft < 3 { 3 } else if ft > 5 { 5 } else { ft };
-                    if now - pod.meta.updated_at_ms >= delay_ms && !eval_probe(rt, pod, ex, lp) {
+                    if now - started_ms >= delay_ms && !eval_probe(rt, pod, ex, lp) {
                         var still_bad = true;
                         for _ in tries - 1 {
                             sleep_ms(500);
@@ -1130,6 +1208,7 @@ fn cleanup_terminating_pod(db: const kboot_orm::Db&, rt: const cri_runtime::Runt
                            corr: const kboot_ddd::CorrelationContext&,
                            local_node: const u8[:] = "", relay_secret: const u8[:] = "") -> bool {
     if pod.deletion_timestamp_ms <= 0 { return false; }
+    let hook_t0_ms = kboot_ddd::now_ms();
     if pod.extra.len > 2 && find(pod.extra[..], "\"preStop\"") >= 0 && pod.runtime_container_id.len > 0 {
         var ln: json::Node[>..] = []; var lb: u8[>..] = [];
         let lr, le = json::parse(pod.extra[..], ln, lb);
@@ -1166,7 +1245,9 @@ fn cleanup_terminating_pod(db: const kboot_orm::Db&, rt: const cri_runtime::Runt
             }
         }
     }
-    let grace_sec = pod_wire::pod_grace_period_sec(pod.extra[..]);
+    let grace_raw = pod_wire::pod_grace_period_sec(pod.extra[..]);
+    let hook_elapsed_s = (kboot_ddd::now_ms() - hook_t0_ms) / 1000;
+    let grace_sec: i64 = if grace_raw <= 0 { 0 } else if hook_elapsed_s >= grace_raw { 1 } else { grace_raw - hook_elapsed_s };
     let cleaned = pod.node_name.len == 0 || cri_runtime::cleanup_pod(rt,pod.node_name[..],pod.node_uid[..],pod.meta.id[..],grace_sec);
     if cleaned && pod.extra.len > 0 && pod.node_uid.len > 0 &&
        !configmap_projection::retire(rt.receipt_dir[..],pod) { return false; }
@@ -1261,15 +1342,40 @@ fn sync_observed(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClient&
                 }
             }
             if pod.phase[..] == "Running" && pod.deletion_timestamp_ms == 0 && pod.pod_ip.len > 0 &&
-               pod.extra.len > 2 && (find(pod.extra[..], "\"readinessProbe\"") >= 0 || find(pod.extra[..], "\"livenessProbe\"") >= 0) {
+               pod.extra.len > 2 && (find(pod.extra[..], "\"startupProbe\"") >= 0 || find(pod.extra[..], "\"readinessProbe\"") >= 0 || find(pod.extra[..], "\"livenessProbe\"") >= 0) {
                 var pnodes: json::Node[>..] = []; var pbuf: u8[>..] = [];
                 let ex, perr = json::parse(pod.extra[..], pnodes, pbuf);
                 if perr.len == 0 && ex {
+                    let pslot_r = probe_state_slot(pod.meta.id[..], pod.runtime_container_id[..], now_ms);
+                    let started_r = g_probe_states[pslot_r].started_at_ms;
+                    let sp_r = json::member(ex, "startupProbe");
+                    if sp_r && !g_probe_states[pslot_r].startup_passed {
+                        let sdelay_s, sdok = json::as_i64(json::member(sp_r, "initialDelaySeconds"));
+                        let sdelay_ms = if sdok && sdelay_s > 0 { sdelay_s * 1000 } else { 0 };
+                        let sft_v, sft_ok = json::as_i64(json::member(sp_r, "failureThreshold"));
+                        let sft: i64 = if sft_ok && sft_v >= 1 { sft_v } else { 30 };
+                        if pod.ready != 0 { let _ = apiserver_service::cmd_set_pod_ready(db, pod.meta.id[..], 0, now_ms); }
+                        if now_ms - started_r >= sdelay_ms {
+                            if eval_probe_dial(db, rt, pod, ex, sp_r, node_name, relay_secret, true) {
+                                g_probe_states[pslot_r].startup_passed = true;
+                                g_probe_states[pslot_r].startup_fails = 0;
+                            } else {
+                                g_probe_states[pslot_r].startup_fails += 1;
+                                if g_probe_states[pslot_r].startup_fails >= sft {
+                                    g_probe_states[pslot_r].startup_fails = 0;
+                                    let _ = apiserver_service::cmd_restart_pod_liveness(db, pod.meta.id[..], now_ms);
+                                    enterprise_service::emit_k8s_event(db, pod.ns[..], "Pod", pod.name[..], "Unhealthy", "Startup probe failed; restarting container", "Warning");
+                                    ops += 1;
+                                }
+                            }
+                        }
+                        continue;
+                    }
                     let rp = json::member(ex, "readinessProbe");
                     if rp {
                         let rdelay_s, rdok = json::as_i64(json::member(rp, "initialDelaySeconds"));
                         let rdelay_ms = if rdok && rdelay_s > 0 { rdelay_s * 1000 } else { 0 };
-                        let ok = if now_ms - pod.meta.created_at_ms < rdelay_ms { false } else { eval_probe_dial(db, rt, pod, ex, rp, node_name, relay_secret, true) };
+                        let ok = if now_ms - started_r < rdelay_ms { false } else { eval_probe_dial(db, rt, pod, ex, rp, node_name, relay_secret, true) };
                         let want_rdy: i64 = if ok { 1 } else { 0 };
                         if want_rdy != pod.ready {
                             let _ = apiserver_service::cmd_set_pod_ready(db, pod.meta.id[..], want_rdy, now_ms);
@@ -1283,7 +1389,7 @@ fn sync_observed(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClient&
                         let ft_v, ft_ok = json::as_i64(json::member(lp, "failureThreshold"));
                         let ft: i64 = if ft_ok && ft_v >= 1 { ft_v } else { 3 };
                         let tries: i64 = if ft < 3 { 3 } else if ft > 5 { 5 } else { ft };
-                        if now_ms - pod.meta.updated_at_ms >= ldelay_ms && !eval_probe_dial(db, rt, pod, ex, lp, node_name, relay_secret, true) {
+                        if now_ms - started_r >= ldelay_ms && !eval_probe_dial(db, rt, pod, ex, lp, node_name, relay_secret, true) {
                             var still_bad = true;
                             for _ in tries - 1 {
                                 sleep_ms(500);
@@ -1302,6 +1408,17 @@ fn sync_observed(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClient&
         }
         if pod.deletion_timestamp_ms > 0 {
             if cleanup_terminating_pod(db, rt, hub, pod, corr, node_name, relay_secret) { ops += 1; }
+        } else if pod.phase[..] == "Failed" && pod.runtime_container_id.len > 0 && find(pod.message[..], "deadline") >= 0 {
+            // Stop containers for Pods marked Failed by activeDeadlineSeconds.
+            if cri_runtime::cleanup_pod(rt, pod.node_name[..], pod.node_uid[..], pod.meta.id[..], 1) {
+                let cst_d, cerr_d = kboot_orm::db_prepare(db, "UPDATE k3s_pods SET runtime_container_id='' WHERE id=?");
+                if !kboot_ddd::is_err(cerr_d) {
+                    let _ = kboot_orm::sqlite_bind_text(cst_d, 1, pod.meta.id[..]);
+                    let _ = kboot_orm::sqlite_step(cst_d);
+                    kboot_orm::sqlite_finalize(cst_d);
+                }
+                ops += 1;
+            }
         } else if pod.node_uid.len > 0 && pod.phase[..] == "Scheduled" {
             if rt.socket_path.len == 0 || pod.backoff_until_ms > now_ms { continue; }
             // Share one complete snapshot per pass. A failed list is not an empty list.

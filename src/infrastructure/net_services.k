@@ -457,8 +457,14 @@ fn dns_lookup_service(db: const kboot_orm::Db&, qname: const u8[:], ip_out: u8[:
     if kboot_orm::sqlite_bind_text(stmt,1,ns) != 0 || kboot_orm::sqlite_bind_text(stmt,2,svc) != 0 { return 2; }
     let rc = kboot_orm::sqlite_step(stmt);
     if rc == kboot_orm::SQLITE_DONE { return 3; }
-    if rc != kboot_orm::SQLITE_ROW || !config_ctx::cluster_address(kboot_orm::sqlite_col_int(stmt,0),ip_out) { return 2; }
-    if name.len == 0 { return 0; }
+    if rc != kboot_orm::SQLITE_ROW { return 2; }
+    let slot_v = kboot_orm::sqlite_col_int(stmt, 0);
+    // Headless Services (cluster_slot == -1) still serve valid SRV records (_port._proto.<svc>.<ns>.svc.cluster.local).
+    if name.len == 0 {
+        if !config_ctx::cluster_address(slot_v, ip_out) { return 2; }
+        return 0;
+    }
+    if slot_v != -1 && !config_ctx::cluster_address(slot_v, ip_out) { return 2; }
     var raw: u8[>..] = [];
     let _ = kboot_orm::sqlite_col_text(stmt,3,raw);
     if raw.len == 0 {
@@ -721,9 +727,8 @@ fn dns_lookup_external_name(db: const kboot_orm::Db&, qname: const u8[:], cname_
     return dns_encode_dotted(cname_str[..], cname_wire);
 }
 
-// Lookup Headless Service (`cluster_ip == "None"`) ready Pod IPv4 addresses (up to 16 A records).
-// Returns: 0 = headless service found with >=1 ready IP (ips_out filled 4 bytes each, cnt_out set),
-//          3 = headless service found with 0 ready endpoints (NXDOMAIN),
+// Lookup Headless Service (`cluster_ip == "None"`) ready Pod IPv4 addresses (up to 64 A records).
+// Returns: 0 = headless service found (cnt_out may be 0 for NOERROR empty answer),
 //          1 = not a headless service (caller should fall back to normal ClusterIP lookup).
 fn dns_lookup_headless_ips(db: const kboot_orm::Db&, qname: const u8[:], ips_out: u8[>..]&, cnt_out: i64&) -> u8 {
     ips_out.clear();
@@ -757,7 +762,7 @@ fn dns_lookup_headless_ips(db: const kboot_orm::Db&, qname: const u8[:], ips_out
         let root, perr = json::parse(addrs_j[..], jnodes, jbuf);
         if perr.len == 0 && root {
             var cur .= root.first;
-            while cur && cnt_out < 16 {
+            while cur && cnt_out < 64 {
                 let pip, ok = json::as_string(json::member(cur, "ip"));
                 if ok && tls_pki::parse_ipv4(pip, ip4[..]) {
                     ips_out.append(ip4[..]);
@@ -784,11 +789,11 @@ fn dns_lookup_headless_ips(db: const kboot_orm::Db&, qname: const u8[:], ips_out
                 let subs = if ee.len == 0 && er { json::member(er, "subsets") } else { null };
                 if subs {
                     var sub .= subs.first;
-                    while sub && cnt_out < 16 {
+                    while sub && cnt_out < 64 {
                         let addrs = json::member(sub, "addresses");
                         if addrs {
                             var a .= addrs.first;
-                            while a && cnt_out < 16 {
+                            while a && cnt_out < 64 {
                                 let pip, ok = json::as_string(json::member(a, "ip"));
                                 if ok && tls_pki::parse_ipv4(pip, ip4[..]) {
                                     ips_out.append(ip4[..]);
@@ -803,8 +808,14 @@ fn dns_lookup_headless_ips(db: const kboot_orm::Db&, qname: const u8[:], ips_out
             }
         }
     }
-    return if cnt_out > 0 { 0 } else { 3 };
+    // RFC 4074 / Kubernetes DNS: an existing Headless Service with 0 ready endpoints returns NOERROR (ANCOUNT=0), not NXDOMAIN.
+    return 0;
 }
+
+var g_dns_resolv_host: u8[..63] = "";
+var g_dns_resolv_port: i32 = 53;
+var g_dns_resolv_ok: bool = false;
+var g_dns_resolv_ts_ms: i64 = 0;
 
 fn dns_load_upstream(host_out: u8[>..]&, port_out: i32&, explicit_env_out: bool&) -> bool {
     host_out.clear();
@@ -832,6 +843,18 @@ fn dns_load_upstream(host_out: u8[>..]&, port_out: i32&, explicit_env_out: bool&
         }
         return false;
     }
+    let now_m = kboot_ddd::now_ms();
+    if g_dns_resolv_ts_ms > 0 && now_m - g_dns_resolv_ts_ms < 60000 {
+        if g_dns_resolv_ok && g_dns_resolv_host.len > 0 {
+            host_out.append(g_dns_resolv_host[..]);
+            port_out = g_dns_resolv_port;
+            return true;
+        }
+        return false;
+    }
+    g_dns_resolv_ts_ms = now_m;
+    g_dns_resolv_ok = false;
+    g_dns_resolv_host = "";
     var raw: u8[>..] = [];
     if !read_file("/etc/resolv.conf", raw) { return false; }
     var pos: i64 = 0;
@@ -846,6 +869,9 @@ fn dns_load_upstream(host_out: u8[>..]&, port_out: i32&, explicit_env_out: bool&
             while sp < ip.len && ip[sp] != ' ' && ip[sp] != '\t' && ip[sp] != '#' { sp += 1; }
             let cand = ip[..sp];
             if cand.len >= 7 && find(cand, ":") < 0 && !starts_with(cand, "127.") && cand != "0.0.0.0" {
+                g_dns_resolv_host = kboot_ddd::clip(cand, 63);
+                g_dns_resolv_port = 53;
+                g_dns_resolv_ok = true;
                 host_out.append(cand);
                 port_out = 53;
                 return true;
@@ -864,13 +890,42 @@ fn dns_forward_upstream(q: const u8[:], up_host: const u8[:], up_port: i32, resp
     var rport: i32 = 0;
     var ans: u8[>..] = [];
     let rn = net::recvfrom(ufd, ans, 4096, rpeer, rport, 1500);
-    if rn < 12 || ans[0] != q[0] || ans[1] != q[1] { return false; }
+    if rn < 12 || ans[0] != q[0] || ans[1] != q[1] || rpeer[..] != up_host || rport != up_port { return false; }
     resp.clear();
     resp.append(ans[..]);
     return true;
 }
 
-fn build_dns_response(db: const kboot_orm::Db&, q: const u8[:], resp: u8[>..]&) -> bool {
+fn dns_query_edns_udp_size(q: const u8[:], q_end: i64) -> i64 {
+    let arcount = ((q[10] as i64) << 8) | q[11];
+    if arcount <= 0 || q_end >= q.len { return 512; }
+    var p = q_end;
+    for _ in arcount {
+        if p >= q.len { break; }
+        // Skip NAME (either root 0x00, compression pointer 0xc0xx, or labels).
+        if q[p] == 0 { p += 1; }
+        else if (q[p] & 0xc0) == 0xc0 { p += 2; }
+        else {
+            while p < q.len && q[p] != 0 {
+                if (q[p] & 0xc0) == 0xc0 { p += 2; break; }
+                p += 1 + (q[p] as i64);
+            }
+            if p < q.len && q[p] == 0 { p += 1; }
+        }
+        if p + 10 > q.len { break; }
+        let rtype = ((q[p] as i64) << 8) | q[p + 1];
+        let rclass = ((q[p + 2] as i64) << 8) | q[p + 3];
+        let rdlen = ((q[p + 8] as i64) << 8) | q[p + 9];
+        if rtype == 41 {
+            if rclass < 512 { return 512; }
+            return if rclass > 4096 { 4096 } else { rclass };
+        }
+        p += 10 + rdlen;
+    }
+    return 512;
+}
+
+fn build_dns_response(db: const kboot_orm::Db&, q: const u8[:], resp: u8[>..]&, is_tcp: bool = false) -> bool {
     resp.clear();
     if q.len < 17 || (q[2] & 0xfa) != 0 || q[4] != 0 || q[5] != 1 { return false; }
     // Decode QNAME starting at byte 12
@@ -895,6 +950,7 @@ fn build_dns_response(db: const kboot_orm::Db&, q: const u8[:], resp: u8[>..]&) 
     let qtype = ((q[pos] as i64) << 8) | q[pos + 1];
 
     var ip4: u8[4] = [0; 4];
+    var is_headless_hit = false;
     var headless_ips: u8[>..] = [];
     var headless_cnt: i64 = 0;
     var ptr_wire: u8[>..] = [];
@@ -931,6 +987,7 @@ fn build_dns_response(db: const kboot_orm::Db&, q: const u8[:], resp: u8[>..]&) 
         } else {
             let hl_rc = dns_lookup_headless_ips(db, qname[..], headless_ips, headless_cnt);
             if hl_rc != 1 {
+                is_headless_hit = true;
                 rcode = hl_rc;
             } else {
                 rcode = dns_lookup_service(db,qname[..],ip4[..],"","",port);
@@ -953,7 +1010,7 @@ fn build_dns_response(db: const kboot_orm::Db&, q: const u8[:], resp: u8[>..]&) 
         }
     }
     let found_headless_a = !found_cname && rcode == 0 && headless_cnt > 0 && qtype == 1;
-    let found_a = !found_cname && !found_headless_a && rcode == 0 && port == 0 && ptr_wire.len == 0 && qtype == 1;
+    let found_a = !found_cname && !is_headless_hit && !found_headless_a && rcode == 0 && port == 0 && ptr_wire.len == 0 && qtype == 1;
     let found_aaaa = !found_cname && rcode == 0 && port == 0 && ptr_wire.len == 0 && qtype == 28 && dns_lookup_ipv6(db, qname[..], ip6[..]);
     let found_srv = rcode == 0 && port > 0 && qtype == 33;
     let found_ptr = rcode == 0 && ptr_wire.len > 0 && qtype == 12;
@@ -1028,6 +1085,15 @@ fn build_dns_response(db: const kboot_orm::Db&, q: const u8[:], resp: u8[>..]&) 
         resp.append(rr[..]);
         resp.append(ptr_wire[..]);
     }
+    // RFC 1035 / EDNS0 UDP truncation: if UDP reply exceeds client payload size (512B default), set TC bit.
+    if !is_tcp {
+        let udp_lim = dns_query_edns_udp_size(q, q_end);
+        if resp.len > udp_lim {
+            resp.resize(12 + (q_end - 12), 0);
+            resp[2] = resp[2] | 0x02; // TC=1
+            resp[6] = 0; resp[7] = 0; // ANCOUNT=0
+        }
+    }
     return true;
 }
 
@@ -1037,21 +1103,76 @@ struct DnsStop { stop: bool }
 struct DnsTcpReady { ok: bool }
 struct DnsTcpStop { stop: bool }
 
+struct DnsUdpJob {
+    fd: i64 = 0,
+    port: i32 = 0,
+    peer: u8[..63] = "",
+    q: u8[..512] = "",
+}
+
+thread_fn dns_udp_worker_thread(ch: channel::ByteChannel, path: u8[]) {
+    var db, err = kboot_orm::db_open_sqlite(path[..]);
+    if kboot_ddd::is_err(err) { return; }
+    defer kboot_orm::db_close(db);
+    let _ = schema::configure_connection(db, 256);
+    var ans: u8[>..] = [];
+    var raw: u8[>..] = [];
+    loop {
+        raw.clear();
+        if !channel::recv_async(ch, raw).join() { return; }
+        let jobs, ok = from_bytes<DnsUdpJob[>..]>(raw[..]);
+        if !ok || jobs.len != 1 { continue; }
+        for job in jobs {
+            if build_dns_response(db, job.q[..], ans, false) {
+                let _ = net::sendto_some(job.fd, ans[..], job.peer[..], job.port);
+            }
+        }
+    }
+}
+
 thread_fn serve_dns_udp(fd: i64, path: u8[]) {
     var db, err = kboot_orm::db_open_sqlite(path[..]);
     qput(DnsReady { ok: !kboot_ddd::is_err(err) });
     if kboot_ddd::is_err(err) { return; }
     defer kboot_orm::db_close(db);
+    let _ = schema::configure_connection(db, 256);
+    let ch = channel::open_bytes(128, 8192);
+    var workers: i64[4] = [-1; 4];
+    var wcnt: i64 = 0;
+    if ch.id != 0 {
+        for wi in 4 {
+            var pcopy: u8[>..] = []; pcopy.append(path[..]);
+            let wt = thread_spawn(dns_udp_worker_thread, ch, pcopy[..]);
+            if cluster_ctx::proxy_thread_started(wt) { workers[wcnt] = wt; wcnt += 1; }
+        }
+    }
+    defer {
+        if ch.id != 0 { channel::close(ch); }
+        for wi in wcnt { thread_wait(workers[wi]); }
+        if ch.id != 0 { channel::release(ch); }
+    };
     var q: u8[>..] = []; var peer: u8[>..] = []; var port: i32 = 0;
     var ans: u8[>..] = [];
+    var next_trim_ns: i64 = 0;
     loop {
         let _, stop = qpoll<DnsStop>();
         if stop { return; }
+        let tnow = clock_ns();
+        if tnow >= next_trim_ns {
+            schema::shrink_conn_memory(db);
+            let _ = trim_memory();
+            next_trim_ns = tnow + 60000000000;
+        }
         q.clear(); peer.clear();
         let n = net::recvfrom(fd,q,4096,peer,port,200);
         if n == -2 { continue; }
         if n < 0 { sleep_ms(10); continue; }
-        if build_dns_response(db,q[..],ans) {
+        if ch.id != 0 && wcnt > 0 && q.len <= 512 && peer.len <= 63 {
+            let job = DnsUdpJob { fd: fd, port: port, peer: kboot_ddd::clip(peer[..], 63), q: kboot_ddd::clip(q[..], 512) };
+            let raw_job = to_bytes([job]);
+            if channel::try_send(ch, raw_job[..]) == 1 { continue; }
+        }
+        if build_dns_response(db,q[..],ans,false) {
             let _ = net::sendto_some(fd,ans[..],peer[..],port);
         }
     }
@@ -1073,7 +1194,7 @@ fn handle_dns_tcp_sync(fd: i64, db: const kboot_orm::Db&) {
         if n <= 0 { return; }
     }
     var ans: u8[>..] = [];
-    if !build_dns_response(db, q[..], ans) { return; }
+    if !build_dns_response(db, q[..], ans, true) { return; }
     var framed: u8[>..] = [];
     framed.push(((ans.len >> 8) & 0xff) as! u8);
     framed.push((ans.len & 0xff) as! u8);
@@ -1081,16 +1202,52 @@ fn handle_dns_tcp_sync(fd: i64, db: const kboot_orm::Db&) {
     let _ = net::write_all(fd, framed[..]);
 }
 
+thread_fn dns_tcp_worker_thread(ch: channel::Channel<i64>, path: u8[]) {
+    var db, err = kboot_orm::db_open_sqlite(path[..]);
+    if kboot_ddd::is_err(err) { return; }
+    defer kboot_orm::db_close(db);
+    let _ = schema::configure_connection(db, 256);
+    loop {
+        let cfd, ok = channel::recv_async<i64>(ch).join();
+        if !ok { return; }
+        if cfd > 0 { handle_dns_tcp_sync(cfd, db); }
+    }
+}
+
 thread_fn serve_dns_tcp(fd: i64, path: u8[]) {
     var db, err = kboot_orm::db_open_sqlite(path[..]);
     qput(DnsTcpReady { ok: !kboot_ddd::is_err(err) });
     if kboot_ddd::is_err(err) { return; }
     defer kboot_orm::db_close(db);
+    let _ = schema::configure_connection(db, 256);
+    let ch = channel::open<i64>(64);
+    var workers: i64[4] = [-1; 4];
+    var wcnt: i64 = 0;
+    if ch.id != 0 {
+        for wi in 4 {
+            var pcopy: u8[>..] = []; pcopy.append(path[..]);
+            let wt = thread_spawn(dns_tcp_worker_thread, ch, pcopy[..]);
+            if cluster_ctx::proxy_thread_started(wt) { workers[wcnt] = wt; wcnt += 1; }
+        }
+    }
+    defer {
+        if ch.id != 0 { channel::close(ch); }
+        for wi in wcnt { thread_wait(workers[wi]); }
+        if ch.id != 0 { channel::release(ch); }
+    };
+    var next_trim_ns: i64 = 0;
     loop {
         let _, stop = qpoll<DnsTcpStop>();
         if stop { return; }
+        let tnow = clock_ns();
+        if tnow >= next_trim_ns {
+            schema::shrink_conn_memory(db);
+            let _ = trim_memory();
+            next_trim_ns = tnow + 60000000000;
+        }
         let cfd = net::accept(fd, 200);
         if cfd <= 0 { continue; }
+        if ch.id != 0 && wcnt > 0 && channel::try_send<i64>(ch, cfd) == 1 { continue; }
         handle_dns_tcp_sync(cfd, db);
     }
 }
@@ -1110,7 +1267,7 @@ thread_fn forward_dns_udp(fd: i64, up_host: u8[], up_port: i32) {
         if net::sendto_some(ufd, q[..], up_host[..], up_port) > 0 {
             ans.clear(); rpeer.clear();
             let rn = net::recvfrom(ufd, ans, 4096, rpeer, rport, 2000);
-            if rn > 0 {
+            if rn >= 12 && rpeer[..] == up_host[..] && rport == up_port && ans[0] == q[0] && ans[1] == q[1] {
                 let _ = net::sendto_some(fd, ans[..], peer[..], port);
             }
         }
@@ -1375,16 +1532,78 @@ fn ingress_rule_path_ok(path_type: const u8[:], rule_path: const u8[:], req_path
     return enterprise_ctx::ingress_path_matches(is_exact, rule_path.len, clean.len, prefix_eq, rule_is_root, rule_ends_slash, next_is_slash);
 }
 
+// Kubernetes Ingress host match rank: 3 = exact, 2 = single-label wildcard (*.example.com), 1 = catch-all (""), 0 = no match.
+fn ingress_host_rank(rule_host: const u8[:], req_host: const u8[:]) -> i32 {
+    if rule_host.len == 0 { return 1; }
+    if ci_eq(rule_host, req_host) { return 3; }
+    if starts_with(rule_host, "*.") && rule_host.len > 2 {
+        let suffix = rule_host[1..]; // ".example.com"
+        if req_host.len > suffix.len {
+            let prefix_len = req_host.len - suffix.len;
+            if ci_eq(req_host[prefix_len..], suffix) && find(req_host[..prefix_len], ".") < 0 {
+                return 2;
+            }
+        }
+    }
+    return 0;
+}
+
+fn resolve_service_named_port(db: const kboot_orm::Db&, ns: const u8[:], svc_name: const u8[:], pname: const u8[:]) -> i64 {
+    if pname.len == 0 { return 0; }
+    let st, err = kboot_orm::db_prepare(db, "SELECT port_name, port, ports_json FROM k3s_services WHERE namespace=? AND name=?");
+    if kboot_ddd::is_err(err) { return 0; }
+    defer kboot_orm::sqlite_finalize(st);
+    let _ = kboot_orm::sqlite_bind_text(st, 1, ns);
+    let _ = kboot_orm::sqlite_bind_text(st, 2, svc_name);
+    if kboot_orm::sqlite_step(st) != kboot_orm::SQLITE_ROW { return 0; }
+    var pn: u8[>..] = []; var pj: u8[>..] = [];
+    let _ = kboot_orm::sqlite_col_text(st, 0, pn);
+    let p0 = kboot_orm::sqlite_col_int(st, 1);
+    let _ = kboot_orm::sqlite_col_text(st, 2, pj);
+    if pj.len > 2 {
+        var jn: json::Node[>..] = []; var jb: u8[>..] = [];
+        let jr, je = json::parse(pj[..], jn, jb);
+        if je.len == 0 && jr {
+            var cur .= jr.first;
+            while cur {
+                let nm, ok = json::as_string(json::member(cur, "name"));
+                let num, nok = json::as_i64(json::member(cur, "port"));
+                if ok && nm == pname && nok && num > 0 && num <= 65535 { return num; }
+                cur .= cur.next;
+            }
+        }
+    }
+    if pn[..] == pname && p0 > 0 && p0 <= 65535 { return p0; }
+    return 0;
+}
+
+fn resolve_ingress_backend_port(db: const kboot_orm::Db&, ns: const u8[:], svc_name: const u8[:], bsvc: json::Node?) -> i64 {
+    let port_n = json::member(bsvc, "port");
+    if !port_n { return 80; }
+    let sp, sp_ok = json::as_i64(json::member(port_n, "number"));
+    if sp_ok && sp > 0 && sp <= 65535 { return sp; }
+    let snm, snm_ok = json::as_string(json::member(port_n, "name"));
+    if snm_ok && snm.len > 0 {
+        let resolved = resolve_service_named_port(db, ns, svc_name, snm);
+        if resolved > 0 { return resolved; }
+    }
+    return 80;
+}
+
 fn match_ingress_spec_docs(db: const kboot_orm::Db&, host: const u8[:], path: const u8[:],
                            ns_out: u8[>..]&, svc_out: u8[>..]&, port_out: i64&) -> bool {
     ns_out.clear(); svc_out.clear(); port_out = 80;
     let stmt, err = kboot_orm::db_prepare(db, "SELECT namespace, body_json FROM k3s_generic_docs WHERE gvk_key='_internal/ingress-spec'");
     if kboot_ddd::is_err(err) { return false; }
+    var best_hrank: i32 = -1;
     var best_exact = false;
     var best_len: i64 = -1;
     var best_ns: u8[..63] = "";
     var best_svc: u8[..63] = "";
     var best_port: i64 = 80;
+    var def_ns: u8[..63] = "";
+    var def_svc: u8[..63] = "";
+    var def_port: i64 = 80;
     var row_ns: u8[>..] = [];
     var body: u8[>..] = [];
     while kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_ROW {
@@ -1394,13 +1613,23 @@ fn match_ingress_spec_docs(db: const kboot_orm::Db&, host: const u8[:], path: co
         var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
         let root, pe = json::parse(body[..], nodes, buf);
         if pe.len > 0 || !root { continue; }
-        let rules = json::member(json::member(root, "spec"), "rules");
+        let spec_n = json::member(root, "spec");
+        if def_svc.len == 0 {
+            let db_svc = json::member(json::member(spec_n, "defaultBackend"), "service");
+            let dsn, dsn_ok = json::as_string(json::member(db_svc, "name"));
+            if dsn_ok && dsn.len > 0 {
+                def_ns = kboot_ddd::clip(row_ns[..], 63);
+                def_svc = kboot_ddd::clip(dsn, 63);
+                def_port = resolve_ingress_backend_port(db, row_ns[..], dsn, db_svc);
+            }
+        }
+        let rules = json::member(spec_n, "rules");
         if !rules { continue; }
         var r .= rules.first;
         while r {
             let rh, rh_ok = json::as_string(json::member(r, "host"));
-            let host_ok = !rh_ok || rh.len == 0 || ci_eq(rh, host);
-            if host_ok {
+            let hrank = ingress_host_rank(if rh_ok { rh } else { "" }, host);
+            if hrank > 0 {
                 let paths = json::member(json::member(r, "http"), "paths");
                 if paths {
                     var p .= paths.first;
@@ -1411,17 +1640,20 @@ fn match_ingress_spec_docs(db: const kboot_orm::Db&, host: const u8[:], path: co
                         let pt: const u8[:] = if pt_ok && pt_raw.len > 0 { pt_raw } else { "Prefix" };
                         if ingress_rule_path_ok(pt, rp, path) {
                             let is_ex = pt == "Exact";
-                            let better = (best_len < 0) || (is_ex && !best_exact) || (is_ex == best_exact && rp.len > best_len);
+                            let better = (best_len < 0) ||
+                                         (hrank > best_hrank) ||
+                                         (hrank == best_hrank && is_ex && !best_exact) ||
+                                         (hrank == best_hrank && is_ex == best_exact && rp.len > best_len);
                             if better {
                                 let bsvc = json::member(json::member(p, "backend"), "service");
                                 let sn, sn_ok = json::as_string(json::member(bsvc, "name"));
-                                let sp, sp_ok = json::as_i64(json::member(json::member(bsvc, "port"), "number"));
                                 if sn_ok && sn.len > 0 {
+                                    best_hrank = hrank;
                                     best_exact = is_ex;
                                     best_len = rp.len;
                                     best_ns = kboot_ddd::clip(row_ns[..], 63);
                                     best_svc = kboot_ddd::clip(sn, 63);
-                                    best_port = if sp_ok && sp > 0 { sp } else { 80 };
+                                    best_port = resolve_ingress_backend_port(db, row_ns[..], sn, bsvc);
                                 }
                             }
                         }
@@ -1433,7 +1665,15 @@ fn match_ingress_spec_docs(db: const kboot_orm::Db&, host: const u8[:], path: co
         }
     }
     kboot_orm::sqlite_finalize(stmt);
-    if best_len < 0 { return false; }
+    if best_len < 0 {
+        if def_svc.len > 0 {
+            ns_out.append(def_ns[..]);
+            svc_out.append(def_svc[..]);
+            port_out = def_port;
+            return true;
+        }
+        return false;
+    }
     ns_out.append(best_ns[..]);
     svc_out.append(best_svc[..]);
     port_out = best_port;
@@ -1450,62 +1690,43 @@ fn connect_ingress(rt: const cri_runtime::RuntimeClient&, db: const kboot_orm::D
     var matched_port: i64 = 80;
     var found = match_ingress_spec_docs(db, host, path, matched_ns, matched_svc, matched_port);
     if !found {
-        let stmt, err = kboot_orm::db_prepare(db, "SELECT namespace, host, path_prefix, service_name, service_port FROM k3s_ingresses ORDER BY LENGTH(path_prefix) DESC");
+        let stmt, err = kboot_orm::db_prepare(db, "SELECT namespace, name, host, path_prefix, service_name, service_port FROM k3s_ingresses ORDER BY LENGTH(path_prefix) DESC");
         if kboot_ddd::is_err(err) { return -2; }
-        var r_ns: u8[>..] = []; var r_h: u8[>..] = []; var r_p: u8[>..] = []; var r_svc: u8[>..] = [];
+        var r_ns: u8[>..] = []; var r_nm: u8[>..] = []; var r_h: u8[>..] = []; var r_p: u8[>..] = []; var r_svc: u8[>..] = [];
+        var best_hr: i32 = 0; var best_pl: i64 = -1;
         while kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_ROW {
-            r_ns.clear(); r_h.clear(); r_p.clear(); r_svc.clear();
+            r_ns.clear(); r_nm.clear(); r_h.clear(); r_p.clear(); r_svc.clear();
             let _ = kboot_orm::sqlite_col_text(stmt, 0, r_ns);
-            let _ = kboot_orm::sqlite_col_text(stmt, 1, r_h);
-            let _ = kboot_orm::sqlite_col_text(stmt, 2, r_p);
-            let _ = kboot_orm::sqlite_col_text(stmt, 3, r_svc);
-            let r_sp = kboot_orm::sqlite_col_int(stmt, 4);
-            // Skip rows that already have a full _internal/ingress-spec (so Exact non-matches don't fall back to Prefix).
-            let host_ok = r_h.len == 0 || ci_eq(r_h[..], host);
+            let _ = kboot_orm::sqlite_col_text(stmt, 1, r_nm);
+            let _ = kboot_orm::sqlite_col_text(stmt, 2, r_h);
+            let _ = kboot_orm::sqlite_col_text(stmt, 3, r_p);
+            let _ = kboot_orm::sqlite_col_text(stmt, 4, r_svc);
+            let r_sp = kboot_orm::sqlite_col_int(stmt, 5);
+            let hr = ingress_host_rank(r_h[..], host);
             let path_ok = r_p.len == 0 || ingress_rule_path_ok("Prefix", r_p[..], path);
-            if host_ok && path_ok {
+            if hr > 0 && path_ok && (hr > best_hr || (hr == best_hr && r_p.len > best_pl)) {
                 var has_spec = false;
-                let csp, cerr = kboot_orm::db_prepare(db, "SELECT 1 FROM k3s_generic_docs WHERE gvk_key='_internal/ingress-spec' AND namespace=? LIMIT 1");
+                let csp, cerr = kboot_orm::db_prepare(db, "SELECT 1 FROM k3s_generic_docs WHERE gvk_key='_internal/ingress-spec' AND namespace=? AND name=? LIMIT 1");
                 if !kboot_ddd::is_err(cerr) {
                     let _ = kboot_orm::sqlite_bind_text(csp, 1, r_ns[..]);
+                    let _ = kboot_orm::sqlite_bind_text(csp, 2, r_nm[..]);
                     has_spec = kboot_orm::sqlite_step(csp) == kboot_orm::SQLITE_ROW;
                     kboot_orm::sqlite_finalize(csp);
                 }
                 if !has_spec {
-                    matched_ns.append(r_ns[..]);
-                    matched_svc.append(r_svc[..]);
+                    best_hr = hr; best_pl = r_p.len;
+                    matched_ns.clear(); matched_ns.append(r_ns[..]);
+                    matched_svc.clear(); matched_svc.append(r_svc[..]);
                     matched_port = r_sp;
                     found = true;
-                    break;
                 }
             }
         }
         kboot_orm::sqlite_finalize(stmt);
     }
+    // Never fall back to internal ClusterIP Services from public Ingress ports 80/443.
     if !found && !match_httproute(db, host, path, matched_ns, matched_svc, matched_port) {
-        // Fallback: direct ClusterIP HTTP request on port 80 when wildcard ingress holds 0.0.0.0:80.
-        let sst, serr = kboot_orm::db_prepare(db, "SELECT namespace, name, cluster_slot, cluster_ip6, port FROM k3s_services WHERE service_type != 'ExternalName' AND cluster_slot > 0 AND port > 0");
-        if !kboot_ddd::is_err(serr) {
-            var sns: u8[>..] = []; var snm: u8[>..] = []; var sip6: u8[>..] = []; var sip4: u8[>..] = [];
-            while kboot_orm::sqlite_step(sst) == kboot_orm::SQLITE_ROW {
-                sns.clear(); snm.clear(); sip6.clear(); sip4.clear();
-                let _ = kboot_orm::sqlite_col_text(sst, 0, sns);
-                let _ = kboot_orm::sqlite_col_text(sst, 1, snm);
-                let slot = kboot_orm::sqlite_col_int(sst, 2);
-                let _ = kboot_orm::sqlite_col_text(sst, 3, sip6);
-                let sp = kboot_orm::sqlite_col_int(sst, 4);
-                config_ctx::cluster_ip_for_slot(slot, sip4);
-                if (sip4.len > 0 && sip4[..] == host) || (sip6.len > 0 && ci_eq(sip6[..], host)) {
-                    matched_ns.clear(); matched_ns.append(sns[..]);
-                    matched_svc.clear(); matched_svc.append(snm[..]);
-                    matched_port = sp;
-                    found = true;
-                    break;
-                }
-            }
-            kboot_orm::sqlite_finalize(sst);
-        }
-        if !found { return -2; }
+        return -2;
     }
 
     port_out = matched_port as! i32;
@@ -1638,12 +1859,15 @@ async fn forward_ingress(fd: i64, db: kboot_orm::Db, rt: cri_runtime::RuntimeCli
             }
         }
         if !ci_eq(hk,"connection") && !ci_eq(hk,"content-length") && !ci_eq(hk,"transfer-encoding") &&
-           !ci_eq(hk,"trailer") && !ci_eq(hk,"expect") {
+           !ci_eq(hk,"trailer") && !ci_eq(hk,"expect") &&
+           !ci_eq(hk,"x-forwarded-for") && !ci_eq(hk,"x-forwarded-proto") && !ci_eq(hk,"x-forwarded-host") {
             fwd_hdrs.append(ln);
             fwd_hdrs.append("\r\n");
         }
         hp = le + 2;
     }
+    fwd_hdrs.append("X-Forwarded-Proto: http\r\n");
+    if host.len > 0 { format(fwd_hdrs, "X-Forwarded-Host: ", host[..], "\r\n"); }
     if is_ws {
         fwd_hdrs.append("Connection: Upgrade\r\n\r\n");
     } else {
@@ -1733,13 +1957,15 @@ async fn handle_ingress_tls_client(fd: i64, db: kboot_orm::Db, rt: cri_runtime::
         let rline = headers[..nl];
         let sp1 = find(rline, " ");
         let sp2 = find(rline[sp1 + 1..], " ");
-        if sp1 <= 0 || sp2 <= 0 { break; }
+        if sp1 <= 0 || sp2 <= 0 || find(rline, "\n") >= 0 || find(rline, "\r") >= 0 { break; }
         let path = rline[sp1 + 1..sp1 + 1 + sp2];
         var host: u8[>..] = [];
+        var is_ws = false;
         var fwd_hdrs: u8[>..] = [];
         fwd_hdrs.append(rline);
         fwd_hdrs.append("\r\n");
         var hp = nl + 2;
+        var bad_host = false;
         while hp < headers.len {
             var le = hp;
             while le < headers.len && headers[le] != '\r' { le += 1; }
@@ -1747,22 +1973,44 @@ async fn handle_ingress_tls_client(fd: i64, db: kboot_orm::Db, rt: cri_runtime::
             let col = find(ln, ":");
             if col > 0 {
                 let hk = ln[..col];
+                if ci_eq(hk, "upgrade") && ci_eq(trim_ws(ln[col + 1..]), "websocket") {
+                    is_ws = true;
+                }
                 if ci_eq(hk, "host") {
                     let hv = trim_ws(ln[col + 1..]);
-                    let pcol = find(hv, ":");
-                    if host.len == 0 && hv.len > 0 && pcol != 0 {
+                    if host.len > 0 || hv.len == 0 { bad_host = true; break; }
+                    if hv[0] == '[' {
+                        let rb = find(hv, "]");
+                        if rb <= 1 { bad_host = true; break; }
+                        host.append(hv[1..rb]);
+                    } else {
+                        let pcol = find(hv, ":");
+                        if pcol == 0 { bad_host = true; break; }
                         host.append(if pcol > 0 { hv[..pcol] } else { hv });
                     }
                 }
                 if !ci_eq(hk, "connection") && !ci_eq(hk, "content-length") && !ci_eq(hk, "transfer-encoding") &&
-                   !ci_eq(hk, "trailer") && !ci_eq(hk, "expect") {
+                   !ci_eq(hk, "trailer") && !ci_eq(hk, "expect") &&
+                   !ci_eq(hk, "x-forwarded-for") && !ci_eq(hk, "x-forwarded-proto") && !ci_eq(hk, "x-forwarded-host") {
                     fwd_hdrs.append(ln);
                     fwd_hdrs.append("\r\n");
                 }
             }
             hp = le + 2;
         }
-        format(fwd_hdrs, "Content-Length: ", body.len, "\r\nConnection: close\r\n\r\n");
+        if bad_host {
+            let bad_wire = "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\nContent-Length: 26\r\nConnection: close\r\n\r\nk3s ingress: invalid host\n";
+            let _ = await crypto_tls::send_async(fd, ch, bad_wire, 3000);
+            let _ = crypto_tls::shutdown(fd, ch);
+            return;
+        }
+        fwd_hdrs.append("X-Forwarded-Proto: https\r\n");
+        if host.len > 0 { format(fwd_hdrs, "X-Forwarded-Host: ", host[..], "\r\n"); }
+        if is_ws {
+            fwd_hdrs.append("Connection: Upgrade\r\n\r\n");
+        } else {
+            format(fwd_hdrs, "Content-Length: ", body.len, "\r\nConnection: close\r\n\r\n");
+        }
         var pod_ip: u8[>..] = [];
         var pod_port: i32 = 80;
         let ufd = connect_ingress(rt, db, host[..], path, pod_ip, pod_port, local_node, relay_secret);
@@ -1799,6 +2047,7 @@ struct ServiceProxyConn {
     client_fd: i64 = 0,
     service_uid: u8[..63] = "",
     rr_seq: i64 = 0,
+    is_external: bool = true,
 }
 
 fn pod_on_node(db: const kboot_orm::Db&, uid: const u8[:], node_name: const u8[:]) -> bool {
@@ -1971,7 +2220,7 @@ fn resolve_pod_named_port_db(db: const kboot_orm::Db&, pod_uid: const u8[:], pna
 fn connect_service(rt: const cri_runtime::RuntimeClient&, db: const kboot_orm::Db&, ns: const u8[:], svc_name: const u8[:],
                     rr_seq: i64, ip_out: u8[>..]&, port_out: i32&, service_uid: const u8[:] = "", requested: const u8[:] = "",
                     local_node: const u8[:] = "", relay_secret: const u8[:] = "", src_ip: const u8[:] = "",
-                    aff_ip: const u8[:] = "") -> i64 {
+                    aff_ip: const u8[:] = "", is_external: bool = false) -> i64 {
     ip_out.clear();
     // Accepted sockets stay bound to the Service lifetime observed on accept.
     // HTTP Ingress and API proxy requests resolve the current name instead.
@@ -2005,7 +2254,7 @@ fn connect_service(rt: const cri_runtime::RuntimeClient&, db: const kboot_orm::D
         let _ = kboot_orm::sqlite_col_text(st,6,eff_nm);
     }
     kboot_orm::sqlite_finalize(st);
-    let require_local = local_node.len > 0 && ((service_uid.len > 0 && etp[..] == "Local") || (service_uid.len == 0 && itp[..] == "Local"));
+    let require_local = local_node.len > 0 && ((is_external && etp[..] == "Local") || (!is_external && itp[..] == "Local"));
     var es_port_override: i64 = 0;
     if addrs_j.len < 4 && eff_ns.len > 0 && eff_nm.len > 0 {
         var want_pname: u8[>..] = [];
@@ -2110,6 +2359,17 @@ fn connect_service(rt: const cri_runtime::RuntimeClient&, db: const kboot_orm::D
     return -1;
 }
 
+fn client_sent_http_verb(fd: i64) -> bool {
+    if net::poll_read(fd, 40) <= 0 { return false; }
+    var probe: u8[>..] = [];
+    let pn = net::read_some(fd, probe, 8);
+    if pn < 4 { return false; }
+    return starts_with(probe[..], "GET ") || starts_with(probe[..], "POST") ||
+           starts_with(probe[..], "PUT ") || starts_with(probe[..], "HEAD") ||
+           starts_with(probe[..], "DELE") || starts_with(probe[..], "PATC") ||
+           starts_with(probe[..], "OPTI");
+}
+
 async fn handle_service_proxy_conn(job: ServiceProxyConn, db: kboot_orm::Db, rt: cri_runtime::RuntimeClient, local_node: const u8[:], relay_secret: const u8[:] = "") {
     let fd = job.client_fd;
     defer net::close(fd);
@@ -2126,14 +2386,16 @@ async fn handle_service_proxy_conn(job: ServiceProxyConn, db: kboot_orm::Db, rt:
             let _ = kboot_orm::sqlite_col_text(fstmt, 1, etp);
         }
         kboot_orm::sqlite_finalize(fstmt);
-        if ranges.len >= 4 && ranges[..] != "[]" {
+        if job.is_external && ranges.len >= 4 && ranges[..] != "[]" {
             if !got_peer || !lb_source_allowed(ranges[..], peer_ip[..]) {
-                await proxy_error(fd, 403, "k3s proxy: blocked by loadBalancerSourceRanges\n");
+                if client_sent_http_verb(fd) {
+                    await proxy_error(fd, 403, "k3s proxy: blocked by loadBalancerSourceRanges\n");
+                }
                 return;
             }
         }
     }
-    let eff_src_ip: const u8[:] = if etp[..] == "Local" {
+    let eff_src_ip: const u8[:] = if etp[..] == "Local" || !job.is_external {
         if got_peer && peer_ip.len > 0 { peer_ip[..] } else { "127.0.0.1" }
     } else {
         "10.42.0.1"
@@ -2141,33 +2403,11 @@ async fn handle_service_proxy_conn(job: ServiceProxyConn, db: kboot_orm::Db, rt:
     let client_aff_ip: const u8[:] = if got_peer && peer_ip.len > 0 { peer_ip[..] } else { "127.0.0.1" };
     var pod_ip: u8[>..] = [];
     var pod_port: i32 = 0;
-    let ufd = connect_service(rt,db,"","",job.rr_seq,pod_ip,pod_port,job.service_uid[..],"",local_node,relay_secret,eff_src_ip,client_aff_ip);
+    let ufd = connect_service(rt,db,"","",job.rr_seq,pod_ip,pod_port,job.service_uid[..],"",local_node,relay_secret,eff_src_ip,client_aff_ip,job.is_external);
     if ufd == -2 || ufd <= 0 {
-        // Binary L4 safety: never write HTTP/1.1 502/503 bytes into non-HTTP binary protocols (Postgres/Redis/MySQL/TLS/SSH).
-        var is_binary_proto = false;
-        let p_st, p_er = kboot_orm::db_prepare(db, "SELECT port FROM k3s_services WHERE id=?");
-        if !kboot_ddd::is_err(p_er) {
-            let _ = kboot_orm::sqlite_bind_text(p_st, 1, job.service_uid[..]);
-            if kboot_orm::sqlite_step(p_st) == kboot_orm::SQLITE_ROW {
-                let sp = kboot_orm::sqlite_col_int(p_st, 0);
-                if sp == 5432 || sp == 3306 || sp == 6379 || sp == 27017 || sp == 9092 || sp == 5672 || sp == 22 || sp == 443 || sp == 6443 {
-                    is_binary_proto = true;
-                }
-            }
-            kboot_orm::sqlite_finalize(p_st);
-        }
-        if !is_binary_proto && net::poll_read(fd, 10) > 0 {
-            var probe: u8[>..] = [];
-            let pn = net::read_some(fd, probe, 8);
-            if pn > 0 {
-                let is_http_verb = starts_with(probe[..], "GET ") || starts_with(probe[..], "POST") ||
-                                   starts_with(probe[..], "PUT ") || starts_with(probe[..], "HEAD") ||
-                                   starts_with(probe[..], "DELE") || starts_with(probe[..], "PATC") ||
-                                   starts_with(probe[..], "OPTI");
-                if !is_http_verb { is_binary_proto = true; }
-            }
-        }
-        if !is_binary_proto {
+        // Binary L4 safety: ONLY write HTTP 502/503 when client actually sent an HTTP verb.
+        // Never inject HTTP bytes into non-HTTP or server-first binary L4 protocols (Postgres/MySQL/Redis/TLS/SSH).
+        if client_sent_http_verb(fd) {
             if ufd == -2 { await proxy_error(fd, 503, "k3s proxy: no endpoints\n"); }
             else { await proxy_error(fd, 502, "k3s proxy: backend error\n"); }
         }
@@ -2269,12 +2509,36 @@ fn ensure_lo_vip(ip_addr: const u8[:]) {
     }
 }
 
+fn remove_lo_vip(ip_addr: const u8[:]) {
+    if ip_addr.len == 0 || !file_exists("/proc/net/route") { return; }
+    let is_v6 = contains(ip_addr, ':');
+    let cidr = str(ip_addr, if is_v6 { "/128" } else { "/32" });
+    var argv: u8[>..] = [];
+    let bin: const u8[:] = if file_exists("/sbin/ip") { "/sbin/ip" } else if file_exists("/usr/sbin/ip") { "/usr/sbin/ip" } else { "/bin/ip" };
+    if !file_exists(bin) { return; }
+    argv.append(bin); argv.push(0);
+    if is_v6 { argv.append("-6\0"); }
+    argv.append("addr\0del\0");
+    argv.append(cidr[..]); argv.push(0);
+    argv.append("dev\0lo\0");
+    let p = proc_spawn_ex(argv[..], "", "", false, "", false, false);
+    if p > 0 {
+        let dl = clock_ns() + 2000000000;
+        while clock_ns() < dl {
+            let st = proc_poll(p, 20);
+            if st < 0 || (st & 4) != 0 { break; }
+        }
+        let _ = proc_wait(p);
+        proc_close(p);
+    }
+}
+
 fn sync_host_vips(db: const kboot_orm::Db&, active: HostVipListener[>..]&) {
     var wanted: HostVipListener[>..] = [];
     let st, err = kboot_orm::db_prepare(db, "SELECT id, cluster_slot, cluster_ip6, port FROM k3s_services WHERE service_type != 'ExternalName' AND namespace != 'kube-system' AND cluster_slot > 0 AND port > 0 ORDER BY cluster_slot");
     if kboot_ddd::is_err(err) { return; }
     var uid: u8[>..] = []; var ip6: u8[>..] = []; var cip4: u8[>..] = [];
-    while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW && wanted.len < 32 {
+    while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
         uid.clear(); ip6.clear(); cip4.clear();
         let _ = kboot_orm::sqlite_col_text(st, 0, uid);
         let slot = kboot_orm::sqlite_col_int(st, 1);
@@ -2292,14 +2556,21 @@ fn sync_host_vips(db: const kboot_orm::Db&, active: HostVipListener[>..]&) {
     kboot_orm::sqlite_finalize(st);
     for i in active.len {
         var keep = false;
+        var ip_still_used = false;
         for w in wanted.len {
-            if wanted[w].ip[..] == active[i].ip[..] && wanted[w].port == active[i].port && wanted[w].uid[..] == active[i].uid[..] {
-                wanted[w].fd = active[i].fd;
-                keep = true;
-                break;
+            if wanted[w].ip[..] == active[i].ip[..] {
+                ip_still_used = true;
+                if wanted[w].port == active[i].port && wanted[w].uid[..] == active[i].uid[..] {
+                    wanted[w].fd = active[i].fd;
+                    keep = true;
+                    break;
+                }
             }
         }
-        if !keep && active[i].fd > 0 { net::close(active[i].fd); }
+        if !keep {
+            if active[i].fd > 0 { net::close(active[i].fd); }
+            if !ip_still_used { remove_lo_vip(active[i].ip[..]); }
+        }
     }
     active.clear();
     for w in wanted.len {
@@ -2406,7 +2677,7 @@ async fn service_proxy_sync_task(db: kboot_orm::Db, bind_addr: const u8[:], ch: 
             let vfd = net::accept(vips[i].fd, 0);
             if vfd > 0 {
                 rr_seq += 1;
-                let job = ServiceProxyConn { client_fd: vfd, service_uid: vips[i].uid, rr_seq: rr_seq };
+                let job = ServiceProxyConn { client_fd: vfd, service_uid: vips[i].uid, rr_seq: rr_seq, is_external: false };
                 if !(await channel::send_async(ch, job)) { net::close(vfd); }
             }
         }
@@ -2532,7 +2803,7 @@ fn udp_service_roundtrip(rt: const cri_runtime::RuntimeClient&, db: const kboot_
 }
 
 fn push_overlay_unique(list: OverlayRoute[>..]&, item: OverlayRoute) {
-    if list.len >= 256 || item.vip.len == 0 || item.vport <= 0 || item.vport > 65535 { return; }
+    if list.len >= 2048 || item.vip.len == 0 || item.vport <= 0 || item.vport > 65535 { return; }
     let b_udp = item.kind == 3 || item.kind == 4;
     for i in list.len {
         let a_udp = list[i].kind == 3 || list[i].kind == 4;
@@ -2605,17 +2876,17 @@ fn read_overlay_routes(db: const kboot_orm::Db&, local_node: const u8[:], wanted
     }
     kboot_orm::sqlite_finalize(st);
 
-    // Collect ready node IPs for NodePort overlay routes
-    var node_ips: u8[..31][8] = [""; 8];
+    // Collect ready node IPs for NodePort overlay routes (unbounded dynamic array, no 8-node cap).
+    var node_ips: u8[..31][>..] = [];
     var node_ip_cnt: i64 = 0;
     {
         let nst, nerr = kboot_orm::db_prepare(db, "SELECT internal_ip FROM k3s_nodes WHERE ready=1 AND internal_ip!='' AND internal_ip!='127.0.0.1' ORDER BY name ASC");
         if !kboot_ddd::is_err(nerr) {
             var nip: u8[>..] = [];
-            while kboot_orm::sqlite_step(nst) == kboot_orm::SQLITE_ROW && node_ip_cnt < 8 {
+            while kboot_orm::sqlite_step(nst) == kboot_orm::SQLITE_ROW {
                 nip.clear();
                 let _ = kboot_orm::sqlite_col_text(nst, 0, nip);
-                if nip.len > 0 { node_ips[node_ip_cnt] = kboot_ddd::clip(nip[..], 31); node_ip_cnt += 1; }
+                if nip.len > 0 { node_ips.push(kboot_ddd::clip(nip[..], 31)); node_ip_cnt += 1; }
             }
             kboot_orm::sqlite_finalize(nst);
         }
@@ -2837,11 +3108,13 @@ thread_fn overlay_dial_thread(routes: channel::Channel<OverlayDial>, db_path: u8
     qput(OverlayReady { ok: !kboot_ddd::is_err(oerr) });
     if kboot_ddd::is_err(oerr) { return; }
     defer kboot_orm::db_close(wdb);
+    let _ = schema::configure_connection(wdb, 256);
     task_scope(overlay_dial_loop(routes,wdb,rt,local_node[..],relay_secret[..])) { sc => sc.join(); }
 }
 
 async fn overlay_dial_loop(routes: channel::Channel<OverlayDial>, wdb: kboot_orm::Db,
                            rt: cri_runtime::RuntimeClient, local_node: const u8[:], relay_secret: const u8[:]) {
+    var next_trim_ns: i64 = 0;
     loop {
         let request, received = await channel::recv_async<OverlayDial>(routes);
         if !received { return; }
@@ -2858,6 +3131,56 @@ async fn overlay_dial_loop(routes: channel::Channel<OverlayDial>, wdb: kboot_orm
             if ufd > 0 { net::close(ufd); }
             channel::close(request.reply);
         }
+        let tnow = clock_ns();
+        if tnow >= next_trim_ns {
+            schema::shrink_conn_memory(wdb);
+            let _ = trim_memory();
+            next_trim_ns = tnow + 60000000000;
+        }
+    }
+}
+
+struct OverlayUdpJob {
+    fd: i64 = 0,
+    kind: i32 = 0,
+    vport: i32 = 0,
+    svc_port: i32 = 0,
+    uport: i32 = 0,
+    rr_seq: i64 = 0,
+    vip: u8[..31] = "",
+    pod_uid: u8[..63] = "",
+    svc_ns: u8[..63] = "",
+    svc_name: u8[..63] = "",
+    upeer: u8[..63] = "",
+    payload: u8[..4096] = "",
+}
+
+thread_fn overlay_udp_worker_thread(uch: channel::ByteChannel, db_path: u8[],
+                                    rt: cri_runtime::RuntimeClient, local_node: u8[], relay_secret: u8[]) {
+    var udb, oerr = kboot_orm::db_open_sqlite(db_path[..]);
+    if kboot_ddd::is_err(oerr) { return; }
+    defer kboot_orm::db_close(udb);
+    let _ = schema::configure_connection(udb, 256);
+    var ureply: u8[>..] = [];
+    var raw: u8[>..] = [];
+    loop {
+        raw.clear();
+        if !channel::recv_async(uch, raw).join() { return; }
+        let jobs, ok = from_bytes<OverlayUdpJob[>..]>(raw[..]);
+        if !ok || jobs.len != 1 { continue; }
+        for job in jobs {
+            ureply.clear();
+            var ok_u = false;
+            if job.kind == 3 {
+                let eff_sp = if job.svc_port > 0 { job.svc_port } else { job.vport };
+                ok_u = udp_service_roundtrip(rt, udb, job.svc_ns[..], job.svc_name[..], job.rr_seq, eff_sp, job.payload[..], ureply, local_node[..], relay_secret[..], job.upeer[..]);
+            } else {
+                ok_u = dial_udp_backend(udb, rt, job.vip[..], job.pod_uid[..], job.vport, job.payload[..], ureply, local_node[..], relay_secret[..], job.upeer[..]);
+            }
+            if ok_u {
+                let _ = net::sendto_some(job.fd, ureply[..], job.upeer[..], job.uport);
+            }
+        }
     }
 }
 
@@ -2868,16 +3191,35 @@ thread_fn overlay_sync_thread(db_path: u8[], local_node: u8[], routes_file: u8[]
     qput(OverlayReady { ok: !kboot_ddd::is_err(oerr) });
     if kboot_ddd::is_err(oerr) { channel::close(ch); return; }
     defer kboot_orm::db_close(odb);
+    let _ = schema::configure_connection(odb, 256);
+    let uch = channel::open_bytes(64, 16384);
+    var udp_workers: i64[2] = [-1; 2];
+    var uw_cnt: i64 = 0;
+    if uch.id != 0 {
+        for ui in 2 {
+            var db_u: u8[>..] = []; db_u.append(db_path[..]);
+            var ln_u: u8[>..] = []; ln_u.append(local_node[..]);
+            var rs_u: u8[>..] = []; rs_u.append(relay_secret[..]);
+            let ut = thread_spawn(overlay_udp_worker_thread, uch, db_u[..], rt, ln_u[..], rs_u[..]);
+            if cluster_ctx::proxy_thread_started(ut) { udp_workers[uw_cnt] = ut; uw_cnt += 1; }
+        }
+    }
     var extra_workers: i64[30] = [-1; 30];
     var extra: i64 = 0;
     var active: OverlayRoute[>..] = [];
     var last_manifest: u8[>..] = [];
     var rr_seq: i64 = 0;
     var next_sync: i64 = 0;
+    var next_trim_ns: i64 = 0;
     loop {
         let _, stopped = qpoll<OverlayStop>();
         if stopped { break; }
         let now = clock_ns();
+        if now >= next_trim_ns {
+            schema::shrink_conn_memory(odb);
+            let _ = trim_memory();
+            next_trim_ns = now + 60000000000;
+        }
         if now >= next_sync {
             if routes_file.len > 0 {
                 sync_overlay_routes_local(odb, local_node[..], routes_file[..], active, last_manifest, https_port);
@@ -2889,16 +3231,17 @@ thread_fn overlay_sync_thread(db_path: u8[], local_node: u8[], routes_file: u8[]
                 var upkt: u8[>..] = []; var upeer: u8[>..] = []; var uport: i32 = 0;
                 if net::recvfrom(active[i].fd, upkt, 4096, upeer, uport, 0) > 0 {
                     rr_seq += 1;
-                    var ureply: u8[>..] = [];
-                    var ok_u = false;
-                    if active[i].kind == 3 {
-                        let eff_sp = if active[i].svc_port > 0 { active[i].svc_port } else { active[i].vport };
-                        ok_u = udp_service_roundtrip(rt, odb, active[i].svc_ns[..], active[i].svc_name[..], rr_seq, eff_sp, upkt[..], ureply, local_node[..], relay_secret[..],upeer[..]);
-                    } else {
-                        ok_u = dial_udp_backend(odb, rt, active[i].vip[..], active[i].pod_uid[..], active[i].vport, upkt[..], ureply, local_node[..], relay_secret[..],upeer[..]);
-                    }
-                    if ok_u {
-                        let _ = net::sendto_some(active[i].fd, ureply[..], upeer[..], uport);
+                    if uch.id != 0 && uw_cnt > 0 {
+                        let ujob = OverlayUdpJob {
+                            fd: active[i].fd, kind: active[i].kind, vport: active[i].vport,
+                            svc_port: active[i].svc_port, uport: uport, rr_seq: rr_seq,
+                            vip: active[i].vip, pod_uid: active[i].pod_uid,
+                            svc_ns: active[i].svc_ns, svc_name: active[i].svc_name,
+                            upeer: kboot_ddd::clip(upeer[..], 63),
+                            payload: kboot_ddd::clip(upkt[..], 4096),
+                        };
+                        let raw_ujob = to_bytes([ujob]);
+                        let _ = channel::try_send(uch, raw_ujob[..]);
                     }
                 }
                 continue;
@@ -2933,6 +3276,9 @@ thread_fn overlay_sync_thread(db_path: u8[], local_node: u8[], routes_file: u8[]
         }
         sleep_ms(if active.len > 0 { 5 } else { 50 });
     }
+    if uch.id != 0 { channel::close(uch); }
+    for ui in uw_cnt { thread_wait(udp_workers[ui]); }
+    if uch.id != 0 { channel::release(uch); }
     for i in active.len { net::close(active[i].fd); }
     channel::close(ch);
     for i in extra { thread_wait(extra_workers[i]); }

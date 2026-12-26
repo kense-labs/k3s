@@ -40,7 +40,9 @@ def test_quorum_loss_rollback_and_term_election(root: Path):
             if refuse_after.is_set() or (fail_on_second_append["armed"] and has_payload):
                 self.send_error(503)
                 return
-            data = json.dumps(dict(term=req["term"], ok=True, applied=req["commitIndex"])).encode()
+            data = json.dumps(dict(term=req["term"], ok=True,
+                                   staged=req.get("stagedIndex", req["commitIndex"]),
+                                   applied=req["commitIndex"])).encode()
             self.send_response(200)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()

@@ -323,7 +323,7 @@ fn paginate_bounds(query: const u8[:], total: i64, start_out: i64&, end_out: i64
     if query_param(query, "limit", l_s) && l_s.len > 0 {
         let lim, ok = parse_int(l_s[..]);
         if !ok || lim <= 0 { return false; }
-        if start_out + lim < total {
+        if lim < total - start_out {
             end_out = start_out + lim;
             format(next_cont, end_out);
         }
@@ -505,7 +505,7 @@ struct KubeletPermit { available: bool }
 fn run_reconcile_pass(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                       hub: kboot_realtime::WakeHub&, now_ms: i64,
                       out_json: u8[>..]&, force_cp: bool = false) {
-    let is_leader = raft_cluster::is_leader_or_standalone(ctx.data_dir[..]);
+    let is_leader = raft_cluster::has_valid_leader_lease(ctx.data_dir[..]);
     let c_ops = if !is_leader || (ctx.disable_controller_manager && !force_cp) { 0 } else { controller_service::reconcile_controllers_ext(db, hub, ctx.storage_dir[..], now_ms) };
     let s_ops = if !is_leader || (ctx.disable_scheduler && !force_cp) { 0 } else { scheduler_service::schedule_pending_pods_local(db, hub, ctx.node_name[..], now_ms) };
     var live: runtime_ctx::RuntimeIdentity[>..] = [];
@@ -707,6 +707,12 @@ fn convert_list_to_watch(db: const kboot_orm::Db&, req: const kboot_http::Reques
         var fs_q: u8[>..] = []; let _ = query_param(req.query[..], "fieldSelector", fs_q);
         first.label_sel = kboot_ddd::clip(ls_q[..], 255);
         first.field_sel = kboot_ddd::clip(fs_q[..], 255);
+    } else if req.path[..] == "/api/v1/namespaces" {
+        first.gvk_key = "core/v1/namespaces";
+        var ls_q: u8[>..] = []; let _ = query_param(req.query[..], "labelSelector", ls_q);
+        var fs_q: u8[>..] = []; let _ = query_param(req.query[..], "fieldSelector", fs_q);
+        first.label_sel = kboot_ddd::clip(ls_q[..], 255);
+        first.field_sel = kboot_ddd::clip(fs_q[..], 255);
     } else if ends_with(req.path[..], "/services") {
         first.gvk_key = "core/v1/services";
         first.watch_ns = kboot_ddd::clip(extract_ns_from_path(req.path[..]), 63);
@@ -807,6 +813,19 @@ fn watch_delta(old: const WatchFrame&, fresh: const WatchFrame&, rv: i64, out: u
     }
 }
 
+fn parse_request_dry_run(req: const kboot_http::RequestSync&, is_dry_out: bool&) -> bool {
+    is_dry_out = false;
+    var dq: u8[>..] = [];
+    if query_param(req.query[..], "dryRun", dq) && dq.len > 0 {
+        if dq[..] != "All" { return false; }
+        is_dry_out = true;
+    }
+    if req.method[..] == "DELETE" && req.body.len > 0 {
+        if !secret_dry_run(req.body[..], is_dry_out) { return false; }
+    }
+    return true;
+}
+
 fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                   hub: kboot_realtime::WakeHub&, metrics: kboot_config::Metrics&,
                   req: kboot_http::RequestSync&, resp: kboot_http::ResponseSync&, tls: bool,
@@ -831,6 +850,12 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
             req.body.append(pb_json[..]);
         }
     }
+    var is_dry_run = false;
+    let is_mut = req.method[..] == "POST" || req.method[..] == "PUT" || req.method[..] == "PATCH" || req.method[..] == "DELETE";
+    if is_mut && !parse_request_dry_run(req, is_dry_run) {
+        reply_err(resp, kboot_ddd::err_validation("dryRun", "only dryRun=All is supported"));
+        return false;
+    }
     var cursor: u8[>..] = [];
     let has_rv = req.method[..] == "GET" && query_param(req.query[..],"resourceVersion",cursor) &&
                  cursor.len > 0 && cursor[..] != "0";
@@ -842,6 +867,16 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                       ((has_limit && secs_ok && req_secs >= 1) || (!has_limit && has_ua));
     let follow = has_rv && cursor[..] != "0";
     let pre_rv = if req.method[..] == "GET" && watch_requested(req) && !follow { schema::current_rv(db) } else { 0 };
+    if is_dry_run {
+        if !schema::dry_run_begin(db) {
+            reply_err(resp, kboot_ddd::err_infra("dry_run", "cannot start dry-run transaction"));
+            return false;
+        }
+        defer schema::dry_run_rollback(db);
+        var dry_hub = kboot_realtime::WakeHub { .. };
+        route(ctx, db, dry_hub, metrics, req, resp, tls, follow, first);
+        return false;
+    }
     route(ctx,db,hub,metrics,req,resp,tls,follow,first);
     if first.kind.len == 0 && resp.status == 200 && req.method[..] == "GET" && watch_requested(req) {
         let _ = convert_list_to_watch(db, req, resp, follow, want_stream, first);
@@ -914,9 +949,8 @@ fn dispatch(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                 }
             }
         }
-        // Deployment objects and Services use local versions. Only an
-        // event retained for the requested scope can advance that cursor.
-        if want_stream && first.gvk_key.len > 0 && workload_ctx::watch_history_expired(start_rv, rv) {
+        // Enforce watch history expiration across all resources (including Pods/Secrets/Nodes/Namespaces).
+        if want_stream && workload_ctx::watch_history_expired(if first.gvk_key.len > 0 { start_rv } else { requested }, rv) {
             var expired: u8[>..] = [];
             k8s_format::format_k8s_status(410,"Expired","watch history unavailable, list again",expired);
             kboot_http::resp_json(resp,410,expired[..]);
@@ -1389,7 +1423,7 @@ fn pb_wrap_submsg_inplace(out: u8[>..]&, field_num: i64, content_start: i64) {
     while bl >= 128 && hlen < 22 { hdr[hlen] = ((bl & 127) | 128) as! u8; bl = bl >> 7; hlen += 1; }
     hdr[hlen] = bl as! u8; hlen += 1;
     let old_len = out.len;
-    out.resize(old_len + hlen, 0);
+    for _ in hlen { out.push(0); }
     var k = old_len - 1;
     while k >= content_start {
         out[k + hlen] = out[k];
@@ -1754,208 +1788,8 @@ fn build_openapi_v3_gv(db: const kboot_orm::Db&, grp: const u8[:], ver: const u8
     out.append("}}}");
 }
 
-fn limit_range_error() -> kboot_ddd::DomainError {
-    return kboot_ddd::err_infra("admission_read","cannot load LimitRange configuration");
-}
-
 fn apply_limit_range_defaults(db: const kboot_orm::Db&, ns: const u8[:], extra: u8[..65535]&) -> kboot_ddd::DomainError {
-    let st, err = kboot_orm::db_prepare(db, "SELECT body_json FROM k3s_generic_docs WHERE gvk_key='v1/limitranges' AND namespace=?");
-    if kboot_ddd::is_err(err) { return limit_range_error(); }
-    defer kboot_orm::sqlite_finalize(st);
-    if kboot_orm::sqlite_bind_text(st, 1, ns) != 0 { return limit_range_error(); }
-    var def_lim_s: u8[>..] = []; var def_req_s: u8[>..] = [];
-    var min_s: u8[>..] = []; var max_s: u8[>..] = [];
-    var doc: u8[>..] = [];
-    while true {
-        let rc = kboot_orm::sqlite_step(st);
-        if rc == kboot_orm::SQLITE_DONE { break; }
-        doc.clear();
-        if rc != kboot_orm::SQLITE_ROW || kboot_orm::sqlite_col_text(st,0,doc) != 1 || doc.len == 0 {
-            return limit_range_error();
-        }
-        var ns_n: json::Node[>..] = []; var bs: u8[>..] = [];
-        let root, pe = json::parse(doc[..], ns_n, bs);
-        if pe.len > 0 || !root || !pod_wire::valid_limit_range(root) { return limit_range_error(); }
-        let lims = json::member(json::member(root, "spec"), "limits");
-        guard lims else { return limit_range_error(); }
-        var li .= lims.first;
-        while li {
-            if jstr(li, "type") == "Container" {
-                let dl = json::member(li, "default");
-                let dr = json::member(li, "defaultRequest");
-                let mn = json::member(li, "min");
-                let mx = json::member(li, "max");
-                if dl && def_lim_s.len == 0 { generic_store::write_json(dl, def_lim_s, 0); }
-                if dr && def_req_s.len == 0 { generic_store::write_json(dr, def_req_s, 0); }
-                if mn && min_s.len == 0 { generic_store::write_json(mn, min_s, 0); }
-                if mx && max_s.len == 0 { generic_store::write_json(mx, max_s, 0); }
-            }
-            li .= li.next;
-        }
-    }
-    if def_lim_s.len == 0 && def_req_s.len == 0 && min_s.len == 0 && max_s.len == 0 { return kboot_ddd::ok_err(); }
-    // Parse LimitRange defaults + existing extra JSON so we fill missing limits/requests keys without clobbering explicit ones.
-    var dln: json::Node[>..] = []; var dlb: u8[>..] = [];
-    var dl_node: json::Node? = null;
-    if def_lim_s.len > 0 { let p, pe = json::parse(def_lim_s[..], dln, dlb); if pe.len == 0 { dl_node .= p; } }
-    var drn: json::Node[>..] = []; var drb: u8[>..] = [];
-    var dr_node: json::Node? = null;
-    if def_req_s.len > 0 { let p, pe = json::parse(def_req_s[..], drn, drb); if pe.len == 0 { dr_node .= p; } }
-    var exn: json::Node[>..] = []; var exb: u8[>..] = [];
-    var ex_root: json::Node? = null;
-    if extra.len >= 2 { let p, pe = json::parse(extra[..], exn, exb); if pe.len == 0 { ex_root .= p; } }
-    let cur_res = if ex_root { json::member(ex_root, "resources") } else { null };
-    let cur_lim = if cur_res { json::member(cur_res, "limits") } else { null };
-    let cur_req = if cur_res { json::member(cur_res, "requests") } else { null };
-
-    // Build merged limits object
-    var lim_out: u8[>..] = [];
-    lim_out.push('{');
-    var lf = false;
-    if cur_lim {
-        var f .= cur_lim.first;
-        while f {
-            if lf { lim_out.push(','); }
-            lf = true;
-            json::format_string(lim_out, f.key); lim_out.push(':');
-            generic_store::write_json(f, lim_out, 0);
-            f .= f.next;
-        }
-    }
-    if dl_node {
-        var f .= dl_node.first;
-        while f {
-            if !cur_lim || !json::member(cur_lim, f.key) {
-                if lf { lim_out.push(','); }
-                lf = true;
-                json::format_string(lim_out, f.key); lim_out.push(':');
-                generic_store::write_json(f, lim_out, 0);
-            }
-            f .= f.next;
-        }
-    }
-    lim_out.push('}');
-
-    // Build merged requests object (clamping defaultRequest to explicit limit when smaller)
-    var req_out: u8[>..] = [];
-    req_out.push('{');
-    var rf = false;
-    if cur_req {
-        var f .= cur_req.first;
-        while f {
-            if rf { req_out.push(','); }
-            rf = true;
-            json::format_string(req_out, f.key); req_out.push(':');
-            generic_store::write_json(f, req_out, 0);
-            f .= f.next;
-        }
-    }
-    if dr_node {
-        var f .= dr_node.first;
-        while f {
-            if !cur_req || !json::member(cur_req, f.key) {
-                if rf { req_out.push(','); }
-                rf = true;
-                json::format_string(req_out, f.key); req_out.push(':');
-                let lim_match = if cur_lim { json::member(cur_lim, f.key) } else { null };
-                if lim_match {
-                    generic_store::write_json(lim_match, req_out, 0);
-                } else {
-                    generic_store::write_json(f, req_out, 0);
-                }
-            }
-            f .= f.next;
-        }
-    }
-    // If pod set an explicit limit for a resource not in defaultRequest or cur_req, default request = limit
-    if cur_lim {
-        var f .= cur_lim.first;
-        while f {
-            if (!cur_req || !json::member(cur_req, f.key)) && (!dr_node || !json::member(dr_node, f.key)) {
-                if rf { req_out.push(','); }
-                rf = true;
-                json::format_string(req_out, f.key); req_out.push(':');
-                generic_store::write_json(f, req_out, 0);
-            }
-            f .= f.next;
-        }
-    }
-    req_out.push('}');
-
-    // Enforce LimitRange min/max bounds against final merged limits & requests.
-    if min_s.len > 0 || max_s.len > 0 {
-        var mln: json::Node[>..] = []; var mlb: u8[>..] = [];
-        let m_lim, _ = json::parse(lim_out[..], mln, mlb);
-        var mrn: json::Node[>..] = []; var mrb: u8[>..] = [];
-        let m_req, _ = json::parse(req_out[..], mrn, mrb);
-        if min_s.len > 0 {
-            var mnn: json::Node[>..] = []; var mnb: u8[>..] = [];
-            let min_node, mpe = json::parse(min_s[..], mnn, mnb);
-            if mpe.len == 0 && min_node {
-                var f .= min_node.first;
-                while f {
-                    let is_cpu = f.key == "cpu";
-                    let mv = pod_wire::quantity(pod_wire::field(min_node, f.key), is_cpu);
-                    let rv = if m_req { pod_wire::quantity(pod_wire::field(m_req, f.key), is_cpu) } else { 0 };
-                    let lv = if m_lim { pod_wire::quantity(pod_wire::field(m_lim, f.key), is_cpu) } else { 0 };
-                    if mv > 0 && ((rv > 0 && rv < mv) || (lv > 0 && lv < mv) || (rv == 0 && lv == 0)) {
-                        return kboot_ddd::err_forbidden("minimum resource usage per Container violated");
-                    }
-                    f .= f.next;
-                }
-            }
-        }
-        if max_s.len > 0 {
-            var mxn: json::Node[>..] = []; var mxb: u8[>..] = [];
-            let max_node, mpe = json::parse(max_s[..], mxn, mxb);
-            if mpe.len == 0 && max_node {
-                var f .= max_node.first;
-                while f {
-                    let is_cpu = f.key == "cpu";
-                    let mv = pod_wire::quantity(pod_wire::field(max_node, f.key), is_cpu);
-                    let rv = if m_req { pod_wire::quantity(pod_wire::field(m_req, f.key), is_cpu) } else { 0 };
-                    let lv = if m_lim { pod_wire::quantity(pod_wire::field(m_lim, f.key), is_cpu) } else { 0 };
-                    if mv > 0 && (rv > mv || lv > mv) {
-                        return kboot_ddd::err_forbidden("maximum resource usage per Container violated");
-                    }
-                    f .= f.next;
-                }
-            }
-        }
-    }
-
-    var next_ex: u8[>..] = [];
-    next_ex.push('{');
-    var ef = false;
-    if ex_root {
-        var f .= ex_root.first;
-        while f {
-            if f.key != "resources" {
-                if ef { next_ex.push(','); }
-                ef = true;
-                json::format_string(next_ex, f.key); next_ex.push(':');
-                generic_store::write_json(f, next_ex, 0);
-            }
-            f .= f.next;
-        }
-    }
-    if lf || rf {
-        if ef { next_ex.push(','); }
-        next_ex.append("\"resources\":{");
-        var has_sub = false;
-        if lf { next_ex.append("\"limits\":"); next_ex.append(lim_out[..]); has_sub = true; }
-        if rf {
-            if has_sub { next_ex.push(','); }
-            next_ex.append("\"requests\":"); next_ex.append(req_out[..]);
-        }
-        next_ex.push('}');
-    }
-    next_ex.push('}');
-    if !cluster_ctx::admitted_extra_fits(next_ex.len) {
-        return kboot_ddd::err_validation("resources","container defaults exceed storage capacity");
-    }
-    extra = kboot_ddd::clip(next_ex[..], 65535);
-    return kboot_ddd::ok_err();
+    return enterprise_service::apply_limit_range_defaults(db, ns, extra);
 }
 
 fn mirror_endpoints_to_slice(db: const kboot_orm::Db&, ns: const u8[:], ep_json: const u8[:]) {
@@ -2078,6 +1912,7 @@ fn decode_chunked_body(raw: const u8[:], out: u8[>..]&) {
             else if ch >= 'a' && ch <= 'f' { d = ch - 'a' + 10; }
             else if ch >= 'A' && ch <= 'F' { d = ch - 'A' + 10; }
             else { break; }
+            if sz > 67108864 { valid = false; break; }
             sz = sz * 16 + d;
             valid = true;
         }
@@ -2134,6 +1969,12 @@ fn run_agent_http_hook(ctx: const ServerCtx&, db: const kboot_orm::Db&, host: co
             net::close(fd);
             return !kboot_ddd::is_err(terr);
         }
+        var bad_p = cur_path.len == 0 || cur_path[0] != '/';
+        for pi in cur_path.len {
+            let pc = cur_path[pi];
+            if pc == '\r' || pc == '\n' || pc == 0 || pc == ' ' || pc == '\t' { bad_p = true; break; }
+        }
+        if bad_p { net::close(fd); return false; }
         var req_h: u8[>..] = [];
         format(req_h, "GET ", cur_path[..], " HTTP/1.1\r\nHost: ", cur_host[..], ":", cur_port, "\r\nConnection: close\r\n\r\n");
         let _ = net::write_all(fd, req_h[..]);
@@ -2161,12 +2002,7 @@ fn forward_http_proxy(ufd: i64, req: const kboot_http::RequestSync&, pod_ip: con
             return;
         }
         let eff_sc: i32 = if sc >= 100 && sc <= 599 { sc } else { 200 };
-        var rw_t: u8[>..] = [];
-        if find(hbody[..], "href=\"/") >= 0 && rewrite_proxy_html(hbody[..], proxy_base, rw_t) {
-            kboot_http::resp_bytes(resp, eff_sc, "text/html; charset=utf-8", rw_t[..]);
-        } else {
-            kboot_http::resp_bytes(resp, eff_sc, "text/plain", hbody[..]);
-        }
+        kboot_http::resp_bytes(resp, eff_sc, "text/plain", hbody[..]);
         return;
     }
     let _ = net::set_timeout(ufd, 5000, 5000);
@@ -2221,14 +2057,14 @@ fn forward_http_proxy(ufd: i64, req: const kboot_http::RequestSync&, pod_ip: con
         var decoded: u8[>..] = [];
         decode_chunked_body(body_raw, decoded);
         var rw: u8[>..] = [];
-        if (find(ct[..], "text/html") >= 0 || find(decoded[..], "href=\"/") >= 0) && rewrite_proxy_html(decoded[..], proxy_base, rw) {
+        if find(ct[..], "text/html") >= 0 && rewrite_proxy_html(decoded[..], proxy_base, rw) {
             kboot_http::resp_bytes(resp, status, ct[..], rw[..]);
         } else {
             kboot_http::resp_bytes(resp, status, ct[..], decoded[..]);
         }
     } else {
         var rw: u8[>..] = [];
-        if (find(ct[..], "text/html") >= 0 || find(body_raw, "href=\"/") >= 0) && rewrite_proxy_html(body_raw, proxy_base, rw) {
+        if find(ct[..], "text/html") >= 0 && rewrite_proxy_html(body_raw, proxy_base, rw) {
             kboot_http::resp_bytes(resp, status, ct[..], rw[..]);
         } else {
             kboot_http::resp_bytes(resp, status, ct[..], body_raw);
@@ -2609,7 +2445,7 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
             var dec: u8[>..] = [];
             if base64::decode(dec, trim(ah[6..])) {
                 let expect = str("server:", ctx.admin_token[..]);
-                if dec[..] == expect[..] { authed = true; }
+                if auth_middleware::ct_str_eq(dec[..], expect[..]) { authed = true; }
             }
         }
         if !authed {
@@ -2899,6 +2735,10 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     if kboot_http::match_route("POST", "/k3s/reconcile", req) {
         var id = auth_middleware::AuthIdentity { .. };
         if !require_access(ctx, db, req, resp, "pods", id) { return; }
+        if ctx.raft_enabled && !raft_cluster::has_valid_leader_lease(ctx.data_dir[..]) {
+            kboot_http::resp_json(resp, 503, "{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"status\":\"Failure\",\"message\":\"raft leader lease unavailable\",\"code\":503}");
+            return;
+        }
         // One explicit reconciliation can commit multiple revisions. Never
         // hold a SQLite transaction or a mutex across the runtime calls.
         if ctx.manual_passes.h != 0 { let _ = sync::atomic_i64_fetch_add(ctx.manual_passes,1); }
@@ -2996,6 +2836,7 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                 }
             }
         }
+        generic_store::record_watch_event(db, schema::current_rv(db), "core/v1/namespaces", "", created.name[..], "ADDED", out[..]);
         kboot_http::resp_json(resp, 201, out[..]);
         return;
     }
@@ -3026,7 +2867,10 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
        kboot_http::match_route("PUT", "/api/v1/namespaces/{name}/finalize", req) ||
        kboot_http::match_route("PATCH", "/api/v1/namespaces/{name}/finalize", req) {
         var id = auth_middleware::AuthIdentity { .. };
-        if !require_access(ctx, db, req, resp, "namespaces", id) { return; }
+        let ns_res: const u8[:] = if ends_with(req.path[..], "/finalize") { "namespaces/finalize" }
+                                  else if ends_with(req.path[..], "/status") { "namespaces/status" }
+                                  else { "namespaces" };
+        if !require_access(ctx, db, req, resp, ns_res, id) { return; }
         let name = kboot_http::req_param(req, "name");
         let is_fin = ends_with(req.path[..], "/finalize");
         var ns = cluster_ctx::NamespaceAggregate { .. };
@@ -3060,7 +2904,7 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                     fi .= fi.next;
                 }
             }
-            if !has_cust_fin {
+            if !has_cust_fin && !apiserver_service::namespace_has_finalized_children(db, name) {
                 var ns_pods2: workload_ctx::PodAggregate[>..] = [];
                 let _ = apiserver_service::qry_list_pods(db, name, ns_pods2);
                 if ns_pods2.len == 0 {
@@ -3068,9 +2912,11 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                     let _ = apiserver_service::cmd_delete_namespace(db, hub, name, corr, "", "");
                     var nov_d: u8[>..] = [];
                     let _ = generic_store::cmd_delete(db, "core/v1/namespaces_ov", "Namespace", "", name, nov_d);
+                    generic_store::record_watch_event(db, schema::current_rv(db), "core/v1/namespaces", "", name, "DELETED", out[..]);
                 }
             }
         }
+        generic_store::record_watch_event(db, schema::current_rv(db), "core/v1/namespaces", "", name, "MODIFIED", out[..]);
         kboot_http::resp_json(resp, 200, out[..]);
         return;
     }
@@ -3083,46 +2929,63 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         if !api_write::delete_options(req.body[..],uid,version) {
             reply_err(resp,kboot_ddd::err_validation("body","invalid DeleteOptions")); return;
         }
-        var ns_pods: workload_ctx::PodAggregate[>..] = [];
-        let _ = apiserver_service::qry_list_pods(db, name, ns_pods);
-        var has_custom_fin = false;
-        {
-            var ov_chk: u8[>..] = [];
-            let has_ovc, _ = generic_store::qry_get(db, "core/v1/namespaces_ov", "", name, ov_chk);
-            if has_ovc && ov_chk.len > 2 {
-                var cn_c: json::Node[>..] = []; var cb_c: u8[>..] = [];
-                let cr_c, ce_c = json::parse(ov_chk[..], cn_c, cb_c);
-                let sfc = if ce_c.len == 0 && cr_c { json::member(json::member(cr_c, "spec"), "finalizers") } else { null };
-                if sfc && sfc.first {
-                    var fic .= sfc.first;
-                    while fic {
-                        let fs, fok = json::as_string(fic);
-                        if fok && fs.len > 0 && fs != "kubernetes" { has_custom_fin = true; break; }
-                        fic .= fic.next;
-                    }
+        // Trigger deletion on all non-internal GenericDocs and CustomObjects in the namespace
+        // so resources with metadata.finalizers receive deletionTimestamp instead of vanishing or blocking forever.
+        if name != "default" && name != "kube-system" && name != "kube-public" && name != "kube-node-lease" {
+            let gst, gerr = kboot_orm::db_prepare(db, "SELECT gvk_key, kind, name FROM k3s_generic_docs WHERE namespace=? AND gvk_key NOT LIKE '_internal/%'");
+            if !kboot_ddd::is_err(gerr) {
+                let _ = kboot_orm::sqlite_bind_text(gst, 1, name);
+                var g_keys: u8[..127][>..] = []; var g_kinds: u8[..63][>..] = []; var g_names: u8[..253][>..] = [];
+                var t1: u8[>..] = []; var t2: u8[>..] = []; var t3: u8[>..] = [];
+                while kboot_orm::sqlite_step(gst) == kboot_orm::SQLITE_ROW {
+                    t1.clear(); t2.clear(); t3.clear();
+                    let _ = kboot_orm::sqlite_col_text(gst, 0, t1);
+                    let _ = kboot_orm::sqlite_col_text(gst, 1, t2);
+                    let _ = kboot_orm::sqlite_col_text(gst, 2, t3);
+                    g_keys.push(kboot_ddd::clip(t1[..], 127));
+                    g_kinds.push(kboot_ddd::clip(t2[..], 63));
+                    g_names.push(kboot_ddd::clip(t3[..], 253));
+                }
+                kboot_orm::sqlite_finalize(gst);
+                for gi in g_keys.len {
+                    var gd_out: u8[>..] = [];
+                    let _ = generic_store::cmd_delete(db, g_keys[gi][..], g_kinds[gi][..], name, g_names[gi][..], gd_out);
+                }
+            }
+            let cst, cerr = kboot_orm::db_prepare(db, "SELECT group_name, api_version, plural, name FROM k3s_custom_objects WHERE namespace=?");
+            if !kboot_ddd::is_err(cerr) {
+                let _ = kboot_orm::sqlite_bind_text(cst, 1, name);
+                var c_grps: u8[..63][>..] = []; var c_vers: u8[..31][>..] = []; var c_pls: u8[..63][>..] = []; var c_nms: u8[..253][>..] = [];
+                var c1: u8[>..] = []; var c2: u8[>..] = []; var c3: u8[>..] = []; var c4: u8[>..] = [];
+                while kboot_orm::sqlite_step(cst) == kboot_orm::SQLITE_ROW {
+                    c1.clear(); c2.clear(); c3.clear(); c4.clear();
+                    let _ = kboot_orm::sqlite_col_text(cst, 0, c1);
+                    let _ = kboot_orm::sqlite_col_text(cst, 1, c2);
+                    let _ = kboot_orm::sqlite_col_text(cst, 2, c3);
+                    let _ = kboot_orm::sqlite_col_text(cst, 3, c4);
+                    c_grps.push(kboot_ddd::clip(c1[..], 63));
+                    c_vers.push(kboot_ddd::clip(c2[..], 31));
+                    c_pls.push(kboot_ddd::clip(c3[..], 63));
+                    c_nms.push(kboot_ddd::clip(c4[..], 253));
+                }
+                kboot_orm::sqlite_finalize(cst);
+                for ci in c_grps.len {
+                    let _ = enterprise_service::cmd_delete_custom_object(db, c_grps[ci][..], c_vers[ci][..], c_pls[ci][..], name, c_nms[ci][..]);
                 }
             }
         }
-        if (ns_pods.len > 0 || has_custom_fin) && name != "default" && name != "kube-system" && name != "kube-public" && name != "kube-node-lease" {
+        var ns_pods: workload_ctx::PodAggregate[>..] = [];
+        let _ = apiserver_service::qry_list_pods(db, name, ns_pods);
+        let has_fin_children = apiserver_service::namespace_has_finalized_children(db, name);
+        if (ns_pods.len > 0 || has_fin_children) && name != "default" && name != "kube-system" && name != "kube-public" && name != "kube-node-lease" {
             var ns_obj = cluster_ctx::NamespaceAggregate { .. };
             let nsf, nse = apiserver_service::qry_get_namespace(db, name, ns_obj);
             if kboot_ddd::is_err(nse) { reply_err(resp, nse); return; }
             if !nsf { reply_err(resp, kboot_ddd::err_not_found("namespace", name)); return; }
             let now = kboot_ddd::now_ms();
-            if !has_custom_fin {
-                let derr = apiserver_service::cmd_delete_namespace(db, hub, name, corr, uid[..], version[..]);
-                if kboot_ddd::is_err(derr) { reply_err(resp, derr); return; }
-            } else {
-                let trv, _ = schema::next_rv(db);
-                let tst, terr = kboot_orm::db_prepare(db, "UPDATE k3s_namespaces SET phase='Terminating', rv=?, version=version+1, updated_at_ms=? WHERE name=?");
-                if !kboot_ddd::is_err(terr) {
-                    let _ = kboot_orm::sqlite_bind_int(tst, 1, trv);
-                    let _ = kboot_orm::sqlite_bind_int(tst, 2, now);
-                    let _ = kboot_orm::sqlite_bind_text(tst, 3, name);
-                    let _ = kboot_orm::sqlite_step(tst);
-                    kboot_orm::sqlite_finalize(tst);
-                }
-            }
+            // Always run cmd_delete_namespace so all Pods are marked Terminating; purge_empty_namespace respects finalizers.
+            let derr = apiserver_service::cmd_delete_namespace(db, hub, name, corr, uid[..], version[..]);
+            if kboot_ddd::is_err(derr) { reply_err(resp, derr); return; }
             var cur_ns: u8[>..] = [];
             let has_ov, _ = generic_store::qry_get(db, "core/v1/namespaces_ov", "", name, cur_ns);
             if !has_ov || cur_ns.len < 4 {
@@ -3153,13 +3016,21 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
             } else {
                 out_ns.append(cur_ns[..]);
             }
+            generic_store::record_watch_event(db, schema::current_rv(db), "core/v1/namespaces", "", name, "MODIFIED", out_ns[..]);
             kboot_http::resp_json(resp, 200, out_ns[..]);
             return;
         }
+        var snap_ns = cluster_ctx::NamespaceAggregate { .. };
+        let snap_nsf, _ = apiserver_service::qry_get_namespace(db, name, snap_ns);
         let err = apiserver_service::cmd_delete_namespace(db, hub, name, corr, uid[..], version[..]);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
         var nov_del: u8[>..] = [];
         let _ = generic_store::cmd_delete(db, "core/v1/namespaces_ov", "Namespace", "", name, nov_del);
+        if snap_nsf {
+            var ns_dj: u8[>..] = [];
+            k8s_format::format_namespace(snap_ns, ns_dj);
+            generic_store::record_watch_event(db, schema::current_rv(db), "core/v1/namespaces", "", name, "DELETED", ns_dj[..]);
+        }
         kboot_http::resp_json(resp, 200, "{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"status\":\"Success\"}");
         return;
     }
@@ -3519,6 +3390,11 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
             if ctx.relay_secret.len > 0 {
                 out.append(",\"relaySecret\":");
                 json::format_string(out, ctx.relay_secret[..]);
+                if ctx.jwt_secret.len > 0 && nd.name.len > 0 {
+                    let node_adm = node_relay::derive_node_admin_secret(ctx.jwt_secret[..], nd.name[..]);
+                    out.append(",\"relayAdminSecret\":");
+                    json::format_string(out, node_adm[..]);
+                }
             }
             // Advertise active Raft control-plane endpoints so workers can automatically fail over without SPOF.
             var rm_cp = raft_cluster::RaftMeta { .. };
@@ -3583,7 +3459,7 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     if kboot_http::match_route("PATCH", "/api/v1/nodes/{name}/status", req) ||
        kboot_http::match_route("PUT", "/api/v1/nodes/{name}/status", req) {
         var id = auth_middleware::AuthIdentity { .. };
-        if !require_access(ctx, db, req, resp, "nodes", id) { return; }
+        if !require_access(ctx, db, req, resp, "nodes/status", id) { return; }
         let name = kboot_http::req_param(req, "name");
         var nd = cluster_ctx::NodeAggregate { .. };
         let found, qerr = apiserver_service::qry_get_node(db, name, nd);
@@ -3964,8 +3840,13 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         let root, perr = json::parse(req.body[..], nodes, buf);
         if perr.len > 0 { reply_err(resp, kboot_ddd::err_validation("body", perr)); return; }
         let tok = jstr(json::member(root, "spec"), "token");
+        var tok_safe = tok.len > 0;
+        for ti in tok.len {
+            let tc = tok[ti];
+            if tc == '\r' || tc == '\n' || tc == 0 { tok_safe = false; break; }
+        }
         var fake_req = kboot_http::RequestSync { .. };
-        if tok.len > 0 {
+        if tok_safe {
             fake_req.raw_hdrs.append("Authorization: Bearer ");
             fake_req.raw_hdrs.append(tok);
             fake_req.raw_hdrs.append("\r\n");
@@ -4174,7 +4055,7 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         if !require_access(ctx, db, req, resp, "pods", id) { return; }
         let ns = kboot_http::req_param(req, "ns");
         var adm_body: u8[>..] = [];
-        let aerr = enterprise_router::evaluate_admission_webhooks(db, ctx.krun, ctx.node_name[..], ctx.relay_secret[..], "pods", ns, req.body[..], adm_body);
+        let aerr = enterprise_router::evaluate_admission_webhooks(db, ctx.krun, ctx.node_name[..], ctx.relay_secret[..], "pods", ns, req.body[..], adm_body, "CREATE", "", enterprise_router::er_req_is_dry_run(req));
         if kboot_ddd::is_err(aerr) { reply_err(resp, aerr); return; }
         var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
         let proot, perr = json::parse(adm_body[..],nodes,buf);
@@ -4249,8 +4130,6 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         }
         var c = pod_wire::Container { .. };
         if perr.len > 0 || !pod_wire::container(spec,c) {
-            let cap_len = if adm_body.len > 600 { 600 } else { adm_body.len };
-            print("pod-reject ", ns, ": ", adm_body[..cap_len], "\n");
             reply_err(resp,kboot_ddd::err_validation("spec.containers","invalid or unsupported Pod container")); return;
         }
         let qerr = enterprise_service::check_namespace_quota(db, ns, "pods", c.extra[..]);
@@ -4486,7 +4365,7 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     }
     if kboot_http::match_route("GET", "/api/v1/namespaces/{ns}/pods/{name}/log", req) {
         var id = auth_middleware::AuthIdentity { .. };
-        if !require_access(ctx, db, req, resp, "pods", id) { return; }
+        if !require_access(ctx, db, req, resp, "pods/log", id) { return; }
         let ns = kboot_http::req_param(req, "ns");
         let name = kboot_http::req_param(req, "name");
         var pod = workload_ctx::PodAggregate { .. };
@@ -4523,8 +4402,9 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                 var rnode = cluster_ctx::NodeAggregate { .. };
                 let nf, nerr = apiserver_service::qry_get_node(db, pod.node_name[..], rnode);
                 if !kboot_ddd::is_err(nerr) && nf && rnode.kubelet_port > 0 {
+                    let log_sec = node_relay::derive_node_admin_secret(ctx.jwt_secret[..], pod.node_name[..]);
                     lerr = node_relay::remote_container_logs(
-                        rnode.internal_ip[..], rnode.kubelet_port as! i32, ctx.relay_secret[..],
+                        rnode.internal_ip[..], rnode.kubelet_port as! i32, log_sec[..],
                         target_cid[..], pod.meta.id[..], pod.node_name[..], pod.node_uid[..], logs, want_cname[..],
                     );
                     if kboot_ddd::is_err(lerr) {
@@ -4877,7 +4757,8 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                         if is_local_nd {
                             let _ = cri_runtime::update_container_resources(ctx.krun, pod.runtime_container_id[..], if mem_b > 0 { mem_b } else { 0 }, quota, period, shares);
                         } else if has_rem_nd {
-                            let _ = node_relay::remote_update_resources(nd.internal_ip[..], nd.kubelet_port as! i32, ctx.relay_secret[..], pod.runtime_container_id[..], if mem_b > 0 { mem_b } else { 0 }, quota, period, shares);
+                            let rsz_sec = node_relay::derive_node_admin_secret(ctx.jwt_secret[..], pod.node_name[..]);
+                            let _ = node_relay::remote_update_resources(nd.internal_ip[..], nd.kubelet_port as! i32, rsz_sec[..], pod.runtime_container_id[..], if mem_b > 0 { mem_b } else { 0 }, quota, period, shares);
                         }
                     }
                     if pod.runtime_container_id.len > 0 {
@@ -4911,7 +4792,8 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                                                 let _ = cri_runtime::update_container_resources(ctx.krun, sc_cid[..], if mem_b > 0 { mem_b } else { 0 }, quota, period, shares);
                                             }
                                         } else if has_rem_nd {
-                                            let _ = node_relay::remote_update_resources(nd.internal_ip[..], nd.kubelet_port as! i32, ctx.relay_secret[..], pod.runtime_container_id[..], if mem_b > 0 { mem_b } else { 0 }, quota, period, shares, pod.meta.id[..], pod.node_name[..], pod.node_uid[..], cnm);
+                                            let rsz_sec2 = node_relay::derive_node_admin_secret(ctx.jwt_secret[..], pod.node_name[..]);
+                                            let _ = node_relay::remote_update_resources(nd.internal_ip[..], nd.kubelet_port as! i32, rsz_sec2[..], pod.runtime_container_id[..], if mem_b > 0 { mem_b } else { 0 }, quota, period, shares, pod.meta.id[..], pod.node_name[..], pod.node_uid[..], cnm);
                                         }
                                     }
                                     ci .= ci.next;
@@ -5023,7 +4905,7 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
             let pperr = api_write::prepare_patch_body(req, out[..], eff_pre, is_jp);
             if kboot_ddd::is_err(pperr) { reply_err(resp, pperr); return; }
             var eff_p: u8[>..] = [];
-            let aerr = enterprise_router::evaluate_admission_webhooks(db, ctx.krun, ctx.node_name[..], ctx.relay_secret[..], "pods", ns, eff_pre[..], eff_p, "UPDATE", out[..]);
+            let aerr = enterprise_router::evaluate_admission_webhooks(db, ctx.krun, ctx.node_name[..], ctx.relay_secret[..], "pods", ns, eff_pre[..], eff_p, "UPDATE", out[..], is_dry);
             if kboot_ddd::is_err(aerr) { reply_err(resp, aerr); return; }
             var pn: json::Node[>..] = []; var pb: u8[>..] = [];
             let proot, ppe = json::parse(eff_p[..], pn, pb);
@@ -5406,7 +5288,7 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
             }
         }
         var adm_del: u8[>..] = [];
-        let aderr = enterprise_router::evaluate_admission_webhooks(db, ctx.krun, ctx.node_name[..], ctx.relay_secret[..], "pods", ns, str("{\"metadata\":{\"name\":\"", name, "\"}}")[..], adm_del, "DELETE");
+        let aderr = enterprise_router::evaluate_admission_webhooks(db, ctx.krun, ctx.node_name[..], ctx.relay_secret[..], "pods", ns, str("{\"metadata\":{\"name\":\"", name, "\"}}")[..], adm_del, "DELETE", "", enterprise_router::er_req_is_dry_run(req));
         if kboot_ddd::is_err(aderr) { reply_err(resp, aderr); return; }
         // Only direct Pod DELETE advances metadata.generation. Internal cleanup
         // must preserve the absence of a projection descriptor.
@@ -5612,7 +5494,7 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         let fverr_d = enterprise_router::check_strict_request_fields(req, req.body[..]);
         if kboot_ddd::is_err(fverr_d) { enterprise_router::reply_bad_request(resp, fverr_d.message[..]); return; }
         var adm_dep: u8[>..] = [];
-        let aderr = enterprise_router::evaluate_admission_webhooks(db, ctx.krun, ctx.node_name[..], ctx.relay_secret[..], "deployments", ns, req.body[..], adm_dep, "CREATE");
+        let aderr = enterprise_router::evaluate_admission_webhooks(db, ctx.krun, ctx.node_name[..], ctx.relay_secret[..], "deployments", ns, req.body[..], adm_dep, "CREATE", "", enterprise_router::er_req_is_dry_run(req));
         if kboot_ddd::is_err(aderr) { reply_err(resp, aderr); return; }
         let dep_in: const u8[:] = if adm_dep.len > 2 { adm_dep[..] } else { req.body[..] };
         var dry_d: u8[>..] = [];
@@ -5676,12 +5558,18 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
             if tok0 && tv0 >= 0 { tgp_val = tv0; }
         }
         let ru_n = json::member(json::member(spec, "strategy"), "rollingUpdate");
+        let paused_v, paused_ok = json::as_bool(json::member(spec, "paused"));
+        let is_paused_c = paused_ok && paused_v;
         var dep_extra: u8[>..] = [];
-        if strat_type == "Recreate" || tl_cnt > 1 || has_ml || has_ma || rhl_val >= 0 || tgp_val >= 0 || (ru_n && ru_n.first) {
+        if strat_type == "Recreate" || tl_cnt > 1 || has_ml || has_ma || rhl_val >= 0 || tgp_val >= 0 || (ru_n && ru_n.first) || is_paused_c {
             if c.extra.len > 2 && c.extra[c.extra.len - 1] == '}' {
                 dep_extra.append(c.extra[..c.extra.len - 1]);
             } else {
                 dep_extra.push('{');
+            }
+            if is_paused_c {
+                if dep_extra.len > 1 { dep_extra.push(','); }
+                dep_extra.append("\"paused\":true");
             }
             if strat_type == "Recreate" {
                 if dep_extra.len > 1 { dep_extra.push(','); }
@@ -5906,8 +5794,9 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
        kboot_http::match_route("PATCH", "/apis/apps/v1/namespaces/{ns}/deployments/{name}/scale", req) ||
        kboot_http::match_route("PUT", "/apis/apps/v1/namespaces/{ns}/deployments/{name}", req) ||
        kboot_http::match_route("PATCH", "/apis/apps/v1/namespaces/{ns}/deployments/{name}", req) {
+        let is_scale_req = ends_with(req.path[..], "/scale");
         var id = auth_middleware::AuthIdentity { .. };
-        if !require_access(ctx, db, req, resp, "deployments", id) { return; }
+        if !require_access(ctx, db, req, resp, if is_scale_req { "deployments/scale" } else { "deployments" }, id) { return; }
         let ns = kboot_http::req_param(req, "ns");
         let name = kboot_http::req_param(req, "name");
         let fverr_dp = enterprise_router::check_strict_request_fields(req, req.body[..]);
@@ -5922,7 +5811,7 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         let pperr = api_write::prepare_patch_body(req, cur_doc[..], eff_body, is_jp);
         if kboot_ddd::is_err(pperr) { reply_err(resp, pperr); return; }
         var adm_dep_u: u8[>..] = [];
-        let aderr_u = enterprise_router::evaluate_admission_webhooks(db, ctx.krun, ctx.node_name[..], ctx.relay_secret[..], "deployments", ns, eff_body[..], adm_dep_u, "UPDATE", cur_doc[..]);
+        let aderr_u = enterprise_router::evaluate_admission_webhooks(db, ctx.krun, ctx.node_name[..], ctx.relay_secret[..], "deployments", ns, eff_body[..], adm_dep_u, "UPDATE", cur_doc[..], enterprise_router::er_req_is_dry_run(req));
         if kboot_ddd::is_err(aderr_u) { reply_err(resp, aderr_u); return; }
         let dep_u_in: const u8[:] = if adm_dep_u.len > 2 { adm_dep_u[..] } else { eff_body[..] };
         var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
@@ -5946,7 +5835,7 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         var new_img: u8[>..] = [];
         var new_args: u8[>..] = [];
         var tpl_changed = false;
-        let tmpl = if spec { json::member(spec,"template") } else { null };
+        let tmpl = if !scale && spec { json::member(spec,"template") } else { null };
         let inner = json::member(tmpl,"spec");
         let tmpl_ctrs = json::member(inner,"containers");
         if tmpl_ctrs {
@@ -6009,7 +5898,13 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
             }
             let ru_u_n = if spec { json::member(json::member(spec, "strategy"), "rollingUpdate") } else { null };
             let has_ru_u = ru_u_n && ru_u_n.first;
-            if has_rhl_u || has_tgp_u || has_ru_u || has_ml_u || has_ma_u {
+            let paused_u_n = if spec { json::member(spec, "paused") } else { null };
+            var has_paused_u = false; var paused_uv = false;
+            if paused_u_n {
+                let pv_u, pok_u = json::as_bool(paused_u_n);
+                if pok_u { has_paused_u = true; paused_uv = pv_u; }
+            }
+            if has_rhl_u || has_tgp_u || has_ru_u || has_ml_u || has_ma_u || has_paused_u {
                 var nex_d: u8[>..] = [];
                 nex_d.push('{');
                 var first_ed = true;
@@ -6027,7 +5922,8 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                                (!has_tgp_u || ef.key != "terminationGracePeriodSeconds") &&
                                (!has_ru_u || ef.key != "strategy") &&
                                (!has_ml_u || ef.key != "metaLabels") &&
-                               (!has_ma_u || ef.key != "metaAnnotations") {
+                               (!has_ma_u || ef.key != "metaAnnotations") &&
+                               (!has_paused_u || ef.key != "paused") {
                                 if !first_ed { nex_d.push(','); }
                                 first_ed = false;
                                 json::format_string(nex_d, ef.key); nex_d.push(':');
@@ -6073,6 +5969,11 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                     nex_d.append("\"strategy\":{\"type\":\"RollingUpdate\",\"rollingUpdate\":");
                     generic_store::write_json(ru_u_n, nex_d, 0);
                     nex_d.push('}');
+                }
+                if has_paused_u && paused_uv {
+                    if !first_ed { nex_d.push(','); }
+                    first_ed = false;
+                    nex_d.append("\"paused\":true");
                 }
                 nex_d.push('}');
                 updated.extra = kboot_ddd::clip(nex_d[..], 65535);
@@ -6407,7 +6308,7 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         var pb_json: u8[>..] = [];
         let raw_slice = if decode_k8s_pb_to_json(req.body[..], "ConfigMap", pb_json) { pb_json[..] } else { req.body[..] };
         var adm_body: u8[>..] = [];
-        let aerr = enterprise_router::evaluate_admission_webhooks(db, ctx.krun, ctx.node_name[..], ctx.relay_secret[..], "configmaps", ns, raw_slice, adm_body);
+        let aerr = enterprise_router::evaluate_admission_webhooks(db, ctx.krun, ctx.node_name[..], ctx.relay_secret[..], "configmaps", ns, raw_slice, adm_body, "CREATE", "", enterprise_router::er_req_is_dry_run(req));
         if kboot_ddd::is_err(aerr) { reply_err(resp, aerr); return; }
         var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
         let root, perr = json::parse(adm_body[..], nodes, buf);
@@ -6486,7 +6387,7 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         }
         let cm_in: const u8[:] = if cand_cm.len > 2 { cand_cm[..] } else { eff_body[..] };
         var adm_cm: u8[>..] = [];
-        let acm_err = enterprise_router::evaluate_admission_webhooks(db, ctx.krun, ctx.node_name[..], ctx.relay_secret[..], "configmaps", ns, cm_in, adm_cm, "UPDATE", cur_cm[..]);
+        let acm_err = enterprise_router::evaluate_admission_webhooks(db, ctx.krun, ctx.node_name[..], ctx.relay_secret[..], "configmaps", ns, cm_in, adm_cm, "UPDATE", cur_cm[..], enterprise_router::er_req_is_dry_run(req));
         if kboot_ddd::is_err(acm_err) { reply_err(resp, acm_err); return; }
         var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
         let root, perr = json::parse(adm_cm[..], nodes, buf);
@@ -6530,7 +6431,7 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         }
         let fb_cm = str("{\"metadata\":{\"name\":\"", name, "\"}}");
         var adm_cmd: u8[>..] = [];
-        let acmd_err = enterprise_router::evaluate_admission_webhooks(db, ctx.krun, ctx.node_name[..], ctx.relay_secret[..], "configmaps", ns, if snap_cmj.len > 2 { snap_cmj[..] } else { fb_cm[..] }, adm_cmd, "DELETE");
+        let acmd_err = enterprise_router::evaluate_admission_webhooks(db, ctx.krun, ctx.node_name[..], ctx.relay_secret[..], "configmaps", ns, if snap_cmj.len > 2 { snap_cmj[..] } else { fb_cm[..] }, adm_cmd, "DELETE", "", enterprise_router::er_req_is_dry_run(req));
         if kboot_ddd::is_err(acmd_err) { reply_err(resp, acmd_err); return; }
         let corr = kboot_ddd::correlation_new("user",id.subject[..],ns);
         let err = apiserver_service::cmd_delete_core(db,hub,apiserver_service::CoreResource.ConfigMaps,ns,name,uid[..],version[..],corr);
@@ -6623,8 +6524,12 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         if kboot_ddd::is_err(qerr) { reply_err(resp, qerr); return; }
         var pb_json: u8[>..] = [];
         let body_slice = if decode_k8s_pb_to_json(req.body[..], "Secret", pb_json) { pb_json[..] } else { req.body[..] };
+        var adm_sec: u8[>..] = [];
+        let aerr_s = enterprise_router::evaluate_admission_webhooks(db, ctx.krun, ctx.node_name[..], ctx.relay_secret[..], "secrets", ns, body_slice, adm_sec, "CREATE", "", enterprise_router::er_req_is_dry_run(req));
+        if kboot_ddd::is_err(aerr_s) { reply_err(resp, aerr_s); return; }
+        let sec_in: const u8[:] = if adm_sec.len > 2 { adm_sec[..] } else { body_slice };
         var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
-        let root, perr = json::parse(body_slice, nodes, buf);
+        let root, perr = json::parse(sec_in, nodes, buf);
         if perr.len > 0 { reply_err(resp, kboot_ddd::err_validation("body", perr)); return; }
         var nm_buf: u8[>..] = [];
         if !generic_store::resolve_name(json::member(root, "metadata"), nm_buf) {
@@ -6665,16 +6570,16 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
         if !found { reply_err(resp, kboot_ddd::err_not_found("secret", name)); return; }
         if req.method[..] != "GET" {
+            var cur_sec_doc: u8[>..] = [];
+            k8s_format::format_secret(sec, pt[..], cur_sec_doc);
             var jp_body: u8[>..] = [];
-            let is_jp = req.method[..] == "PATCH" && api_write::is_json_patch_ct(kboot_http::req_header(req, "Content-Type"));
-            if is_jp {
-                var cur_s: u8[>..] = [];
-                k8s_format::format_secret(sec, pt[..], cur_s);
-                if !api_write::apply_json_patch(cur_s[..], req.body[..], jp_body) {
-                    reply_err(resp, kboot_ddd::err_validation("patch", "invalid RFC 6902 json-patch")); return;
-                }
-            }
-            let eff_body = if is_jp { jp_body[..] } else { req.body[..] };
+            var is_jp = false;
+            let p_err = api_write::prepare_patch_body(req, cur_sec_doc[..], jp_body, is_jp);
+            if kboot_ddd::is_err(p_err) { reply_err(resp, p_err); return; }
+            var adm_sec_u: u8[>..] = [];
+            let aerr_su = enterprise_router::evaluate_admission_webhooks(db, ctx.krun, ctx.node_name[..], ctx.relay_secret[..], "secrets", ns, jp_body[..], adm_sec_u, "UPDATE", cur_sec_doc[..], enterprise_router::er_req_is_dry_run(req));
+            if kboot_ddd::is_err(aerr_su) { reply_err(resp, aerr_su); return; }
+            let eff_body: const u8[:] = if adm_sec_u.len > 2 { adm_sec_u[..] } else { jp_body[..] };
             var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
             let root, perr = json::parse(eff_body,nodes,buf);
             if perr.len > 0 { reply_err(resp,kboot_ddd::err_validation("body",perr)); return; }
@@ -6703,6 +6608,10 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
             let we = apiserver_service::cmd_write_secret(db,hub,ns,name,if kind.len > 0 { kind } else { sec.secret_type[..] },data[..],corr,sec,true,want_imm,data_chg);
             if kboot_ddd::is_err(we) { reply_err(resp,we); return; }
             pt.clear(); pt.append(data[..]);
+            var mod_out: u8[>..] = [];
+            k8s_format::format_secret(sec, pt[..], mod_out);
+            kboot_http::resp_json(resp, 200, mod_out[..]);
+            return;
         }
         var out: u8[>..] = [];
         k8s_format::format_secret(sec, pt[..], out);
@@ -6736,6 +6645,9 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         if !api_write::delete_options(req.body[..],uid,version) {
             reply_err(resp,kboot_ddd::err_validation("body","invalid DeleteOptions")); return;
         }
+        var adm_sec_d: u8[>..] = [];
+        let aerr_sd = enterprise_router::evaluate_admission_webhooks(db, ctx.krun, ctx.node_name[..], ctx.relay_secret[..], "secrets", ns, str("{\"metadata\":{\"name\":\"", name, "\"}}")[..], adm_sec_d, "DELETE", "", enterprise_router::er_req_is_dry_run(req));
+        if kboot_ddd::is_err(aerr_sd) { reply_err(resp, aerr_sd); return; }
         let corr = kboot_ddd::correlation_new("user",id.subject[..],ns);
         let err = apiserver_service::cmd_delete_core(db,hub,apiserver_service::CoreResource.Secrets,ns,name,uid[..],version[..],corr);
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
@@ -6805,7 +6717,7 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         var p_ns: u8[>..] = []; var p_raw: u8[>..] = []; var p_sub: u8[>..] = [];
         if match_ns_proxy_path(req.path[..], "pods", p_ns, p_raw, p_sub) {
             var id = auth_middleware::AuthIdentity { .. };
-            if !require_access(ctx, db, req, resp, "pods", id) { return; }
+            if !require_access(ctx, db, req, resp, "pods/proxy", id) { return; }
             if (req.method[..] == "GET" || req.method[..] == "HEAD") && ends_with(req.path[..], "/proxy") {
                 var loc: u8[>..] = [];
                 format(loc, req.path[..], "/");
@@ -6838,7 +6750,7 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         }
         if match_ns_proxy_path(req.path[..], "services", p_ns, p_raw, p_sub) {
             var id = auth_middleware::AuthIdentity { .. };
-            if !require_access(ctx, db, req, resp, "services", id) { return; }
+            if !require_access(ctx, db, req, resp, "services/proxy", id) { return; }
             let pua = kboot_http::req_header(req, "User-Agent");
             if (req.method[..] == "GET" || req.method[..] == "HEAD") && ends_with(req.path[..], "/proxy") &&
                (find(pua, "e2e.test") >= 0 || find(pua, "kubectl") >= 0 || find(pua, "Go-http-client") >= 0) {
@@ -7415,8 +7327,17 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
         for i in items.len {
             if items[i].name[..] == name {
+                var nr_doc: u8[>..] = [];
+                var nr_arr: u8[>..] = [];
+                let has_nr, _ = generic_store::qry_get(db, "_internal/ep-notready", ns, name, nr_doc);
+                if has_nr && nr_doc.len > 2 {
+                    var nrn: json::Node[>..] = []; var nrb: u8[>..] = [];
+                    let nrr, nre = json::parse(nr_doc[..], nrn, nrb);
+                    let nr_f = if nre.len == 0 && nrr { json::member(nrr, "notReadyAddresses") } else { null };
+                    if nr_f { generic_store::write_json(nr_f, nr_arr, 0); }
+                }
                 var out: u8[>..] = [];
-                endpoint_view::format_endpoints(items[i], addresses[..], out);
+                endpoint_view::format_endpoints(items[i], addresses[..], out, nr_arr[..]);
                 kboot_http::resp_json(resp, 200, out[..]);
                 return;
             }

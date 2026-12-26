@@ -61,18 +61,52 @@ fn tolerates_taint(tols: json::Node?, tkey: const u8[:], tval: const u8[:], teff
     return false;
 }
 
+fn container_cpu_mem_req(res: json::Node?, cpu_out: i64&, mem_out: i64&) {
+    cpu_out = 0; mem_out = 0;
+    if !res { return; }
+    let reqs = json::member(res, "requests");
+    let lims = json::member(res, "limits");
+    var cs = if reqs { jstr(reqs, "cpu") } else { "" };
+    if cs.len == 0 && lims { cs = jstr(lims, "cpu"); }
+    if cs.len > 0 { let v = pod_wire::quantity(cs, true); if v > 0 { cpu_out = v; } }
+    var ms = if reqs { jstr(reqs, "memory") } else { "" };
+    if ms.len == 0 && lims { ms = jstr(lims, "memory"); }
+    if ms.len > 0 { let v = pod_wire::quantity(ms, false); if v > 0 { mem_out = v; } }
+}
+
+// Effective Pod requests = max(sum(main + sidecars), max(initContainers)), with requests := limits fallback.
 fn pod_resource_requests(pod_extra: const u8[:], cpu_m_out: i64&, mem_b_out: i64&) {
     cpu_m_out = 0; mem_b_out = 0;
     if pod_extra.len <= 2 || find(pod_extra, "\"resources\"") < 0 { return; }
     var en: json::Node[>..] = []; var eb: u8[>..] = [];
     let ex, err = json::parse(pod_extra, en, eb);
     if err.len > 0 || !ex { return; }
-    let reqs = json::member(json::member(ex, "resources"), "requests");
-    if !reqs { return; }
-    let cs = jstr(reqs, "cpu");
-    if cs.len > 0 { let v = pod_wire::quantity(cs, true); if v > 0 { cpu_m_out = v; } }
-    let ms = jstr(reqs, "memory");
-    if ms.len > 0 { let v = pod_wire::quantity(ms, false); if v > 0 { mem_b_out = v; } }
+    var sum_cpu: i64 = 0; var sum_mem: i64 = 0;
+    container_cpu_mem_req(json::member(ex, "resources"), sum_cpu, sum_mem);
+    let scs = json::member(ex, "sidecars");
+    if scs {
+        var sc .= scs.first;
+        while sc {
+            var c1: i64 = 0; var m1: i64 = 0;
+            container_cpu_mem_req(json::member(sc, "resources"), c1, m1);
+            sum_cpu += c1; sum_mem += m1;
+            sc .= sc.next;
+        }
+    }
+    var max_init_cpu: i64 = 0; var max_init_mem: i64 = 0;
+    let inits = json::member(ex, "initContainers");
+    if inits {
+        var ic .= inits.first;
+        while ic {
+            var c1: i64 = 0; var m1: i64 = 0;
+            container_cpu_mem_req(json::member(ic, "resources"), c1, m1);
+            if c1 > max_init_cpu { max_init_cpu = c1; }
+            if m1 > max_init_mem { max_init_mem = m1; }
+            ic .= ic.next;
+        }
+    }
+    cpu_m_out = if max_init_cpu > sum_cpu { max_init_cpu } else { sum_cpu };
+    mem_b_out = if max_init_mem > sum_mem { max_init_mem } else { sum_mem };
 }
 
 fn node_capacity_cpu_mem(db: const kboot_orm::Db&, node_name: const u8[:], cap_cpu_out: i64&, cap_mem_out: i64&) {
@@ -134,12 +168,7 @@ fn parse_k8s_ext_qty(s: const u8[:], ok_out: bool&) -> i64 {
     return 0;
 }
 
-fn pod_ext_resource_req(pod_extra: const u8[:], res_key: const u8[:]) -> i64 {
-    if pod_extra.len <= 2 || find(pod_extra, res_key) < 0 { return 0; }
-    var en: json::Node[>..] = []; var eb: u8[>..] = [];
-    let ex, err = json::parse(pod_extra, en, eb);
-    if err.len > 0 || !ex { return 0; }
-    let res = json::member(ex, "resources");
+fn container_ext_req(res: json::Node?, res_key: const u8[:]) -> i64 {
     if !res { return 0; }
     var s = jstr(json::member(res, "requests"), res_key);
     if s.len == 0 { s = jstr(json::member(res, "limits"), res_key); }
@@ -149,12 +178,34 @@ fn pod_ext_resource_req(pod_extra: const u8[:], res_key: const u8[:]) -> i64 {
     return if ok && v > 0 { v } else { 0 };
 }
 
-fn pod_requests_any_ext_resource(pod_extra: const u8[:]) -> bool {
-    if pod_extra.len <= 2 || find(pod_extra, "\"resources\"") < 0 { return false; }
+fn pod_ext_resource_req(pod_extra: const u8[:], res_key: const u8[:]) -> i64 {
+    if pod_extra.len <= 2 || find(pod_extra, res_key) < 0 { return 0; }
     var en: json::Node[>..] = []; var eb: u8[>..] = [];
     let ex, err = json::parse(pod_extra, en, eb);
-    if err.len > 0 || !ex { return false; }
-    let res = json::member(ex, "resources");
+    if err.len > 0 || !ex { return 0; }
+    var sum_v = container_ext_req(json::member(ex, "resources"), res_key);
+    let scs = json::member(ex, "sidecars");
+    if scs {
+        var sc .= scs.first;
+        while sc {
+            sum_v += container_ext_req(json::member(sc, "resources"), res_key);
+            sc .= sc.next;
+        }
+    }
+    var max_i: i64 = 0;
+    let inits = json::member(ex, "initContainers");
+    if inits {
+        var ic .= inits.first;
+        while ic {
+            let iv = container_ext_req(json::member(ic, "resources"), res_key);
+            if iv > max_i { max_i = iv; }
+            ic .= ic.next;
+        }
+    }
+    return if max_i > sum_v { max_i } else { sum_v };
+}
+
+fn container_requests_any_ext(res: json::Node?) -> bool {
     if !res { return false; }
     let reqs = json::member(res, "requests");
     if reqs {
@@ -180,6 +231,31 @@ fn pod_requests_any_ext_resource(pod_extra: const u8[:]) -> bool {
                 if vok && v > 0 { return true; }
             }
             f .= f.next;
+        }
+    }
+    return false;
+}
+
+fn pod_requests_any_ext_resource(pod_extra: const u8[:]) -> bool {
+    if pod_extra.len <= 2 || find(pod_extra, "\"resources\"") < 0 { return false; }
+    var en: json::Node[>..] = []; var eb: u8[>..] = [];
+    let ex, err = json::parse(pod_extra, en, eb);
+    if err.len > 0 || !ex { return false; }
+    if container_requests_any_ext(json::member(ex, "resources")) { return true; }
+    let scs = json::member(ex, "sidecars");
+    if scs {
+        var sc .= scs.first;
+        while sc {
+            if container_requests_any_ext(json::member(sc, "resources")) { return true; }
+            sc .= sc.next;
+        }
+    }
+    let inits = json::member(ex, "initContainers");
+    if inits {
+        var ic .= inits.first;
+        while ic {
+            if container_requests_any_ext(json::member(ic, "resources")) { return true; }
+            ic .= ic.next;
         }
     }
     return false;
@@ -848,8 +924,42 @@ fn node_has_hostport_conflict(node_name: const u8[:], pods: const workload_ctx::
     return node_has_hostport_conflict_skip(node_name, pods, candidate_extra, empty[..]);
 }
 
+// Unschedulable pod backoff cache (fixed-size buffer: zero shrink, auto-invalidated on any RV change).
+var g_sched_cache_rv: i64 = -1;
+var g_sched_backoff_ids: u8[..63][128] = [""; 128];
+var g_sched_backoff_until: i64[128] = [0; 128];
+var g_sched_backoff_len: i64 = 0;
+
+fn sched_backoff_active(pod_id: const u8[:], now_ms: i64) -> bool {
+    for i in g_sched_backoff_len {
+        if g_sched_backoff_ids[i][..] == pod_id {
+            return g_sched_backoff_until[i] > now_ms;
+        }
+    }
+    return false;
+}
+
+fn sched_backoff_mark(pod_id: const u8[:], now_ms: i64) {
+    for i in g_sched_backoff_len {
+        if g_sched_backoff_ids[i][..] == pod_id {
+            g_sched_backoff_until[i] = now_ms + 1500;
+            return;
+        }
+    }
+    if g_sched_backoff_len < 128 {
+        g_sched_backoff_ids[g_sched_backoff_len] = kboot_ddd::clip(pod_id, 63);
+        g_sched_backoff_until[g_sched_backoff_len] = now_ms + 1500;
+        g_sched_backoff_len += 1;
+    }
+}
+
 fn schedule_pending_pods_local(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                                local_node: const u8[:], now_ms: i64) -> i64 {
+    let cur_rv = schema::current_rv(db);
+    if cur_rv != g_sched_cache_rv {
+        g_sched_cache_rv = cur_rv;
+        g_sched_backoff_len = 0;
+    }
     var nodes: cluster_ctx::NodeAggregate[>..] = [];
     if kboot_ddd::is_err(apiserver_service::qry_list_nodes(db, nodes)) || nodes.len == 0 {
         return 0;
@@ -871,7 +981,8 @@ fn schedule_pending_pods_local(db: const kboot_orm::Db&, hub: kboot_realtime::Wa
     var pending_pri: i64[>..] = [];
     var pcs: enterprise_service::PriorityClassRecord[>..] = [];
     for pi in pods.len {
-        if pods[pi].phase[..] == "Pending" && pods[pi].deletion_timestamp_ms == 0 && pods[pi].node_name.len == 0 {
+        if pods[pi].phase[..] == "Pending" && pods[pi].deletion_timestamp_ms == 0 && pods[pi].node_name.len == 0 &&
+           !sched_backoff_active(pods[pi].meta.id[..], now_ms) {
             if pending_idx.len == 0 { let _ = enterprise_service::qry_list_priority_classes(db, pcs); }
             pending_idx.push(pi);
             pending_pri.push(pod_priority_value(pods[pi].extra[..], pcs[..]));
@@ -944,6 +1055,7 @@ fn schedule_pending_pods_local(db: const kboot_orm::Db&, hub: kboot_realtime::Wa
                 "0/2 nodes are available: 2 node(s) didn't match Pod's node affinity/selector."
             };
             enterprise_service::emit_k8s_event_once(db, pod.ns[..], "Pod", pod.name[..], "FailedScheduling", fail_msg, "Warning", pod.meta.id[..]);
+            sched_backoff_mark(pod.meta.id[..], now_ms);
             continue;
         }
         let best_load = loads[best_idx];
@@ -952,10 +1064,38 @@ fn schedule_pending_pods_local(db: const kboot_orm::Db&, hub: kboot_realtime::Wa
         let serr = workload_ctx::pod_schedule(pod, nodes[best_idx], best_load, now_ms, events, corr);
         if kboot_ddd::is_err(serr) { continue; }
 
-        if kboot_ddd::is_err(kboot_orm::db_begin(db)) { continue; }
+        let own_tx, eb = schema::tx_begin(db);
+        if kboot_ddd::is_err(eb) { continue; }
+
+        // Linearizable admission re-check inside BEGIN IMMEDIATE writer lock: prevents concurrent
+        // /k3s/reconcile + bg-thread oversubscription of CPU, memory, GPU, hostPort, and pod anti-affinity.
+        var tx_pods: workload_ctx::PodAggregate[>..] = [];
+        if kboot_ddd::is_err(apiserver_service::qry_list_pods(db, "", tx_pods)) {
+            schema::tx_rollback(db, own_tx);
+            continue;
+        }
+        var tx_cpu: i64 = 0; var tx_mem: i64 = 0;
+        for tpi in tx_pods.len {
+            let tp = tx_pods[tpi];
+            if tp.deletion_timestamp_ms > 0 || tp.node_name[..] != nodes[best_idx].name[..] ||
+               tp.phase[..] == "Succeeded" || tp.phase[..] == "Failed" { continue; }
+            var tc: i64 = 0; var tm: i64 = 0;
+            pod_resource_requests(tp.extra[..], tc, tm);
+            tx_cpu += tc; tx_mem += tm;
+        }
+        var tx_cap_cpu: i64 = 0; var tx_cap_mem: i64 = 0;
+        node_capacity_cpu_mem(db, nodes[best_idx].name[..], tx_cap_cpu, tx_cap_mem);
+        var tx_no_skip: i64[>..] = [];
+        if !pod_fits_resources(tx_cpu, req_cpu, tx_cap_cpu, tx_mem, req_mem, tx_cap_mem) ||
+           !node_fits_extended_resources(db, nodes[best_idx].name[..], tx_pods[..], pod.extra[..], tx_no_skip[..]) ||
+           node_has_hostport_conflict(nodes[best_idx].name[..], tx_pods[..], pod.extra[..]) ||
+           !node_matches_pod_affinity_and_spread(nodes[..], best_idx, tx_pods[..], pod.extra[..], pod.ns[..]) {
+            schema::tx_rollback(db, own_tx);
+            continue;
+        }
 
         let rv, rerr = schema::next_rv(db);
-        if kboot_ddd::is_err(rerr) { let _ = kboot_orm::db_rollback(db); continue; }
+        if kboot_ddd::is_err(rerr) { schema::tx_rollback(db, own_tx); continue; }
 
         let _ = kboot_orm::sqlite_bind_text(stmt, 1, pod.node_name[..]);
         let _ = kboot_orm::sqlite_bind_text(stmt, 2, pod.message[..]);
@@ -969,13 +1109,13 @@ fn schedule_pending_pods_local(db: const kboot_orm::Db&, hub: kboot_realtime::Wa
         let rc = kboot_orm::sqlite_step(stmt);
         let _ = kboot_orm::sqlite_reset(stmt);
         if rc != kboot_orm::SQLITE_DONE || kboot_orm::sqlite_changes(db.handle) == 0 {
-            let _ = kboot_orm::db_rollback(db);
+            schema::tx_rollback(db, own_tx);
             continue;
         }
-        if !kboot_ddd::is_err(apiserver_service::commit_uow(db, events, hub, "pods")) {
+        if !kboot_ddd::is_err(apiserver_service::commit_uow(db, events, hub, "pods", own_tx)) {
             loads[best_idx] += 1;
-            used_cpu[best_idx] += req_cpu;
-            used_mem[best_idx] += req_mem;
+            used_cpu[best_idx] = tx_cpu + req_cpu;
+            used_mem[best_idx] = tx_mem + req_mem;
             pods[pi].phase = "Scheduled";
             pods[pi].node_name = nodes[best_idx].name;
             scheduled_count += 1;

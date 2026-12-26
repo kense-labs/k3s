@@ -92,3 +92,24 @@ fn raft_log_commit_safe(log_idx: i64, commit_idx: i64, applied_idx: i64, has_quo
     if !has_quorum || log_idx < 0 || commit_idx < 0 || applied_idx < 0 { return false; }
     return commit_idx <= log_idx && applied_idx <= commit_idx;
 }
+
+// Leader lease fencing: a Raft leader may execute controller/scheduler work or serve
+// linearizable lease reads only while holding an active quorum lease strictly before expiry.
+fn leader_lease_active(is_leader: bool, now_ms: i64, lease_until_ms: i64) -> bool
+    ensures active_only_when_leader_and_unexpired: result == (is_leader && now_ms >= 0 && lease_until_ms > now_ms)
+{
+    return is_leader && now_ms >= 0 && lease_until_ms > now_ms;
+}
+
+// Two-phase Raft follower commit rule: follower commit_index advances monotonically,
+// never exceeds its locally staged durable entry, and never exceeds leader_commit.
+fn raft_follower_commit_bound(staged_idx: i64, leader_commit: i64, current_commit: i64) -> i64
+    requires valid: staged_idx >= 0 && leader_commit >= 0 && current_commit >= 0 && current_commit <= staged_idx
+    ensures monotonic: result >= current_commit
+    ensures bounded_by_staged: result <= staged_idx
+    ensures bounded_by_leader: leader_commit < current_commit || result <= leader_commit
+{
+    if leader_commit <= current_commit { return current_commit; }
+    if leader_commit > staged_idx { return staged_idx; }
+    return leader_commit;
+}

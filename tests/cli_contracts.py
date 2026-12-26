@@ -66,8 +66,8 @@ def large_rotation(root, conn, path, headers):
             row = db.execute(query).fetchone()
             assert row[:-1] == initial[:-1], action
             assert row[-1] != initial[-1], action
-            assert row[-1].startswith("k3s:plain:v1:" if action == "disable" else "k3s:enc:v1:")
-            marker = base64.b64decode(payload)[:64]
+            assert row[-1].startswith("k3s:plain:v1:" if action == "disable" else "k3s:enc:v2:")
+            marker = payload[:64].encode()
             if action == "disable":
                 # Force the old page into the main file while the server is live.
                 assert db.execute("PRAGMA wal_checkpoint(FULL)").fetchone()[0] == 0
@@ -88,7 +88,7 @@ def large_rotation(root, conn, path, headers):
             assert b"secrets-encryption enabled" not in result.stdout
         finally:
             db.rollback()
-        assert db.execute(query).fetchone()[-1].startswith("k3s:enc:v1:")
+        assert db.execute(query).fetchone()[-1].startswith("k3s:enc:v2:")
         run(root,"secrets-encrypt","enable","--data-dir",root)
         for name in ("state.db","state.db-wal"):
             file = root/name
@@ -679,26 +679,42 @@ def corrupt_rotation(root, db):
     original = db.execute(state).fetchall()
     ident, blob = db.execute("SELECT id,encrypted_blob FROM k3s_secrets ORDER BY id DESC LIMIT 1").fetchone()
     prefix = "k3s:enc:v1:"
-    assert blob.startswith(prefix)
+    assert blob.startswith(("k3s:enc:v2:", "k3s:enc:v1:"))
     key = hashlib.sha256(b"k3s-mac-v1:" + credentials(root)[2].encode()).digest()
 
-    # Sign malformed fields with the disposable database key to exercise decoding
+    # Sign malformed v1 fields with the disposable database key to exercise decoding
     # after authentication, independently of the implementation under test.
     def signed(fields):
         body = prefix + fields
         return body + ":" + hmac.digest(key, body.encode(), "sha256").hex()
 
-    assert signed(blob[len(prefix):].rsplit(":",1)[0]) == blob
-    cases = [
-        ("damaged", "missing k3s:enc:v1"),
-        (prefix+"k1", "malformed secret envelope"),
-        (blob[:-1], "secret MAC length invalid"),
-        (blob[:-1]+("1" if blob[-1]=="0" else "0"), "secret MAC authentication failed"),
-        (signed("!:00:00"), "invalid key_id in envelope"),
-        (signed("k1:00:00"), "invalid nonce or ciphertext hex"),
-        (signed("k1:"+"z"*32+":00"), "invalid nonce hex"),
-        (signed("k1:"+"0"*32+":zz"), "invalid ciphertext hex"),
-    ]
+    if blob.startswith("k3s:enc:v1:"):
+        assert signed(blob[len(prefix):].rsplit(":",1)[0]) == blob
+        cases = [
+            ("damaged", "missing k3s:enc:v1"),
+            (prefix+"k1", "malformed secret envelope"),
+            (blob[:-1], "secret MAC length invalid"),
+            (blob[:-1]+("1" if blob[-1]=="0" else "0"), "secret MAC authentication failed"),
+            (signed("!:00:00"), "invalid key_id in envelope"),
+            (signed("k1:00:00"), "invalid nonce or ciphertext hex"),
+            (signed("k1:"+"z"*32+":00"), "invalid nonce hex"),
+            (signed("k1:"+"0"*32+":zz"), "invalid ciphertext hex"),
+        ]
+    else:
+        cases = [
+            ("damaged", "missing k3s:enc:v1"),
+            ("k3s:enc:v2:k1", "invalid key_id in v2 envelope"),
+            ("k3s:enc:v2:!:00:00", "invalid key_id in v2 envelope"),
+            ("k3s:enc:v2:k1:00:00", "invalid v2 nonce or AEAD payload hex"),
+            ("k3s:enc:v2:k1:"+"z"*24+":"+"0"*32, "invalid v2 nonce hex"),
+            ("k3s:enc:v2:k1:"+"0"*24+":"+"z"*32, "invalid v2 AEAD ciphertext hex"),
+            (blob[:-1], "invalid v2 nonce or AEAD payload hex"),
+            (blob[:-1]+("1" if blob[-1]=="0" else "0"), "secret AEAD+AAD authentication failed"),
+            (signed("!:00:00"), "invalid key_id in envelope"),
+            (signed("k1:00:00"), "invalid nonce or ciphertext hex"),
+            (signed("k1:"+"z"*32+":00"), "invalid nonce hex"),
+            (signed("k1:"+"0"*32+":zz"), "invalid ciphertext hex"),
+        ]
     update = "UPDATE k3s_secrets SET encrypted_blob=? WHERE id=?"
     try:
         for damaged, error in cases:

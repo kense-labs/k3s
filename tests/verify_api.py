@@ -86,7 +86,7 @@ def tls_growth():
     """Prove bounded growth for one listener step with up to two accepts."""
     source = (ROOT / "cli.k").read_text()
     listener = source.split("thread_fn accept_https_thread(", 1)[1].split("\n}", 1)[0]
-    require(listener, "initial: i64) { var pending: i64 = 0; var requested: i64 = initial;")
+    require(listener, "initial: i64) { let max_w = configured_max_workers(); var pending: i64 = 0; var requested: i64 = initial;")
     require(source, "tls_pool_task(overlay_pool.active, https_fd, sup_fd, tls_ch, grow,")
     require(source, "var target = cluster_ctx::initial_tls_workers(managed);")
     require(source, """if !cluster_ctx::tls_workers_ready(target, count, ready) { fail_tls_pool(); return; }
@@ -126,7 +126,7 @@ def tls_growth():
             await handle_tls_connection(fd, sctx, db, srv_der, srv_key, ca_der, extra_chain_der, prev_ca_der);
             fd = -1;
             let _ = channel::try_send<i64>(done, 1);
-            trim_managed_worker(sctx.krun.socket_path.len > 0);
+            trim_worker_conn(db, sctx.krun.socket_path.len > 0);
         }""")
     activation = """
 (set-logic QF_LIA)
@@ -158,76 +158,72 @@ def tls_growth():
     check(base)
     check(base.replace("managed 16 2", "managed 15 2"), "sat")
     check(base.replace("managed 16 2", "managed 16 3"), "sat")
-    require(listener, """if requested < 16 && requested < pending {
-        let target = if pending > 16 { 16 } else { pending };
+    require(source, "fn configured_max_workers() -> i64 {")
+    require(source, "if ok && v >= 1 { return if v > 64 { 64 } else { v }; }")
+    require(listener, """if requested < max_w && requested < pending {
+        let target = if pending > max_w { max_w } else { pending };
         if channel::try_send<i64>(grow, target) == 1 { requested = target; }
     }""")
-    require(source, "let grow = channel::open<i64>(16);")
-    require(source, "var workers: i64[16] = [0; 16];")
-    require(source, "while count < target && count < 16 && !is_cancelled() {")
+    require(source, "let grow = channel::open<i64>(64);")
+    require(source, "var workers: i64[>..] = [];")
+    require(source, "while count < target && count < max_w && !is_cancelled() {")
     if listener.count("pending += 1;") != 2:
         raise ValueError("review the listener count")
-    # At most one request per increase. Even if the manager has not yet
-    # consumed any requests, an increase always has a free channel slot.
+    # At most one request per increase across any configured max_w in [1, 64].
+    # Even if the manager has not yet consumed any requests, an increase always
+    # has a free slot in the 64-entry grow channel.
     model = """
 (set-logic QF_LIA)
+(declare-const max_w Int)
 (declare-const requested Int)
 (declare-const queued Int)
 (declare-const pending Int)
-(assert (and (<= 2 requested) (<= requested 16) (>= pending 0)
-             (<= 0 queued) (<= queued (- requested 2))))
-(define-fun grow () Bool (and (< requested 16) (< requested pending)))
-(define-fun target () Int (ite (> pending 16) 16 pending))
+(assert (and (<= 1 max_w) (<= max_w 64)
+             (<= 1 requested) (<= requested max_w) (>= pending 0)
+             (<= 0 queued) (<= queued (- requested 1))))
+(define-fun grow () Bool (and (< requested max_w) (< requested pending)))
+(define-fun target () Int (ite (> pending max_w) max_w pending))
 (define-fun next () Int (ite grow target requested))
 (define-fun after () Int (ite grow (+ queued 1) queued))
-(assert (or (> next 16) (< next requested) (> after 16)
-            (> after (- next 2)) (and grow (<= next requested))))
+(assert (or (> next max_w) (> next 64) (< next requested) (> after 64)
+            (> after (- next 1)) (and grow (<= next requested))))
 """
     check(model)
-    check(model.replace("16 pending)", "17 pending)"), "sat")
+    check(model.replace("max_w pending)", "(+ max_w 1) pending)"), "sat")
     check(model.replace("(< requested pending)", "(<= requested pending)"), "sat")
     check(model.replace("(+ queued 1)", "(+ queued 2)"), "sat")
 
 
 def pool_capacity(source):
-    """Model one serialized allocation for every possible active-slot bitmap."""
-    require(source, "let ORM_POOL_CAP: i64 = 32;")
-    require(source, """fn available_slot_locked() -> i64 {
-        for i in g_orm_pool.len {
-            if !g_orm_pool[i].active { return i; }
-        }
-        if g_orm_pool.len >= ORM_POOL_CAP { return -1; }
-        g_orm_pool.push(SqliteConnSlot { .. });
-        return g_orm_pool.len - 1;
-    }""")
+    """Model one serialized allocation for every possible static 256-slot active bitmap."""
+    require(source, "let ORM_POOL_CAP: i64 = 256;")
+    require(source, "var g_orm_pool: SqliteConnSlot[256] = [SqliteConnSlot { .. }; 256];")
+    require(source, """for i in ORM_POOL_CAP {
+        if !g_orm_pool[i].active {""")
     require(source, """fn orm_conn_active(db_h: u64) -> bool {
-        if db_h == 0 || db_h > (g_orm_pool.len as u64) { return false; }
+        if db_h == 0 || db_h > (ORM_POOL_CAP as u64) { return false; }
         return g_orm_pool[(db_h - 1) as i64].active;
     }""")
-    if source.count("let slot_idx = available_slot_locked();") != 2:
+    if source.count("for i in ORM_POOL_CAP {") < 2:
         raise ValueError("review SQLite and PostgreSQL pool allocation")
-    # Unroll the first-free scan. Bits above the allocated prefix are ignored.
-    active = [f"(and (< {i} n) a{i})" for i in range(32)]
-    scan = "(ite (< n 32) n (- 1))"
-    for i in reversed(range(32)):
-        scan = f"(ite (and (< {i} n) (not a{i})) {i} {scan})"
-    model = """
-(set-logic QF_LIA)
-(declare-const n Int)
-(assert (and (<= 0 n) (<= n 32)))
-""" + "".join(f"(declare-const a{i} Bool)\n" for i in range(32))
+    # Model the fixed-capacity first-free scan for all 256 slots.
+    cap = 256
+    active = [f"a{i}" for i in range(cap)]
+    scan = "(- 1)"
+    for i in reversed(range(cap)):
+        scan = f"(ite (not a{i}) {i} {scan})"
+    model = "(set-logic QF_LIA)\n" + "".join(f"(declare-const a{i} Bool)\n" for i in range(cap))
     model += f"""
 (define-fun slot () Int {scan})
-(define-fun size () Int (ite (= slot n) (+ n 1) n))
 (define-fun full () Bool (and {' '.join(active)}))
-(define-fun collision () Bool (or {' '.join(f'(and (= slot {i}) {a})' for i,a in enumerate(active))}))
-(assert (or (not (= (< slot 0) full)) collision (> size 32) (< size n)
-            (and (>= slot 0) (>= slot size))))
+(define-fun collision () Bool (or {' '.join(f'(and (= slot {i}) a{i})' for i in range(cap))}))
+(assert (or (not (= (< slot 0) full)) collision
+            (and (>= slot 0) (>= slot {cap}))))
 """
     check(model)
-    check(model.replace("(< n 32)", "(<= n 32)"), "sat")
     check(model.replace("(not a0)", "a0"), "sat")
-    check(model.replace("(+ n 1)", "n"), "sat")
+    check(model.replace("(- 1)", str(cap)), "sat")
+    check(model.replace(f"(not a{cap - 1}) {cap - 1}", f"false {cap - 1}"), "sat")
 
 
 def node_capacity():
@@ -262,7 +258,11 @@ def node_capacity():
                     "if kboot_ddd::is_err(count_err) { return count_err; }"
                     "let binding = workload_ctx::pod_schedule(pod,current,load,kboot_ddd::now_ms(),events,corr);"
                     "if kboot_ddd::is_err(binding) { return binding; }")
-    if not create.index("db_begin(db)") < create.index("qry_count_node_pods") < create.index("INSERT INTO k3s_pods"):
+    schema_src = (src/"infrastructure/schema.k").read_text()
+    require(schema_src, "fn tx_begin(db: const kboot_orm::Db&) -> bool, kboot_ddd::DomainError {"
+                        "if db.driver[..] == \"postgres\" || kboot_orm::orm_in_autocommit(db.handle) {"
+                        "return true, kboot_orm::db_begin(db);")
+    if not create.index("tx_begin(db)") < create.index("qry_count_node_pods") < create.index("INSERT INTO k3s_pods"):
         raise ValueError("DaemonSet binding must read capacity inside the write transaction")
     require((src/"domain/workload_ctx.k").read_text(),
             "let ns_ok = cluster_ctx::spec_node_schedulable(node, active_pods_on_node, now_ms);"

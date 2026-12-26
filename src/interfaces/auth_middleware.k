@@ -44,7 +44,35 @@ fn is_bootstrap_token_part(s: const u8[:]) -> bool {
     return true;
 }
 
-fn verify_bootstrap_secret(db: const kboot_orm::Db&, tok: const u8[:], id_out: u8[>..]&) -> bool {
+fn parse_rfc3339_utc_sec(ts: const u8[:], out_sec: i64&) -> bool {
+    // Expect YYYY-MM-DDTHH:MM:SSZ (minimum 20 chars)
+    if ts.len < 20 || ts[4] != '-' || ts[7] != '-' || (ts[10] != 'T' && ts[10] != 't') || ts[13] != ':' || ts[16] != ':' { return false; }
+    let yr, ok1 = parse_int(ts[0..4]);
+    let mo, ok2 = parse_int(ts[5..7]);
+    let dy, ok3 = parse_int(ts[8..10]);
+    let hr, ok4 = parse_int(ts[11..13]);
+    let mn, ok5 = parse_int(ts[14..16]);
+    let sc, ok6 = parse_int(ts[17..19]);
+    if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 || !ok6 || yr < 1970 || mo < 1 || mo > 12 || dy < 1 || dy > 31 || hr < 0 || hr > 23 || mn < 0 || mn > 59 || sc < 0 || sc > 60 {
+        return false;
+    }
+    var days: i64 = 0;
+    for y in 1970..yr {
+        let leap = (y % 4 == 0 && (y % 100 != 0 || y % 400 == 0));
+        days += if leap { 366 } else { 365 };
+    }
+    let mdays: i64[12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let cur_leap = (yr % 4 == 0 && (yr % 100 != 0 || yr % 400 == 0));
+    for m in 1..mo {
+        days += mdays[m - 1];
+        if m == 2 && cur_leap { days += 1; }
+    }
+    days += dy - 1;
+    out_sec = days * 86400 + hr * 3600 + mn * 60 + sc;
+    return true;
+}
+
+fn verify_bootstrap_secret(db: const kboot_orm::Db&, tok: const u8[:], now_sec: i64, id_out: u8[>..]&) -> bool {
     if tok.len != 23 || tok[6] != '.' { return false; }
     let tid = tok[0..6];
     let tsec = tok[7..23];
@@ -56,10 +84,23 @@ fn verify_bootstrap_secret(db: const kboot_orm::Db&, tok: const u8[:], id_out: u
     var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
     let root, perr = json::parse(plain[..], nodes, buf);
     if perr.len > 0 || !root { return false; }
-    let sid, ok1 = json::as_string(json::member(root, "token-id"));
-    let ssec, ok2 = json::as_string(json::member(root, "token-secret"));
-    let auth, ok3 = json::as_string(json::member(root, "usage-bootstrap-authentication"));
-    if !ok1 || !ok2 || !ok3 || sid != tid || auth != "true" || !ct_str_eq(ssec, tsec) { return false; }
+    let is_b64 = apiserver_service::secret_plain_is_b64(plain[..]);
+    let sid_raw, ok1 = json::as_string(json::member(root, "token-id"));
+    let ssec_raw, ok2 = json::as_string(json::member(root, "token-secret"));
+    let auth_raw, ok3 = json::as_string(json::member(root, "usage-bootstrap-authentication"));
+    var sid: u8[>..] = []; var ssec: u8[>..] = []; var auth: u8[>..] = [];
+    if !ok1 || !ok2 || !ok3 ||
+       !apiserver_service::decode_secret_map_value(is_b64, sid_raw, sid) ||
+       !apiserver_service::decode_secret_map_value(is_b64, ssec_raw, ssec) ||
+       !apiserver_service::decode_secret_map_value(is_b64, auth_raw, auth) ||
+       sid[..] != tid || auth[..] != "true" || !ct_str_eq(ssec[..], tsec) { return false; }
+    let exp_raw, has_exp = json::as_string(json::member(root, "expiration"));
+    if has_exp && exp_raw.len > 0 {
+        var exp_s: u8[>..] = [];
+        if !apiserver_service::decode_secret_map_value(is_b64, exp_raw, exp_s) { return false; }
+        var exp_sec: i64 = 0;
+        if exp_s.len > 0 && (!parse_rfc3339_utc_sec(exp_s[..], exp_sec) || exp_sec <= now_sec) { return false; }
+    }
     id_out.clear(); id_out.append(tid);
     return true;
 }
@@ -77,7 +118,7 @@ fn authenticate_full(db: const kboot_orm::Db&, req: const kboot_http::RequestSyn
                 var mid = AuthIdentity {
                     authenticated: true,
                     subject: kboot_ddd::clip(cn, 127),
-                    role: kboot_ddd::clip(if org.len > 0 { org } else { "viewer" }, 63),
+                    role: kboot_ddd::clip(org, 63),
                     method: "mtls",
                 };
                 apply_impersonation(db, req, mid);
@@ -103,7 +144,7 @@ fn authenticate_full(db: const kboot_orm::Db&, req: const kboot_http::RequestSyn
                 var fmid = AuthIdentity {
                     authenticated: true,
                     subject: kboot_ddd::clip(fcn, 127),
-                    role: kboot_ddd::clip(if forg.len > 0 { forg } else { "viewer" }, 63),
+                    role: kboot_ddd::clip(forg, 63),
                     method: "mtls",
                 };
                 apply_impersonation(db, req, fmid);
@@ -139,7 +180,7 @@ fn authenticate_full(db: const kboot_orm::Db&, req: const kboot_http::RequestSyn
     }
     // 3b. Kubernetes Bootstrap Token Secret (`kube-system/bootstrap-token-<id>`, type `bootstrap.kubernetes.io/token`)
     var btid: u8[>..] = [];
-    if verify_bootstrap_secret(db, tok, btid) {
+    if verify_bootstrap_secret(db, tok, now_sec, btid) {
         return AuthIdentity {
             authenticated: true,
             subject: kboot_ddd::clip(str("system:bootstrap:", btid[..])[..], 127),
@@ -154,16 +195,43 @@ fn authenticate_full(db: const kboot_orm::Db&, req: const kboot_http::RequestSyn
             var nodes: json::Node[>..] = [];
             var buf: u8[>..] = [];
             let root, err = json::parse(claims[..], nodes, buf);
-            if err.len == 0 {
+            if err.len == 0 && root {
+                let exp_v, has_exp = json::as_i64(json::member(root, "exp"));
+                if !has_exp || exp_v <= now_sec { return AuthIdentity { .. }; }
                 let sub, _ = json::as_string(json::member(root, "sub"));
                 let role, _ = json::as_string(json::member(root, "role"));
-                if pod_identity::field(root,"iss") == "k3s/pod" && !pod_identity::valid_token(db,root) {
+                let iss = pod_identity::field(root, "iss");
+                if iss == "k3s/pod" && !pod_identity::valid_token(db,root) {
                     return AuthIdentity { .. };
+                }
+                if iss == "k8s/sa" {
+                    // Verify ServiceAccount (and optional bound Pod UID) still exists to enforce revocation on deletion.
+                    let sa_ns = pod_identity::field(root, "ns");
+                    if sa_ns.len == 0 || !starts_with(sub, "system:serviceaccount:") { return AuthIdentity { .. }; }
+                    let pfx = str("system:serviceaccount:", sa_ns, ":");
+                    if !starts_with(sub, pfx[..]) || sub.len <= pfx.len { return AuthIdentity { .. }; }
+                    let sa_nm = sub[pfx.len..];
+                    let st_sa, es = kboot_orm::db_prepare(db, "SELECT 1 FROM k3s_service_accounts WHERE namespace=? AND name=?");
+                    if kboot_ddd::is_err(es) { return AuthIdentity { .. }; }
+                    let _ = kboot_orm::sqlite_bind_text(st_sa, 1, sa_ns);
+                    let _ = kboot_orm::sqlite_bind_text(st_sa, 2, sa_nm);
+                    let sa_ok = kboot_orm::sqlite_step(st_sa) == kboot_orm::SQLITE_ROW;
+                    kboot_orm::sqlite_finalize(st_sa);
+                    if !sa_ok { return AuthIdentity { .. }; }
+                    let bound_pu = pod_identity::field(root, "pu");
+                    if bound_pu.len > 0 {
+                        let st_p, ep = kboot_orm::db_prepare(db, "SELECT 1 FROM k3s_pods WHERE id=? AND deletion_timestamp_ms=0");
+                        if kboot_ddd::is_err(ep) { return AuthIdentity { .. }; }
+                        let _ = kboot_orm::sqlite_bind_text(st_p, 1, bound_pu);
+                        let p_ok = kboot_orm::sqlite_step(st_p) == kboot_orm::SQLITE_ROW;
+                        kboot_orm::sqlite_finalize(st_p);
+                        if !p_ok { return AuthIdentity { .. }; }
+                    }
                 }
                 var jid = AuthIdentity {
                     authenticated: true,
                     subject: kboot_ddd::clip(if sub.len > 0 { sub } else { "jwt-user" }, 127),
-                    role: kboot_ddd::clip(if role.len > 0 { role } else { "viewer" }, 63),
+                    role: kboot_ddd::clip(role, 63),
                     method: "jwt",
                 };
                 apply_impersonation(db, req, jid);

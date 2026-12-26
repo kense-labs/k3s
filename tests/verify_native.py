@@ -74,6 +74,15 @@ SCOPES = {
     "enterprise_ctx::ingress_path_matches": ("ingress_path_match", ("exact_only_equal", "prefix_requires_eq", "prefix_boundary")),
     "config_ctx::secret_aad_matches": ("secret_aad_gate", ("v2_requires_all", "v1_legacy_compat", "exact_aad")),
     "raft_ctx::raft_log_commit_safe": ("raft_log_single_db", ("requires_quorum", "commit_within_log", "applied_within_commit")),
+    "workload_ctx::host_path_overlap_gate": ("host_path_overlap", ("symmetric", "blocks_descendant", "blocks_ancestor")),
+    "enterprise_ctx::rbac_non_resource_gate": ("rbac_non_resource", ("resource_never_nru", "exact")),
+    "enterprise_ctx::cel_not_safe": ("cel_not_safe", ("fail_closed_err", "fail_closed_budget", "exact")),
+    "enterprise_ctx::netpol_pod_selector_same_ns": ("netpol_same_ns", ("same_ns_required", "exact")),
+    "cluster_ctx::relay_op_allowed": ("relay_op_allowed", ("admin_only", "peer_data_ok")),
+    "raft_ctx::leader_lease_active": ("leader_lease_active", ("active_only_when_leader_and_unexpired",)),
+    "raft_ctx::raft_follower_commit_bound": ("raft_follower_commit_bound", ("monotonic", "bounded_by_staged", "bounded_by_leader")),
+    "workload_ctx::deployment_rollout_budget": ("deployment_rollout_budget", ("non_negative", "bounded_stale", "zero_unavail_single", "recreate_full")),
+    "workload_ctx::statefulset_scaledown_unready_excess": ("statefulset_scaledown_unready_excess", ("terminating_blocks", "excess_allowed", "lower_requires_ready")),
 }
 
 

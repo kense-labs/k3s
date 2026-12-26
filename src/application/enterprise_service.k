@@ -18,6 +18,7 @@ import src.domain.workload_ctx;
 import src.domain.enterprise_ctx;
 import src.infrastructure.schema;
 import src.infrastructure.network_policy_store;
+import src.infrastructure.pod_wire;
 import src.infrastructure.secret_cipher;
 import src.infrastructure.tls_pki;
 import src.application.apiserver_service;
@@ -237,6 +238,7 @@ fn cmd_create_join_token(db: const kboot_orm::Db&, explicit_tok: const u8[:],
     let rc = kboot_orm::sqlite_step(stmt);
     kboot_orm::sqlite_finalize(stmt);
     if rc != kboot_orm::SQLITE_DONE { return kboot_ddd::err_conflict("token_exists", "join token already exists"); }
+    let _, _ = schema::next_rv(db);
     raw_token_out.clear();
     raw_token_out.append(raw[..]);
     return kboot_ddd::ok_err();
@@ -287,6 +289,7 @@ fn cmd_delete_join_token(db: const kboot_orm::Db&, token_or_id: const u8[:], del
     kboot_orm::sqlite_finalize(stmt);
     if rc != kboot_orm::SQLITE_DONE { return kboot_ddd::err_infra("token_delete", "failed deleting token"); }
     if kboot_orm::sqlite_changes(db.handle) == 0 { return kboot_ddd::err_not_found("token", want_id); }
+    let _, _ = schema::next_rv(db);
     deleted_id_out.append(want_id);
     return kboot_ddd::ok_err();
 }
@@ -343,7 +346,7 @@ fn cmd_create_role(db: const kboot_orm::Db&, cluster_scoped: bool, ns: const u8[
     let vcsv: const u8[:] = if verbs_csv.len > 0 { verbs_csv } else { "get,list" };
     let rcsv: const u8[:] = if resources_csv.len > 0 { resources_csv } else { "pods" };
     let ljs: const u8[:] = if labels_json.len > 0 { labels_json } else { "{}" };
-    let stmt, perr = kboot_orm::db_prepare(db, "INSERT OR REPLACE INTO k3s_roles (id, cluster_scoped, namespace, name, verbs_csv, resources_csv, rules_json, labels_json, aggregation_json, rv, version, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)");
+    let stmt, perr = kboot_orm::db_prepare(db, "INSERT INTO k3s_roles (id, cluster_scoped, namespace, name, verbs_csv, resources_csv, rules_json, labels_json, aggregation_json, rv, version, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)");
     if kboot_ddd::is_err(perr) { return perr; }
     let _ = kboot_orm::sqlite_bind_text(stmt, 1, meta.id[..]);
     let _ = kboot_orm::sqlite_bind_int(stmt, 2, if cluster_scoped { 1 } else { 0 });
@@ -359,7 +362,7 @@ fn cmd_create_role(db: const kboot_orm::Db&, cluster_scoped: bool, ns: const u8[
     let _ = kboot_orm::sqlite_bind_int(stmt, 12, meta.updated_at_ms);
     let rc = kboot_orm::sqlite_step(stmt);
     kboot_orm::sqlite_finalize(stmt);
-    if rc != kboot_orm::SQLITE_DONE { return kboot_ddd::err_infra("role_save_failed", "failed saving Role"); }
+    if rc != kboot_orm::SQLITE_DONE { return kboot_ddd::err_conflict("role_exists", "Role already exists"); }
     out = enterprise_ctx::RbacRoleAggregate {
         meta: meta, cluster_scoped: cluster_scoped, ns: kboot_ddd::clip(nsv, 63),
         name: kboot_ddd::clip(name, 63), verbs_csv: kboot_ddd::clip(vcsv, 127),
@@ -455,7 +458,8 @@ fn cmd_delete_role(db: const kboot_orm::Db&, cluster_scoped: bool, ns: const u8[
 
 fn cmd_create_role_binding(db: const kboot_orm::Db&, cluster_scoped: bool, ns: const u8[:],
                            name: const u8[:], role_name: const u8[:], subject_name: const u8[:],
-                           out: enterprise_ctx::RbacBindingAggregate&, subjects_json: const u8[:] = "") -> kboot_ddd::DomainError {
+                           out: enterprise_ctx::RbacBindingAggregate&, subjects_json: const u8[:] = "",
+                           role_ref_kind: const u8[:] = "") -> kboot_ddd::DomainError {
     if !enterprise_ctx::rbac_name_valid(name) {
         return kboot_ddd::err_validation("name", "invalid RBAC name");
     }
@@ -465,11 +469,13 @@ fn cmd_create_role_binding(db: const kboot_orm::Db&, cluster_scoped: bool, ns: c
     if subjects_json.len > 2047 {
         return kboot_ddd::err_validation("subjects", "RBAC subjects exceed 2047 byte limit");
     }
+    let eff_rrk: const u8[:] = if role_ref_kind == "Role" || role_ref_kind == "ClusterRole" { role_ref_kind }
+                               else if cluster_scoped { "ClusterRole" } else { "" };
     let meta = kboot_ddd::aggregate_create("rb");
     let rv, rerr = schema::next_rv(db);
     if kboot_ddd::is_err(rerr) { return rerr; }
     let nsv: const u8[:] = if cluster_scoped { "" } else if ns.len > 0 { ns } else { "default" };
-    let stmt, perr = kboot_orm::db_prepare(db, "INSERT OR REPLACE INTO k3s_role_bindings (id, cluster_scoped, namespace, name, role_name, subject_name, subjects_json, rv, version, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)");
+    let stmt, perr = kboot_orm::db_prepare(db, "INSERT INTO k3s_role_bindings (id, cluster_scoped, namespace, name, role_name, subject_name, subjects_json, role_ref_kind, rv, version, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)");
     if kboot_ddd::is_err(perr) { return perr; }
     let _ = kboot_orm::sqlite_bind_text(stmt, 1, meta.id[..]);
     let _ = kboot_orm::sqlite_bind_int(stmt, 2, if cluster_scoped { 1 } else { 0 });
@@ -478,15 +484,17 @@ fn cmd_create_role_binding(db: const kboot_orm::Db&, cluster_scoped: bool, ns: c
     let _ = kboot_orm::sqlite_bind_text(stmt, 5, role_name);
     let _ = kboot_orm::sqlite_bind_text(stmt, 6, subject_name);
     let _ = kboot_orm::sqlite_bind_text(stmt, 7, subjects_json);
-    let _ = kboot_orm::sqlite_bind_int(stmt, 8, rv);
-    let _ = kboot_orm::sqlite_bind_int(stmt, 9, meta.created_at_ms);
-    let _ = kboot_orm::sqlite_bind_int(stmt, 10, meta.updated_at_ms);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 8, eff_rrk);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 9, rv);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 10, meta.created_at_ms);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 11, meta.updated_at_ms);
     let rc = kboot_orm::sqlite_step(stmt);
     kboot_orm::sqlite_finalize(stmt);
-    if rc != kboot_orm::SQLITE_DONE { return kboot_ddd::err_infra("rb_save_failed", "failed saving RoleBinding"); }
+    if rc != kboot_orm::SQLITE_DONE { return kboot_ddd::err_conflict("rb_exists", "RoleBinding already exists"); }
     out = enterprise_ctx::RbacBindingAggregate {
         meta: meta, cluster_scoped: cluster_scoped, ns: kboot_ddd::clip(nsv, 63),
         name: kboot_ddd::clip(name, 63), role_name: kboot_ddd::clip(role_name, 63),
+        role_ref_kind: kboot_ddd::clip(eff_rrk, 15),
         subject_name: kboot_ddd::clip(subject_name, 127), subjects_json: kboot_ddd::clip(subjects_json, 2047),
     };
     return kboot_ddd::ok_err();
@@ -578,7 +586,10 @@ fn authorize_dynamic_rbac(db: const kboot_orm::Db&, subject: const u8[:],
         SELECT r.cluster_scoped, r.namespace, r.name, r.verbs_csv, r.resources_csv, r.rules_json,
                b.namespace, b.subject_name, b.subjects_json, r.aggregation_json
         FROM k3s_role_bindings b
-        JOIN k3s_roles r ON r.name = b.role_name AND (r.cluster_scoped = 1 OR r.namespace = b.namespace)
+        JOIN k3s_roles r ON r.name = b.role_name
+          AND ((b.role_ref_kind = 'ClusterRole' AND r.cluster_scoped = 1)
+            OR (b.role_ref_kind = 'Role' AND r.cluster_scoped = 0 AND r.namespace = b.namespace)
+            OR (b.role_ref_kind = '' AND (r.cluster_scoped = 1 OR r.namespace = b.namespace)))
         WHERE b.cluster_scoped = 1 OR b.namespace = ?
         """);
     if kboot_ddd::is_err(err) { return false; }
@@ -672,12 +683,24 @@ fn qry_list_service_accounts(db: const kboot_orm::Db&, ns: const u8[:],
 
 fn ensure_oidc_key(db: const kboot_orm::Db&, sec1_out: u8[>..]&) -> bool {
     sec1_out.clear();
+    var enc_st = EncStateRecord { .. };
+    let has_enc = qry_get_enc_state(db, enc_st) && enc_st.primary_key.len >= 16;
     var doc: u8[>..] = [];
     let found, _ = generic_store::qry_get(db, "_internal/oidc-key", "", "primary", doc);
     if found && doc.len > 2 {
         var dn: json::Node[>..] = []; var dbuf: u8[>..] = [];
         let dr, de = json::parse(doc[..], dn, dbuf);
         if de.len == 0 && dr {
+            let ek, eok = json::as_string(json::member(dr, "encKey"));
+            if eok && ek.len > 0 && has_enc {
+                var plain_b64: u8[>..] = [];
+                let derr = secret_cipher::decrypt_secret_with_fallback(enc_st.primary_key[..], enc_st.primary_key_id[..], enc_st.prev_key[..], enc_st.prev_key_id[..], ek, plain_b64, "_internal|oidc-key|primary");
+                var dec: u8[>..] = [];
+                if !kboot_ddd::is_err(derr) && base64::decode(dec, plain_b64[..]) && dec.len == 121 {
+                    sec1_out.append(dec[..]);
+                    return true;
+                }
+            }
             let kb64, kok = json::as_string(json::member(dr, "keyB64"));
             var dec: u8[>..] = [];
             if kok && kb64.len > 0 && base64::decode(dec, kb64) && dec.len == 121 {
@@ -692,6 +715,18 @@ fn ensure_oidc_key(db: const kboot_orm::Db&, sec1_out: u8[>..]&) -> bool {
     var kb64: u8[>..] = [];
     base64::encode(kb64, fresh[..]);
     var body: u8[>..] = []; var out_d: u8[>..] = [];
+    if has_enc {
+        var enc_val: u8[>..] = [];
+        let eerr = secret_cipher::encrypt_secret_v2(enc_st.primary_key[..], enc_st.primary_key_id[..], kb64[..], "_internal|oidc-key|primary", enc_val);
+        if !kboot_ddd::is_err(eerr) && enc_val.len > 0 {
+            body.append("{\"metadata\":{\"name\":\"primary\"},\"encKey\":");
+            json::format_string(body, enc_val[..]);
+            body.push('}');
+            let _ = generic_store::cmd_create(db, "_internal/oidc-key", "v1", "OidcKey", "", body[..], out_d);
+            sec1_out.append(fresh[..]);
+            return true;
+        }
+    }
     format(body, "{\"metadata\":{\"name\":\"primary\"},\"keyB64\":\"", kb64[..], "\"}");
     let _ = generic_store::cmd_create(db, "_internal/oidc-key", "v1", "OidcKey", "", body[..], out_d);
     sec1_out.append(fresh[..]);
@@ -715,22 +750,25 @@ fn cmd_mint_sa_token(db: const kboot_orm::Db&, jwt_secret: const u8[:],
     var sub: u8[>..] = [];
     enterprise_ctx::sa_subject(ns, sa_name, sub);
     let now_sec = kboot_ddd::now_ms() / 1000;
-    let exp_sec = now_sec + (if ttl_sec > 0 { ttl_sec } else { 3600 });
+    let clamped_ttl: i64 = if ttl_sec <= 0 { 3600 } else if ttl_sec > 31536000 { 31536000 } else { ttl_sec };
+    let exp_sec = now_sec + clamped_ttl;
     if audience.len > 0 {
         var sec1: u8[>..] = [];
-        if ensure_oidc_key(db, sec1) {
-            var payload: u8[>..] = [];
-            payload.append("{\"aud\":["); json::format_string(payload, audience);
-            format(payload, "],\"exp\":", exp_sec, ",\"iat\":", now_sec, ",\"iss\":\"https://kubernetes.default.svc.cluster.local\",\"kubernetes.io\":{\"namespace\":");
-            json::format_string(payload, ns);
-            payload.append(",\"serviceaccount\":{\"name\":"); json::format_string(payload, sa_name);
-            format(payload, "}},\"nbf\":", now_sec, ",\"sub\":");
-            json::format_string(payload, sub[..]);
-            payload.push('}');
-            if tls_pki::jwt_sign_es256(sec1[..], "k3s-sa-key-1", payload[..], token_out) {
-                return kboot_ddd::ok_err();
-            }
+        if !ensure_oidc_key(db, sec1) {
+            return kboot_ddd::err_infra("oidc_key", "failed initializing OIDC signing key");
         }
+        var payload: u8[>..] = [];
+        payload.append("{\"aud\":["); json::format_string(payload, audience);
+        format(payload, "],\"exp\":", exp_sec, ",\"iat\":", now_sec, ",\"iss\":\"https://kubernetes.default.svc.cluster.local\",\"kubernetes.io\":{\"namespace\":");
+        json::format_string(payload, ns);
+        payload.append(",\"serviceaccount\":{\"name\":"); json::format_string(payload, sa_name);
+        format(payload, "}},\"nbf\":", now_sec, ",\"sub\":");
+        json::format_string(payload, sub[..]);
+        payload.push('}');
+        if !tls_pki::jwt_sign_es256(sec1[..], "k3s-sa-key-1", payload[..], token_out) {
+            return kboot_ddd::err_infra("oidc_sign", "failed signing audience-scoped OIDC token");
+        }
+        return kboot_ddd::ok_err();
     }
     var payload: u8[>..] = [];
     payload.append("{\"iss\":\"k8s/sa\",\"sub\":");
@@ -832,15 +870,16 @@ fn quota_parse_mem_b(s: const u8[:]) -> i64 {
     return if ok && v >= 0 { v } else { 0 };
 }
 
-fn quota_pod_res_val(pex: const u8[:], section: const u8[:], key: const u8[:], is_cpu: bool, is_mem: bool, has_out: bool&) -> i64 {
+fn quota_res_from_container(res: json::Node?, section: const u8[:], key: const u8[:], is_cpu: bool, is_mem: bool, has_out: bool&) -> i64 {
     has_out = false;
-    if pex.len < 4 || find(pex, "\"resources\"") < 0 { return 0; }
-    var en: json::Node[>..] = []; var eb: u8[>..] = [];
-    let er, ee = json::parse(pex, en, eb);
-    if ee.len > 0 || !er { return 0; }
-    let sec = json::member(json::member(er, "resources"), section);
-    if !sec { return 0; }
-    let vn = json::member(sec, key);
+    if !res { return 0; }
+    var sec = json::member(res, section);
+    var vn = if sec { json::member(sec, key) } else { null };
+    // Kubernetes semantics: if requests.<key> is omitted, default to limits.<key>.
+    if !vn && section == "requests" {
+        let lim = json::member(res, "limits");
+        if lim { vn .= json::member(lim, key); }
+    }
     if !vn { return 0; }
     let vs, vok = json::as_string(vn);
     if !vok || vs.len == 0 { return 0; }
@@ -849,6 +888,210 @@ fn quota_pod_res_val(pex: const u8[:], section: const u8[:], key: const u8[:], i
     if is_mem { return quota_parse_mem_b(vs); }
     let iv, iok = parse_int(vs);
     return if iok && iv >= 0 { iv } else { 0 };
+}
+
+fn quota_pod_res_val(pex: const u8[:], section: const u8[:], key: const u8[:], is_cpu: bool, is_mem: bool, has_out: bool&) -> i64 {
+    has_out = false;
+    if pex.len < 4 || find(pex, "\"resources\"") < 0 { return 0; }
+    var en: json::Node[>..] = []; var eb: u8[>..] = [];
+    let er, ee = json::parse(pex, en, eb);
+    if ee.len > 0 || !er { return 0; }
+    var h0 = false;
+    var sum_v = quota_res_from_container(json::member(er, "resources"), section, key, is_cpu, is_mem, h0);
+    if h0 { has_out = true; }
+    let scs = json::member(er, "sidecars");
+    if scs {
+        var sc .= scs.first;
+        while sc {
+            var hs = false;
+            sum_v += quota_res_from_container(json::member(sc, "resources"), section, key, is_cpu, is_mem, hs);
+            if hs { has_out = true; }
+            sc .= sc.next;
+        }
+    }
+    var max_init: i64 = 0;
+    let inits = json::member(er, "initContainers");
+    if inits {
+        var ic .= inits.first;
+        while ic {
+            var hi = false;
+            let iv = quota_res_from_container(json::member(ic, "resources"), section, key, is_cpu, is_mem, hi);
+            if hi { has_out = true; if iv > max_init { max_init = iv; } }
+            ic .= ic.next;
+        }
+    }
+    return if max_init > sum_v { max_init } else { sum_v };
+}
+
+fn apply_limit_range_defaults(db: const kboot_orm::Db&, ns: const u8[:], extra: u8[..65535]&) -> kboot_ddd::DomainError {
+    let st, err = kboot_orm::db_prepare(db, "SELECT body_json FROM k3s_generic_docs WHERE gvk_key='v1/limitranges' AND namespace=?");
+    if kboot_ddd::is_err(err) { return kboot_ddd::err_infra("admission_read", "cannot load LimitRange configuration"); }
+    defer kboot_orm::sqlite_finalize(st);
+    if kboot_orm::sqlite_bind_text(st, 1, ns) != 0 { return kboot_ddd::err_infra("admission_read", "cannot load LimitRange configuration"); }
+    var def_lim_s: u8[>..] = []; var def_req_s: u8[>..] = [];
+    var min_s: u8[>..] = []; var max_s: u8[>..] = [];
+    var doc: u8[>..] = [];
+    while true {
+        let rc = kboot_orm::sqlite_step(st);
+        if rc == kboot_orm::SQLITE_DONE { break; }
+        doc.clear();
+        if rc != kboot_orm::SQLITE_ROW || kboot_orm::sqlite_col_text(st, 0, doc) != 1 || doc.len == 0 {
+            return kboot_ddd::err_infra("admission_read", "cannot load LimitRange configuration");
+        }
+        var ns_n: json::Node[>..] = []; var bs: u8[>..] = [];
+        let root, pe = json::parse(doc[..], ns_n, bs);
+        if pe.len > 0 || !root || !pod_wire::valid_limit_range(root) { return kboot_ddd::err_infra("admission_read", "cannot load LimitRange configuration"); }
+        let lims = json::member(json::member(root, "spec"), "limits");
+        guard lims else { return kboot_ddd::err_infra("admission_read", "cannot load LimitRange configuration"); }
+        var li .= lims.first;
+        while li {
+            if pod_wire::field(li, "type") == "Container" {
+                let dl = json::member(li, "default");
+                let dr = json::member(li, "defaultRequest");
+                let mn = json::member(li, "min");
+                let mx = json::member(li, "max");
+                if dl && def_lim_s.len == 0 { generic_store::write_json(dl, def_lim_s, 0); }
+                if dr && def_req_s.len == 0 { generic_store::write_json(dr, def_req_s, 0); }
+                if mn && min_s.len == 0 { generic_store::write_json(mn, min_s, 0); }
+                if mx && max_s.len == 0 { generic_store::write_json(mx, max_s, 0); }
+            }
+            li .= li.next;
+        }
+    }
+    if def_lim_s.len == 0 && def_req_s.len == 0 && min_s.len == 0 && max_s.len == 0 { return kboot_ddd::ok_err(); }
+    var dln: json::Node[>..] = []; var dlb: u8[>..] = [];
+    var dl_node: json::Node? = null;
+    if def_lim_s.len > 0 { let p, pe = json::parse(def_lim_s[..], dln, dlb); if pe.len == 0 { dl_node .= p; } }
+    var drn: json::Node[>..] = []; var drb: u8[>..] = [];
+    var dr_node: json::Node? = null;
+    if def_req_s.len > 0 { let p, pe = json::parse(def_req_s[..], drn, drb); if pe.len == 0 { dr_node .= p; } }
+    var exn: json::Node[>..] = []; var exb: u8[>..] = [];
+    var ex_root: json::Node? = null;
+    if extra.len >= 2 { let p, pe = json::parse(extra[..], exn, exb); if pe.len == 0 { ex_root .= p; } }
+    let cur_res = if ex_root { json::member(ex_root, "resources") } else { null };
+    let cur_lim = if cur_res { json::member(cur_res, "limits") } else { null };
+    let cur_req = if cur_res { json::member(cur_res, "requests") } else { null };
+    var lim_out: u8[>..] = []; lim_out.push('{'); var lf = false;
+    if cur_lim {
+        var f .= cur_lim.first;
+        while f {
+            if lf { lim_out.push(','); } lf = true;
+            json::format_string(lim_out, f.key); lim_out.push(':'); generic_store::write_json(f, lim_out, 0);
+            f .= f.next;
+        }
+    }
+    if dl_node {
+        var f .= dl_node.first;
+        while f {
+            if !cur_lim || !json::member(cur_lim, f.key) {
+                if lf { lim_out.push(','); } lf = true;
+                json::format_string(lim_out, f.key); lim_out.push(':'); generic_store::write_json(f, lim_out, 0);
+            }
+            f .= f.next;
+        }
+    }
+    lim_out.push('}');
+    var req_out: u8[>..] = []; req_out.push('{'); var rf = false;
+    if cur_req {
+        var f .= cur_req.first;
+        while f {
+            if rf { req_out.push(','); } rf = true;
+            json::format_string(req_out, f.key); req_out.push(':'); generic_store::write_json(f, req_out, 0);
+            f .= f.next;
+        }
+    }
+    if dr_node {
+        var f .= dr_node.first;
+        while f {
+            if !cur_req || !json::member(cur_req, f.key) {
+                if rf { req_out.push(','); } rf = true;
+                json::format_string(req_out, f.key); req_out.push(':');
+                let lim_match = if cur_lim { json::member(cur_lim, f.key) } else { null };
+                if lim_match { generic_store::write_json(lim_match, req_out, 0); }
+                else { generic_store::write_json(f, req_out, 0); }
+            }
+            f .= f.next;
+        }
+    }
+    if cur_lim {
+        var f .= cur_lim.first;
+        while f {
+            if (!cur_req || !json::member(cur_req, f.key)) && (!dr_node || !json::member(dr_node, f.key)) {
+                if rf { req_out.push(','); } rf = true;
+                json::format_string(req_out, f.key); req_out.push(':'); generic_store::write_json(f, req_out, 0);
+            }
+            f .= f.next;
+        }
+    }
+    req_out.push('}');
+    if min_s.len > 0 || max_s.len > 0 {
+        var mln: json::Node[>..] = []; var mlb: u8[>..] = [];
+        let m_lim, _ = json::parse(lim_out[..], mln, mlb);
+        var mrn: json::Node[>..] = []; var mrb: u8[>..] = [];
+        let m_req, _ = json::parse(req_out[..], mrn, mrb);
+        if min_s.len > 0 {
+            var mnn: json::Node[>..] = []; var mnb: u8[>..] = [];
+            let min_node, mpe = json::parse(min_s[..], mnn, mnb);
+            if mpe.len == 0 && min_node {
+                var f .= min_node.first;
+                while f {
+                    let is_cpu = f.key == "cpu";
+                    let mv = pod_wire::quantity(pod_wire::field(min_node, f.key), is_cpu);
+                    let rv = if m_req { pod_wire::quantity(pod_wire::field(m_req, f.key), is_cpu) } else { 0 };
+                    let lv = if m_lim { pod_wire::quantity(pod_wire::field(m_lim, f.key), is_cpu) } else { 0 };
+                    if mv > 0 && ((rv > 0 && rv < mv) || (lv > 0 && lv < mv) || (rv == 0 && lv == 0)) {
+                        return kboot_ddd::err_forbidden("minimum resource usage per Container violated");
+                    }
+                    f .= f.next;
+                }
+            }
+        }
+        if max_s.len > 0 {
+            var mxn: json::Node[>..] = []; var mxb: u8[>..] = [];
+            let max_node, mpe = json::parse(max_s[..], mxn, mxb);
+            if mpe.len == 0 && max_node {
+                var f .= max_node.first;
+                while f {
+                    let is_cpu = f.key == "cpu";
+                    let mv = pod_wire::quantity(pod_wire::field(max_node, f.key), is_cpu);
+                    let rv = if m_req { pod_wire::quantity(pod_wire::field(m_req, f.key), is_cpu) } else { 0 };
+                    let lv = if m_lim { pod_wire::quantity(pod_wire::field(m_lim, f.key), is_cpu) } else { 0 };
+                    if mv > 0 && (rv > mv || lv > mv) {
+                        return kboot_ddd::err_forbidden("maximum resource usage per Container violated");
+                    }
+                    f .= f.next;
+                }
+            }
+        }
+    }
+    var next_ex: u8[>..] = []; next_ex.push('{'); var ef = false;
+    if ex_root {
+        var f .= ex_root.first;
+        while f {
+            if f.key != "resources" {
+                if ef { next_ex.push(','); } ef = true;
+                json::format_string(next_ex, f.key); next_ex.push(':'); generic_store::write_json(f, next_ex, 0);
+            }
+            f .= f.next;
+        }
+    }
+    if lf || rf {
+        if ef { next_ex.push(','); }
+        next_ex.append("\"resources\":{");
+        var has_sub = false;
+        if lf { next_ex.append("\"limits\":"); next_ex.append(lim_out[..]); has_sub = true; }
+        if rf {
+            if has_sub { next_ex.push(','); }
+            next_ex.append("\"requests\":"); next_ex.append(req_out[..]);
+        }
+        next_ex.push('}');
+    }
+    next_ex.push('}');
+    if !cluster_ctx::admitted_extra_fits(next_ex.len) {
+        return kboot_ddd::err_validation("resources", "container defaults exceed storage capacity");
+    }
+    extra = kboot_ddd::clip(next_ex[..], 65535);
+    return kboot_ddd::ok_err();
 }
 
 // JSON integer quantities have the same admission semantics as decimal strings.
@@ -1091,13 +1334,15 @@ fn cmd_create_daemonset(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     if kboot_ddd::is_err(derr) { return derr; }
 
     ds.security = security;
-    let eb = kboot_orm::db_begin(db);
+    let own_tx, eb = schema::tx_begin(db);
     if kboot_ddd::is_err(eb) { return eb; }
+    var committing = false;
+    defer { if !committing { schema::tx_rollback(db, own_tx); } }
     let rv, rerr = schema::next_rv(db);
-    if kboot_ddd::is_err(rerr) { let _ = kboot_orm::db_rollback(db); return rerr; }
+    if kboot_ddd::is_err(rerr) { return rerr; }
 
     let stmt, perr = kboot_orm::db_prepare(db, "INSERT INTO k3s_daemonsets (id, namespace, name, image, command, args, env_json, selector_key, selector_val, container_port, desired_scheduled, ready_count, rv, version, created_at_ms, updated_at_ms, labels_json, annotations_json, run_uid, run_gid, non_root, deny_escalation, read_only_root) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
-    if kboot_ddd::is_err(perr) { let _ = kboot_orm::db_rollback(db); return perr; }
+    if kboot_ddd::is_err(perr) { return perr; }
     let _ = kboot_orm::sqlite_bind_text(stmt, 1, ds.meta.id[..]);
     let _ = kboot_orm::sqlite_bind_text(stmt, 2, ds.ns[..]);
     let _ = kboot_orm::sqlite_bind_text(stmt, 3, ds.name[..]);
@@ -1117,12 +1362,12 @@ fn cmd_create_daemonset(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     schema::bind_security(stmt,17,security);
     let rc = kboot_orm::sqlite_step(stmt);
     kboot_orm::sqlite_finalize(stmt);
-    if rc != kboot_orm::SQLITE_DONE || kboot_orm::sqlite_changes(db.handle) != 1 { let _ = kboot_orm::db_rollback(db); return kboot_ddd::err_conflict("daemonset_exists", "daemonset already exists"); }
+    if rc != kboot_orm::SQLITE_DONE || kboot_orm::sqlite_changes(db.handle) != 1 { return kboot_ddd::err_conflict("daemonset_exists", "daemonset already exists"); }
     if !upsert_ds_extra_in_tx(db, ds.ns[..], ds.name[..], ds_extra_doc, rv, ds.meta.updated_at_ms) {
-        let _ = kboot_orm::db_rollback(db);
         return kboot_ddd::err_infra("ds_extra", "failed saving daemonset extra");
     }
-    let ec = apiserver_service::commit_uow(db, events, hub, "daemonsets");
+    committing = true;
+    let ec = apiserver_service::commit_uow(db, events, hub, "daemonsets", own_tx);
     if kboot_ddd::is_err(ec) { return ec; }
     ds.labels_json = kboot_ddd::clip(labels_json,511);
     ds.annotations_json = kboot_ddd::clip(annotations_json,4095);
@@ -1172,10 +1417,10 @@ fn qry_list_daemonsets(db: const kboot_orm::Db&, ns: const u8[:],
 fn cmd_delete_daemonset(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                         ns: const u8[:], name: const u8[:], now_ms: i64,
                         corr: const kboot_ddd::CorrelationContext&) -> kboot_ddd::DomainError {
-    let begin = kboot_orm::db_begin(db);
+    let own_tx, begin = schema::tx_begin(db);
     if kboot_ddd::is_err(begin) { return begin; }
     var committing = false;
-    defer { if !committing { let _ = kboot_orm::db_rollback(db); } }
+    defer { if !committing { schema::tx_rollback(db, own_tx); } }
     var list: enterprise_ctx::DaemonSetAggregate[>..] = [];
     let read_err = qry_list_daemonsets(db, ns, list, name);
     if kboot_ddd::is_err(read_err) { return read_err; }
@@ -1201,7 +1446,7 @@ fn cmd_delete_daemonset(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     if !saved { return kboot_ddd::err_infra("daemonset_delete_failed", "failed deleting daemonset"); }
     if kboot_orm::sqlite_changes(db.handle) != 1 { return kboot_ddd::err_concurrency("daemonset changed"); }
     committing = true;
-    return apiserver_service::commit_uow(db,events,hub,"daemonsets");
+    return apiserver_service::commit_uow(db,events,hub,"daemonsets",own_tx);
 }
 
 fn cmd_update_daemonset(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
@@ -1217,10 +1462,10 @@ fn cmd_update_daemonset(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     let cur = list[0];
     let img: const u8[:] = if image.len > 0 { image } else { cur.image[..] };
     if !workload_ctx::image_ref_valid(img) { return kboot_ddd::err_validation("image", "invalid image"); }
-    let eb = kboot_orm::db_begin(db);
+    let own_tx, eb = schema::tx_begin(db);
     if kboot_ddd::is_err(eb) { return eb; }
     var committed = false;
-    defer { if !committed { let _ = kboot_orm::db_rollback(db); } }
+    defer { if !committed { schema::tx_rollback(db, own_tx); } }
     let rv, rerr = schema::next_rv(db);
     if kboot_ddd::is_err(rerr) { return rerr; }
     let now_m = kboot_ddd::now_ms();
@@ -1241,7 +1486,7 @@ fn cmd_update_daemonset(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     if !upsert_ds_extra_in_tx(db, ns, name, ds_extra_doc, rv, now_m) {
         return kboot_ddd::err_infra("ds_extra", "failed saving daemonset extra");
     }
-    let ec = kboot_orm::db_commit(db);
+    let ec = schema::tx_commit(db, own_tx);
     if kboot_ddd::is_err(ec) { return ec; }
     committed = true;
     let _ = kboot_realtime::hub_publish(hub, "daemonsets", "MODIFIED", "{}");
@@ -1270,13 +1515,15 @@ fn cmd_create_job(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     if kboot_ddd::is_err(derr) { return derr; }
 
     job.security = security;
-    let eb = kboot_orm::db_begin(db);
+    let own_tx, eb = schema::tx_begin(db);
     if kboot_ddd::is_err(eb) { return eb; }
+    var committing = false;
+    defer { if !committing { schema::tx_rollback(db, own_tx); } }
     let rv, rerr = schema::next_rv(db);
-    if kboot_ddd::is_err(rerr) { let _ = kboot_orm::db_rollback(db); return rerr; }
+    if kboot_ddd::is_err(rerr) { return rerr; }
 
     let stmt, perr = kboot_orm::db_prepare(db, "INSERT INTO k3s_jobs (id, namespace, name, image, command, args, env_json, completions, parallelism, backoff_limit, active, succeeded, failed, status, rv, version, created_at_ms, updated_at_ms, run_uid, run_gid, non_root, deny_escalation, read_only_root) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 'Active', ?, ?, ?, ?, ?, ?, ?, ?, ?)");
-    if kboot_ddd::is_err(perr) { let _ = kboot_orm::db_rollback(db); return perr; }
+    if kboot_ddd::is_err(perr) { return perr; }
     let _ = kboot_orm::sqlite_bind_text(stmt, 1, job.meta.id[..]);
     let _ = kboot_orm::sqlite_bind_text(stmt, 2, job.ns[..]);
     let _ = kboot_orm::sqlite_bind_text(stmt, 3, job.name[..]);
@@ -1294,8 +1541,9 @@ fn cmd_create_job(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     schema::bind_security(stmt,15,security);
     let rc = kboot_orm::sqlite_step(stmt);
     kboot_orm::sqlite_finalize(stmt);
-    if rc != kboot_orm::SQLITE_DONE || kboot_orm::sqlite_changes(db.handle) != 1 { let _ = kboot_orm::db_rollback(db); return kboot_ddd::err_conflict("job_exists", "job already exists"); }
-    let ec = apiserver_service::commit_uow(db, events, hub, "jobs");
+    if rc != kboot_orm::SQLITE_DONE || kboot_orm::sqlite_changes(db.handle) != 1 { return kboot_ddd::err_conflict("job_exists", "job already exists"); }
+    committing = true;
+    let ec = apiserver_service::commit_uow(db, events, hub, "jobs", own_tx);
     if kboot_ddd::is_err(ec) { return ec; }
     out = job;
     return kboot_ddd::ok_err();
@@ -1628,10 +1876,10 @@ fn cmd_write_network_policy(db: const kboot_orm::Db&, ns: const u8[:], name: con
     if !valid || spec.len > 2047 || selector.len > 511 || policy_err.len > 0 || !enterprise_ctx::valid_policy_spec(policy) {
         return kboot_ddd::err_validation("spec","invalid or oversized NetworkPolicy spec");
     }
-    let begin = kboot_orm::db_begin(db);
+    let own_tx, begin = schema::tx_begin(db);
     if kboot_ddd::is_err(begin) { return begin; }
     var committed = false;
-    defer { if !committed { let _ = kboot_orm::db_rollback(db); } }
+    defer { if !committed { schema::tx_rollback(db, own_tx); } }
     let rv, rerr = schema::next_rv(db);
     if kboot_ddd::is_err(rerr) { return rerr; }
     var next = out;
@@ -1659,7 +1907,7 @@ fn cmd_write_network_policy(db: const kboot_orm::Db&, ns: const u8[:], name: con
     kboot_orm::sqlite_finalize(st);
     if !saved { return kboot_ddd::err_infra("netpol_write","failed saving NetworkPolicy"); }
     if kboot_orm::sqlite_changes(db.handle) != 1 { return kboot_ddd::err_conflict("networkpolicy",name); }
-    let ce = kboot_orm::db_commit(db);
+    let ce = schema::tx_commit(db, own_tx);
     if kboot_ddd::is_err(ce) { return ce; }
     committed = true;
     next.spec_json = kboot_ddd::clip(spec[..],2047);
@@ -2086,7 +2334,7 @@ fn validate_crd_required(required_csv: const u8[:], body_json: const u8[:]) -> k
 fn cmd_create_custom_object(db: const kboot_orm::Db&, crd: const enterprise_ctx::CrdAggregate&,
                             ns: const u8[:], name: const u8[:], spec_json: const u8[:],
                             out: enterprise_ctx::CustomObjectAggregate&) -> kboot_ddd::DomainError {
-    let lbl, err = cluster_ctx::dns_label_parse(name);
+    let lbl, err = cluster_ctx::dns_subdomain_parse(name);
     if kboot_ddd::is_err(err) { return err; }
     let verr = validate_crd_required(crd.required_csv[..], spec_json);
     if kboot_ddd::is_err(verr) { return verr; }
@@ -2094,10 +2342,8 @@ fn cmd_create_custom_object(db: const kboot_orm::Db&, crd: const enterprise_ctx:
     let rv, rerr = schema::next_rv(db);
     if kboot_ddd::is_err(rerr) { return rerr; }
     let sj: const u8[:] = if spec_json.len > 0 { spec_json } else { "{}" };
-    if sj.len > 65535 { return kboot_ddd::err_validation("spec", "custom object spec exceeds 65535 byte limit"); }
-    // Preserve full CR JSON (labels/annotations/finalizers/ownerReferences/non-spec fields) when present;
-    // legacy spec-only inputs are stored directly as before.
-    let stmt, perr = kboot_orm::db_prepare(db, "INSERT OR REPLACE INTO k3s_custom_objects (id, group_name, api_version, plural, kind, namespace, name, spec_json, status_json, rv, version, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', ?, 1, ?, ?)");
+    if sj.len > 1572864 { return kboot_ddd::err_validation("spec", "custom object spec exceeds 1.5 MiB limit"); }
+    let stmt, perr = kboot_orm::db_prepare(db, "INSERT INTO k3s_custom_objects (id, group_name, api_version, plural, kind, namespace, name, spec_json, status_json, rv, version, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', ?, 1, ?, ?)");
     if kboot_ddd::is_err(perr) { return perr; }
     let _ = kboot_orm::sqlite_bind_text(stmt, 1, meta.id[..]);
     let _ = kboot_orm::sqlite_bind_text(stmt, 2, crd.group_name[..]);
@@ -2112,6 +2358,7 @@ fn cmd_create_custom_object(db: const kboot_orm::Db&, crd: const enterprise_ctx:
     let _ = kboot_orm::sqlite_bind_int(stmt, 11, meta.updated_at_ms);
     let rc = kboot_orm::sqlite_step(stmt);
     kboot_orm::sqlite_finalize(stmt);
+    if (rc & 255) == 19 { return kboot_ddd::err_conflict(crd.plural[..], lbl.raw[..]); }
     if rc != kboot_orm::SQLITE_DONE { return kboot_ddd::err_infra("custom_object_write_failed", "failed saving custom object"); }
     let _, _ = qry_get_custom_object(db, crd.group_name[..], crd.api_version[..], crd.plural[..], ns, lbl.raw[..], out);
     return kboot_ddd::ok_err();
@@ -2119,14 +2366,41 @@ fn cmd_create_custom_object(db: const kboot_orm::Db&, crd: const enterprise_ctx:
 
 fn cmd_update_custom_object(db: const kboot_orm::Db&, crd: const enterprise_ctx::CrdAggregate&,
                             ns: const u8[:], name: const u8[:], spec_json: const u8[:],
-                            out: enterprise_ctx::CustomObjectAggregate&) -> kboot_ddd::DomainError {
+                            out: enterprise_ctx::CustomObjectAggregate&,
+                            expected_rv: i64 = 0) -> kboot_ddd::DomainError {
     let verr = validate_crd_required(crd.required_csv[..], spec_json);
     if kboot_ddd::is_err(verr) { return verr; }
+    let sj: const u8[:] = if spec_json.len > 0 { spec_json } else { "{}" };
+    if sj.len > 1572864 { return kboot_ddd::err_validation("spec", "custom object spec exceeds 1.5 MiB limit"); }
+    var cur = enterprise_ctx::CustomObjectAggregate { .. };
+    let found_cur, qerr = qry_get_custom_object(db, crd.group_name[..], crd.api_version[..], crd.plural[..], ns, name, cur);
+    if kboot_ddd::is_err(qerr) { return qerr; }
+    if !found_cur { return kboot_ddd::err_not_found(crd.plural[..], name); }
+    if expected_rv > 0 && cur.meta.version != expected_rv {
+        return kboot_ddd::err_conflict("resourceVersion", "custom object modified concurrently");
+    }
     let rv, rerr = schema::next_rv(db);
     if kboot_ddd::is_err(rerr) { return rerr; }
-    let sj: const u8[:] = if spec_json.len > 0 { spec_json } else { "{}" };
-    if sj.len > 65535 { return kboot_ddd::err_validation("spec", "custom object spec exceeds 65535 byte limit"); }
-    let stmt, perr = kboot_orm::db_prepare(db, "UPDATE k3s_custom_objects SET spec_json = ?, rv = ?, version = version + 1, updated_at_ms = ? WHERE group_name = ? AND plural = ? AND namespace = ? AND name = ?");
+    let was_deleting = generic_store::doc_has_deletion_timestamp(enterprise_ctx::cr_spec(cur)) ||
+                       generic_store::doc_has_deletion_timestamp(sj);
+    if was_deleting && !generic_store::doc_has_finalizers(sj) {
+        let dst, derr = kboot_orm::db_prepare(db, "DELETE FROM k3s_custom_objects WHERE group_name = ? AND plural = ? AND namespace = ? AND name = ? AND rv = ?");
+        if kboot_ddd::is_err(derr) { return derr; }
+        defer kboot_orm::sqlite_finalize(dst);
+        let _ = kboot_orm::sqlite_bind_text(dst, 1, crd.group_name[..]);
+        let _ = kboot_orm::sqlite_bind_text(dst, 2, crd.plural[..]);
+        let _ = kboot_orm::sqlite_bind_text(dst, 3, ns);
+        let _ = kboot_orm::sqlite_bind_text(dst, 4, name);
+        let _ = kboot_orm::sqlite_bind_int(dst, 5, cur.meta.version);
+        if kboot_orm::sqlite_step(dst) != kboot_orm::SQLITE_DONE { return kboot_ddd::err_infra("cr_del", "failed finalizing custom object"); }
+        if kboot_orm::sqlite_changes(db.handle) == 0 { return kboot_ddd::err_conflict("resourceVersion", "custom object modified concurrently"); }
+        out = copy(cur);
+        out.spec_len = sj.len;
+        out.raw_json = enterprise_ctx::cr_pack_raw(sj, enterprise_ctx::cr_status(cur));
+        out.meta.version = rv;
+        return kboot_ddd::ok_err();
+    }
+    let stmt, perr = kboot_orm::db_prepare(db, "UPDATE k3s_custom_objects SET spec_json = ?, rv = ?, version = version + 1, updated_at_ms = ? WHERE group_name = ? AND plural = ? AND namespace = ? AND name = ? AND (? = 0 OR rv = ?)");
     if kboot_ddd::is_err(perr) { return perr; }
     defer kboot_orm::sqlite_finalize(stmt);
     let _ = kboot_orm::sqlite_bind_text(stmt, 1, sj);
@@ -2136,9 +2410,14 @@ fn cmd_update_custom_object(db: const kboot_orm::Db&, crd: const enterprise_ctx:
     let _ = kboot_orm::sqlite_bind_text(stmt, 5, crd.plural[..]);
     let _ = kboot_orm::sqlite_bind_text(stmt, 6, ns);
     let _ = kboot_orm::sqlite_bind_text(stmt, 7, name);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 8, expected_rv);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 9, expected_rv);
     let rc = kboot_orm::sqlite_step(stmt);
     if rc != kboot_orm::SQLITE_DONE { return kboot_ddd::err_infra("custom_object_update_failed", "failed updating custom object"); }
-    if kboot_orm::sqlite_changes(db.handle) == 0 { return kboot_ddd::err_not_found(crd.plural[..], name); }
+    if kboot_orm::sqlite_changes(db.handle) == 0 {
+        if expected_rv > 0 { return kboot_ddd::err_conflict("resourceVersion", "custom object modified concurrently"); }
+        return kboot_ddd::err_not_found(crd.plural[..], name);
+    }
     let _, _ = qry_get_custom_object(db, crd.group_name[..], crd.api_version[..], crd.plural[..], ns, name, out);
     return kboot_ddd::ok_err();
 }
@@ -2175,7 +2454,7 @@ fn qry_list_custom_objects(db: const kboot_orm::Db&, group_name: const u8[:],
             meta: kboot_ddd::aggregate_reconstitute(id[..], r_ver, r_cat, r_uat, 0),
             group_name: kboot_ddd::clip(group_name, 63), api_version: kboot_ddd::clip(eff_av, 31),
             plural: kboot_ddd::clip(plural, 63), kind: kboot_ddd::clip(knd[..], 63),
-            ns: kboot_ddd::clip(nsb[..], 63), name: kboot_ddd::clip(nm[..], 63),
+            ns: kboot_ddd::clip(nsb[..], 63), name: kboot_ddd::clip(nm[..], 253),
             spec_start: ss, spec_end: se, status_start: ts, status_end: te,
         });
     }
@@ -2209,7 +2488,7 @@ fn qry_get_custom_object(db: const kboot_orm::Db&, group_name: const u8[:], api_
         },
         group_name: kboot_ddd::clip(group_name, 63), api_version: kboot_ddd::clip(eff_av, 31),
         plural: kboot_ddd::clip(plural, 63), kind: kboot_ddd::clip(knd[..], 63),
-        ns: kboot_ddd::clip(ons[..], 63), name: kboot_ddd::clip(onm[..], 63),
+        ns: kboot_ddd::clip(ons[..], 63), name: kboot_ddd::clip(onm[..], 253),
         spec_len: sj.len, raw_json: enterprise_ctx::cr_pack_raw(sj[..], stj[..]),
     };
     out = copy(res);
@@ -2218,11 +2497,12 @@ fn qry_get_custom_object(db: const kboot_orm::Db&, group_name: const u8[:], api_
 
 fn cmd_update_custom_object_status(db: const kboot_orm::Db&, group_name: const u8[:], api_version: const u8[:],
                                    plural: const u8[:], ns: const u8[:], name: const u8[:],
-                                   body_json: const u8[:], out: enterprise_ctx::CustomObjectAggregate&) -> kboot_ddd::DomainError {
-    if body_json.len > 65535 { return kboot_ddd::err_validation("status", "status exceeds 65535 byte limit"); }
+                                   body_json: const u8[:], out: enterprise_ctx::CustomObjectAggregate&,
+                                   expected_rv: i64 = 0) -> kboot_ddd::DomainError {
+    if body_json.len > 1572864 { return kboot_ddd::err_validation("status", "status exceeds 1.5 MiB limit"); }
     let rv, rerr = schema::next_rv(db);
     if kboot_ddd::is_err(rerr) { return rerr; }
-    let stmt, perr = kboot_orm::db_prepare(db, "UPDATE k3s_custom_objects SET status_json = COALESCE(json_extract(?,'$.status'), ?), rv = ?, version = version + 1, updated_at_ms = ? WHERE group_name = ? AND plural = ? AND namespace = ? AND name = ?");
+    let stmt, perr = kboot_orm::db_prepare(db, "UPDATE k3s_custom_objects SET status_json = COALESCE(json_extract(?,'$.status'), ?), rv = ?, version = version + 1, updated_at_ms = ? WHERE group_name = ? AND plural = ? AND namespace = ? AND name = ? AND (? = 0 OR rv = ?)");
     if kboot_ddd::is_err(perr) { return perr; }
     defer kboot_orm::sqlite_finalize(stmt);
     let _ = kboot_orm::sqlite_bind_text(stmt, 1, body_json);
@@ -2233,9 +2513,14 @@ fn cmd_update_custom_object_status(db: const kboot_orm::Db&, group_name: const u
     let _ = kboot_orm::sqlite_bind_text(stmt, 6, plural);
     let _ = kboot_orm::sqlite_bind_text(stmt, 7, ns);
     let _ = kboot_orm::sqlite_bind_text(stmt, 8, name);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 9, expected_rv);
+    let _ = kboot_orm::sqlite_bind_int(stmt, 10, expected_rv);
     let rc = kboot_orm::sqlite_step(stmt);
     if rc != kboot_orm::SQLITE_DONE { return kboot_ddd::err_infra("cr_status", "failed updating custom object status"); }
-    if kboot_orm::sqlite_changes(db.handle) == 0 { return kboot_ddd::err_not_found(plural, name); }
+    if kboot_orm::sqlite_changes(db.handle) == 0 {
+        if expected_rv > 0 { return kboot_ddd::err_conflict("resourceVersion", "custom object modified concurrently"); }
+        return kboot_ddd::err_not_found(plural, name);
+    }
     let _, _ = qry_get_custom_object(db, group_name, api_version, plural, ns, name, out);
     return kboot_ddd::ok_err();
 }
@@ -2286,7 +2571,7 @@ fn cmd_create_admission_webhook(db: const kboot_orm::Db&, kind: const u8[:], nam
     let meta = kboot_ddd::aggregate_create("wh");
     let rv, rerr = schema::next_rv(db);
     if kboot_ddd::is_err(rerr) { return rerr; }
-    let stmt, perr = kboot_orm::db_prepare(db, "INSERT OR REPLACE INTO k3s_admission_webhooks (id, name, kind, url, resource, failure_policy, rv, version, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)");
+    let stmt, perr = kboot_orm::db_prepare(db, "INSERT INTO k3s_admission_webhooks (id, name, kind, url, resource, failure_policy, rv, version, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)");
     if kboot_ddd::is_err(perr) { return perr; }
     defer kboot_orm::sqlite_finalize(stmt);
     let _ = kboot_orm::sqlite_bind_text(stmt, 1, meta.id[..]);
@@ -2298,7 +2583,9 @@ fn cmd_create_admission_webhook(db: const kboot_orm::Db&, kind: const u8[:], nam
     let _ = kboot_orm::sqlite_bind_int(stmt, 7, rv);
     let _ = kboot_orm::sqlite_bind_int(stmt, 8, meta.created_at_ms);
     let _ = kboot_orm::sqlite_bind_int(stmt, 9, meta.updated_at_ms);
-    if kboot_orm::sqlite_step(stmt) != kboot_orm::SQLITE_DONE { return kboot_ddd::err_infra("wh_write", "failed saving admission webhook"); }
+    let wrc = kboot_orm::sqlite_step(stmt);
+    if (wrc & 255) == 19 { return kboot_ddd::err_conflict(kind, lbl.raw[..]); }
+    if wrc != kboot_orm::SQLITE_DONE { return kboot_ddd::err_infra("wh_write", "failed saving admission webhook"); }
     out = AdmissionWebhookRecord {
         id: meta.id, name: kboot_ddd::clip(lbl.raw[..], 63), kind: kboot_ddd::clip(kind, 63),
         url: kboot_ddd::clip(url, 255), resource: kboot_ddd::clip(eff_res, 63),
@@ -2344,7 +2631,47 @@ fn cmd_delete_admission_webhook(db: const kboot_orm::Db&, kind: const u8[:], nam
 
 fn cmd_delete_custom_object(db: const kboot_orm::Db&, group_name: const u8[:], api_version: const u8[:],
                             plural: const u8[:], ns: const u8[:], name: const u8[:]) -> kboot_ddd::DomainError {
-    let _ = api_version;
+    var cur = enterprise_ctx::CustomObjectAggregate { .. };
+    let found, qerr = qry_get_custom_object(db, group_name, api_version, plural, ns, name, cur);
+    if kboot_ddd::is_err(qerr) { return qerr; }
+    if !found { return kboot_ddd::err_not_found(plural, name); }
+    let cur_spec = enterprise_ctx::cr_spec(cur);
+    if generic_store::doc_has_finalizers(cur_spec) {
+        if !generic_store::doc_has_deletion_timestamp(cur_spec) {
+            let now_m = kboot_ddd::now_ms();
+            var ts: u8[>..] = [];
+            generic_store::format_ts(now_m, ts);
+            var patch: u8[>..] = [];
+            patch.append("{\"metadata\":{\"deletionTimestamp\":");
+            json::format_string(patch, ts[..]);
+            patch.append("}}");
+            var bn: json::Node[>..] = []; var bb: u8[>..] = [];
+            var pn: json::Node[>..] = []; var pb: u8[>..] = [];
+            let br, be = json::parse(cur_spec, bn, bb);
+            let pr, pe = json::parse(patch[..], pn, pb);
+            if be.len == 0 && pe.len == 0 && br && pr {
+                var merged: u8[>..] = [];
+                generic_store::merge_json_nodes(br, pr, merged, 0);
+                let rv, rerr = schema::next_rv(db);
+                if kboot_ddd::is_err(rerr) { return rerr; }
+                let ust, uerr = kboot_orm::db_prepare(db, "UPDATE k3s_custom_objects SET spec_json = ?, rv = ?, version = version + 1, updated_at_ms = ? WHERE group_name = ? AND plural = ? AND namespace = ? AND name = ?");
+                if kboot_ddd::is_err(uerr) { return uerr; }
+                defer kboot_orm::sqlite_finalize(ust);
+                let _ = kboot_orm::sqlite_bind_text(ust, 1, merged[..]);
+                let _ = kboot_orm::sqlite_bind_int(ust, 2, rv);
+                let _ = kboot_orm::sqlite_bind_int(ust, 3, now_m);
+                let _ = kboot_orm::sqlite_bind_text(ust, 4, group_name);
+                let _ = kboot_orm::sqlite_bind_text(ust, 5, plural);
+                let _ = kboot_orm::sqlite_bind_text(ust, 6, ns);
+                let _ = kboot_orm::sqlite_bind_text(ust, 7, name);
+                if kboot_orm::sqlite_step(ust) != kboot_orm::SQLITE_DONE {
+                    return kboot_ddd::err_infra("cr_del", "failed marking custom object deletionTimestamp");
+                }
+            }
+        }
+        return kboot_ddd::ok_err();
+    }
+    let _, _ = schema::next_rv(db);
     let stmt, err = kboot_orm::db_prepare(db, "DELETE FROM k3s_custom_objects WHERE group_name = ? AND plural = ? AND namespace = ? AND name = ?");
     if kboot_ddd::is_err(err) { return err; }
     defer kboot_orm::sqlite_finalize(stmt);
@@ -2373,10 +2700,10 @@ fn cmd_apply_enc_state(db: const kboot_orm::Db&,
 fn rewrite_secret_rows(db: const kboot_orm::Db&, next_state: const EncStateRecord&,
                        updated_out: i64&, migration_key: const u8[:]) -> kboot_ddd::DomainError {
     updated_out = 0;
-    let eb = kboot_orm::db_begin(db);
+    let own_tx, eb = schema::tx_begin(db);
     if kboot_ddd::is_err(eb) { return eb; }
     var committed = false;
-    defer { if !committed { let _ = kboot_orm::db_rollback(db); } }
+    defer { if !committed { schema::tx_rollback(db, own_tx); } }
     var cur = EncStateRecord { .. };
     if !qry_get_enc_state(db,cur) || cur.primary_key.len < 16 {
         return kboot_ddd::err_infra("enc_state","missing encryption state");
@@ -2413,7 +2740,7 @@ fn rewrite_secret_rows(db: const kboot_orm::Db&, next_state: const EncStateRecor
         }
         col_s(read_stmt,0,blob); col_s(read_stmt,1,stored_id);
         col_s(read_stmt,2,s_ns); col_s(read_stmt,3,s_nm); col_s(read_stmt,4,s_ty);
-        if kboot_orm::sqlite_reset(read_stmt) != 0 || blob.len > 16383 {
+        if kboot_orm::sqlite_reset(read_stmt) != 0 || blob.len > 2162688 {
             return kboot_ddd::err_infra("reencrypt_scan","invalid stored Secret");
         }
         var aad: u8[>..] = [];
@@ -2443,7 +2770,7 @@ fn rewrite_secret_rows(db: const kboot_orm::Db&, next_state: const EncStateRecor
             new_blob.append(secret_cipher::PLAIN_PREFIX);
             new_blob.append(pt[..]);
         }
-        if plain == cur.enabled || (plain && stored_id[..] != "plain") || new_blob.len > 16383 {
+        if plain == cur.enabled || (plain && stored_id[..] != "plain") || new_blob.len > 2162688 {
             return kboot_ddd::err_infra("enc_state","inconsistent Secret encryption state");
         }
         let kid: const u8[:] = if next_state.enabled { next_state.primary_key_id[..] } else { "plain" };
@@ -2457,7 +2784,7 @@ fn rewrite_secret_rows(db: const kboot_orm::Db&, next_state: const EncStateRecor
     }
     let serr = cmd_save_enc_state(db,next_state);
     if kboot_ddd::is_err(serr) { return serr; }
-    let result = kboot_orm::db_commit(db);
+    let result = schema::tx_commit(db, own_tx);
     if !kboot_ddd::is_err(result) {
         committed = true;
         updated_out = rows.len;
@@ -3009,7 +3336,7 @@ fn pdb_compute_health(db: const kboot_orm::Db&, pdb: const PdbRecord&,
         if pods[i].deletion_timestamp_ms > 0 { continue; }
         if !pdb_pod_matches_sel_json(db, pdb, pods[i].labels_json[..]) { continue; }
         expected_out += 1;
-        if pods[i].phase[..] == "Running" { healthy_out += 1; }
+        if pods[i].phase[..] == "Running" && pods[i].ready != 0 { healthy_out += 1; }
     }
     let exp_c = if expected_out < 0 { 0 } else if expected_out > 100000 { 100000 } else { expected_out };
     let min_c = if pdb.min_available < -200 { -1 } else if pdb.min_available > 100000 { 100000 } else { pdb.min_available };
@@ -3020,7 +3347,7 @@ fn pdb_compute_health(db: const kboot_orm::Db&, pdb: const PdbRecord&,
 
 fn pdb_allows_eviction(db: const kboot_orm::Db&, pod: const workload_ctx::PodAggregate&) -> bool {
     var pdbs: PdbRecord[>..] = [];
-    if kboot_ddd::is_err(qry_list_pdbs(db, pod.ns[..], pdbs)) { return true; }
+    if kboot_ddd::is_err(qry_list_pdbs(db, pod.ns[..], pdbs)) { return false; }
     for i in pdbs.len {
         if !pdb_pod_matches_sel_json(db, pdbs[i], pod.labels_json[..]) { continue; }
         var exp: i64 = 0; var hlth: i64 = 0; var des: i64 = 0; var allow: i64 = 0;
@@ -3138,6 +3465,7 @@ fn cmd_register_cluster_member(db: const kboot_orm::Db&, name: const u8[:], clie
     let _ = kboot_orm::sqlite_bind_text(stmt, 3, peer_url);
     let _ = kboot_orm::sqlite_bind_int(stmt, 4, kboot_ddd::now_ms());
     let _ = kboot_orm::sqlite_step(stmt);
+    let _, _ = schema::next_rv(db);
 }
 
 fn cmd_delete_cluster_member(db: const kboot_orm::Db&, name: const u8[:]) -> bool {
@@ -3146,7 +3474,9 @@ fn cmd_delete_cluster_member(db: const kboot_orm::Db&, name: const u8[:]) -> boo
     defer kboot_orm::sqlite_finalize(stmt);
     let _ = kboot_orm::sqlite_bind_text(stmt, 1, name);
     let _ = kboot_orm::sqlite_step(stmt);
-    return kboot_orm::sqlite_changes(db.handle) > 0;
+    let changed = kboot_orm::sqlite_changes(db.handle) > 0;
+    if changed { let _, _ = schema::next_rv(db); }
+    return changed;
 }
 
 fn cmd_remove_cluster_member(db: const kboot_orm::Db&, name: const u8[:]) {
@@ -3155,6 +3485,7 @@ fn cmd_remove_cluster_member(db: const kboot_orm::Db&, name: const u8[:]) {
     defer kboot_orm::sqlite_finalize(stmt);
     let _ = kboot_orm::sqlite_bind_text(stmt, 1, name);
     let _ = kboot_orm::sqlite_step(stmt);
+    if kboot_orm::sqlite_changes(db.handle) > 0 { let _, _ = schema::next_rv(db); }
 }
 
 fn qry_list_cluster_members(db: const kboot_orm::Db&, out: ClusterMemberRecord[>..]&) -> kboot_ddd::DomainError {
@@ -3628,10 +3959,10 @@ fn cmd_delete_runtime_class(db: const kboot_orm::Db&, name: const u8[:]) -> kboo
 fn cmd_create_document(db: const kboot_orm::Db&, gvk: const u8[:], api_ver: const u8[:],
                        kind: const u8[:], ns: const u8[:], body: const u8[:],
                        out: u8[>..]&) -> kboot_ddd::DomainError {
-    let begin_err = kboot_orm::db_begin(db);
+    let own_tx, begin_err = schema::tx_begin(db);
     if kboot_ddd::is_err(begin_err) { return begin_err; }
     var committed = false;
-    defer { if !committed { let _ = kboot_orm::db_rollback(db); out.clear(); } }
+    defer { if !committed { schema::tx_rollback(db, own_tx); out.clear(); } }
     let err = generic_store::cmd_create(db,gvk,api_ver,kind,ns,body,out);
     if kboot_ddd::is_err(err) { return err; }
     if gvk == "node.k8s.io/v1/runtimeclasses" || gvk == "storage.k8s.io/v1/storageclasses" {
@@ -3652,7 +3983,7 @@ fn cmd_create_document(db: const kboot_orm::Db&, gvk: const u8[:], api_ver: cons
             if kboot_ddd::is_err(se) { return se; }
         }
     }
-    let ce = kboot_orm::db_commit(db);
+    let ce = schema::tx_commit(db, own_tx);
     committed = !kboot_ddd::is_err(ce);
     return ce;
 }
