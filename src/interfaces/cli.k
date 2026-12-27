@@ -5994,13 +5994,33 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
         raft_bg_thread = thread_spawn(raft_cluster::raft_bg_loop, r_dbp[..], r_ddp[..], r_cap[..], r_nn[..], r_ni[..], r_ni6[..], local_kport, disable_agent, rt, drive_cp, disable_etcd);
     }
     var raft_fagent_thread: i64 = -1;
+    // Spawn both workers from the initialized server. A nested thread cannot
+    // inherit CRI ownership labels that the heartbeat thread does not use.
+    var raft_pod_thread: i64 = -1;
+    let passes = channel::open<raft_cluster::FollowerPodPass>(1);
+    defer if passes.id != 0 {
+        channel::close(passes);
+        if cluster_ctx::proxy_thread_started(raft_pod_thread) { thread_wait(raft_pod_thread); }
+        channel::release(passes);
+    };
     if cluster_ctx::proxy_thread_started(raft_bg_thread) && !disable_agent {
+        if passes.id == 0 { write_stderr("k3s: cannot allocate follower Pod queue\n"); return 1; }
+        var pod_root: u8[>..] = []; pod_root.append(data_dir);
+        raft_pod_thread = thread_spawn(raft_cluster::follower_pod_loop, passes, pod_root[..], rt);
+        if !cluster_ctx::proxy_thread_started(raft_pod_thread) {
+            write_stderr("k3s: cannot start follower Pod worker\n");
+            return 1;
+        }
         var fa_ddp: u8[>..] = []; fa_ddp.append(data_dir);
         var fa_cap: u8[>..] = []; fa_cap.append(sctx.ca_cert_path[..]);
         var fa_nn: u8[>..] = []; fa_nn.append(sctx.node_name[..]);
         var fa_ni: u8[>..] = []; fa_ni.append(sctx.node_ip[..]);
         var fa_ni6: u8[>..] = []; fa_ni6.append(node_ip6[..]);
-        raft_fagent_thread = thread_spawn(raft_cluster::raft_follower_agent_loop, fa_ddp[..], fa_cap[..], fa_nn[..], fa_ni[..], fa_ni6[..], local_kport, rt);
+        raft_fagent_thread = thread_spawn(raft_cluster::raft_follower_agent_loop, fa_ddp[..], fa_cap[..], fa_nn[..], fa_ni[..], fa_ni6[..], local_kport, rt, passes);
+        if !cluster_ctx::proxy_thread_started(raft_fagent_thread) {
+            write_stderr("k3s: cannot start follower heartbeat worker\n");
+            return 1;
+        }
     }
     defer if cluster_ctx::proxy_thread_started(raft_fagent_thread) {
         qput(raft_cluster::RaftFollowerAgentStop { stop: true });

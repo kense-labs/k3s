@@ -2165,20 +2165,9 @@ thread_fn follower_pod_loop(passes: channel::Channel<FollowerPodPass>, data_dir:
 // initContainers, or preStop hooks NEVER stall raft_bg_loop heartbeats or elections.
 thread_fn raft_follower_agent_loop(data_dir: u8[], ca_cert_path: u8[],
                                    node_name: u8[], node_ip: u8[], node_ip6: u8[],
-                                   local_kport: i32, rt: cri_runtime::RuntimeClient) {
+                                   local_kport: i32, rt: cri_runtime::RuntimeClient,
+                                   passes: channel::Channel<FollowerPodPass>) {
     var next_trim_ms: i64 = 0;
-    let passes = channel::open<FollowerPodPass>(1);
-    if passes.id == 0 { write_stderr("k3s: cannot allocate follower Pod queue\n"); return; }
-    defer channel::release(passes);
-    var root: u8[>..] = [];
-    root.append(data_dir[..]);
-    let pod_tid = thread_spawn(follower_pod_loop, passes, root[..], rt);
-    if !cluster_ctx::proxy_thread_started(pod_tid) {
-        channel::close(passes);
-        write_stderr("k3s: cannot start follower Pod worker\n");
-        return;
-    }
-    defer { channel::close(passes); thread_wait(pod_tid); }
     var last_renewal: i64 = 0;
     var bound_term: i64 = 0;
     var nuid: u8[>..] = [];
