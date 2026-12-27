@@ -573,6 +573,16 @@ fn compensate_start(exclusive: bool, recovered: bool, rolled_back: bool,
     return same_assignment && unbound;
 }
 
+// A graceful cleanup may remove a sandbox only after its container inventory
+// was read successfully. A transient inventory failure leaves the Pod
+// terminating so the next reconciliation can retry without a forced kill.
+fn graceful_cleanup_allowed(grace_sec: i64, inventory_ok: bool) -> bool
+    requires non_negative_grace: grace_sec >= 0
+    ensures exact: result == (grace_sec == 0 || inventory_ok)
+{
+    return grace_sec == 0 || inventory_ok;
+}
+
 // A refresh may read a mounted source only during a live node assignment.
 fn may_project_volume(assigned: bool, active: bool, scheduled: bool, running: bool,
                       deleting: bool, mounted: bool) -> bool

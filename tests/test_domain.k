@@ -116,6 +116,10 @@ fn test_workload_ctx() {
 
     let ok_done, edone = workload_ctx::pod_complete_cleanup(pod, true, evs, corr);
     assert(ok_done && !kboot_ddd::is_err(edone) && workload_ctx::pod_can_purge(pod));
+
+    assert(workload_ctx::graceful_cleanup_allowed(30, true));
+    assert(!workload_ctx::graceful_cleanup_allowed(30, false));
+    assert(workload_ctx::graceful_cleanup_allowed(0, false));
 }
 
 fn test_config_and_secret_cipher() {

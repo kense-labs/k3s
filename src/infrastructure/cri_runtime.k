@@ -127,6 +127,11 @@ fn container_stats(rt: const RuntimeClient&, cid: const u8[:], cpu_ns_out: i64&,
 }
 
 fn ready(rt: const RuntimeClient&) -> bool {
+    // Older krun releases close or ignore a second stream on a connection
+    // after Version. Keep the strict version check, then issue Status on a
+    // fresh connection instead of multiplexing both RPCs together.
+    var ver: u8[>..] = [];
+    if kboot_ddd::is_err(version(rt, ver)) { return false; }
     var runtime = false; var network = false; var err: u8[>..] = [];
     return conditions(rt,runtime,network,err) && runtime && network;
 }
@@ -1778,23 +1783,25 @@ fn cleanup_pod(rt: const RuntimeClient&, node: const u8[:], node_uid: const u8[:
     // never blocks concurrent Pod starts on the same node. Stop multi-containers concurrently!
     if grace_sec > 0 {
         var ctrs: WorkerContainer[>..] = [];
-        if worker_inventory(rt, node, node_uid, ctrs, uid) {
-            if ctrs.len == 1 {
-                let _ = stop_container(rt, ctrs[0].cid[..], grace_sec);
-            } else if ctrs.len > 1 {
-                var ci: i64 = 0;
-                while ci < ctrs.len {
-                    var tids: i64[8] = [-1; 8];
-                    var spawned: i64 = 0;
-                    while ci < ctrs.len && spawned < 8 {
-                        let cid_c = ctrs[ci].cid;
-                        let tid = thread_spawn(stop_container_worker, rt, cid_c, grace_sec);
-                        if tid >= 0 { tids[spawned] = tid; spawned += 1; }
-                        else { let _ = stop_container(rt, cid_c[..], grace_sec); }
-                        ci += 1;
-                    }
-                    for w in spawned { let _ = thread_wait(tids[w]); }
+        let inventory_ok = worker_inventory(rt, node, node_uid, ctrs, uid);
+        if !workload_ctx::graceful_cleanup_allowed(grace_sec, inventory_ok) {
+            return false;
+        }
+        if ctrs.len == 1 {
+            let _ = stop_container(rt, ctrs[0].cid[..], grace_sec);
+        } else if ctrs.len > 1 {
+            var ci: i64 = 0;
+            while ci < ctrs.len {
+                var tids: i64[8] = [-1; 8];
+                var spawned: i64 = 0;
+                while ci < ctrs.len && spawned < 8 {
+                    let cid_c = ctrs[ci].cid;
+                    let tid = thread_spawn(stop_container_worker, rt, cid_c, grace_sec);
+                    if tid >= 0 { tids[spawned] = tid; spawned += 1; }
+                    else { let _ = stop_container(rt, cid_c[..], grace_sec); }
+                    ci += 1;
                 }
+                for w in spawned { let _ = thread_wait(tids[w]); }
             }
         }
     }

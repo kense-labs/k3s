@@ -19,6 +19,7 @@ N1_IP="$(orb -m "$N1_VM" sh -lc "hostname -I | awk '{print \$1}'")"
 N2_IP="$(orb -m "$N2_VM" sh -lc "hostname -I | awk '{print \$1}'")"
 N3_IP="$(orb -m "$N3_VM" sh -lc "hostname -I | awk '{print \$1}'")"
 TOKEN="k3s-ha-3vm-secret-2026"
+WORKER_KUBELET_PORT="${WORKER_KUBELET_PORT:-41939}"
 WORK="$ROOT/build/.e2e-3vm"
 BIN_DIR="/tmp/k3s-3vm-bin"
 
@@ -677,6 +678,7 @@ orb -m "$N3_VM" env KRUN_BIN=$BIN_DIR/krun KRUN_KNIX_BIN=$BIN_DIR/knix \
     --token "$TOKEN" \
     --node k3s-worker-3 \
     --node-ip "$N3_IP,fd00::189" \
+    --kubelet-port "$WORKER_KUBELET_PORT" \
     --tick-ms 250 \
     --data-dir /tmp/k3s-agent-3 \
     >"$WORK/agent3.log" 2>&1 </dev/null &
@@ -714,6 +716,54 @@ echo "$w3_to_p2" | grep -q "hello-from-k3s-node-2"
 echo "[PASS] Phase E: Dual-Stack k3s agent + Cross-VM Agent Overlay Mesh"
 
 echo ""
+echo "--- [Step 7] Phase G: Worker Restart, Service Recovery & Raft Consistency ---"
+# Kill the complete worker runtime. This exercises recovery of the worker
+# service, kubelet relay port, Pod assignment, and cross-node overlay state.
+orb -m "$N3_VM" sh -lc "pkill -9 -f '[/]tmp/k3s-3vm-bin/(k3s|krun|knix)' 2>/dev/null || true"
+sleep 2
+orb -m "$N3_VM" env KRUN_BIN=$BIN_DIR/krun KRUN_KNIX_BIN=$BIN_DIR/knix \
+    $BIN_DIR/k3s agent \
+    --server "https://$N2_IP:6443" \
+    --ca-cert /tmp/k3s-ha-ca.crt \
+    --token "$TOKEN" \
+    --node k3s-worker-3 \
+    --node-ip "$N3_IP,fd00::189" \
+    --kubelet-port "$WORKER_KUBELET_PORT" \
+    --tick-ms 250 \
+    --data-dir /tmp/k3s-agent-3 \
+    >>"$WORK/agent3.log" 2>&1 </dev/null &
+A3_HOST_PID=$!
+for _ in $(seq 1 60); do
+    if orb -m "$N2_VM" kubectl --kubeconfig "$KC2" get node k3s-worker-3 --no-headers 2>/dev/null | grep -q ' Ready '; then
+        break
+    fi
+    sleep 0.5
+done
+orb -m "$N2_VM" kubectl --kubeconfig "$KC2" get node k3s-worker-3 --no-headers | grep -q ' Ready '
+test "$(orb -m "$N2_VM" kubectl --kubeconfig "$KC2" get node k3s-worker-3 -o jsonpath='{.status.daemonEndpoints.kubeletEndpoint.Port}')" = "$WORKER_KUBELET_PORT"
+for _ in $(seq 1 60); do
+    if [ "$(orb -m "$N2_VM" kubectl --kubeconfig "$KC2" get pod pod-worker-3 -o jsonpath='{.status.phase}' 2>/dev/null || true)" = "Running" ]; then
+        break
+    fi
+    sleep 0.5
+done
+test "$(orb -m "$N2_VM" kubectl --kubeconfig "$KC2" get pod pod-worker-3 -o jsonpath='{.status.phase}')" = "Running"
+orb -m "$N2_VM" kubectl --kubeconfig "$KC2" create configmap cm-worker-recovery --from-literal=worker=restart-recovered
+test "$(orb -m "$N1_VM" kubectl --kubeconfig "$KC1" get configmap cm-worker-recovery -o jsonpath='{.data.worker}')" = "restart-recovered"
+for vm in "$N1_VM" "$N2_VM"; do
+    idx="${vm##*-}"
+    integrity="$(orb -m "$vm" python3 -c "import sqlite3; print(sqlite3.connect('/tmp/k3s-ha-${idx}/state.db').execute('PRAGMA integrity_check').fetchone()[0])")"
+    test "$integrity" = ok
+done
+db1="$(orb -m "$N1_VM" curl -sk --cacert /tmp/k3s-ha-1/tls/server-ca.crt -H "Authorization: Bearer $TOKEN" "https://$N1_IP:6443/db/info")"
+db2="$(orb -m "$N2_VM" curl -sk --cacert /tmp/k3s-ha-2/tls/server-ca.crt -H "Authorization: Bearer $TOKEN" "https://$N2_IP:6443/db/info")"
+echo "$db1" | grep -q 'k3s-node-1'
+echo "$db1" | grep -q 'k3s-node-2'
+echo "$db1" | grep -q 'k3s-node-3'
+test "$(printf '%s' "$db1" | shasum -a 256 | cut -d' ' -f1)" = "$(printf '%s' "$db2" | shasum -a 256 | cut -d' ' -f1)"
+echo "[PASS] Phase G: Worker restart recovered Ready + Pod + stable kubelet port; Raft writes and SQLite integrity remained consistent"
+
+echo ""
 echo "=================================================================="
-echo "ALL 6 PHASES OF 3-MACHINE REAL CLUSTER E2E PASSED 100%!"
+echo "ALL 7 PHASES OF 3-MACHINE REAL CLUSTER E2E PASSED 100%!"
 echo "=================================================================="

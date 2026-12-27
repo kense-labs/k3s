@@ -1,0 +1,27 @@
+[Unit]
+Description=K3s worker node
+Documentation=https://github.com/kense-labs/k3s
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/default/k3s-worker
+Environment=LD_LIBRARY_PATH=${K3S_LIBRARY_DIR}:/usr/lib/x86_64-linux-gnu
+ExecStart=/usr/local/bin/k3s agent \
+  --server ${K3S_SERVER} \
+  --ca-cert ${K3S_CA_CERT} \
+  --token ${K3S_TOKEN} \
+  --node ${K3S_NODE} \
+  --node-ip ${K3S_NODE_IP} \
+  --kubelet-port ${K3S_KUBELET_PORT} \
+  --data-dir ${K3S_DATA_DIR}
+Restart=on-failure
+RestartSec=2s
+TimeoutStopSec=90s
+KillMode=mixed
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
