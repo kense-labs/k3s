@@ -14,6 +14,13 @@ import k3s.src.infrastructure.cri_runtime;
 import k3s.src.infrastructure.secret_cipher;
 
 fn test_cluster_ctx() {
+    assert(raft_ctx::tick_image_covered(3,3,7,7,9,9,9,64));
+    assert(!raft_ctx::tick_image_covered(0,3,7,7,9,9,9,64));
+    assert(!raft_ctx::tick_image_covered(2,3,7,7,9,9,9,64));
+    assert(!raft_ctx::tick_image_covered(3,3,8,7,9,9,9,64));
+    assert(!raft_ctx::tick_image_covered(3,3,7,7,9,8,9,64));
+    assert(!raft_ctx::tick_image_covered(3,3,7,7,9,9,10,64));
+    assert(!raft_ctx::tick_image_covered(3,3,7,7,9,9,9,0));
     assert(raft_ctx::lease_window_safe(5000, 10000, 100));
     assert(!raft_ctx::lease_window_safe(10000, 10000, 100));
     assert(cluster_ctx::node_role_valid(cluster_ctx::NODE_ROLE_CONTROL_PLANE));

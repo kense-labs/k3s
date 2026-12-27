@@ -1,5 +1,15 @@
 namespace raft_ctx;
 
+// A queued background tick can observe another round's completed write.
+// Explicit writes, joins and campaigns must always retain their image.
+fn tick_image_covered(tick_term: i64, term: i64, current_rv: i64, committed_rv: i64,
+                      commit_index: i64, applied: i64, staged: i64, digest_len: i64) -> bool
+    ensures covered: result == (tick_term > 0 && term == tick_term && current_rv > 0 && current_rv == committed_rv && commit_index > 0 && applied == commit_index && staged == commit_index && digest_len == 64)
+{
+    if tick_term <= 0 || term != tick_term || current_rv <= 0 || current_rv != committed_rv { return false; }
+    return commit_index > 0 && applied == commit_index && staged == commit_index && digest_len == 64;
+}
+
 // Voters include the local server. Compare acknowledgements to the
 // remainder so counting the majority cannot overflow by doubling acks.
 fn has_write_quorum(voters: i64, acks: i64) -> bool

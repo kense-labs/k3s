@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Live four-node scale gate. Use the same environment as ga_multinode_dataplane."""
+import http.client
 import json
 import time
 import uuid
@@ -49,16 +50,36 @@ def delete_resource(path):
         print(f"DELETE {path} elapsed_s={time.monotonic() - start:.3f}", flush=True)
 
 
+def cleanup_uncertain_create(path, service):
+    # The POST may have committed even when its response timed out. Never
+    # remove an object outside this run, and propagate the original failure.
+    status, body = api_request(path, expected=(200, 404))
+    if status == 404:
+        return
+    metadata = json.loads(body)["metadata"]
+    if metadata.get("labels", {}).get("app") != service:
+        raise AssertionError(f"unexpected owner for {path}")
+    delete_resource(path)
+
+
 def main():
     check_cluster()
     service = "ga-scale-" + uuid.uuid4().hex[:10]
     placement = {f"{service}-{i}": node for i, node in enumerate(NODES * 8)}
     with ExitStack() as cleanup:
         def create(kind, name, spec):
-            api_request(resource_path(kind, "").rstrip("/"), "POST", {
-                "metadata": {"name": name, "labels": {"app": service}}, "spec": spec,
-            }, expected=(201,))
-            cleanup.callback(delete_resource, resource_path(kind, name))
+            path = resource_path(kind, name)
+            start = time.monotonic()
+            try:
+                api_request(path.rsplit("/", 1)[0], "POST", {
+                    "metadata": {"name": name, "labels": {"app": service}}, "spec": spec,
+                }, expected=(201,))
+            except (OSError, http.client.HTTPException):
+                cleanup.callback(cleanup_uncertain_create, path, service)
+                raise
+            finally:
+                print(f"POST {path} elapsed_s={time.monotonic() - start:.3f}", flush=True)
+            cleanup.callback(delete_resource, path)
 
         create("services", service, {"selector": {"app": service},
                                      "ports": [{"port": 80, "targetPort": 8040}]})

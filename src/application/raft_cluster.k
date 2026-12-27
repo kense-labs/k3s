@@ -908,13 +908,18 @@ fn commit_raft_log_up_to(db: const kboot_orm::Db&, log_idx: i64, commit_idx: i64
 //          then push lightweight commitIndex advance so followers apply .raft-staged.db into state.db.
 // Caller MUST already hold `.raft-repl.lock`.
 fn replicate_locked(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path: const u8[:],
-                    send_snap: bool, ticket: i64, through: i64,
+                    image_requested: bool, ticket: i64, through: i64,
                     quorum_peers_csv: const u8[:] = "", new_peers_csv: const u8[:] = "",
-                    allow_rollback: bool = true) -> bool {
+                    allow_rollback: bool = true, tick_term: i64 = 0) -> bool {
     let round_start_ms = kboot_ddd::now_ms();
     let round_start_mono = mono_now_ms();
     var m = RaftMeta { .. };
     if !load_meta(data_dir, m) || !m.enabled || m.role[..] != "leader" { return false; }
+    // Recheck after acquiring the replication turn. A covered tick still
+    // executes the quorum heartbeat, with no new image or log entry.
+    let send_snap = image_requested && !(tick_term > 0 &&
+        raft_ctx::tick_image_covered(tick_term, m.term, schema::current_rv(db), m.last_rv,
+                                     m.commit_index, m.last_applied, m.staged_index, m.commit_hash.len));
     let disk_peers_csv = m.peers_csv;
     if new_peers_csv.len > 0 {
         m.peers_csv = kboot_ddd::clip(new_peers_csv, 1023);
@@ -1223,7 +1228,7 @@ fn replicate_locked(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_pat
 
 // Replicate current Leader DB change (4 KiB page delta, or full snapshot fallback) to quorum (`floor(N/2) + 1`).
 fn replicate_to_quorum(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path: const u8[:],
-                       send_snap: bool, allow_rollback: bool = true) -> bool {
+                       send_snap: bool, allow_rollback: bool = true, tick_term: i64 = 0) -> bool {
     let started = clock_ns() / 1000000;
     let ticket = round_ticket(true);
     if ticket <= 0 { return false; }
@@ -1236,7 +1241,7 @@ fn replicate_to_quorum(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_
     if kboot_ddd::is_err(kboot_orm::db_exec(ldb, str("PRAGMA busy_timeout=",remaining,"; BEGIN IMMEDIATE")[..])) { return false; }
     defer { let _ = kboot_orm::db_exec(ldb, "COMMIT"); }
     let through = round_ticket(false);
-    return replicate_locked(db, data_dir, ca_cert_path, send_snap, ticket, through, "", "", allow_rollback);
+    return replicate_locked(db, data_dir, ca_cert_path, send_snap, ticket, through, "", "", allow_rollback, tick_term);
 }
 
 // Build a join image on a private copy first. A failed backup must not
@@ -1882,7 +1887,7 @@ fn tick(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path: const u8[
         let hb_m = get_hb_mono();
         let lease_due = peers.len > 1 && (lm == 0 || now_m + 200 >= lm);
         if dirty || lease_due || (hb_m > 0 && now_m - hb_m >= 250) || now_ms - m.last_hb_ms >= 300 {
-            let ok = replicate_to_quorum(db, data_dir, ca_cert_path, dirty);
+            let ok = replicate_to_quorum(db, data_dir, ca_cert_path, dirty, true, m.term);
             if !ok && peers.len > 1 {
                 let after_m = mono_now_ms();
                 if hb_m > 0 && after_m - hb_m >= 4500 {
