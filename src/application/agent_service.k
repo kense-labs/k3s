@@ -1617,7 +1617,10 @@ fn sync_agent_once(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClient
                                 if (phase == "Succeeded" || phase == "Failed") && (pod.restart_policy[..] == "Always" || (pod.restart_policy[..] == "OnFailure" && code != 0)) {
                                     let _ = cri_runtime::cleanup_pod(rt, cfg.node_name[..], node_uid, p_uid);
                                 }
-                            } else if !recovered && (sst == 404 || sst == 409 || sst == 422) {
+                            } else if workload_ctx::rollback_new_sandbox(sst, recovered) {
+                                // A timed-out PUT may already have committed. A retry can
+                                // then conflict with our own write. Leave ambiguous cases
+                                // for the next assignment list and UID-based orphan GC.
                                 let _ = cri_runtime::remove_sandbox(rt,kst.sandbox_id[..]);
                             }
                         }
@@ -2657,13 +2660,14 @@ fn run_agent_forever(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClie
     };
     var next_hb: i64 = 0;
     var last_hb_ok_ms: i64 = 0;
+    var overlay_due: i64 = 0;
     while !tls_pki::shutdown_requested() {
         if runtime_host::stopped(child) {
             write_stderr("k3s agent: managed krun exited unexpectedly\n");
             return 1;
         }
         let now = kboot_ddd::now_ms();
-        if now >= next_hb {
+        if now >= next_hb && cluster_ctx::renewal_due(last_hb_ok_ms, now) {
             let status = heartbeat_node(cfg,rt,node_uid);
             if status == 401 || status == 403 {
                 write_stderr("k3s agent: node credential rejected\n");
@@ -2677,7 +2681,7 @@ fn run_agent_forever(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClie
                     var suid: u8[>..] = []; suid.append(node_uid[..]);
                     sync_tid = thread_spawn(agent_sync_thread, cfg, rt, suid[..]);
                 }
-                sync_agent_overlay(cfg, overlay, last_manifest, lb_active, ing80_fd > 0 || ing80_fd6 > 0, ing443_fd > 0 || ing443_fd6 > 0);
+                overlay_due = 0;
             } else if joined && last_hb_ok_ms > 0 && now - last_hb_ok_ms > 20000 && node_uid.len > 0 {
                 // Lease expired + control-plane evacuation threshold crossed: self-fence local sandboxes
                 // so partitioned worker pods cannot dual-run after being rescheduled onto healthy nodes.
@@ -2686,6 +2690,10 @@ fn run_agent_forever(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClie
                 write_stderr(str("k3s agent: node lease lost >20s; self-fenced local sandboxes on ", cfg.node_name[..], "\n"));
             }
             next_hb = now + interval;
+        }
+        if joined && last_hb_ok_ms > 0 && now >= overlay_due && !cluster_ctx::renewal_due(last_hb_ok_ms, now) {
+            sync_agent_overlay(cfg, overlay, last_manifest, lb_active, ing80_fd > 0 || ing80_fd6 > 0, ing443_fd > 0 || ing443_fd6 > 0);
+            overlay_due = now + interval;
         }
         for ing_fd_i in 4 {
             let ifd = if ing_fd_i == 0 { ing80_fd } else if ing_fd_i == 1 { ing80_fd6 } else if ing_fd_i == 2 { ing443_fd } else { ing443_fd6 };

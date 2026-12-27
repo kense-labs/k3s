@@ -573,6 +573,14 @@ fn compensate_start(exclusive: bool, recovered: bool, rolled_back: bool,
     return same_assignment && unbound;
 }
 
+// A status conflict or validation error does not establish Pod absence.
+fn rollback_new_sandbox(status: i32, recovered: bool) -> bool
+    ensures only_missing: result == (status == 404 && !recovered)
+    ensures preserve_conflict: status != 409 || !result
+{
+    return !recovered && status == 404;
+}
+
 // A graceful cleanup may remove a sandbox only after its container inventory
 // was read successfully. A transient inventory failure leaves the Pod
 // terminating so the next reconciliation can retry without a forced kill.

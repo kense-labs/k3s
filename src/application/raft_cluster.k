@@ -2146,6 +2146,9 @@ thread_fn raft_follower_agent_loop(data_dir: u8[], ca_cert_path: u8[],
                                    node_name: u8[], node_ip: u8[], node_ip6: u8[],
                                    local_kport: i32, rt: cri_runtime::RuntimeClient) {
     var next_trim_ms: i64 = 0;
+    var last_renewal: i64 = 0;
+    var bound_term: i64 = 0;
+    var nuid: u8[>..] = [];
     loop {
         let _, stopped = qpoll<RaftFollowerAgentStop>();
         if stopped { return; }
@@ -2167,9 +2170,19 @@ thread_fn raft_follower_agent_loop(data_dir: u8[], ca_cert_path: u8[],
                         kubelet_port: local_kport,
                         ..
                     };
-                    var nuid: u8[>..] = [];
-                    let hst = agent_service::heartbeat_node(acfg, rt, nuid);
-                    if (hst == 200 || hst == 201) && nuid.len > 0 {
+                    // Keep Pod reconciliation independent of durable Node writes.
+                    if bound_term != rm.term || cluster_ctx::renewal_due(last_renewal, now) {
+                        nuid.clear();
+                        let hst = agent_service::heartbeat_node(acfg, rt, nuid);
+                        if (hst == 200 || hst == 201) && nuid.len > 0 {
+                            bound_term = rm.term;
+                            last_renewal = now;
+                        } else {
+                            nuid.clear();
+                            last_renewal = 0;
+                        }
+                    }
+                    if nuid.len > 0 {
                         let _ = agent_service::sync_agent_once(acfg, rt, nuid[..]);
                     }
                 }

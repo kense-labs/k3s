@@ -529,3 +529,22 @@ fn relay_node_grant_matches(is_node_role: bool, has_bound_node: bool, name_match
     if !is_node_role || !has_bound_node { return false; }
     return name_matches && uid_matches;
 }
+
+// A 15 s agent lease has three renewal opportunities. Measure from the
+// beginning of the acknowledged request so a slow reply cannot extend it.
+fn renewal_due(last_ok: i64, now: i64) -> bool
+    ensures schedule: result == (last_ok <= 0 || now < last_ok || now - last_ok >= 4000)
+{
+    if last_ok <= 0 || now < last_ok { return true; }
+    return now - last_ok >= 4000;
+}
+
+// Only a recently issued local 60 s lease can cover another observation.
+// A follower's 15 s lease, clock reversal or readiness change forces renewal.
+fn local_lease_covers_observation(now: i64, expires: i64, unchanged: bool) -> bool
+    ensures fresh: result == (unchanged && now >= 0 && expires > now && expires - now > 55000 && expires - now <= 60000)
+{
+    if !unchanged || now < 0 || expires <= now { return false; }
+    let left = expires - now;
+    return left > 55000 && left <= 60000;
+}

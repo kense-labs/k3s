@@ -117,6 +117,20 @@ fn test_workload_ctx() {
     let ok_done, edone = workload_ctx::pod_complete_cleanup(pod, true, evs, corr);
     assert(ok_done && !kboot_ddd::is_err(edone) && workload_ctx::pod_can_purge(pod));
 
+    assert(cluster_ctx::renewal_due(0, 0));
+    assert(cluster_ctx::renewal_due(100, 99));
+    assert(!cluster_ctx::renewal_due(100, 4099));
+    assert(cluster_ctx::renewal_due(100, 4100));
+    assert(cluster_ctx::local_lease_covers_observation(1000, 61000, true));
+    assert(!cluster_ctx::local_lease_covers_observation(1000, 56000, true));
+    assert(!cluster_ctx::local_lease_covers_observation(1000, 61001, true));
+    assert(!cluster_ctx::local_lease_covers_observation(1000, 61000, false));
+    assert(!cluster_ctx::local_lease_covers_observation(1000, 16000, true));
+    assert(workload_ctx::rollback_new_sandbox(404, false));
+    assert(!workload_ctx::rollback_new_sandbox(404, true));
+    assert(!workload_ctx::rollback_new_sandbox(409, false));
+    assert(!workload_ctx::rollback_new_sandbox(422, false));
+    assert(!workload_ctx::rollback_new_sandbox(200, false));
     assert(workload_ctx::graceful_cleanup_allowed(30, true));
     assert(!workload_ctx::graceful_cleanup_allowed(30, false));
     assert(workload_ctx::graceful_cleanup_allowed(0, false));

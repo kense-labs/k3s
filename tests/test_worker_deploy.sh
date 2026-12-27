@@ -18,12 +18,12 @@ K3S_DEPLOY_ROOT="$root/stage" \
       --sqlite-lib "$root/libsqlite3.so.0"
 
 test -s "$root/stage/etc/systemd/system/k3s-worker.service"
-test "$(stat -f '%Lp' "$root/stage/etc/default/k3s-worker")" = 600
+test -n "$(find "$root/stage/etc/default/k3s-worker" -perm 0600 -print)"
 grep -F -- '--kubelet-port ${K3S_KUBELET_PORT}' "$root/stage/etc/systemd/system/k3s-worker.service" >/dev/null
 grep -Fx 'K3S_KUBELET_PORT=41939' "$root/stage/etc/default/k3s-worker" >/dev/null
 test -x "$root/stage/usr/local/bin/k3s"
 test -s "$root/stage/usr/local/lib/k3s/libsqlite3.so"
-grep -F 'Environment=LD_LIBRARY_PATH=${K3S_LIBRARY_DIR}:/usr/lib/x86_64-linux-gnu' \
+grep -F 'Environment=LD_LIBRARY_PATH=/usr/local/lib/k3s:/usr/lib/x86_64-linux-gnu' \
     "$root/stage/etc/systemd/system/k3s-worker.service" >/dev/null
 
 K3S_DEPLOY_ROOT="$root/stage" \

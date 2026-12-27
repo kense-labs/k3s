@@ -25,3 +25,56 @@ systemd instance.
 K builds load SQLite dynamically. The installer discovers the system
 `libsqlite3` by default or accepts `--sqlite-lib PATH`, copies it to
 `/usr/local/lib/k3s/libsqlite3.so`, and adds that directory to `LD_LIBRARY_PATH`.
+
+## Linux x86-64 release checks
+
+Use a clean checkout for cross-compilation. Stage all three Linux executables
+from the same runtime release together. The staging tool reads
+`knix-bootstrap` next to `knix`, checks the ELF architecture, computes the
+runtime ID and selects the Linux memory bindings. Generate the standalone
+translation unit only after staging.
+
+```sh
+mkdir -p build
+python3 scripts/runtime.py --prebuilt "$RUNTIME/krun" "$RUNTIME/knix" --target linux-x64
+k -o build/k3s.c --standalone -O2 main.k
+# Run on Linux x86-64 with the generated translation unit
+gcc -O2 -pthread build/k3s.c -lm -ldl -o build/k3s
+sha256sum build/k3s
+```
+
+Check the running executable under `/proc/<MainPID>/exe` against this digest
+on each node. Confirm a managed runtime starts on the worker before rolling
+control planes one at a time. A successful `check-config` against an already
+running socket alone cannot establish that the embedded runtime starts.
+
+On the isolated four-node test cluster, set `K3S_API_HOST` to the leader,
+`K3S_CA_CERT` to the cluster CA and `K3S_TOKEN` via the test environment.
+Run both gates before starting the soak. The scale test expects the three
+`k3s-cp-1` through `k3s-cp-3` nodes and `k3s-worker-1`, with
+`krun-demo:test` on every node.
+
+```sh
+python3 tests/ga_multinode_dataplane.py
+python3 tests/ga_multinode_scale.py
+```
+
+Record the byte length of the append-only soak log immediately before
+starting a new run. On cp1, run the read-only sampler alongside the soak.
+
+```sh
+python3 tests/ga_soak_sample.py "$SOAK_LOG" "$DATA_DIR/state.db-wal" --offset "$START_BYTES"
+```
+
+The sampler emits JSON every minute. A live snapshot may catch a Pod being
+replaced. Use the soak's converged reports for the 16-Pod distribution.
+A negative WAL delta can reflect a checkpoint. Review sampler errors,
+the service exit status and the final soak report independently.
+
+For worker recovery testing, run `python3 tests/ga_worker_recovery.py prepare`
+against the leader before restarting the worker unit. Confirm the worker PID
+changed and the relay is listening. Run the same script with `verify` and
+compare Pod UIDs and the response from the Service. Use `cleanup` to delete
+the test Pod and Service. Pass `--port` if the configured relay differs from
+41939. Reserve the name `ga-worker-recovery` for this test. Run fault
+injection before the soak.

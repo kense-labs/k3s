@@ -39,15 +39,26 @@ fn register_node_at(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClie
                     hub: kboot_realtime::WakeHub&, node_name: const u8[:],
                     ip: const u8[:], now_ms: i64, node: cluster_ctx::NodeAggregate&,
                     kubelet_port: i64 = 0, ip6: const u8[:] = "", req_pod_cidr: const u8[:] = "",
-                    node_role: const u8[:] = "") -> kboot_ddd::DomainError {
+                    node_role: const u8[:] = "", observation: bool = false) -> kboot_ddd::DomainError {
     var rver: u8[>..] = [];
     if rt.socket_path.len > 0 {
         let _ = cri_runtime::version(rt, rver);
     }
     if rver.len == 0 { rver.append("krun://offline"); }
+    let ready = cri_runtime::ready(rt);
+    if observation && ready && node_role.len == 0 && ip6.len == 0 && req_pod_cidr.len == 0 {
+        let found, err = apiserver_service::qry_get_node(db, node_name, node);
+        if kboot_ddd::is_err(err) { return err; }
+        let same = found && node.ready && node.internal_ip[..] == ip &&
+                   node.kubelet_port == kubelet_port && node.runtime_version[..] == rver[..] &&
+                   node.arch[..] == runtime_host::architecture()[..] && node.pod_cidr.len > 0;
+        if cluster_ctx::local_lease_covers_observation(now_ms, node.lease_expires_at_ms, same) {
+            return kboot_ddd::ok_err();
+        }
+    }
     let corr = kboot_ddd::correlation_new("kubelet", node_name, "cluster");
     return apiserver_service::cmd_register_or_renew_node(
-        db, hub, node_name, ip, rver[..], runtime_host::architecture()[..], 60000, now_ms, corr, node, cri_runtime::ready(rt), "", kubelet_port, ip6, req_pod_cidr, "10.88.", "", rt.standard_cri, node_role,
+        db, hub, node_name, ip, rver[..], runtime_host::architecture()[..], 60000, now_ms, corr, node, ready, "", kubelet_port, ip6, req_pod_cidr, "10.88.", "", rt.standard_cri, node_role,
     );
 }
 
@@ -1409,7 +1420,7 @@ fn sync_observed(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClient&
                  kubelet_port: i64 = 0, cluster_cidr6: const u8[:] = "", relay_secret: const u8[:] = "") -> i64 {
     observations.clear();
     var current = cluster_ctx::NodeAggregate { .. };
-    if kboot_ddd::is_err(register_node_at(db,rt,hub,node_name,ip,now_ms,current,kubelet_port)) { return 0; }
+    if kboot_ddd::is_err(register_node_at(db,rt,hub,node_name,ip,now_ms,current,kubelet_port,"","","",true)) { return 0; }
     var pods: workload_ctx::PodAggregate[>..] = [];
     if kboot_ddd::is_err(apiserver_service::qry_list_pods(db, "", pods)) { return 0; }
     let corr = kboot_ddd::correlation_new("kubelet", node_name, "cluster");

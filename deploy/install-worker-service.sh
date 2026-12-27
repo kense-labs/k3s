@@ -160,7 +160,6 @@ K3S_NODE=$node
 K3S_NODE_IP=$node_ip
 K3S_KUBELET_PORT=$kubelet_port
 K3S_DATA_DIR=$data_dir
-K3S_LIBRARY_DIR=/usr/local/lib/k3s
 EOF_ENV
 chmod 0600 "$env_tmp"
 mv -f "$env_tmp" "$env_file"
@@ -173,7 +172,8 @@ mv -f "$unit_tmp" "$unit_file"
 if [ -z "$deploy_root" ]; then
     command -v systemctl >/dev/null 2>&1 || die "systemctl is required"
     systemctl daemon-reload
-    systemctl enable --now "$unit_name"
+    systemctl enable "$unit_name"
+    systemctl restart "$unit_name"
 fi
 
 echo "installed $unit_name with --kubelet-port $kubelet_port"

@@ -7,7 +7,7 @@ After=network-online.target
 [Service]
 Type=simple
 EnvironmentFile=/etc/default/k3s-worker
-Environment=LD_LIBRARY_PATH=${K3S_LIBRARY_DIR}:/usr/lib/x86_64-linux-gnu
+Environment=LD_LIBRARY_PATH=/usr/local/lib/k3s:/usr/lib/x86_64-linux-gnu
 ExecStart=/usr/local/bin/k3s agent \
   --server ${K3S_SERVER} \
   --ca-cert ${K3S_CA_CERT} \
