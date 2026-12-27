@@ -2140,12 +2140,45 @@ fn report_enc_hash_to_leader(data_dir: const u8[:], ca_cert_path: const u8[:], n
 
 struct RaftFollowerAgentStop { stop: bool = true, }
 
+struct FollowerPodPass {
+    config: agent_service::AgentConfig,
+    uid: u8[..63],
+    term: i64,
+    renewed_ms: i64,
+}
+
+// A Pod pass may wait for several status writes. Never block the node lease
+// loop on that work. One consumer serializes all lifecycle operations.
+thread_fn follower_pod_loop(passes: channel::Channel<FollowerPodPass>, data_dir: u8[],
+                            rt: cri_runtime::RuntimeClient) {
+    loop {
+        let job, ok = channel::recv_async<FollowerPodPass>(passes).join();
+        if !ok { return; }
+        var meta = RaftMeta { .. };
+        if !load_meta(data_dir[..], meta) || !meta.enabled || meta.role[..] != "follower" { continue; }
+        if !cluster_ctx::follower_pass_current(job.term, meta.term, job.renewed_ms, kboot_ddd::now_ms()) { continue; }
+        let _ = agent_service::sync_agent_once(job.config, rt, job.uid[..]);
+    }
+}
+
 // Isolated OS thread for Raft Follower kubelet/agent reconciliation so blocking image pulls,
 // initContainers, or preStop hooks NEVER stall raft_bg_loop heartbeats or elections.
 thread_fn raft_follower_agent_loop(data_dir: u8[], ca_cert_path: u8[],
                                    node_name: u8[], node_ip: u8[], node_ip6: u8[],
                                    local_kport: i32, rt: cri_runtime::RuntimeClient) {
     var next_trim_ms: i64 = 0;
+    let passes = channel::open<FollowerPodPass>(1);
+    if passes.id == 0 { write_stderr("k3s: cannot allocate follower Pod queue\n"); return; }
+    defer channel::release(passes);
+    var root: u8[>..] = [];
+    root.append(data_dir[..]);
+    let pod_tid = thread_spawn(follower_pod_loop, passes, root[..], rt);
+    if !cluster_ctx::proxy_thread_started(pod_tid) {
+        channel::close(passes);
+        write_stderr("k3s: cannot start follower Pod worker\n");
+        return;
+    }
+    defer { channel::close(passes); thread_wait(pod_tid); }
     var last_renewal: i64 = 0;
     var bound_term: i64 = 0;
     var nuid: u8[>..] = [];
@@ -2183,7 +2216,15 @@ thread_fn raft_follower_agent_loop(data_dir: u8[], ca_cert_path: u8[],
                         }
                     }
                     if nuid.len > 0 {
-                        let _ = agent_service::sync_agent_once(acfg, rt, nuid[..]);
+                        let job = FollowerPodPass {
+                            config: acfg, uid: kboot_ddd::clip(nuid[..], 63),
+                            term: bound_term, renewed_ms: last_renewal,
+                        };
+                        // A full queue already contains a request to list current assignments.
+                        if channel::try_send<FollowerPodPass>(passes, job) < 0 {
+                            write_stderr("k3s: follower Pod queue closed\n");
+                            return;
+                        }
                     }
                 }
             }

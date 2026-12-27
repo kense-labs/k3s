@@ -548,3 +548,11 @@ fn local_lease_covers_observation(now: i64, expires: i64, unchanged: bool) -> bo
     let left = expires - now;
     return left > 55000 && left <= 60000;
 }
+
+// Queued work must belong to the current Raft term and a live agent lease.
+fn follower_pass_current(issued_term: i64, term: i64, started: i64, now: i64) -> bool
+    ensures valid: result == (term > 0 && issued_term == term && started > 0 && now >= started && now - started < 15000)
+{
+    if term <= 0 || issued_term != term || started <= 0 || now < started { return false; }
+    return now - started < 15000;
+}

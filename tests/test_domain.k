@@ -117,6 +117,10 @@ fn test_workload_ctx() {
     let ok_done, edone = workload_ctx::pod_complete_cleanup(pod, true, evs, corr);
     assert(ok_done && !kboot_ddd::is_err(edone) && workload_ctx::pod_can_purge(pod));
 
+    assert(cluster_ctx::follower_pass_current(7, 7, 1, 15000));
+    assert(!cluster_ctx::follower_pass_current(7, 8, 1, 100));
+    assert(!cluster_ctx::follower_pass_current(7, 7, 1, 15001));
+    assert(!cluster_ctx::follower_pass_current(7, 7, 10, 9));
     assert(cluster_ctx::renewal_due(0, 0));
     assert(cluster_ctx::renewal_due(100, 99));
     assert(!cluster_ctx::renewal_due(100, 4099));
