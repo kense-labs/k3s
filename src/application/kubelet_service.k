@@ -38,7 +38,8 @@ fn register_local_node(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeC
 fn register_node_at(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClient&,
                     hub: kboot_realtime::WakeHub&, node_name: const u8[:],
                     ip: const u8[:], now_ms: i64, node: cluster_ctx::NodeAggregate&,
-                    kubelet_port: i64 = 0, ip6: const u8[:] = "", req_pod_cidr: const u8[:] = "") -> kboot_ddd::DomainError {
+                    kubelet_port: i64 = 0, ip6: const u8[:] = "", req_pod_cidr: const u8[:] = "",
+                    node_role: const u8[:] = "") -> kboot_ddd::DomainError {
     var rver: u8[>..] = [];
     if rt.socket_path.len > 0 {
         let _ = cri_runtime::version(rt, rver);
@@ -46,7 +47,7 @@ fn register_node_at(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClie
     if rver.len == 0 { rver.append("krun://offline"); }
     let corr = kboot_ddd::correlation_new("kubelet", node_name, "cluster");
     return apiserver_service::cmd_register_or_renew_node(
-        db, hub, node_name, ip, rver[..], runtime_host::architecture()[..], 60000, now_ms, corr, node, cri_runtime::ready(rt), "", kubelet_port, ip6, req_pod_cidr, "10.88.", "", rt.standard_cri,
+        db, hub, node_name, ip, rver[..], runtime_host::architecture()[..], 60000, now_ms, corr, node, cri_runtime::ready(rt), "", kubelet_port, ip6, req_pod_cidr, "10.88.", "", rt.standard_cri, node_role,
     );
 }
 

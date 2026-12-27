@@ -148,6 +148,7 @@ CREATE TABLE IF NOT EXISTS k3s_nodes (
     kubelet_version TEXT NOT NULL,
     os_image TEXT NOT NULL,
     arch TEXT NOT NULL,
+    node_role TEXT NOT NULL DEFAULT 'worker',
     ready INTEGER NOT NULL DEFAULT 1,
     schedulable INTEGER NOT NULL DEFAULT 1,
     capacity_pods INTEGER NOT NULL DEFAULT 110,
@@ -902,6 +903,11 @@ END;
     if kboot_ddd::is_err(mc) { return mc; }
     mc = ensure_column(db, "k3s_nodes", "kubelet_port", "INTEGER NOT NULL DEFAULT 0");
     if kboot_ddd::is_err(mc) { return mc; }
+    mc = ensure_column(db, "k3s_nodes", "node_role", "TEXT NOT NULL DEFAULT 'worker'");
+    if kboot_ddd::is_err(mc) { return mc; }
+    // Older stores generated the control-plane label without persisting role.
+    // Recover that intent before the formatter starts treating workers strictly.
+    let _ = kboot_orm::db_exec(db, "UPDATE k3s_nodes SET node_role = 'control_plane' WHERE node_role = 'worker' AND (labels_json LIKE '%node-role.kubernetes.io/master%' OR labels_json LIKE '%node-role.kubernetes.io/etcd%')");
     mc = ensure_column(db, "k3s_pods", "pod_ip6", "TEXT NOT NULL DEFAULT ''");
     if kboot_ddd::is_err(mc) { return mc; }
     mc = ensure_column(db, "k3s_pods", "ready", "INTEGER NOT NULL DEFAULT 1");

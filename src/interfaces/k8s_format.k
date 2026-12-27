@@ -584,7 +584,10 @@ fn node_identity_labels(n: const cluster_ctx::NodeAggregate&, out: u8[>..]&) {
     json::format_string(out, n.arch[..]);
     out.append(",\"kubernetes.io/hostname\":");
     json::format_string(out, n.name[..]);
-    out.append(",\"node-role.kubernetes.io/control-plane\":\"true\",\"k3s.io/runtime\":\"krun\"");
+    if cluster_ctx::node_role_is_control_plane(n.node_role[..]) {
+        out.append(",\"node-role.kubernetes.io/control-plane\":\"true\"");
+    }
+    out.append(",\"k3s.io/runtime\":\"krun\"");
 }
 
 fn format_node_labels(n: const cluster_ctx::NodeAggregate&, out: u8[>..]&) {

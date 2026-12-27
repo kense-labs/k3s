@@ -13,6 +13,12 @@ import k3s.src.infrastructure.cri_runtime;
 import k3s.src.infrastructure.secret_cipher;
 
 fn test_cluster_ctx() {
+    assert(cluster_ctx::node_role_valid(cluster_ctx::NODE_ROLE_CONTROL_PLANE));
+    assert(cluster_ctx::node_role_valid(cluster_ctx::NODE_ROLE_WORKER));
+    assert(!cluster_ctx::node_role_valid("control-plane"));
+    assert(cluster_ctx::node_role_is_control_plane(cluster_ctx::NODE_ROLE_CONTROL_PLANE));
+    assert(!cluster_ctx::node_role_is_control_plane(cluster_ctx::NODE_ROLE_WORKER));
+
     assert(cluster_ctx::dns_label_valid("k3s-node-1"));
     assert(!cluster_ctx::dns_label_valid("-bad"));
     assert(!cluster_ctx::dns_label_valid("BAD"));
@@ -32,6 +38,11 @@ fn test_cluster_ctx() {
 
     var node, nerr = cluster_ctx::node_register("node-a", "10.0.0.1", "krun://0.1", "arm64", 10000, 1000, evs, corr, true);
     assert(!kboot_ddd::is_err(nerr));
+    assert(node.node_role[..] == cluster_ctx::NODE_ROLE_WORKER);
+    let cp_node, cp_err = cluster_ctx::node_register("node-cp", "10.0.0.2", "krun://0.1", "arm64", 10000, 1000, evs, corr, true, cluster_ctx::NODE_ROLE_CONTROL_PLANE);
+    assert(!kboot_ddd::is_err(cp_err) && cp_node.node_role[..] == cluster_ctx::NODE_ROLE_CONTROL_PLANE);
+    let _, bad_role = cluster_ctx::node_register("node-bad-role", "10.0.0.3", "krun://0.1", "arm64", 10000, 1000, evs, corr, true, "control-plane");
+    assert(kboot_ddd::is_err(bad_role));
     assert(cluster_ctx::spec_node_schedulable(node, 0, 5000).satisfied);
     assert(!cluster_ctx::spec_node_schedulable(node, 110, 5000).satisfied);
     assert(!cluster_ctx::spec_node_schedulable(node, 0, 15000).satisfied);

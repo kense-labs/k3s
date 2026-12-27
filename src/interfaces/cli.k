@@ -5865,7 +5865,8 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
     }
     if !disable_agent && startup_leader {
         var nd = cluster_ctx::NodeAggregate { .. };
-        let registration = kubelet_service::register_node_at(db,sctx.krun,init_hub,sctx.node_name[..],sctx.node_ip[..],kboot_ddd::now_ms(),nd,local_kport,node_ip6[..],pod_cidr_buf[..]);
+        let local_node_role: const u8[:] = if !disable_apisrv { cluster_ctx::NODE_ROLE_CONTROL_PLANE } else { cluster_ctx::NODE_ROLE_WORKER };
+        let registration = kubelet_service::register_node_at(db,sctx.krun,init_hub,sctx.node_name[..],sctx.node_ip[..],kboot_ddd::now_ms(),nd,local_kport,node_ip6[..],pod_cidr_buf[..],local_node_role);
         if kboot_ddd::is_err(registration) {
             write_stderr(str("k3s: node registration failed: ",registration.message[..],"\n")); return 1;
         }

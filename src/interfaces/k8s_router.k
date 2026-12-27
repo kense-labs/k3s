@@ -3785,13 +3785,14 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         let ip6 = jstr(root, "ip6");
         let ext_ip = jstr(root, "externalIP");
         let req_cidr = jstr(root, "podCIDR");
+        let node_role = jstr(root, "nodeRole");
         let corr = kboot_ddd::correlation_new("agent", id.subject[..], "cluster");
         var nd = cluster_ctx::NodeAggregate { .. };
         let err = apiserver_service::cmd_register_or_renew_node(
             db, hub, nm, ip,
             rtver,
             arch, lease_ms, kboot_ddd::now_ms(), corr, nd, ready_ok && ready, id.worker_grant[..], kport, ip6, req_cidr, ctx.cluster_cidr4_pfx[..], ext_ip,
-            ctx.standard_cri || ctx.krun.standard_cri,
+            ctx.standard_cri || ctx.krun.standard_cri, node_role,
         );
         if kboot_ddd::is_err(err) { reply_err(resp, err); return; }
         var out: u8[>..] = [];

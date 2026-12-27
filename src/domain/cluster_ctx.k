@@ -177,6 +177,19 @@ fn spec_namespace_active(ns: const NamespaceAggregate&) -> kboot_ddd::SpecResult
 // Node Aggregate
 // ---------------------------------------------------------------------------
 
+let NODE_ROLE_CONTROL_PLANE: const u8[:] = "control_plane";
+let NODE_ROLE_WORKER: const u8[:] = "worker";
+
+// String equality over bounded byte slices is checked by the runtime tests below.
+// The built-in verifier does not currently model slice contents in postconditions.
+fn node_role_valid(role: const u8[:]) -> bool {
+    return role == NODE_ROLE_CONTROL_PLANE || role == NODE_ROLE_WORKER;
+}
+
+fn node_role_is_control_plane(role: const u8[:]) -> bool {
+    return role == NODE_ROLE_CONTROL_PLANE;
+}
+
 @kboot_ddd::Aggregate("Node", "cluster")
 struct NodeAggregate {
     meta: kboot_ddd::AggregateMeta = kboot_ddd::AggregateMeta { .. },
@@ -186,6 +199,7 @@ struct NodeAggregate {
     kubelet_version: u8[..31] = "v1.37.10+k3s1",
     os_image: u8[..63] = "k3s-krun",
     arch: u8[..31] = "unknown",
+    node_role: u8[..31] = NODE_ROLE_WORKER,
     ready: bool = false,
     schedulable: bool = true,
     capacity_pods: i64 = 110,
@@ -201,11 +215,15 @@ struct NodeAggregate {
 fn node_register(name: const u8[:], ip: const u8[:], runtime_ver: const u8[:],
                  arch: const u8[:], lease_ttl_ms: i64, now_ms: i64,
                  events: kboot_ddd::EventCollector&,
-                 corr: const kboot_ddd::CorrelationContext&, runtime_ready: bool) -> NodeAggregate, kboot_ddd::DomainError {
+                 corr: const kboot_ddd::CorrelationContext&, runtime_ready: bool,
+                 node_role: const u8[:] = NODE_ROLE_WORKER) -> NodeAggregate, kboot_ddd::DomainError {
     let lbl, err = dns_label_parse(name);
     if kboot_ddd::is_err(err) { return NodeAggregate { .. }, err; }
     if ip.len == 0 || ip.len > 63 || contains(ip, 0) {
         return NodeAggregate { .. }, kboot_ddd::err_validation("internal_ip", "invalid node IP");
+    }
+    if !node_role_valid(node_role) {
+        return NodeAggregate { .. }, kboot_ddd::err_validation("nodeRole", "node role must be control_plane or worker");
     }
     let ttl = if lease_ttl_ms < 1000 { 40000 } else { lease_ttl_ms };
     let meta = kboot_ddd::aggregate_create("node");
@@ -217,6 +235,7 @@ fn node_register(name: const u8[:], ip: const u8[:], runtime_ver: const u8[:],
         kubelet_version: "v1.37.10+k3s1",
         os_image: "k3s-krun",
         arch: kboot_ddd::clip(if arch.len > 0 { arch } else { "unknown" }, 31),
+        node_role: kboot_ddd::clip(node_role, 31),
         ready: runtime_ready,
         schedulable: true,
         capacity_pods: 110,

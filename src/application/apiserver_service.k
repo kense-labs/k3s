@@ -543,6 +543,8 @@ fn hydrate_node(stmt: u64) -> cluster_ctx::NodeAggregate {
     var ip6: u8[>..] = []; col_str(stmt, 17, ip6);
     var pcidr: u8[>..] = []; col_str(stmt, 18, pcidr);
     let kport = kboot_orm::sqlite_col_int(stmt, 19);
+    var role: u8[>..] = []; col_str(stmt, 20, role);
+    let effective_role: const u8[:] = if cluster_ctx::node_role_valid(role[..]) { role[..] } else { cluster_ctx::NODE_ROLE_WORKER };
     return cluster_ctx::NodeAggregate {
         meta: kboot_ddd::aggregate_reconstitute(id[..], ver, c_at, u_at, 0),
         name: kboot_ddd::clip(nm[..], 63),
@@ -551,6 +553,7 @@ fn hydrate_node(stmt: u64) -> cluster_ctx::NodeAggregate {
         kubelet_version: kboot_ddd::clip(kv[..], 31),
         os_image: kboot_ddd::clip(osi[..], 63),
         arch: kboot_ddd::clip(arch[..], 31),
+        node_role: kboot_ddd::clip(effective_role, 31),
         ready: ready,
         schedulable: sched,
         capacity_pods: cap,
@@ -597,7 +600,7 @@ fn allocate_node_pod_cidr(db: const kboot_orm::Db&, out: u8[>..]&, pfx: const u8
 @kboot_ddd::QueryHandlerSync("GetNode")
 fn qry_get_node(db: const kboot_orm::Db&, name: const u8[:],
                 out: cluster_ctx::NodeAggregate&) -> bool, kboot_ddd::DomainError {
-    let stmt, err = kboot_orm::db_prepare(db, "SELECT id, name, internal_ip, runtime_version, kubelet_version, os_image, arch, ready, schedulable, capacity_pods, lease_expires_at_ms, version, created_at_ms, updated_at_ms, labels_json, taints_json, external_ip, internal_ip6, pod_cidr, kubelet_port FROM k3s_nodes WHERE name = ?");
+    let stmt, err = kboot_orm::db_prepare(db, "SELECT id, name, internal_ip, runtime_version, kubelet_version, os_image, arch, ready, schedulable, capacity_pods, lease_expires_at_ms, version, created_at_ms, updated_at_ms, labels_json, taints_json, external_ip, internal_ip6, pod_cidr, kubelet_port, node_role FROM k3s_nodes WHERE name = ?");
     if kboot_ddd::is_err(err) { return false, err; }
     let _ = kboot_orm::sqlite_bind_text(stmt, 1, name);
     if kboot_orm::sqlite_step(stmt) != kboot_orm::SQLITE_ROW {
@@ -611,7 +614,7 @@ fn qry_get_node(db: const kboot_orm::Db&, name: const u8[:],
 
 @kboot_ddd::QueryHandlerSync("ListNodes")
 fn qry_list_nodes(db: const kboot_orm::Db&, out: cluster_ctx::NodeAggregate[>..]&) -> kboot_ddd::DomainError {
-    let stmt, err = kboot_orm::db_prepare(db, "SELECT id, name, internal_ip, runtime_version, kubelet_version, os_image, arch, ready, schedulable, capacity_pods, lease_expires_at_ms, version, created_at_ms, updated_at_ms, labels_json, taints_json, external_ip, internal_ip6, pod_cidr, kubelet_port FROM k3s_nodes ORDER BY name ASC");
+    let stmt, err = kboot_orm::db_prepare(db, "SELECT id, name, internal_ip, runtime_version, kubelet_version, os_image, arch, ready, schedulable, capacity_pods, lease_expires_at_ms, version, created_at_ms, updated_at_ms, labels_json, taints_json, external_ip, internal_ip6, pod_cidr, kubelet_port, node_role FROM k3s_nodes ORDER BY name ASC");
     if kboot_ddd::is_err(err) { return err; }
     defer kboot_orm::sqlite_finalize(stmt);
     var rc = kboot_orm::sqlite_step(stmt);
@@ -665,7 +668,8 @@ fn cmd_register_or_renew_node(db: const kboot_orm::Db&, hub: kboot_realtime::Wak
                               req_pod_cidr: const u8[:] = "",
                               pod_cidr_pfx: const u8[:] = "10.88.",
                               external_ip: const u8[:] = "",
-                              allow_standard_cri: bool = false) -> kboot_ddd::DomainError {
+                              allow_standard_cri: bool = false,
+                              node_role: const u8[:] = "") -> kboot_ddd::DomainError {
     let sep = find(runtime_ver, "://");
     let has_scheme = sep > 0 && sep + 3 < runtime_ver.len && runtime_ver.len <= 63 && !contains(runtime_ver, 0);
     let is_krun = has_scheme && runtime_ver[..sep] == "krun";
@@ -674,6 +678,9 @@ fn cmd_register_or_renew_node(db: const kboot_orm::Db&, hub: kboot_realtime::Wak
     }
     if ip.len > 63 || arch.len > 31 || contains(ip,0) || contains(arch,0) {
         return kboot_ddd::err_validation("node", "invalid node address or architecture");
+    }
+    if node_role.len > 0 && !cluster_ctx::node_role_valid(node_role) {
+        return kboot_ddd::err_validation("nodeRole", "node role must be control_plane or worker");
     }
     var existing = cluster_ctx::NodeAggregate { .. };
     let found, qerr = qry_get_node(db, name, existing);
@@ -699,13 +706,14 @@ fn cmd_register_or_renew_node(db: const kboot_orm::Db&, hub: kboot_realtime::Wak
         if ip6.len > 0 { existing.internal_ip6 = kboot_ddd::clip(ip6, 63); }
         if external_ip.len > 0 { existing.external_ip = kboot_ddd::clip(external_ip, 63); }
         if arch.len > 0 { existing.arch = arch; }
+        if node_role.len > 0 { existing.node_role = kboot_ddd::clip(node_role, 31); }
         if kubelet_port > 0 { existing.kubelet_port = kubelet_port; }
         if existing.pod_cidr.len == 0 {
             var ac: u8[>..] = [];
             if req_pod_cidr.len > 0 { ac.append(req_pod_cidr); } else { allocate_node_pod_cidr(db, ac, pod_cidr_pfx); }
             existing.pod_cidr = kboot_ddd::clip(ac[..], 31);
         }
-        let stmt, perr = kboot_orm::db_prepare(db, "UPDATE k3s_nodes SET ready = ?, runtime_version = ?, lease_expires_at_ms = ?, rv = ?, version = ?, updated_at_ms = ?, internal_ip = ?, arch = ?, kubelet_port = ?, internal_ip6 = ?, pod_cidr = ?, external_ip = ? WHERE id = ? AND version = ?");
+        let stmt, perr = kboot_orm::db_prepare(db, "UPDATE k3s_nodes SET ready = ?, runtime_version = ?, lease_expires_at_ms = ?, rv = ?, version = ?, updated_at_ms = ?, internal_ip = ?, arch = ?, kubelet_port = ?, internal_ip6 = ?, pod_cidr = ?, external_ip = ?, node_role = ? WHERE id = ? AND version = ?");
         if kboot_ddd::is_err(perr) { return perr; }
         let _ = kboot_orm::sqlite_bind_int(stmt, 1, if runtime_ready { 1 } else { 0 });
         let _ = kboot_orm::sqlite_bind_text(stmt, 2, existing.runtime_version[..]);
@@ -719,8 +727,9 @@ fn cmd_register_or_renew_node(db: const kboot_orm::Db&, hub: kboot_realtime::Wak
         let _ = kboot_orm::sqlite_bind_text(stmt, 10, existing.internal_ip6[..]);
         let _ = kboot_orm::sqlite_bind_text(stmt, 11, existing.pod_cidr[..]);
         let _ = kboot_orm::sqlite_bind_text(stmt, 12, existing.external_ip[..]);
-        let _ = kboot_orm::sqlite_bind_text(stmt, 13, existing.meta.id[..]);
-        let _ = kboot_orm::sqlite_bind_int(stmt, 14, existing.meta.loaded_version);
+        let _ = kboot_orm::sqlite_bind_text(stmt, 13, existing.node_role[..]);
+        let _ = kboot_orm::sqlite_bind_text(stmt, 14, existing.meta.id[..]);
+        let _ = kboot_orm::sqlite_bind_int(stmt, 15, existing.meta.loaded_version);
         let rc = kboot_orm::sqlite_step(stmt);
         kboot_orm::sqlite_finalize(stmt);
         if rc != kboot_orm::SQLITE_DONE || kboot_orm::sqlite_changes(db.handle) == 0 {
@@ -734,7 +743,8 @@ fn cmd_register_or_renew_node(db: const kboot_orm::Db&, hub: kboot_realtime::Wak
         return kboot_ddd::ok_err();
     }
 
-    var node, nerr = cluster_ctx::node_register(name, ip, runtime_ver, arch, lease_ttl_ms, now_ms, events, corr, runtime_ready);
+    let effective_role: const u8[:] = if node_role.len > 0 { node_role } else { cluster_ctx::NODE_ROLE_WORKER };
+    var node, nerr = cluster_ctx::node_register(name, ip, runtime_ver, arch, lease_ttl_ms, now_ms, events, corr, runtime_ready, effective_role);
     if kboot_ddd::is_err(nerr) { return nerr; }
     if ip6.len > 0 { node.internal_ip6 = kboot_ddd::clip(ip6, 63); }
     if external_ip.len > 0 { node.external_ip = kboot_ddd::clip(external_ip, 63); }
@@ -746,7 +756,7 @@ fn cmd_register_or_renew_node(db: const kboot_orm::Db&, hub: kboot_realtime::Wak
     if worker_grant.len > 0 && !check_worker_grant(db,worker_grant,node,true,now_ms) {
         return kboot_ddd::err_forbidden("node registration credential no longer valid");
     }
-    let stmt, perr = kboot_orm::db_prepare(db, "INSERT INTO k3s_nodes (id, name, internal_ip, runtime_version, kubelet_version, os_image, arch, ready, schedulable, capacity_pods, lease_expires_at_ms, rv, version, created_at_ms, updated_at_ms, internal_ip6, pod_cidr, kubelet_port, external_ip) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+    let stmt, perr = kboot_orm::db_prepare(db, "INSERT INTO k3s_nodes (id, name, internal_ip, runtime_version, kubelet_version, os_image, arch, ready, schedulable, capacity_pods, lease_expires_at_ms, rv, version, created_at_ms, updated_at_ms, internal_ip6, pod_cidr, kubelet_port, external_ip, node_role) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
     if kboot_ddd::is_err(perr) { return perr; }
     let _ = kboot_orm::sqlite_bind_text(stmt, 1, node.meta.id[..]);
     let _ = kboot_orm::sqlite_bind_text(stmt, 2, node.name[..]);
@@ -766,6 +776,7 @@ fn cmd_register_or_renew_node(db: const kboot_orm::Db&, hub: kboot_realtime::Wak
     let _ = kboot_orm::sqlite_bind_text(stmt, 16, node.pod_cidr[..]);
     let _ = kboot_orm::sqlite_bind_int(stmt, 17, node.kubelet_port);
     let _ = kboot_orm::sqlite_bind_text(stmt, 18, node.external_ip[..]);
+    let _ = kboot_orm::sqlite_bind_text(stmt, 19, node.node_role[..]);
     let rc = kboot_orm::sqlite_step(stmt);
     kboot_orm::sqlite_finalize(stmt);
     if rc != kboot_orm::SQLITE_DONE || kboot_orm::sqlite_changes(db.handle) != 1 {
