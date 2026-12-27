@@ -15,6 +15,14 @@ import k3s.src.application.scheduler_service;
 import k3s.src.application.controller_service;
 
 import k3s.src.application.kubelet_service;
+import k3s.src.interfaces.k8s_router;
+
+fn check_kubelet_pass_gate() {
+    assert(k8s_router::kubelet_pass_admitted(true, false, true));
+    assert(!k8s_router::kubelet_pass_admitted(true, false, false));
+    assert(!k8s_router::kubelet_pass_admitted(false, false, true));
+    assert(!k8s_router::kubelet_pass_admitted(true, true, true));
+}
 
 fn check_host_port_conflicts() {
     var db, open_err = kboot_orm::db_open_sqlite(":memory:");
@@ -62,6 +70,7 @@ fn check_host_port_conflicts() {
 }
 
 fn main() {
+    check_kubelet_pass_gate();
     check_host_port_conflicts();
     var db, eopen = kboot_orm::db_open_sqlite(":memory:");
     assert(!kboot_ddd::is_err(eopen));

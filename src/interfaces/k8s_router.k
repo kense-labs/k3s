@@ -46,6 +46,10 @@ import src.interfaces.enterprise_router;
 
 struct ServerCtx {
     manual_passes: sync::AtomicI64 = sync::AtomicI64 { .. },
+    // A process-local lease for the kubelet lifecycle. The handle is shared
+    // by every request worker and the periodic reconciler.
+    kubelet_owner: sync::AtomicI64 = sync::AtomicI64 { .. },
+    kubelet_reconcile_skips: sync::AtomicI64 = sync::AtomicI64 { .. },
     req_total: sync::AtomicI64 = sync::AtomicI64 { .. },
     req_2xx: sync::AtomicI64 = sync::AtomicI64 { .. },
     req_4xx: sync::AtomicI64 = sync::AtomicI64 { .. },
@@ -497,10 +501,19 @@ fn decode_k8s_pb_to_json(raw: const u8[:], kind: const u8[:], out: u8[>..]&) -> 
     return true;
 }
 
-// Trigger full control-plane + kubelet reconciliation pass
+// The owner lease is acquired before inventory and held until status and
+// endpoint projection have committed. This pure gate states the lifecycle
+// invariant used by the side-effecting CAS below.
+fn kubelet_pass_admitted(is_leader: bool, agent_disabled: bool, owner_claimed: bool) -> bool
+    ensures exact: result == (is_leader && !agent_disabled && owner_claimed)
+    ensures owner: !result || owner_claimed
+{
+    return is_leader && !agent_disabled && owner_claimed;
+}
+
+// Trigger full control-plane + kubelet reconciliation pass.
 // One server owns one local kubelet. Keep ownership from inventory through
 // postStart and status commit so recovery cannot adopt an in-flight start.
-struct KubeletPermit { available: bool }
 
 fn run_reconcile_pass(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                       hub: kboot_realtime::WakeHub&, now_ms: i64,
@@ -511,9 +524,18 @@ fn run_reconcile_pass(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     var live: runtime_ctx::RuntimeIdentity[>..] = [];
     var k_ops: i64 = 0;
     // Coalesce overlapping ticks without blocking API workers on lifecycle hooks.
-    let permit, owns_kubelet = qpoll<KubeletPermit>();
-    defer { if owns_kubelet { qput(permit); } }
-    if owns_kubelet && !ctx.disable_agent && is_leader {
+    // A CAS gives every caller the same linearization point, independent of
+    // queue state and of which worker accepted the HTTP request.
+    let wants_kubelet = is_leader && !ctx.disable_agent;
+    let owner_claimed = wants_kubelet && ctx.kubelet_owner.h != 0 &&
+                        sync::atomic_i64_cas(ctx.kubelet_owner, 0, 1);
+    let owns_kubelet = kubelet_pass_admitted(is_leader, ctx.disable_agent, owner_claimed);
+    let kubelet_skipped = wants_kubelet && !owner_claimed;
+    if kubelet_skipped && ctx.kubelet_reconcile_skips.h != 0 {
+        let _ = sync::atomic_i64_fetch_add(ctx.kubelet_reconcile_skips, 1);
+    }
+    defer { if owner_claimed { sync::atomic_i64_store(ctx.kubelet_owner, 0); } }
+    if owns_kubelet {
         k_ops = kubelet_service::sync_observed(db, ctx.krun, hub, ctx.node_name[..], ctx.node_ip[..], now_ms, live, ctx.local_kubelet_port, ctx.cluster_cidr6[..], ctx.relay_secret[..]);
     }
     if is_leader && ctx.cluster_cidr6.len > 0 {
@@ -538,7 +560,7 @@ fn run_reconcile_pass(ctx: const ServerCtx&, db: const kboot_orm::Db&,
     if owns_kubelet && is_leader && (!ctx.disable_controller_manager || force_cp) {
         controller_service::project_runtime(db, ctx.storage_dir[..], now_ms, live[..]);
     }
-    format(out_json, "{\"controller_ops\":", c_ops, ",\"scheduled\":", s_ops, ",\"kubelet_ops\":", k_ops, ",\"endpoints_synced\":", e_ops, "}");
+    format(out_json, "{\"controller_ops\":", c_ops, ",\"scheduled\":", s_ops, ",\"kubelet_ops\":", k_ops, ",\"kubelet_skipped\":", if kubelet_skipped { "true" } else { "false" }, ",\"endpoints_synced\":", e_ops, "}");
 }
 
 // ---------------------------------------------------------------------------
@@ -3064,6 +3086,7 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         let c5 = if ctx.req_5xx.h != 0 { sync::atomic_i64_load(ctx.req_5xx) } else { 0 };
         let lat_us = if ctx.req_latency_us.h != 0 { sync::atomic_i64_load(ctx.req_latency_us) } else { 0 };
         let wa = if ctx.watch_active.h != 0 { sync::atomic_i64_load(ctx.watch_active) } else { 0 };
+        let ks = if ctx.kubelet_reconcile_skips.h != 0 { sync::atomic_i64_load(ctx.kubelet_reconcile_skips) } else { 0 };
         out.append("# HELP apiserver_request_total Counter of apiserver requests broken out by status class\n");
         out.append("# TYPE apiserver_request_total counter\n");
         format(out, "apiserver_request_total{code=\"2xx\"} ", c2, "\n");
@@ -3076,6 +3099,9 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         out.append("# HELP apiserver_watch_active_streams Number of active Watch streams\n");
         out.append("# TYPE apiserver_watch_active_streams gauge\n");
         format(out, "apiserver_watch_active_streams ", wa, "\n");
+        out.append("# HELP k3s_kubelet_reconcile_skipped_total Reconciliation passes that observed an active kubelet owner\n");
+        out.append("# TYPE k3s_kubelet_reconcile_skipped_total counter\n");
+        format(out, "k3s_kubelet_reconcile_skipped_total ", ks, "\n");
         out.append("# HELP k3s_store_current_rv Current monotonic SQLite resourceVersion\n");
         out.append("# TYPE k3s_store_current_rv gauge\n");
         format(out, "k3s_store_current_rv ", schema::current_rv(db), "\n");

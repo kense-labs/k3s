@@ -563,7 +563,7 @@ fn hpa_sample_target(current: i64, measured: i64, requested: i64) -> i64
     return requested;
 }
 
-// Compensation is only for the creator holding the private kubelet permit.
+// Compensation is only for the creator holding the private kubelet owner lease.
 // Neither a stale CAS nor a failed recovery authorizes removing an unbound CID.
 fn compensate_start(exclusive: bool, recovered: bool, rolled_back: bool,
                     same_assignment: bool, unbound: bool) -> bool

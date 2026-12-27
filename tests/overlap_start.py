@@ -30,7 +30,12 @@ def run(root):
             # inside postStart while the independent HTTPS request runs.
             until(lambda: count(sock) == 2, "sandbox creation", proc)
             assert api.call(path)["status"]["phase"] == "Pending"
-            api.call("/k3s/reconcile","POST")
+            result = api.call("/k3s/reconcile","POST")
+            assert result["kubelet_skipped"], result
+            api.conn.request("GET", "/metrics")
+            metrics = api.conn.getresponse()
+            body = metrics.read()
+            assert metrics.status == 200 and b"k3s_kubelet_reconcile_skipped_total 1" in body, body
             assert api.call(path)["status"]["phase"] == "Pending", "premature recovery"
             until(lambda: api.call(path)["status"]["phase"] == "Running", "status commit", proc)
             assert api.call(path)["status"]["phase"] == "Running"

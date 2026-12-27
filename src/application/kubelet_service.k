@@ -324,7 +324,7 @@ fn commit_pod_start(db: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClie
                 let _ = cri_runtime::remove_sandbox(rt,state.sandbox_id[..]);
             } else {
                 // Status CAS or outbox failed before COMMIT. Require rollback completion
-                // and a fresh matching row under the private kubelet permit.
+                // and a fresh matching row under the private kubelet owner lease.
                 let same = found && !kboot_ddd::is_err(read_err) &&
                     apiserver_service::matches_pod_assignment(current,pod.meta.id[..],pod.node_name[..],
                                                                pod.meta.loaded_version,pod.node_uid[..]);

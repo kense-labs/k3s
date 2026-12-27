@@ -4672,7 +4672,7 @@ thread_fn reconcile_bg_thread(tick_ms: i32, sctx: k8s_router::ServerCtx, db_path
             service_routes::sync(db,sctx.krun,sctx.node_name[..],routes);
         }
         k8s_router::run_reconcile_pass(sctx, db, hub, now, stats);
-        if stats[..] != "{\"controller_ops\":0,\"scheduled\":0,\"kubelet_ops\":0,\"endpoints_synced\":0}" {
+        if stats[..] != "{\"controller_ops\":0,\"scheduled\":0,\"kubelet_ops\":0,\"kubelet_skipped\":false,\"endpoints_synced\":0}" {
             immediate_next = true;
         }
         if has_lease {
@@ -5768,17 +5768,23 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
     let ca_cert_file = if !disable_tls { str(tls_dir[..], "/server-ca.crt") } else { str("") };
     // Outlive the listener, the worker scope and the background thread.
     var manual_passes = sync::atomic_i64_new(0);
+    // Zero means free. A successful CAS changes it to one for the full
+    // inventory-to-status lifecycle.
+    var kubelet_owner = sync::atomic_i64_new(0);
+    var kubelet_reconcile_skips = sync::atomic_i64_new(0);
     var req_total = sync::atomic_i64_new(0);
     var req_2xx = sync::atomic_i64_new(0);
     var req_4xx = sync::atomic_i64_new(0);
     var req_5xx = sync::atomic_i64_new(0);
     var req_latency_us = sync::atomic_i64_new(0);
     var watch_active = sync::atomic_i64_new(0);
-    if manual_passes.h == 0 || req_total.h == 0 || req_2xx.h == 0 || req_4xx.h == 0 || req_5xx.h == 0 || req_latency_us.h == 0 || watch_active.h == 0 {
+    if manual_passes.h == 0 || kubelet_owner.h == 0 || kubelet_reconcile_skips.h == 0 || req_total.h == 0 || req_2xx.h == 0 || req_4xx.h == 0 || req_5xx.h == 0 || req_latency_us.h == 0 || watch_active.h == 0 {
         write_stderr("cannot allocate watch coordinator\n"); return 1;
     }
     defer {
         sync::atomic_i64_free(manual_passes);
+        sync::atomic_i64_free(kubelet_owner);
+        sync::atomic_i64_free(kubelet_reconcile_skips);
         sync::atomic_i64_free(req_total);
         sync::atomic_i64_free(req_2xx);
         sync::atomic_i64_free(req_4xx);
@@ -5793,6 +5799,8 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
     }
     let sctx = k8s_router::ServerCtx {
         manual_passes: manual_passes,
+        kubelet_owner: kubelet_owner,
+        kubelet_reconcile_skips: kubelet_reconcile_skips,
         req_total: req_total,
         req_2xx: req_2xx,
         req_4xx: req_4xx,
@@ -6018,7 +6026,6 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
         if !overlay_pool.active { write_stderr("k3s: overlay pool startup failed\n"); return 1; }
     }
     defer net_services::stop_overlay_pool(overlay_pool);
-    qput(k8s_router::KubeletPermit { available: true });
     let reconcile_thread = thread_spawn(reconcile_bg_thread, tick_ms, sctx, db_tgt_buf[..], child > 0, dd_buf[..], rt_id_buf[..]);
     defer {
         qput(ReconcileStop { stop: true });
