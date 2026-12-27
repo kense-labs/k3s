@@ -20,8 +20,8 @@ import src.infrastructure.cri_runtime;
 import src.application.enterprise_service;
 import src.application.agent_service;
 
-let LEADER_LEASE_MS: i64 = 600;
-let ELECTION_GUARD_MS: i64 = 1000;
+let LEADER_LEASE_MS: i64 = 5000;
+let ELECTION_GUARD_MS: i64 = 10000;
 
 struct RaftMeta {
     enabled: bool = false,
@@ -1125,7 +1125,7 @@ fn replicate_locked(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_pat
     let quorum_ok = raft_ctx::has_write_quorum(peers.len, acks);
     if !quorum_ok {
         // Quorum lost: never advance commit_index or overwrite .raft-base.db.
-        // Existing proven lease_mono remains valid only until round_start_mono + LEADER_LEASE_MS (600ms < ELECTION_GUARD_MS).
+        // Existing proven lease_mono remains valid only until round_start_mono + LEADER_LEASE_MS (5000ms < ELECTION_GUARD_MS).
         // Only roll back brand-new writes staged by this leader (never an inherited prior-term stage).
         // Fail closed: if restoring the committed baseline fails, demote leader immediately.
         if send_snap && allow_rollback {

@@ -6,6 +6,7 @@ import crypto_tls;
 import kboot_ddd;
 import k3s from "..";
 import k3s.src.domain.cluster_ctx;
+import k3s.src.domain.raft_ctx;
 import k3s.src.domain.workload_ctx;
 import k3s.src.domain.config_ctx;
 import k3s.src.domain.runtime_ctx;
@@ -13,6 +14,8 @@ import k3s.src.infrastructure.cri_runtime;
 import k3s.src.infrastructure.secret_cipher;
 
 fn test_cluster_ctx() {
+    assert(raft_ctx::lease_window_safe(5000, 10000, 100));
+    assert(!raft_ctx::lease_window_safe(10000, 10000, 100));
     assert(cluster_ctx::node_role_valid(cluster_ctx::NODE_ROLE_CONTROL_PLANE));
     assert(cluster_ctx::node_role_valid(cluster_ctx::NODE_ROLE_WORKER));
     assert(!cluster_ctx::node_role_valid("control-plane"));

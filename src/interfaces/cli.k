@@ -3599,7 +3599,8 @@ async fn handle_h2_connection(fd: i64, ch: crypto_tls::Channel&, sctx: k8s_route
             var watch = k8s_router::WatchFrame { .. };
             let raft_write = sctx.raft_enabled &&
                 (req.method[..] == "POST" || req.method[..] == "PUT" || req.method[..] == "PATCH" || req.method[..] == "DELETE") &&
-                !starts_with(req.path[..], "/_k3s/raft/");
+                !starts_with(req.path[..], "/_k3s/raft/") &&
+                !raft_read_only_endpoint(req.path[..]);
             let is_lin_read = sctx.raft_enabled && (req.method[..] == "GET" || req.method[..] == "HEAD") &&
                 (starts_with(req.path[..], "/api/") || starts_with(req.path[..], "/apis/")) &&
                 !starts_with(req.path[..], "/_k3s/raft/");
@@ -3998,7 +3999,8 @@ async fn handle_tls_connection(fd: i64, sctx: k8s_router::ServerCtx, db: kboot_o
                 (req.method[..] == "DELETE" && find(req.body[..], "\"dryRun\"") >= 0 && find(req.body[..], "\"All\"") >= 0);
             let raft_write = sctx.raft_enabled && !is_req_dry && req.method[..] != "GET" &&
                 req.method[..] != "HEAD" && req.method[..] != "OPTIONS" &&
-                !starts_with(req.path[..], "/_k3s/raft/");
+                !starts_with(req.path[..], "/_k3s/raft/") &&
+                !raft_read_only_endpoint(req.path[..]);
             var waiting = false;
             // Do not dispatch a mutation or linearizable read when the leader has lost quorum/lease.
             // Pre-write admission runs concurrently via g_ticket/g_round batching before taking g_write_sem.
@@ -4125,6 +4127,13 @@ fn record_req_telemetry(sctx: const k8s_router::ServerCtx&, req: const kboot_htt
 fn raft_unavailable(resp: kboot_http::ResponseSync&) {
     resp.headers.clear();
     kboot_http::resp_json(resp, 503, "{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"status\":\"Failure\",\"reason\":\"ServiceUnavailable\",\"message\":\"Raft write quorum unavailable\",\"code\":503}");
+}
+
+// Overlay policy checks are authenticated reads against the replicated local
+// policy table. They must remain available on followers because node relays
+// use the first configured control-plane URL while the leader may change.
+fn raft_read_only_endpoint(path: const u8[:]) -> bool {
+    return path == "/_k3s/overlay/allow" || path == "/_k3s/overlay/topology";
 }
 
 async fn handle_plain_http_connection(fd: i64, sctx: k8s_router::ServerCtx, db: kboot_orm::Db) {
