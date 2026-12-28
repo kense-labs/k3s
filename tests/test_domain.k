@@ -275,6 +275,10 @@ fn test_tls_records() {
 }
 
 fn main() {
+    assert(config_ctx::should_create_slice(true,true));
+    assert(!config_ctx::should_create_slice(true,false));
+    assert(!config_ctx::should_create_slice(false,true));
+    assert(!config_ctx::should_create_slice(false,false));
     test_tls_records();
     test_cluster_ctx();
     test_workload_ctx();

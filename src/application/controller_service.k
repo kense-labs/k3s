@@ -856,11 +856,13 @@ fn reconcile_endpoints(db: const kboot_orm::Db&, now_ms: i64) -> i64 {
         es_doc.push('}');
         var es_out: u8[>..] = [];
         let es_uerr = generic_store::cmd_update(db, "discovery.k8s.io/v1/endpointslices", "discovery.k8s.io/v1", "EndpointSlice", svc.ns[..], es_nm[..], es_doc[..], false, es_out);
-        if kboot_ddd::is_err(es_uerr) {
+        // The generic store commits the slice and its ADDED/MODIFIED event
+        // together. ep_rv belongs only to Endpoints, never to the slice.
+        if config_ctx::should_create_slice(es_uerr.kind == kboot_ddd::ErrorKind.NotFound,
+                                           es_uerr.code[..] == "EndpointSlice") {
             es_out.clear();
             let _ = generic_store::cmd_create(db, "discovery.k8s.io/v1/endpointslices", "discovery.k8s.io/v1", "EndpointSlice", svc.ns[..], es_doc[..], es_out);
         }
-        generic_store::record_watch_event(db, ep_rv, "discovery.k8s.io/v1/endpointslices", svc.ns[..], es_nm[..], "MODIFIED", if es_out.len > 2 { es_out[..] } else { es_doc[..] });
     }
     return updated;
 }

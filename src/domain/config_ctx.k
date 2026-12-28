@@ -301,6 +301,13 @@ fn cluster_address(slot: i64, out: u8[:]) -> bool {
     return true;
 }
 
+// A missing namespace, a conflict or a failed write must not trigger creation.
+fn should_create_slice(not_found: bool, missing_slice: bool) -> bool
+    ensures only_missing_slice: result == (not_found && missing_slice)
+{
+    return not_found && missing_slice;
+}
+
 // Invert cluster_address only for user-allocatable, canonical IPv4 addresses.
 fn service_slot(ip: const u8[:], octets: const u8[:]) -> i64 {
     if octets.len != 4 { return -1; }

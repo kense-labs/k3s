@@ -69,6 +69,22 @@ fn check_host_port_conflicts() {
     assert(!missing && !available);
 }
 
+fn check_slice_events(db: const kboot_orm::Db&, expected: i64) {
+    let stmt, err = kboot_orm::db_prepare(db, """
+        SELECT count(*), sum(rv = CAST(json_extract(obj_json,'$.metadata.resourceVersion') AS INTEGER)),
+               sum(ev_type = 'ADDED'), sum(ev_type = 'MODIFIED')
+        FROM k3s_watch_events WHERE namespace='work' AND name='web-svc-v4'
+          AND gvk_key='discovery.k8s.io/v1/endpointslices'
+    """);
+    assert(!kboot_ddd::is_err(err));
+    defer kboot_orm::sqlite_finalize(stmt);
+    assert(kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_ROW);
+    assert(kboot_orm::sqlite_col_int(stmt,0) == expected);
+    assert(kboot_orm::sqlite_col_int(stmt,1) == expected);
+    assert(kboot_orm::sqlite_col_int(stmt,2) == 1);
+    assert(kboot_orm::sqlite_col_int(stmt,3) == expected - 1);
+}
+
 fn main() {
     check_kubelet_pass_gate();
     check_host_port_conflicts();
@@ -218,6 +234,12 @@ fn main() {
     assert(!controller_service::publish_endpoints(db,svc,old_addr,now+2,before_replace));
     assert(!controller_service::publish_endpoints(db,svc,new_addr,now+3,after_replace));
     assert(controller_service::publish_endpoints(db,svc,"[]",now+4,after_replace));
+    // Force two distinct changes even when the current inventory is empty.
+    for pass in 2 {
+        assert(controller_service::publish_endpoints(db,svc,old_addr,now+5,schema::current_rv(db)));
+        assert(controller_service::reconcile_endpoints(db,now+6) > 0);
+        check_slice_events(db,pass+1);
+    }
     let meta_rv = schema::current_rv(db);
     let meta_events = kboot_orm::outbox_count_status(db,"pending");
     var stale = svc.meta;
