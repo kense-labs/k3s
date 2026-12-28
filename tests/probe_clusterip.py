@@ -24,8 +24,9 @@ def check_udp_route(root, server):
     def destination():
         if not routes.exists():
             return None
+        # The manifest distinguishes source-aware datagrams from TCP src.
         matches = [r for r in map(str.split, routes.read_text().splitlines())
-                   if r[:2] == ['10.43.0.10', '53'] and r[-1] == 'udp']
+                   if r[:2] == ['10.43.0.10', '53'] and r[-1] == 'udpsrc']
         if not matches:
             return None
         entry, = matches
