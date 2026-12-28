@@ -850,6 +850,24 @@ fn is_k8s_protobuf(body: const u8[:]) -> bool {
     return body.len >= 4 && body[0] == 'k' && body[1] == '8' && body[2] == 's' && body[3] == 0;
 }
 
+// Kubernetes write protobufs reject duplicate singular envelope/message fields.
+fn pb_validate_unique(buf: const u8[:], wanted: u32) -> bool {
+    var p: i64 = 0;
+    var found = false;
+    while p < buf.len {
+        let tag, wt, next, ok = krun_cri::pb_read_tag(buf, p, buf.len);
+        if !ok { return false; }
+        if tag == wanted {
+            if found { return false; }
+            found = true;
+        }
+        let end, good = krun_cri::pb_skip_field(buf, next, buf.len, wt, 1);
+        if !good { return false; }
+        p = end;
+    }
+    return true;
+}
+
 // Decode a "k8s\0" runtime.Unknown envelope into canonical Kubernetes JSON.
 // Returns (true, apiVersion, kind) on success, false if unknown/malformed.
 fn transcode_envelope(raw: const u8[:], out: u8[>..]&) -> bool {
@@ -862,6 +880,11 @@ fn transcode_envelope(raw: const u8[:], out: u8[>..]&) -> bool {
     }
     var api_ver: u8[>..] = [];
     var kind: u8[>..] = [];
+    var metadata: u8[>..] = [];
+    if !pb_validate_unique(payload[..], 1) || !pb_validate_unique(header[..], 1) ||
+       !api_write::pb_part(payload[..], 1, metadata) || !pb_validate_unique(metadata[..], 1) {
+        return false;
+    }
     if !api_write::pb_part(header[..], 1, api_ver) || !api_write::pb_part(header[..], 2, kind) {
         return false;
     }
