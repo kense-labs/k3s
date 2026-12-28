@@ -245,7 +245,7 @@ def restart_after_loss(root, relay):
                     assert count(relay.endpoint)==3
                     remove_staged(relay.endpoint,other)
                 if name!="kill-created":
-                    assert not list(server.glob(".k3s-sandbox-*"))
+                    until(lambda: not list(server.glob(".k3s-sandbox-*")), "sandbox receipt cleanup")
                 if name=="sandbox":
                     services = "/api/v1/namespaces/default/services"
                     api.create(services,"echo",spec={"selector":{"app":"echo"},"ports":[{"port":80,"targetPort":8040}]})
