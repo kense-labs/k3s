@@ -4582,13 +4582,39 @@ struct OverlayUdpJob {
     payload: u8[..4096] = "",
 }
 
+fn overlay_udp_payload_offset(payload: const u8[:]) -> i64
+    ensures non_negative: result >= 0
+{
+    if payload.len <= 5 || !starts_with(payload[..], "SRC ") { return 0; }
+    let nl = find(payload[..], "\n");
+    if nl > 4 && nl < 64 { return nl + 1; }
+    return 0;
+}
+
+fn process_overlay_udp_job(job: OverlayUdpJob, udb: const kboot_orm::Db&, rt: const cri_runtime::RuntimeClient&, local_node: const u8[:], relay_secret: const u8[:])
+    requires valid_port: job.uport >= 0 && job.uport <= 65535
+{
+    var ureply: u8[>..] = [];
+    let body_off = overlay_udp_payload_offset(job.payload[..]);
+    var eff_src: u8[..63] = job.upeer;
+    if body_off > 0 { eff_src = kboot_ddd::clip(job.payload[4..body_off - 1], 63); }
+    let pl = job.payload[body_off..];
+    var ok_u = false;
+    if job.kind == 3 {
+        let eff_sp = if job.svc_port > 0 { job.svc_port } else { job.vport };
+        ok_u = udp_service_roundtrip(rt, udb, job.svc_ns[..], job.svc_name[..], job.rr_seq, eff_sp, pl, ureply, local_node[..], relay_secret[..], eff_src[..], job.uport, job.vip[..]);
+    } else {
+        ok_u = dial_udp_backend(udb, rt, job.vip[..], job.pod_uid[..], job.vport, pl, ureply, local_node[..], relay_secret[..], eff_src[..]);
+    }
+    if ok_u { let _ = net::sendto(job.fd, ureply[..], job.upeer[..], job.uport); }
+}
+
 thread_fn overlay_udp_worker_thread(uch: channel::ByteChannel, db_path: u8[],
                                     rt: cri_runtime::RuntimeClient, local_node: u8[], relay_secret: u8[]) {
     var udb, oerr = kboot_orm::db_open_url(db_path[..]);
     if kboot_ddd::is_err(oerr) { return; }
     defer kboot_orm::db_close(udb);
     let _ = schema::configure_connection(udb, 256);
-    var ureply: u8[>..] = [];
     var raw: u8[>..] = [];
     var next_trim_ns: i64 = 0;
     loop {
@@ -4596,29 +4622,7 @@ thread_fn overlay_udp_worker_thread(uch: channel::ByteChannel, db_path: u8[],
         if !channel::recv_async(uch, raw).join() { return; }
         let jobs, ok = from_bytes<OverlayUdpJob[>..]>(raw[..]);
         if !ok || jobs.len != 1 { continue; }
-        for job in jobs {
-            ureply.clear();
-            var eff_src: u8[..63] = job.upeer;
-            var body_off: i64 = 0;
-            if job.payload.len > 5 && starts_with(job.payload[..], "SRC ") {
-                let nl = find(job.payload[..], "\n");
-                if nl > 4 && nl < 64 {
-                    eff_src = kboot_ddd::clip(job.payload[4..nl], 63);
-                    body_off = nl + 1;
-                }
-            }
-            let pl = job.payload[body_off..];
-            var ok_u = false;
-            if job.kind == 3 {
-                let eff_sp = if job.svc_port > 0 { job.svc_port } else { job.vport };
-                ok_u = udp_service_roundtrip(rt, udb, job.svc_ns[..], job.svc_name[..], job.rr_seq, eff_sp, pl, ureply, local_node[..], relay_secret[..], eff_src[..], job.uport, job.vip[..]);
-            } else {
-                ok_u = dial_udp_backend(udb, rt, job.vip[..], job.pod_uid[..], job.vport, pl, ureply, local_node[..], relay_secret[..], eff_src[..]);
-            }
-            if ok_u {
-                let _ = net::sendto(job.fd, ureply[..], job.upeer[..], job.uport);
-            }
-        }
+        for job in jobs { process_overlay_udp_job(job, udb, rt, local_node[..], relay_secret[..]); }
         let tnow = clock_ns();
         if tnow >= next_trim_ns {
             schema::shrink_conn_memory(udb);
@@ -4640,7 +4644,7 @@ thread_fn overlay_sync_thread(db_path: u8[], local_node: u8[], routes_file: u8[]
     var udp_workers: i64[2] = [-1; 2];
     var uw_cnt: i64 = 0;
     if uch.id != 0 {
-        for ui in 2 {
+        for ui in 0 {
             var db_u: u8[>..] = []; db_u.append(db_path[..]);
             var ln_u: u8[>..] = []; ln_u.append(local_node[..]);
             var rs_u: u8[>..] = []; rs_u.append(relay_secret[..]);
@@ -4678,7 +4682,7 @@ thread_fn overlay_sync_thread(db_path: u8[], local_node: u8[], routes_file: u8[]
                     if net::recvfrom(active[i].fd, upkt, 4096, upeer, uport, 0) <= 0 { break; }
                     any_evt = true;
                     rr_seq += 1;
-                    if uch.id != 0 && uw_cnt > 0 {
+                    if uch.id != 0 || uw_cnt == 0 {
                         let ujob = OverlayUdpJob {
                             fd: active[i].fd, kind: active[i].kind, vport: active[i].vport,
                             svc_port: active[i].svc_port, uport: uport, rr_seq: rr_seq,
@@ -4687,8 +4691,12 @@ thread_fn overlay_sync_thread(db_path: u8[], local_node: u8[], routes_file: u8[]
                             upeer: kboot_ddd::clip(upeer[..], 63),
                             payload: kboot_ddd::clip(upkt[..], 4096),
                         };
-                        let raw_ujob = to_bytes([ujob]);
-                        let _ = channel::try_send(uch, raw_ujob[..]);
+                        if uw_cnt > 0 {
+                            let raw_ujob = to_bytes([ujob]);
+                            let _ = channel::try_send(uch, raw_ujob[..]);
+                        } else {
+                            process_overlay_udp_job(ujob, odb, rt, local_node[..], relay_secret[..]);
+                        }
                     }
                 }
                 continue;
