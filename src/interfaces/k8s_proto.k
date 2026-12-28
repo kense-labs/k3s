@@ -892,9 +892,7 @@ fn transcode_envelope(raw: const u8[:], out: u8[>..]&) -> bool {
     }
     var api_ver: u8[>..] = [];
     var kind: u8[>..] = [];
-    var metadata: u8[>..] = [];
-    if !pb_validate_unique(payload[..], 1) || !pb_validate_unique(header[..], 1) ||
-       !api_write::pb_part(payload[..], 1, metadata) || !pb_validate_unique(metadata[..], 1) {
+    if !pb_validate_unique(payload[..], 1) || !pb_validate_unique(header[..], 1) {
         return false;
     }
     if !api_write::pb_part(header[..], 1, api_ver) || !api_write::pb_part(header[..], 2, kind) {
@@ -903,8 +901,6 @@ fn transcode_envelope(raw: const u8[:], out: u8[>..]&) -> bool {
     if kind.len == 0 { return false; }
     let mid = root_msg_id(api_ver[..], kind[..]);
     if mid == 0 || !pb_validate_known(payload[..], mid) { return false; }
-    let metadata_field = lookup_field(mid, 1);
-    if metadata_field.kind == K_MSG && !pb_validate_known(metadata[..], metadata_field.sub) { return false; }
     out.push('{');
     var first = true;
     if api_ver.len > 0 {
