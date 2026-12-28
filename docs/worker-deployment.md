@@ -117,3 +117,20 @@ Compare expiry advances and remaining milliseconds with the worker journal.
 Use only leader samples for leader timing. A changed term, role or commit
 during the query is flagged. A persisted renewal cannot establish that its
 acknowledgement reached the worker. Preserve error samples and note gaps.
+
+### Worker continuity during scale and soak
+
+On the worker, record the invocation after the planned worker restart and
+before starting traffic. Keep the same value through cleanup and check again
+at the end of the soak. Preserve both the journal and the exit status.
+
+```sh
+invocation=$(systemctl show "$UNIT" -p InvocationID --value)
+# Run traffic, scale and cleanup from the test driver.
+python3 tests/soak/check_worker_lease.py "$UNIT" "$WORKER_NAME" "$invocation"
+```
+
+Require a successful check in addition to placement and cleanup. A new
+invocation, missing join, expired acknowledgement or self-fence blocks the
+run. Review retry diagnostics alongside the independent lease and traffic
+samples. Journal retention must cover the join and the entire test.
