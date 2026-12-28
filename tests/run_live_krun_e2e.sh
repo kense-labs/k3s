@@ -249,7 +249,11 @@ YAML
         fi
         sleep 0.2
     done
-    [ "$pvc_bound" = true ]
+    if [ "$pvc_bound" != true ]; then
+        echo "PVC did not bind within 6s" >&2
+        "${K[@]}" -n demo get pvc data-pvc -o json >&2 || true
+        exit 1
+    fi
 
     cat > "$tmpdir/writer.yaml" <<YAML
 apiVersion: v1
