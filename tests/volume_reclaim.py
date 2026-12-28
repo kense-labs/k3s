@@ -178,9 +178,18 @@ def check(root, static, managed=False):
         api.create(pods,"holder",spec=spec)
         wait_for(api,path,"Running")
         until((new/"msg").exists,"second mounted write",server)
+        # Namespace purge must keep a mounted claim until the Pod is gone.
+        # Make the first reclaim retryable so enqueue and ack are both observable
+        # even if the controller performs both in one reconciliation pass.
+        hold = new/"pending\nreclaim"
+        hold.write_text("retain")
         api.call(namespace,"DELETE")
-        assert pending()==1 and new.exists()
+        assert pending()==0 and new.is_dir() and (new/"msg").read_text()=="live\n"
+        assert db.execute("SELECT id FROM k3s_pvcs WHERE namespace='volumes' AND name='disk'").fetchall()==[(replacement["uid"],)]
         wait_for(api,namespace,None)
+        assert pending()==1 and new.exists() and hold.read_text()=="retain"
+        assert db.execute("SELECT id FROM k3s_pvc_reclaims").fetchall()==[(replacement["uid"],)]
+        hold.unlink()
         tick()
         assert not new.exists() and not pending() and count(sock)==0
         assert db.execute("PRAGMA integrity_check").fetchall()==[("ok",)]
