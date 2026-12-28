@@ -113,8 +113,11 @@ def configmap_wire(api, collection):
                  protobuf(b"ConfigMap",payload+b"\x20\x00"), protobuf(b"ConfigMap",header+pb_field(3,data+pb_field(2,b"duplicate")))):
         api.call(collection,"POST",wire,(422,))
         api.call(collection+"/wire", status=(404,))
+    # ConfigMap field 3 is binaryData in the Kubernetes v1 protobuf schema.
+    # The API exposes its bytes as canonical base64 under binaryData while
+    # field 2 remains the UTF-8 data map.
     binary = api.call(collection,"POST",protobuf(b"ConfigMap",header+pb_field(3,data)),(201,))
-    assert binary["data"]["msg"] == "A"*140
+    assert binary["binaryData"]["msg"] == base64.b64encode(b"A"*140).decode()
     api.call(collection+"/wire","DELETE")
     created = api.call(collection, "POST", protobuf(b"ConfigMap", payload), (201,))
     target = collection+"/wire"
@@ -455,11 +458,21 @@ def pod_lifecycle(api):
         endpoint = "/apis/batch/v1/namespaces/"+name+"/"+resource
         assert api.call(endpoint)["items"] == []
         api.call(endpoint+"/absent",status=(404,))
-        for fields in ({"command":"raw"},{"args":[1]},{"envFrom":[{"secretRef":{"name":"x"}}]},
-                       {"ports":[{"containerPort":80}]},{"hostPort":1,"args":["x"*512]}):
+        for fields in ({"command":"raw"},{"args":[1]},{"hostPort":1,"args":["x"*512]}):
             template = {"template":{"spec":{"containers":[{"image":"alpine:3.10",**fields}]}}}
             spec = {"jobTemplate":{"spec":template}} if resource=="cronjobs" else template
             api.call(endpoint,"POST",{"metadata":{"name":"invalid"},"spec":spec},(422,))
+        if resource == "cronjobs":
+            # CronJob PodTemplates support the same envFrom and container
+            # ports fields as Pods. Keep these valid-field checks explicit so
+            # the invalid probes above remain focused on rejected shapes.
+            for suffix, fields in (("envfrom", {"envFrom":[{"secretRef":{"name":"x"}}]}),
+                                   ("ports", {"ports":[{"containerPort":80}]})):
+                template = {"template":{"spec":{"containers":[{"image":"alpine:3.10",**fields}]}}}
+                obj = api.call(endpoint,"POST",{"metadata":{"name":"valid-"+suffix},
+                                                   "spec":{"jobTemplate":{"spec":template}}},(201,))
+                assert obj["metadata"]["name"] == "valid-"+suffix
+                api.call(endpoint+"/valid-"+suffix,"DELETE",status=(200,202,204))
         assert api.call(endpoint)["items"] == []
     for bad in ({"name":"bad","image":"alpine:3.10","command":"sleep"},
                 {"metadata":{"name":"bad"},"spec":{"containers":[container,container]}},
