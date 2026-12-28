@@ -528,11 +528,15 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
     assert len(udp_resp) >= 16 and udp_resp[:2] == resp[:2], (udp_resp, resp)
     assert (udp_resp[3] & 15) == 0 and udp_resp[4:8] == resp[4:8], (udp_resp, resp)
     assert udp_resp[-4:] == resp[-4:], (udp_resp, resp)
-    for invalid in (q.replace(b"web-svc", b"missing"), q.replace(b"\x05local", b""),
-                    q.replace(b"cluster", b"invalid")):
-        udp.send(invalid)
-        reply = udp.recv(4096)
-        assert reply[3] & 15 == 3 and reply[6:8] == b"\0\0", reply
+    for index, invalid in enumerate((q.replace(b"web-svc", b"missing"), q.replace(b"\x05local", b""),
+                                     q.replace(b"cluster", b"invalid")), start=1):
+        invalid = bytes([0x12, 0x34 + index]) + invalid[2:]
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as invalid_udp:
+            invalid_udp.settimeout(3)
+            invalid_udp.connect(("127.0.0.1", port))
+            invalid_udp.send(invalid)
+            reply = invalid_udp.recv(4096)
+        assert reply[:2] == invalid[:2] and reply[3] & 15 == 3 and reply[6:8] == b"\0\0", reply
 assert len(resp) >= 16 and (resp[3] & 0x0f) == 0, f"DNS error: {resp!r}"
 print(".".join(str(b) for b in resp[-4:]))
 PYEOF
