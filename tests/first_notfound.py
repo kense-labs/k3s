@@ -94,7 +94,11 @@ def run(root, binary):
         elapsed = time.monotonic()-before
         print(node, 'GET seconds', round(elapsed,3), 'removals', events('removed'), flush=True)
         assert elapsed < 4 and p['spec']['nodeName'] == node
-        assert p['status']['phase']=='Pending' and p['metadata']['resourceVersion']=='2'
+        assert p['status']['phase']=='Pending'
+        with closing(sqlite3.connect(root/'state.db')) as db:
+            rv, = db.execute("SELECT rv FROM k3s_pods WHERE id=? AND version=2",
+                             (p['metadata']['uid'],)).fetchone()
+            assert rv > 0 and p['metadata']['resourceVersion']==str(rv)
         assert [c['status'] for c in p['status']['conditions'] if c['type']=='PodScheduled']==['True']
         until(lambda: len(events('missing')) >= 2, 'retry')
         total = time.monotonic()-start

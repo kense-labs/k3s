@@ -291,7 +291,10 @@ def run(root, crash, case, exit_code=None, *, worker_count=2, runtime=ROOT/'buil
                         assert events()==baseline+[('workload.pod.'+event,3)],events()
                         pod = json.loads(kubectl('get','pod',case,'-o','json'))
                         cs = pod['status']['containerStatuses'][0]
-                        assert cs['containerID']=='krun://'+cid and pod['metadata']['resourceVersion']=='3'
+                        # Aggregate version 3 is checked above. The wire cursor is the global RV.
+                        rv, = db.execute("SELECT rv FROM k3s_pods WHERE id=? AND version=3", (uid,)).fetchone()
+                        assert cs['containerID']=='krun://'+cid and pod['metadata']['uid']==uid
+                        assert rv > 0 and pod['metadata']['resourceVersion']==str(rv)
                         assert pod['status']['phase']==phase
                         output = 'LIVE:local:fixture'
                         if exit_code is not None:

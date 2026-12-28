@@ -78,3 +78,30 @@ compare Pod UIDs and the response from the Service. Use `cleanup` to delete
 the test Pod and Service. Pass `--port` if the configured relay differs from
 41939. Reserve the name `ga-worker-recovery` for this test. Run fault
 injection before the soak.
+
+### Node resource sampling
+
+Run the Linux observer on each node before the first soak cycle. Use a
+dedicated unit, the absolute data directory, the verified executable SHA-256
+and a UTC Unix deadline covering startup, the entire steady state and drain.
+Keep the log outside the database and use a new output path per run.
+
+```sh
+python3 -u tests/soak/node_resources.py "$UNIT" "$DATA_DIR" "$SHA256" "$UNTIL" > "$NODE_LOG"
+```
+
+Compare timestamps with the driver log. A missing baseline, an error record,
+a sampling gap over 120 seconds or a candidate mismatch requires review.
+Never backfill a missing sample. The observer records the server or worker
+process, sandbox ID, Pod name, UID and IP, and control-plane Raft and SQLite
+counters. A restart changes the PID and resets process I/O counters. Compare
+commit hashes only at matching indexes. File length alone cannot measure WAL
+write traffic. Check write_bytes deltas, database size and churn throughput
+together. A fall in WAL length can occur during a checkpoint.
+
+Use the driver reports for converged placement, since a live sample can fall
+between deletion and recreation. Compute seconds per completed cycle as the
+difference in reported seconds divided by the difference in cycle counts.
+This interval includes the inter-cycle pause. The reported worst_s is a
+running maximum of individual cycle durations. Neither metric replaces the
+other. Keep independent traffic probes and final runtime cleanup checks.
