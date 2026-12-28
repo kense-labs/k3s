@@ -115,13 +115,19 @@ fn agent_collect_endpoints(cfg: const AgentConfig&, hosts: u8[..127][>..]&, port
 // Failover-aware HTTPS client across all configured and dynamically discovered Raft control planes.
 fn agent_https_request(cfg: const AgentConfig&, method: const u8[:], path: const u8[:],
                        body: const u8[:], status_out: i32&, resp_out: u8[>..]&,
-                       extra_headers: const u8[:] = "", timeout_ms: i32 = 5000) -> kboot_ddd::DomainError {
+                       extra_headers: const u8[:] = "", timeout_ms: i32 = 5000, lease_start_ms: i64 = 0) -> kboot_ddd::DomainError {
     var hosts: u8[..127][>..] = [];
     var ports: i32[>..] = [];
     agent_collect_endpoints(cfg, hosts, ports);
     if hosts.len == 0 {
+        var wait = timeout_ms;
+        if lease_start_ms > 0 {
+            let budget = cluster_ctx::heartbeat_wait_ms(clock_ns() / 1000000 - lease_start_ms);
+            if budget == 0 { return kboot_ddd::err_infra("lease_expired", "worker renewal deadline reached"); }
+            wait = budget as! i32;
+        }
         return tls_pki::https_request(cfg.server_host[..], cfg.server_port, cfg.ca_cert_path[..],
-            method, path, cfg.token[..], body, status_out, resp_out, extra_headers, timeout_ms);
+            method, path, cfg.token[..], body, status_out, resp_out, extra_headers, wait);
     }
     let total = hosts.len;
     var start: i64 = if cfg.active_cp.h != 0 { sync::atomic_i64_load(cfg.active_cp) } else { 0 };
@@ -131,8 +137,14 @@ fn agent_https_request(cfg: const AgentConfig&, method: const u8[:], path: const
         let idx = cluster_ctx::next_control_plane_index(start, total, step);
         status_out = 0;
         resp_out.clear();
+        var wait = timeout_ms;
+        if lease_start_ms > 0 {
+            let budget = cluster_ctx::heartbeat_wait_ms(clock_ns() / 1000000 - lease_start_ms);
+            if budget == 0 { return kboot_ddd::err_infra("lease_expired", "worker renewal deadline reached"); }
+            wait = budget as! i32;
+        }
         let err = tls_pki::https_request(hosts[idx][..], ports[idx], cfg.ca_cert_path[..],
-            method, path, cfg.token[..], body, status_out, resp_out, extra_headers, timeout_ms);
+            method, path, cfg.token[..], body, status_out, resp_out, extra_headers, wait);
         if !kboot_ddd::is_err(err) && (status_out != 503 || step + 1 == total) {
             if cfg.active_cp.h != 0 && idx != start {
                 sync::atomic_i64_store(cfg.active_cp, idx);
@@ -146,7 +158,7 @@ fn agent_https_request(cfg: const AgentConfig&, method: const u8[:], path: const
 
 fn heartbeat_node_ext(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClient&,
                       node_uid: u8[>..]&, relay_secret_out: u8[>..]&, pod_cidr_out: u8[>..]&,
-                      relay_admin_out: u8[>..]&) -> i32 {
+                      relay_admin_out: u8[>..]&, lease_start_ms: i64 = 0) -> i32 {
     var rt_ver: u8[>..] = [];
     if rt.socket_path.len == 0 || kboot_ddd::is_err(cri_runtime::version(rt, rt_ver)) {
         rt_ver.clear(); rt_ver.append("krun://agent-offline");
@@ -183,7 +195,7 @@ fn heartbeat_node_ext(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeCli
     var resp: u8[>..] = [];
     let err = agent_https_request(
         cfg, "POST", "/api/v1/nodes", body[..], status, resp,
-        "X-Agent-Relay: 1\r\n",
+        "X-Agent-Relay: 1\r\n", 5000, lease_start_ms,
     );
     if kboot_ddd::is_err(err) { return 0; }
     if status == 200 || status == 201 {
@@ -223,11 +235,11 @@ fn heartbeat_node_ext(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeCli
     return status;
 }
 
-fn heartbeat_node(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClient&, node_uid: u8[>..]&) -> i32 {
+fn heartbeat_node(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClient&, node_uid: u8[>..]&, lease_start_ms: i64 = 0) -> i32 {
     var rs: u8[>..] = [];
     var pc: u8[>..] = [];
     var ras: u8[>..] = [];
-    return heartbeat_node_ext(cfg, rt, node_uid, rs, pc, ras);
+    return heartbeat_node_ext(cfg, rt, node_uid, rs, pc, ras, lease_start_ms);
 }
 
 fn fetch_environment(cfg: const AgentConfig&, ns: const u8[:], name: const u8[:],
@@ -2666,14 +2678,21 @@ fn run_agent_forever(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClie
             write_stderr("k3s agent: managed krun exited unexpectedly\n");
             return 1;
         }
-        let now = kboot_ddd::now_ms();
+        let now = clock_ns() / 1000000;
         if now >= next_hb && cluster_ctx::renewal_due(last_hb_ok_ms, now) {
-            let status = heartbeat_node(cfg,rt,node_uid);
+            let status = heartbeat_node(cfg,rt,node_uid,last_hb_ok_ms);
+            let finished = clock_ns() / 1000000;
+            let expired = last_hb_ok_ms > 0 && cluster_ctx::heartbeat_wait_ms(finished - last_hb_ok_ms) == 0;
+            if expired || (status != 200 && status != 201) {
+                write_stderr(str("k3s agent: heartbeat status=",status," elapsed_ms=",finished-now,
+                                 " expired=",expired,"\n"));
+            }
             if status == 401 || status == 403 {
                 write_stderr("k3s agent: node credential rejected\n");
                 return 1;
             }
-            if status == 200 || status == 201 {
+            if !expired && (status == 200 || status == 201) && finished >= now && finished - now < 15000 {
+                // Date a successful lease from send time, never from a delayed reply.
                 last_hb_ok_ms = now;
                 if !joined {
                     write_stderr(str("k3s agent joined https://", cfg.server_host[..], ":", cfg.server_port, " node=", cfg.node_name[..], " krun=", rt.socket_path[..], "\n"));
@@ -2682,7 +2701,7 @@ fn run_agent_forever(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeClie
                     sync_tid = thread_spawn(agent_sync_thread, cfg, rt, suid[..]);
                 }
                 overlay_due = 0;
-            } else if joined && last_hb_ok_ms > 0 && now - last_hb_ok_ms > 20000 && node_uid.len > 0 {
+            } else if joined && expired && node_uid.len > 0 {
                 // Lease expired + control-plane evacuation threshold crossed: self-fence local sandboxes
                 // so partitioned worker pods cannot dual-run after being rescheduled onto healthy nodes.
                 let _ = gc_agent_orphans(rt, cfg.node_name[..], node_uid[..], "\n");

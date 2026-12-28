@@ -15,6 +15,13 @@ import k3s.src.infrastructure.cri_runtime;
 import k3s.src.infrastructure.secret_cipher;
 
 fn test_cluster_ctx() {
+    assert(cluster_ctx::heartbeat_wait_ms(-1) == 0);
+    assert(cluster_ctx::heartbeat_wait_ms(4000) == 8500);
+    assert(cluster_ctx::heartbeat_wait_ms(11500) == 8500);
+    assert(cluster_ctx::heartbeat_wait_ms(11501) == 8499);
+    assert(cluster_ctx::heartbeat_wait_ms(19999) == 1);
+    assert(cluster_ctx::heartbeat_wait_ms(20000) == 0);
+    assert(cluster_ctx::heartbeat_wait_ms(20001) == 0);
     assert(raft_ctx::pair_indexes(0, 2, 3));
     assert(raft_ctx::pair_indexes(1, 2, 3));
     assert(!raft_ctx::pair_indexes(0, 0, 3));

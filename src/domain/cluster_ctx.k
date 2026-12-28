@@ -573,3 +573,17 @@ fn retry_claim_binding(scheduled: bool, deletion_ms: i64, assigned: bool, same_o
 {
     return scheduled && deletion_ms == 0 && assigned && same_owner;
 }
+
+// Worker renewal uses a single 20 s fencing window across all endpoints.
+// Allow the first read to span a slow replicated write without multiplying
+// that wait by the number of control planes.
+fn heartbeat_wait_ms(age: i64) -> i64
+    ensures bounded: result >= 0 && result <= 8500
+    ensures expired: (result == 0) == (age < 0 || age >= 20000)
+    ensures full: age < 0 || age > 11500 || result == 8500
+    ensures remaining: age <= 11500 || age >= 20000 || result == 20000 - age
+{
+    if age < 0 || age >= 20000 { return 0; }
+    if age <= 11500 { return 8500; }
+    return 20000 - age;
+}
