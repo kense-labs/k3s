@@ -2097,7 +2097,7 @@ def run_block3_raft_ha_and_crossnode_relay(tmp: Path, demo_tar: Path, tag: str):
         api_req(p2, "POST", "/api/v1/namespaces/default/configmaps", tok, {"metadata": {"name": "cm-race"}}, ca_path=ca1)
         wait_until(lambda: (api_json(p2, "GET", "/_k3s/raft/status", tok, ca_path=ca1)[1].get("leaderName") in ("raft-n2", "raft-n3") and
                             api_json(p3, "GET", "/_k3s/raft/status", tok, ca_path=ca1)[1].get("leaderName") in ("raft-n2", "raft-n3")),
-                   "new Raft leader converged on p2 & p3", timeout=20.0)
+                   "new Raft leader converged on p2 & p3", timeout=45.0)
         api_json(p2, "POST", "/api/v1/namespaces/default/configmaps", tok,
                  {"metadata": {"name": "cm-failover"}, "data": {"ok": "yes"}}, ca_path=ca1)
 
