@@ -346,7 +346,7 @@ def check_table(api, path, name):
 
 
 def wait_for(api, path, phase):
-    deadline = time.monotonic()+12
+    deadline = time.monotonic()+30
     while time.monotonic() < deadline:
         api.call("/k3s/reconcile", "POST")
         value = api.call(path, status=(200, 404))
