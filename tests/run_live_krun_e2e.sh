@@ -243,7 +243,7 @@ YAML
     pvc_bound=false
     for _ in $(seq 1 30); do
         curl -sf --cacert "$ca_crt" -X POST -H "Authorization: Bearer $token" "https://127.0.0.1:${https_port}/k3s/reconcile" >/dev/null
-        if "${K[@]}" -n demo get pvc data-pvc -o json 2>/dev/null | grep -F '"phase": "Bound"' >/dev/null; then
+        if [ "$("${K[@]}" -n demo get pvc data-pvc -o jsonpath='{.status.phase}' 2>/dev/null || true)" = "Bound" ]; then
             pvc_bound=true
             break
         fi
