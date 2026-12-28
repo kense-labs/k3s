@@ -620,7 +620,7 @@ YAML
     "${K[@]}" -n demo get events | grep -F >/dev/null "ProvisioningSucceeded"
     echo "  [OK] CRD + Dynamic Custom Resource & Kubernetes Events verified"
 
-    python3 -B "$ROOT/tests/api_contracts.py" "$https_port" "$data_dir/tls"
+    "$PY" -B "$ROOT/tests/api_contracts.py" "$https_port" "$data_dir/tls"
 
     # 13. Online Snapshot Save/Restore, Cert Rotate & Secret Key Rotation!
     local snap_file="$tmpdir/snap.db"
