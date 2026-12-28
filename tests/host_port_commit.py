@@ -60,8 +60,14 @@ def exercise(root):
             directory = Path("/tmp/knix-pod-"+key[:24])
             alias, = [p for p in directory.iterdir() if p.is_symlink() and len(p.name)==40
                       and p.readlink()==Path(key[24:])]
-            until(lambda: any(b"LISTENING" in lg.read_bytes() for lg in (state/"logs").glob("*.log")),
-                  "guest listening", proc)
+            # The rolled-back attempt may already have logged LISTENING.
+            # Only the CID committed for this Pod can signal readiness.
+            cid, = db.execute("SELECT runtime_container_id FROM k3s_pods WHERE id=? AND phase='Running'",
+                              (uid,)).fetchone()
+            assert cid and Path(cid).name == cid
+            log = state / "logs" / (cid + ".log")
+            until(lambda: log.is_file() and b"LISTENING" in log.read_bytes(),
+                  "committed guest listening", proc)
             reply()
             # Simulate loss of the publication after the transaction committed.
             alias.unlink()
