@@ -695,7 +695,10 @@ fn has_later_tag(buf: const u8[:], start_p: i64, target_tag: u32) -> bool {
     return false;
 }
 
-recursive fn decode_msg_fields(buf: const u8[:], mid: i32, out: u8[>..]&, first: bool&, depth: i32) -> bool {
+recursive fn decode_msg_fields(buf: const u8[:], mid: i32, out: u8[>..]&, first: bool&, depth: i32) -> bool
+    requires non_negative_depth: depth >= 0
+    ensures successful_depth_bound: !result || depth <= 24
+{
     if depth > 24 { return false; }
     var seen_fields: u32[256] = [0; 256];
     var seen_cnt: i64 = 0;
