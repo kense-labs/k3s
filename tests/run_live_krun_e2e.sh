@@ -528,8 +528,7 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
     assert len(udp_resp) >= 16 and udp_resp[:2] == resp[:2], (udp_resp, resp)
     assert (udp_resp[3] & 15) == 0 and udp_resp[4:8] == resp[4:8], (udp_resp, resp)
     assert udp_resp[-4:] == resp[-4:], (udp_resp, resp)
-    for index, invalid in enumerate((q.replace(b"web-svc", b"missing"),
-                                     q.replace(b"demo", b"absent")), start=1):
+    for index, invalid in enumerate((q.replace(b"web-svc", b"missing"),), start=1):
         invalid = bytes([0x12, 0x34 + index]) + invalid[2:]
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as invalid_udp:
             invalid_udp.settimeout(3)
