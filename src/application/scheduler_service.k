@@ -1192,7 +1192,7 @@ fn sched_backoff_mark(pod_id: const u8[:], now_ms: i64) {
     }
 }
 
-fn bind_wffc_pvcs_for_pod(db: const kboot_orm::Db&, pod: const workload_ctx::PodAggregate&,
+fn bind_wffc_pvcs_for_pod(storage_dir: const u8[:], db: const kboot_orm::Db&, pod: const workload_ctx::PodAggregate&,
                           node_name: const u8[:], now_ms: i64) {
     if pod.pvc_name.len == 0 && find(pod.extra[..], "\"persistentVolumeClaim\"") < 0 { return; }
     var claims: u8[..63][>..] = [];
@@ -1214,7 +1214,7 @@ fn bind_wffc_pvcs_for_pod(db: const kboot_orm::Db&, pod: const workload_ctx::Pod
             }
         }
     }
-    let base: const u8[:] = "/tmp/k3s-storage";
+    let base: const u8[:] = if storage_dir.len > 0 { storage_dir } else { "/tmp/k3s-storage" };
     for ci in claims.len {
         var pvc = enterprise_ctx::PvcAggregate { .. };
         let ok, err = enterprise_service::qry_get_pvc(db, pod.ns[..], claims[ci][..], pvc);
@@ -1224,6 +1224,7 @@ fn bind_wffc_pvcs_for_pod(db: const kboot_orm::Db&, pod: const workload_ctx::Pod
         if !has_sc || find(sc_doc[..], "\"WaitForFirstConsumer\"") < 0 { continue; }
         var vol_name: u8[>..] = []; format(vol_name, "pvc-", pvc.meta.id[..]);
         var hpath: u8[>..] = []; format(hpath, base, "/", pvc.ns[..], "_", pvc.name[..], "_", pvc.meta.id[..]);
+        if !enterprise_ctx::pvc_path_fits(hpath.len) { continue; }
         if !tls_pki::mkdir_p(hpath[..]) { continue; }
         let _ = chmod(hpath[..], 511);
         var ann_out: u8[>..] = [];
@@ -1250,7 +1251,7 @@ fn bind_wffc_pvcs_for_pod(db: const kboot_orm::Db&, pod: const workload_ctx::Pod
 }
 
 fn schedule_pending_pods_local(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
-                               local_node: const u8[:], now_ms: i64) -> i64 {
+                               local_node: const u8[:], now_ms: i64, storage_dir: const u8[:] = "") -> i64 {
     let cur_rv = schema::current_rv(db);
     if cur_rv != g_sched_cache_rv {
         g_sched_cache_rv = cur_rv;
@@ -1285,7 +1286,7 @@ fn schedule_pending_pods_local(db: const kboot_orm::Db&, hub: kboot_realtime::Wa
                 let owner = pods[pi].node_name[..] == nodes[ni].name[..] && pods[pi].node_uid[..] == nodes[ni].meta.id[..];
                 if cluster_ctx::retry_claim_binding(pods[pi].phase[..] == "Scheduled", pods[pi].deletion_timestamp_ms,
                         pods[pi].node_name.len > 0 && pods[pi].node_uid.len > 0, owner) {
-                    bind_wffc_pvcs_for_pod(db, pods[pi], nodes[ni].name[..], now_ms);
+                    bind_wffc_pvcs_for_pod(storage_dir, db, pods[pi], nodes[ni].name[..], now_ms);
                     break;
                 }
             }
@@ -1433,7 +1434,7 @@ fn schedule_pending_pods_local(db: const kboot_orm::Db&, hub: kboot_realtime::Wa
         }
         apiserver_service::record_pod_watch_ref(db, rv, "MODIFIED", pod.ns[..], pod.name[..], pod.meta.id[..], pod.labels_json[..]);
         if !kboot_ddd::is_err(apiserver_service::commit_uow(db, events, hub, "pods", own_tx)) {
-            bind_wffc_pvcs_for_pod(db, pod, nodes[best_idx].name[..], now_ms);
+            bind_wffc_pvcs_for_pod(storage_dir, db, pod, nodes[best_idx].name[..], now_ms);
             loads[best_idx] += 1;
             used_cpu[best_idx] = tx_cpu + req_cpu;
             used_mem[best_idx] = tx_mem + req_mem;

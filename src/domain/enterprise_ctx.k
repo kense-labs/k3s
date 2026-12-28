@@ -579,10 +579,16 @@ struct PvcAggregate {
 }
 
 @kboot_ddd::Invariant("pvc_exclusive_bind")
+fn pvc_path_fits(size: i64) -> bool
+    ensures representable: result == (size > 0 && size <= 255)
+{
+    return size > 0 && size <= 255;
+}
+
 fn pvc_bind(pvc: PvcAggregate&, volume_name: const u8[:], host_path: const u8[:],
             events: kboot_ddd::EventCollector&,
             corr: const kboot_ddd::CorrelationContext&) -> kboot_ddd::DomainError {
-    if pvc.phase[..] != "Pending" || pvc.volume_name.len > 0 || volume_name.len == 0 || host_path.len == 0 || host_path.len > 255 {
+    if pvc.phase[..] != "Pending" || pvc.volume_name.len > 0 || volume_name.len == 0 || !pvc_path_fits(host_path.len) {
         return kboot_ddd::err_invariant("pvc_bind_invalid", "PVC must be Pending with non-empty volume_name and host_path");
     }
     pvc.volume_name = kboot_ddd::clip(volume_name, 63);

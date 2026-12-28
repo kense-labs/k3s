@@ -301,6 +301,10 @@ fn test_tls_records() {
 }
 
 fn main() {
+    assert(!enterprise_ctx::pvc_path_fits(0));
+    assert(enterprise_ctx::pvc_path_fits(1));
+    assert(enterprise_ctx::pvc_path_fits(255));
+    assert(!enterprise_ctx::pvc_path_fits(256));
     assert(!enterprise_ctx::review_audience_allowed(false,true,false));
     assert(enterprise_ctx::review_audience_allowed(false,false,true));
     assert(!enterprise_ctx::review_audience_allowed(true,false,true));

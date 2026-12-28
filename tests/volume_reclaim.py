@@ -49,12 +49,21 @@ def check(root, static, managed=False):
     def tick():
         api.call("/k3s/reconcile","POST")
 
-    def claim():
-        item = api.create(claims,"disk",spec={"resources":{"requests":{"storage":"32Mi"}}})
+    immediate = "reclaim-immediate"
+
+    def claim(deferred=False):
+        request = {"resources":{"requests":{"storage":"32Mi"}}}
+        if not deferred:
+            request["storageClassName"] = immediate
+        item = api.create(claims,"disk",spec=request)
         tick()
         uid = item["metadata"]["uid"]
         backing = root/"storage"/("volumes_disk_"+uid)
-        assert backing.is_dir()
+        current = api.call(claims+"/disk")
+        if deferred:
+            assert current["status"]["phase"] == "Pending" and not backing.exists(), current
+        else:
+            assert current["status"]["phase"] == "Bound" and backing.is_dir(), current
         return backing
 
     def pending():
@@ -69,7 +78,12 @@ def check(root, static, managed=False):
     with running() as (api,db,server):
         api.create("/api/v1/namespaces","volumes")
         assert api.call("/k3s/ddd")["pvc_delete_preconditions"] is True
-        old = claim()
+        # The default local-path class waits for scheduling. Replacements and
+        # bulk claims below need backing directories before any Pod exists.
+        api.create("/apis/storage.k8s.io/v1/storageclasses", immediate,
+                   provisioner="rancher.io/local-path", volumeBindingMode="Immediate",
+                   reclaimPolicy="Delete")
+        old = claim(deferred=True)
         guest = dict(name="main",image="alpine:3.10",command=["/bin/sh","-c"],
                      args=["mkdir -p /data/sub/inner && echo keep > /data/sub/inner/item && echo live > /data/msg && sleep 120"],
                      volumeMounts=[dict(name="v",mountPath="/data")])
@@ -78,6 +92,7 @@ def check(root, static, managed=False):
         spec = dict(containers=[guest],volumes=[dict(name="v",persistentVolumeClaim=dict(claimName="disk"))])
         api.create(pods,"holder",spec=spec)
         wait_for(api,path,"Running")
+        assert api.call(claims+"/disk")["status"]["phase"] == "Bound" and old.is_dir()
         until((old/"msg").exists,"mounted write",server)
         names = run("/bin/ls","-1","/").splitlines()
         required = {"data","bin"} if static else {"data","bin","etc","usr","tmp"}
@@ -175,7 +190,7 @@ def check(root, static, managed=False):
         roots = []
         for i in range(64):
             name = f"bulk{i}"
-            obj = api.create(claims,name,spec={"resources":{"requests":{"storage":"1Mi"}}})
+            obj = api.create(claims,name,spec={"storageClassName":immediate,"resources":{"requests":{"storage":"1Mi"}}})
             roots.append(root/"storage"/("volumes_"+name+"_"+obj["metadata"]["uid"]))
         tick()
         assert all(d.is_dir() for d in roots)

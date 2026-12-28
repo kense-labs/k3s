@@ -520,7 +520,7 @@ fn run_reconcile_pass(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                       out_json: u8[>..]&, force_cp: bool = false) {
     let is_leader = raft_cluster::has_valid_leader_lease(ctx.data_dir[..]);
     let c_ops = if !is_leader || (ctx.disable_controller_manager && !force_cp) { 0 } else { controller_service::reconcile_controllers_ext(db, hub, ctx.storage_dir[..], now_ms) };
-    let s_ops = if !is_leader || (ctx.disable_scheduler && !force_cp) { 0 } else { scheduler_service::schedule_pending_pods_local(db, hub, ctx.node_name[..], now_ms) };
+    let s_ops = if !is_leader || (ctx.disable_scheduler && !force_cp) { 0 } else { scheduler_service::schedule_pending_pods_local(db, hub, ctx.node_name[..], now_ms, ctx.storage_dir[..]) };
     var live: runtime_ctx::RuntimeIdentity[>..] = [];
     var k_ops: i64 = 0;
     // Coalesce overlapping ticks without blocking API workers on lifecycle hooks.
