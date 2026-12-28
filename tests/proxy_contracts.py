@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import random
+import signal
 import socket
 import sqlite3
 import tempfile
@@ -38,6 +39,16 @@ def node_ports(count=2):
         if len(ports)==count:
             return ports
     raise AssertionError("no free NodePort pair")
+
+
+HTTP_GET = b"GET / HTTP/1.0\r\n\r\n"
+
+
+def binary_error(port):
+    # L4 listeners must never send an HTTP response to a binary protocol.
+    with connect(port) as conn:
+        conn.sendall(b"\x00\x01\x02\x03abcd")
+        assert conn.recv(1) == b""
 
 
 def response(port, parts, status, finish=False):
@@ -178,11 +189,12 @@ def reservations(api,path):
     reject(spec(ports[19]))
     reject(spec(ports[20],ports[19],"LoadBalancer"))
     api.create(path,"s19",spec=spec(ports[20],ports[20],"LoadBalancer"))
+    binary_error(ports[0])
     for port in ports:
-        assert response(port,[],503) == b"k3s proxy: no endpoints\n"
+        assert response(port,[HTTP_GET],503) == b"k3s proxy: no endpoints\n"
     api.call(path+"/s0","DELETE")
     time.sleep(.4)
-    assert response(ports[1],[],503) == b"k3s proxy: no endpoints\n"
+    assert response(ports[1],[HTTP_GET],503) == b"k3s proxy: no endpoints\n"
     new = api.create(path,"s0",spec=spec(ports[0]))
     assert new["metadata"]["uid"] != first["metadata"]["uid"]
     assert new["spec"]["clusterIP"] == first["spec"]["clusterIP"]
@@ -194,18 +206,38 @@ def reservations(api,path):
     until(released,"release last Service socket")
 
 
-def queued_connection(api,ns,port):
-    # Occupy all four relay workers. Queue a connection under the old UID
-    # and publish a working replacement before letting a worker dequeue it.
+def queued_connection(api,ns,port,database,server):
+    # Established streams are multiplexed and no longer occupy dial workers.
+    # Queue the fifth connection on the old listener while the private test
+    # server is paused. Publish the new UID before that socket can be accepted.
     path = ns+"/services"
     old = api.call(path+"/echo")["metadata"]["uid"]
     with ExitStack() as stack:
         held = [stack.enter_context(connect(port)) for _ in range(4)]
         for client in held:
             client.sendall(b"hold")
-        stale = stack.enter_context(connect(port))
-        stale.shutdown(socket.SHUT_WR)
-        time.sleep(.4)
+        # Observe a listener refresh so the old listener is still active
+        # when the accept loop resumes (250 ms refresh interval).
+        barrier = node_ports()[0]
+        api.create(path,"barrier",spec={"type":"NodePort","ports":[{"port":80,"nodePort":barrier}]})
+        with connect(barrier):
+            pass
+        with closing(sqlite3.connect(database,timeout=.1)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            changed = db.execute("UPDATE k3s_services SET id='svc_queued_replacement' WHERE id=? AND node_port=?",
+                                 (old, port))
+            assert changed.rowcount == 1
+            server.send_signal(signal.SIGSTOP)
+            try:
+                os.waitpid(server.pid, os.WUNTRACED)
+                stale = stack.enter_context(connect(port))
+                stale.sendall(HTTP_GET)
+                stale.shutdown(socket.SHUT_WR)
+                db.commit()
+            finally:
+                server.send_signal(signal.SIGCONT)
+        assert api.call(path+"/echo")["metadata"]["uid"] == "svc_queued_replacement"
+        api.call(path+"/barrier","DELETE")
         api.call(path+"/echo","DELETE")
         new = api.create(path,"echo",spec={"type":"NodePort","selector":{"app":"relay"},
                          "ports":[{"port":80,"targetPort":8040,"nodePort":port}]})
@@ -241,6 +273,7 @@ def replace_listener_owner(api, path, port, database):
     def rebound():
         with connect(port) as conn, http.client.HTTPResponse(conn) as reply:
             try:
+                conn.sendall(HTTP_GET)
                 reply.begin()
             except ConnectionResetError:
                 # The old accept queue is discarded when its socket closes.
@@ -258,7 +291,7 @@ def replace_listener_owner(api, path, port, database):
     print("  [OK] NodePort rebound after atomic Service UID replacement")
 
 
-def check(api, ingress, plain, token, database):
+def check(api, ingress, plain, token, database, server):
     spaces = "/api/v1/namespaces"
     ns = spaces+"/proxy-test"
     api.create(spaces,"proxy-test")
@@ -272,7 +305,7 @@ def check(api, ingress, plain, token, database):
         rules = [{"host":name+".local","http":{"paths":[path]}}]
         api.create("/apis/networking.k8s.io/v1/namespaces/proxy-test/ingresses",name,spec={"rules":rules})
     api.call("/k3s/reconcile","POST")
-    assert response(echo,[],503) == b"k3s proxy: no endpoints\n"
+    assert response(echo,[HTTP_GET],503) == b"k3s proxy: no endpoints\n"
     assert response(ingress,[b"GET / HTTP/1.1\r\nHost: absent.local\r\n\r\n"],404) == b"k3s ingress: no route/pod\n"
     api.call(ns+"/services/echo/proxy",status=(404,))
     expected = {"runAsUser":405,"runAsGroup":100,"runAsNonRoot":True,
@@ -314,7 +347,8 @@ def check(api, ingress, plain, token, database):
     api.call(ns+"/services/mixed:53/proxy",status=(500,))
     api.call(ns+"/services/mixed","DELETE")
     print("  [OK] named and numeric TCP proxy selection, no UDP-to-TCP fallback")
-    assert response(closed,[],502) == b"k3s proxy: backend error\n"
+    binary_error(closed)
+    assert response(closed,[HTTP_GET],502) == b"k3s proxy: backend error\n"
     assert response(ingress,[b"GET / HTTP/1.1\r\nHost: closed.local\r\n\r\n"],502) == b"k3s ingress: upstream error\n"
     api.call(ns+"/services/closed/proxy",status=(500,))
     api.conn.request("GET",ns+"/services/echo/proxy/raw")
@@ -364,15 +398,17 @@ def check(api, ingress, plain, token, database):
                   b"Content-Length : 5", b"BadHeader", b"Transfer-Encoding: gzip"):
         response(ingress,[head+field+b"\r\n\r\n"],400)
     response(ingress,[head+b"Content-Length: 3\r\n\r\nab"],400,finish=True)
+    forwarded = (head + b"X-Forwarded-Proto: http\r\nX-Forwarded-For: 127.0.0.1\r\n"
+                 b"X-Real-IP: 127.0.0.1\r\nX-Forwarded-Host: echo.local\r\n")
     for parts in ([head+b"Content-Length: 131072\r\n\r\n",payload],
                   [head+b"Transfer-Encoding: chunked\r\n\r\n10000\r\n",payload[:65536],
                    b"\r\n10000\r\n",payload[65536:],b"\r\n0\r\n\r\n"]):
         raw = response(ingress,parts,200)
-        assert raw == head+b"Content-Length: 131072\r\nConnection: close\r\n\r\n"+payload
+        assert raw == forwarded+b"Content-Length: 131072\r\nConnection: close\r\n\r\n"+payload, raw[:240]
     result = response(ingress,[head+b"Content-Length: 2\r\n\r\nokGET / HTTP/1.1\r\n\r\n"],200)
-    assert result == head+b"Content-Length: 2\r\nConnection: close\r\n\r\nok"
+    assert result == forwarded+b"Content-Length: 2\r\nConnection: close\r\n\r\nok"
     replace_listener_owner(api,ns+"/services/closed",closed,database)
-    queued_connection(api,ns,echo)
+    queued_connection(api,ns,echo,database,server)
     api.call(ns+"/pods/relay","DELETE")
     wait_for(api,ns+"/pods/relay",None)
     jobs = "/apis/batch/v1/namespaces/proxy-test/jobs"
@@ -407,4 +443,4 @@ if __name__ == "__main__":
             api = Api(port,root/"tls")
             with closing(api.conn):
                 security_contracts(api)
-                check(api,ingress,plain,(root/"server/token").read_bytes().strip(),root/"state.db")
+                check(api,ingress,plain,(root/"server/token").read_bytes().strip(),root/"state.db",server)
