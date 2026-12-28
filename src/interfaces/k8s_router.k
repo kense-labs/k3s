@@ -1431,7 +1431,7 @@ fn save_svc_meta(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:], s
 
 fn allocate_free_nodeport(db: const kboot_orm::Db&, exclude_ns: const u8[:], exclude_name: const u8[:], req_port: i64) -> i64 {
     var used: bool[2768] = [false; 2768]; // 30000..32767
-    let st, err = kboot_orm::db_prepare(db, "SELECT namespace, name, node_port, ports_json FROM k3s_services");
+    let st, err = kboot_orm::db_prepare(db, "SELECT namespace, name, node_port, ports_json, CASE WHEN service_type='LoadBalancer' THEN port ELSE 0 END FROM k3s_services");
     if !kboot_ddd::is_err(err) {
         var rns: u8[>..] = []; var rnm: u8[>..] = []; var rpj: u8[>..] = [];
         while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
@@ -1441,6 +1441,8 @@ fn allocate_free_nodeport(db: const kboot_orm::Db&, exclude_ns: const u8[:], exc
             let rnp = kboot_orm::sqlite_col_int(st, 2);
             let _ = kboot_orm::sqlite_col_text(st, 3, rpj);
             if rns[..] == exclude_ns && rnm[..] == exclude_name { continue; }
+            let frontend = kboot_orm::sqlite_col_int(st, 4);
+            if frontend >= 30000 && frontend <= 32767 { used[frontend - 30000] = true; }
             if rnp >= 30000 && rnp <= 32767 { used[rnp - 30000] = true; }
             if rpj.len > 2 {
                 var jn: json::Node[>..] = []; var jb: u8[>..] = [];
@@ -1449,6 +1451,8 @@ fn allocate_free_nodeport(db: const kboot_orm::Db&, exclude_ns: const u8[:], exc
                     var pi .= jr.first;
                     while pi {
                         let npv, npok = json::as_i64(json::member(pi, "nodePort"));
+                        let lb_port = config_ctx::pool_frontend(frontend > 0, jint(pi, "port", 0), 0);
+                        if lb_port >= 30000 && lb_port <= 32767 { used[lb_port - 30000] = true; }
                         if npok && npv >= 30000 && npv <= 32767 { used[npv - 30000] = true; }
                         pi .= pi.next;
                     }
@@ -7612,6 +7616,10 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                                         var chk_p .= new_ports_n.first;
                                         while chk_p {
                                             let cnp = jint(chk_p, "nodePort", 0);
+                                            let front = config_ctx::pool_frontend(svc.service_type[..] == "LoadBalancer", jint(chk_p, "port", 0), 0);
+                                            if front > 0 && allocate_free_nodeport(db, ns, name, front) < 0 {
+                                                port_conflict = true; break;
+                                            }
                                             if cnp >= 30000 && cnp <= 32767 && allocate_free_nodeport(db, ns, name, cnp) < 0 {
                                                 port_conflict = true; break;
                                             }
@@ -7944,6 +7952,18 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         }
         if ifam_json.len == 0 { ifam_json.append("[\"IPv4\"]"); }
 
+        if (stype == "LoadBalancer" || stype == "NodePort") && ports {
+            var check_port .= ports.first;
+            while check_port {
+                let front = config_ctx::pool_frontend(stype == "LoadBalancer", jint(check_port, "port", 0), 0);
+                let np = jint(check_port, "nodePort", 0);
+                if (front > 0 && allocate_free_nodeport(db, "", "", front) < 0) ||
+                   (np >= 30000 && np <= 32767 && allocate_free_nodeport(db, "", "", np) < 0) {
+                    reply_err(resp, kboot_ddd::err_conflict("port_allocated","listener port already allocated")); return;
+                }
+                check_port .= check_port.next;
+            }
+        }
         var eff_nport = nport;
         if (stype == "NodePort" || stype == "LoadBalancer") && eff_nport == 0 {
             let free_np = allocate_free_nodeport(db, "", "", 0);
