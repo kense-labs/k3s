@@ -1222,3 +1222,10 @@ fn webhook_ip_allowed(is_https: bool, is_loopback: bool, is_link_local: bool, is
     if is_loopback && !allow_loopback { return false; }
     return true;
 }
+
+fn job_cancelled_pod(deleted_ms: i64, terminating: bool, owned: bool) -> bool
+    ensures guarded: !result || (deleted_ms > 0 && terminating && owned)
+    ensures release: deleted_ms <= 0 || !terminating || !owned || result
+{
+    return deleted_ms > 0 && terminating && owned;
+}

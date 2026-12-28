@@ -15,6 +15,10 @@ import k3s.src.infrastructure.cri_runtime;
 import k3s.src.infrastructure.secret_cipher;
 
 fn test_cluster_ctx() {
+    assert(enterprise_ctx::job_cancelled_pod(1, true, true));
+    assert(!enterprise_ctx::job_cancelled_pod(0, true, true));
+    assert(!enterprise_ctx::job_cancelled_pod(1, false, true));
+    assert(!enterprise_ctx::job_cancelled_pod(1, true, false));
     assert(raft_ctx::tick_image_covered(3,3,7,7,9,9,9,64));
     assert(!raft_ctx::tick_image_covered(0,3,7,7,9,9,9,64));
     assert(!raft_ctx::tick_image_covered(2,3,7,7,9,9,9,64));

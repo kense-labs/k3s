@@ -1187,6 +1187,56 @@ fn reconcile_daemonsets(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     return actions;
 }
 
+fn release_job_tracker(db: const kboot_orm::Db&, p: const workload_ctx::PodAggregate&) {
+    if find(p.extra[..], "\"batch.kubernetes.io/job-tracking\"") >= 0 {
+        var clean_ex: u8[>..] = [];
+        if p.extra.len > 2 {
+            var jxn: json::Node[>..] = []; var jxb: u8[>..] = [];
+            let jxr, jxe = json::parse(p.extra[..], jxn, jxb);
+            if jxe.len == 0 && jxr {
+                clean_ex.push('{'); var jf = true;
+                var kf .= jxr.first;
+                while kf {
+                    if kf.key == "_userFinalizers" {
+                        var rem_f: u8[>..] = []; rem_f.push('['); var rc_f: i64 = 0;
+                        var fi .= kf.first;
+                        while fi {
+                            let fs, fok = json::as_string(fi);
+                            if !fok { return; }
+                            if fs != "batch.kubernetes.io/job-tracking" {
+                                if rc_f > 0 { rem_f.push(','); } json::format_string(rem_f, fs); rc_f += 1;
+                            }
+                            fi .= fi.next;
+                        }
+                        rem_f.push(']');
+                        if rc_f > 0 {
+                            if !jf { clean_ex.push(','); } jf = false;
+                            clean_ex.append("\"_userFinalizers\":"); clean_ex.append(rem_f[..]);
+                        }
+                    } else {
+                        if !jf { clean_ex.push(','); } jf = false;
+                        json::format_string(clean_ex, kf.key); clean_ex.push(':');
+                        generic_store::write_json(kf, clean_ex, 0);
+                    }
+                    kf .= kf.next;
+                }
+                clean_ex.push('}');
+            }
+        }
+        if clean_ex.len >= 2 {
+            let ust_jt, uerr_jt = kboot_orm::db_prepare(db, "UPDATE k3s_pods SET template_extra=?, version=version+1 WHERE id=? AND version=? AND owner_uid=?");
+            if !kboot_ddd::is_err(uerr_jt) {
+                let _ = kboot_orm::sqlite_bind_text(ust_jt, 1, clean_ex[..]);
+                let _ = kboot_orm::sqlite_bind_text(ust_jt, 2, p.meta.id[..]);
+                let _ = kboot_orm::sqlite_bind_int(ust_jt, 3, p.meta.version);
+                let _ = kboot_orm::sqlite_bind_text(ust_jt, 4, p.owner_uid[..]);
+                let _ = kboot_orm::sqlite_step(ust_jt);
+                kboot_orm::sqlite_finalize(ust_jt);
+            }
+        }
+    }
+}
+
 // Reconcile Batch Jobs: spawn Pods up to parallelism, mark Complete/Failed respecting backoffLimit.
 fn reconcile_jobs(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                   lock: const kboot_orm::DistributedLock&, now_ms: i64,
@@ -1261,6 +1311,21 @@ fn reconcile_jobs(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         }
         var owned: workload_ctx::PodAggregate[>..] = [];
         if kboot_ddd::is_err(apiserver_service::qry_list_pods_by_owner(db, job.meta.id[..], owned)) { continue; }
+        // Namespace deletion marks even active Pods Terminating. Release only our
+        // own tracker and never create replacement Pods during namespace teardown.
+        var job_ns = cluster_ctx::NamespaceAggregate { .. };
+        let ns_found, ns_err = apiserver_service::qry_get_namespace(db, job.ns[..], job_ns);
+        if kboot_ddd::is_err(ns_err) { continue; }
+        if ns_found && job_ns.phase[..] == "Terminating" {
+            for pi in owned.len {
+                let p = owned[pi];
+                if enterprise_ctx::job_cancelled_pod(p.deletion_timestamp_ms, p.phase[..] == "Terminating",
+                    p.ns[..] == job.ns[..] && p.owner_uid[..] == job.meta.id[..]) {
+                    release_job_tracker(db, p);
+                }
+            }
+            continue;
+        }
         // Job activeDeadlineSeconds: terminate active Pods and mark Job Failed (DeadlineExceeded).
         if job.status[..] != "Complete" && job.status[..] != "Failed" && j_ads >= 0 &&
            now_ms - job.meta.created_at_ms >= j_ads * 1000 {
@@ -1326,50 +1391,8 @@ fn reconcile_jobs(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                     }
                 }
             }
-            // Release batch.kubernetes.io/job-tracking finalizer once a terminal Job Pod has been accounted for.
-            if (p.phase[..] == "Succeeded" || p.phase[..] == "Failed") && find(p.extra[..], "\"batch.kubernetes.io/job-tracking\"") >= 0 {
-                var clean_ex: u8[>..] = [];
-                if p.extra.len > 2 {
-                    var jxn: json::Node[>..] = []; var jxb: u8[>..] = [];
-                    let jxr, jxe = json::parse(p.extra[..], jxn, jxb);
-                    if jxe.len == 0 && jxr {
-                        clean_ex.push('{'); var jf = true;
-                        var kf .= jxr.first;
-                        while kf {
-                            if kf.key == "_userFinalizers" {
-                                var rem_f: u8[>..] = []; rem_f.push('['); var rc_f: i64 = 0;
-                                var fi .= kf.first;
-                                while fi {
-                                    let fs, fok = json::as_string(fi);
-                                    if fok && fs != "batch.kubernetes.io/job-tracking" {
-                                        if rc_f > 0 { rem_f.push(','); } json::format_string(rem_f, fs); rc_f += 1;
-                                    }
-                                    fi .= fi.next;
-                                }
-                                rem_f.push(']');
-                                if rc_f > 0 {
-                                    if !jf { clean_ex.push(','); } jf = false;
-                                    clean_ex.append("\"_userFinalizers\":"); clean_ex.append(rem_f[..]);
-                                }
-                            } else {
-                                if !jf { clean_ex.push(','); } jf = false;
-                                json::format_string(clean_ex, kf.key); clean_ex.push(':');
-                                generic_store::write_json(kf, clean_ex, 0);
-                            }
-                            kf .= kf.next;
-                        }
-                        clean_ex.push('}');
-                    }
-                }
-                if clean_ex.len >= 2 {
-                    let ust_jt, uerr_jt = kboot_orm::db_prepare(db, "UPDATE k3s_pods SET template_extra=?, version=version+1 WHERE id=?");
-                    if !kboot_ddd::is_err(uerr_jt) {
-                        let _ = kboot_orm::sqlite_bind_text(ust_jt, 1, clean_ex[..]);
-                        let _ = kboot_orm::sqlite_bind_text(ust_jt, 2, p.meta.id[..]);
-                        let _ = kboot_orm::sqlite_step(ust_jt);
-                        kboot_orm::sqlite_finalize(ust_jt);
-                    }
-                }
+            if p.phase[..] == "Succeeded" || p.phase[..] == "Failed" {
+                release_job_tracker(db, p);
             }
             if p.phase[..] == "Succeeded" {
                 suc += 1;
