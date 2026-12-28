@@ -186,7 +186,7 @@ run_one() (
         -d '{"metadata":{"name":"pod-reader"},"rules":[{"verbs":["get","list"],"resources":["pods"]}]}' \
         "https://127.0.0.1:${https_port}/apis/rbac.authorization.k8s.io/v1/namespaces/demo/roles" >/dev/null
     curl -sf --cacert "$ca_crt" -X POST -H "Authorization: Bearer $token" -H "Content-Type: application/json" \
-        -d '{"metadata":{"name":"bind-reader"},"roleRef":{"name":"pod-reader"},"subjects":[{"kind":"ServiceAccount","name":"reader-sa","namespace":"demo"}]}' \
+        -d '{"metadata":{"name":"bind-reader"},"roleRef":{"kind":"Role","name":"pod-reader"},"subjects":[{"kind":"ServiceAccount","name":"reader-sa","namespace":"demo"}]}' \
         "https://127.0.0.1:${https_port}/apis/rbac.authorization.k8s.io/v1/namespaces/demo/rolebindings" >/dev/null
     [ "$(curl -s --cacert "$ca_crt" -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $sa_jwt" "https://127.0.0.1:${https_port}/api/v1/namespaces/demo/pods")" = "200" ]
     [ "$(curl -s --cacert "$ca_crt" -o /dev/null -w '%{http_code}' -X DELETE -H "Authorization: Bearer $sa_jwt" "https://127.0.0.1:${https_port}/api/v1/namespaces/demo/pods/x")" = "403" ]

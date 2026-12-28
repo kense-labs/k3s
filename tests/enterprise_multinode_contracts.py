@@ -2012,7 +2012,10 @@ def run_block3_raft_ha_and_crossnode_relay(tmp: Path, demo_tar: Path, tag: str):
         # Overlong line without newline -> hits node_relay:38
         with socket.create_connection(("127.0.0.1", kp2), timeout=3) as rs:
             rs.sendall(b"A" * 66000)
-            rs.recv(64)
+            try:
+                rs.recv(64)
+            except ConnectionResetError:
+                pass
         for bad_wire in (
             b"BADLINE\n",
             b"DIAL wrongsecret cid uid n 10.88.12.2 8080 nu\n",
