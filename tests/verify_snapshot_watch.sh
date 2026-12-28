@@ -24,9 +24,20 @@ for fault in uncounted publish_active stale ignore_deadline; do
         uncounted) sed 's/busy + 1/busy/' original; expected='Invariant Counted is violated' ;;
         publish_active) sed 's/busy > 0/FALSE/' original; expected='Invariant Consistent is violated' ;;
         stale) sed 's/sampled # rv/FALSE/' original; expected='Invariant Consistent is violated' ;;
-        ignore_deadline) sed 's/busy > 0 .* THEN/busy > 0 THEN/' original; expected='Temporal properties were violated' ;;
+        ignore_deadline) sed 's/busy > 0 .* THEN/busy > 0 THEN/' original ;;
     esac >SnapshotWatch.tla
     if check; then echo "uncaught mutation $fault"; exit 1; fi
-    grep -q "$expected" log || { cat log; exit 1; }
+    if [[ "$fault" == ignore_deadline ]]; then
+        # TLC 1.8 names the violated property. Older TLC reports only
+        # the category, so require Completes to be the sole property.
+        [[ "$(awk '$1 == "PROPERTY" {print $2}' SnapshotWatch.cfg)" == Completes ]]
+        if grep -q '^TLC2 Version 2.19 ' log; then
+            expected='Temporal properties were violated'
+        else
+            expected='Temporal property Completes was violated'
+        fi
+        grep -Fxq 'Error: The following behavior constitutes a counter-example:' log || { cat log; exit 1; }
+    fi
+    grep -Fxq "Error: $expected." log || { cat log; exit 1; }
     echo "CAUGHT SnapshotWatch $fault"
 done

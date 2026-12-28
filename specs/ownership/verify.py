@@ -75,10 +75,45 @@ def check_smt(label, guard, expected):
     print("Z3 PodStartOwnership", label, " ".join(out.stdout.splitlines()))
 
 
+def check_status_commit(source):
+    # The status CAS must use the actual row version, even when the
+    # assignment lookup accepted a Kubernetes resource version.
+    body = source.split("fn cmd_update_pod_status(", 1)[1].split("\n}", 1)[0]
+    steps = (
+        "!matches_pod_assignment(pod,uid,node,expected_ver,node_uid)",
+        "WHERE id=? AND version=? AND node_uid=? AND deletion_timestamp_ms=0",
+        "sqlite_bind_text(stmt,12,uid)",
+        "sqlite_bind_int(stmt,13,pod.meta.loaded_version)",
+        "sqlite_bind_text(stmt,14,node_uid)",
+        "sqlite_step(stmt) != kboot_orm::SQLITE_DONE",
+        "sqlite_changes(db.handle) != 1 { return kboot_ddd::err_concurrency",
+        'let ec = commit_uow(db,events,hub,"pods",own_tx);',
+        "if kboot_ddd::is_err(ec) { return ec; }",
+        "out = pod;",
+    )
+    offset = 0
+    for step in steps:
+        if body.count(step) != 1 or body.find(step) < offset:
+            raise ValueError("Review Pod status commit step " + step)
+        offset = body.index(step) + len(step)
+
+
 if __name__ == "__main__":
     for path, digest in json.loads((HERE / "sources.json").read_text()).items():
         if hashlib.sha256((ROOT / path).read_bytes()).hexdigest() != digest:
             raise ValueError("Review changed start ownership source " + path)
+    api = (ROOT / "src/application/apiserver_service.k").read_text()
+    check_status_commit(api)
+    for change in (" AND node_uid=?", " AND deletion_timestamp_ms=0",
+                   "if kboot_ddd::is_err(ec) { return ec; }"):
+        prefix, status = api.split("fn cmd_update_pod_status(", 1)
+        mutated = prefix + "fn cmd_update_pod_status(" + status.replace(change, "", 1)
+        try:
+            check_status_commit(mutated)
+        except ValueError:
+            print("CAUGHT missing status guard", change)
+        else:
+            raise AssertionError(change)
     code = (ROOT / "src/application/kubelet_service.k").read_text().split("fn commit_pod_start(", 1)[1].split("pod = saved;", 1)[0]
     guard, = re.findall(r"if (found && [^{]+)\{\s*let _ = cri_runtime::remove_sandbox", code)
     check_smt("guard", guard, "unsat")
