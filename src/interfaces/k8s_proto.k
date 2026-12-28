@@ -892,7 +892,9 @@ fn transcode_envelope(raw: const u8[:], out: u8[>..]&) -> bool {
     }
     var api_ver: u8[>..] = [];
     var kind: u8[>..] = [];
-    if !pb_validate_unique(payload[..], 1) || !pb_validate_unique(header[..], 1) {
+    var metadata: u8[>..] = [];
+    if !pb_validate_unique(payload[..], 1) || !pb_validate_unique(header[..], 1) ||
+       !api_write::pb_part(payload[..], 1, metadata) || !pb_validate_unique(metadata[..], 1) {
         return false;
     }
     if !api_write::pb_part(header[..], 1, api_ver) || !api_write::pb_part(header[..], 2, kind) {
