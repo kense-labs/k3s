@@ -3822,6 +3822,12 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
             // Advertise active Raft control-plane endpoints so workers can automatically fail over without SPOF.
             var rm_cp = raft_cluster::RaftMeta { .. };
             if ctx.raft_enabled && ctx.data_dir.len > 0 && raft_cluster::load_meta(ctx.data_dir[..], rm_cp) && rm_cp.enabled && rm_cp.peers_csv.len > 0 {
+                // A forwarded heartbeat still carries the responding leader's address.
+                if rm_cp.role[..] == "leader" && rm_cp.self_name[..] == rm_cp.leader_name[..] &&
+                   rm_cp.self_url[..] == rm_cp.leader_url[..] && starts_with(rm_cp.self_url[..], "https://") {
+                    out.append(",\"leaderUrl\":");
+                    json::format_string(out, rm_cp.self_url[..]);
+                }
                 out.append(",\"controlPlanes\":[");
                 var cp_cnt: i64 = 0;
                 var pp: i64 = 0;

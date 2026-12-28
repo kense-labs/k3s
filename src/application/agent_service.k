@@ -230,6 +230,23 @@ fn heartbeat_node_ext(cfg: const AgentConfig&, rt: const cri_runtime::RuntimeCli
                 ci .= ci.next;
             }
             if cp_csv.len > 0 { let _ = write_file_atomic(cfg.cp_urls_file[..], cp_csv[..]); }
+            // Resolve against the merged list, including configured seeds. Never
+            // add an endpoint from a hint or use its index in the wire array.
+            let hint = jstr(root, "leaderUrl");
+            var leader_host: u8[>..] = [];
+            var leader_port: i32 = 6443;
+            if cfg.active_cp.h != 0 && starts_with(hint, "https://") &&
+               parse_https_url(hint, leader_host, leader_port) {
+                var hosts: u8[..127][>..] = [];
+                var ports: i32[>..] = [];
+                agent_collect_endpoints(cfg, hosts, ports);
+                for i in hosts.len {
+                    if cluster_ctx::selectable_leader(i, hosts.len, hosts[i][..] == leader_host[..], ports[i] == leader_port) {
+                        sync::atomic_i64_store(cfg.active_cp, i);
+                        break;
+                    }
+                }
+            }
         }
     }
     return status;

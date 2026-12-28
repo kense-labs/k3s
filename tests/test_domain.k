@@ -301,6 +301,13 @@ fn test_tls_records() {
 }
 
 fn main() {
+    assert(cluster_ctx::selectable_leader(0, 1, true, true));
+    assert(cluster_ctx::selectable_leader(15, 16, true, true));
+    assert(!cluster_ctx::selectable_leader(0, 17, true, true));
+    assert(!cluster_ctx::selectable_leader(3, 3, true, true));
+    assert(!cluster_ctx::selectable_leader(-1, 3, true, true));
+    assert(!cluster_ctx::selectable_leader(1, 3, false, true));
+    assert(!cluster_ctx::selectable_leader(1, 3, true, false));
     assert(!enterprise_ctx::pvc_path_fits(0));
     assert(enterprise_ctx::pvc_path_fits(1));
     assert(enterprise_ctx::pvc_path_fits(255));

@@ -587,3 +587,10 @@ fn heartbeat_wait_ms(age: i64) -> i64
     if age <= 11500 { return 8500; }
     return 20000 - age;
 }
+
+// A routing hint can only select an existing member of the bounded endpoint set.
+fn selectable_leader(index: i64, total: i64, same_host: bool, same_port: bool) -> bool
+    ensures membership: result == (index >= 0 && index < total && total <= 16 && same_host && same_port)
+{
+    return same_host && same_port && total <= 16 && index >= 0 && index < total;
+}
