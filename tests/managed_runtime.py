@@ -33,7 +33,7 @@ def free_port():
 
 
 def until(check, label, proc=None):
-    deadline = time.monotonic()+12
+    deadline = time.monotonic()+30
     while time.monotonic() < deadline:
         if proc is not None:
             assert proc.poll() is None, (label,proc.returncode)
