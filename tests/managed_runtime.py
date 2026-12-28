@@ -110,7 +110,10 @@ def doctor(root):
 
 def finish_response(conn):
     # Read remaining window updates to avoid a reset on Linux.
-    conn.shutdown(socket.SHUT_WR)
+    try:
+        conn.shutdown(socket.SHUT_WR)
+    except OSError:
+        return
     conn.settimeout(5)
     while conn.recv(4096):
         pass
