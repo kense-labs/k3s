@@ -851,6 +851,18 @@ fn is_k8s_protobuf(body: const u8[:]) -> bool {
 }
 
 // Kubernetes write protobufs reject duplicate singular envelope/message fields.
+fn pb_validate_known(buf: const u8[:], mid: i32) -> bool {
+    var p: i64 = 0;
+    while p < buf.len {
+        let tag, wt, next, ok = krun_cri::pb_read_tag(buf, p, buf.len);
+        if !ok || lookup_field(mid, tag).kind == K_NONE { return false; }
+        let end, good = krun_cri::pb_skip_field(buf, next, buf.len, wt, 1);
+        if !good { return false; }
+        p = end;
+    }
+    return true;
+}
+
 fn pb_validate_unique(buf: const u8[:], wanted: u32) -> bool {
     var p: i64 = 0;
     var found = false;
@@ -890,7 +902,9 @@ fn transcode_envelope(raw: const u8[:], out: u8[>..]&) -> bool {
     }
     if kind.len == 0 { return false; }
     let mid = root_msg_id(api_ver[..], kind[..]);
-    if mid == 0 { return false; }
+    if mid == 0 || !pb_validate_known(payload[..], mid) { return false; }
+    let metadata_field = lookup_field(mid, 1);
+    if metadata_field.kind == K_MSG && !pb_validate_known(metadata[..], metadata_field.sub) { return false; }
     out.push('{');
     var first = true;
     if api_ver.len > 0 {
