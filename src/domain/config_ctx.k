@@ -530,3 +530,10 @@ fn pool_frontend(lb: bool, port: i64, chosen: i64) -> i64
     if lb && port >= 30000 && port <= 32767 { return port; }
     return chosen;
 }
+
+fn stream_body_started(declared: i64, received: i64) -> bool
+    ensures bounded: !result || (received > 0 && received <= declared)
+    ensures progress: received <= 0 || received > declared || result
+{
+    return received > 0 && received <= declared;
+}

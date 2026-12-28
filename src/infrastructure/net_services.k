@@ -2693,7 +2693,13 @@ async fn handle_ingress_client(fd: i64, db: kboot_orm::Db, rt: cri_runtime::Runt
             // Streaming request body fast-path for uploads > 16 MiB (no RAM pre-buffering!).
             let stream_cl = parse_stream_content_length(req_raw[..hend], nl);
             if stream_cl > 16 * 1024 * 1024 {
+                // Keep the initial request deadline even on streamed uploads.
+                // Do not open an upstream until at least one body byte arrives.
+                if req_raw.len == hend + 4 {
+                    if await net::read_async(fd,req_raw,16384,3000) <= 0 { break; }
+                }
                 let init_body = req_raw[hend + 4..];
+                if !config_ctx::stream_body_started(stream_cl, init_body.len) { break; }
                 await forward_ingress(fd, db, rt, req_raw[..hend], nl, init_body, local_node, relay_secret, stream_cl);
                 return;
             }
