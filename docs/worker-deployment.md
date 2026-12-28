@@ -105,3 +105,15 @@ difference in reported seconds divided by the difference in cycle counts.
 This interval includes the inter-cycle pause. The reported worst_s is a
 running maximum of individual cycle durations. Neither metric replaces the
 other. Keep independent traffic probes and final runtime cleanup checks.
+
+For lease investigations run the following on the leader with a separate log.
+
+```sh
+python3 -u tests/soak/lease_timing.py "$DATA_DIR" "$WORKER_NAME" "$UNTIL" > "$LEASE_LOG"
+```
+
+This samples the local SQLite row once a second with a read-only connection.
+Compare expiry advances and remaining milliseconds with the worker journal.
+Use only leader samples for leader timing. A changed term, role or commit
+during the query is flagged. A persisted renewal cannot establish that its
+acknowledgement reached the worker. Preserve error samples and note gaps.
