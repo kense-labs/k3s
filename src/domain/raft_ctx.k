@@ -151,3 +151,9 @@ fn lease_window_safe(lease_ms: i64, election_guard_ms: i64, max_skew_ms: i64) ->
     if lease_ms > 9223372036854775807 - max_skew_ms { return false; }
     return lease_ms + max_skew_ms < election_guard_ms;
 }
+
+fn pair_indexes(a: i64, b: i64, count: i64) -> bool
+    ensures separate: result == (count == 3 && a >= 0 && a < b && b < count)
+{
+    return count == 3 && a >= 0 && a < b && b < count;
+}

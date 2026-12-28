@@ -902,6 +902,50 @@ fn commit_raft_log_up_to(db: const kboot_orm::Db&, log_idx: i64, commit_idx: i64
     let _ = kboot_orm::sqlite_step(st);
 }
 
+// Transport only. Quorum, term changes and snapshot catch-up are processed
+// on the original replication turn after both transports have finished.
+fn append_rpc(url: const u8[:], ca: const u8[:], secret: const u8[:], body: const u8[:],
+              timeout_ms: i32, response: u8[>..]&) -> bool {
+    var host: u8[>..] = [];
+    var port: i32 = 6443;
+    if !tls_pki::parse_https_url(url, host, port) { return false; }
+    var status: i32 = 0;
+    let err = tls_pki::https_request(host[..], port, ca, "POST", "/_k3s/raft/append", secret,
+                                     body, status, response, "", timeout_ms);
+    return !kboot_ddd::is_err(err) && status == 200;
+}
+
+thread_fn append_peer_thread(ch: channel::ByteChannel, url: u8[], ca: u8[], secret: u8[],
+                             body: u8[], timeout_ms: i32) {
+    var response: u8[>..] = [];
+    if append_rpc(url[..], ca[..], secret[..], body[..], timeout_ms, response) {
+        let _ = channel::try_send(ch, response[..]);
+    }
+}
+
+// Only one background transport per round. A missing reply is never an ACK.
+// Failure to allocate the channel or start the thread falls back to serial I/O.
+fn append_pair(first: const u8[:], second: const u8[:], ca: const u8[:], secret: const u8[:],
+               body: const u8[:], timeout_ms: i32, reply_a: u8[>..]&, reply_b: u8[>..]&) {
+    let ch = channel::open_bytes(1, 65536);
+    defer if ch.id != 0 { channel::release(ch); };
+    var tid: i64 = -1;
+    if ch.id != 0 {
+        var url: u8[>..] = []; url.append(second);
+        var cert: u8[>..] = []; cert.append(ca);
+        var auth: u8[>..] = []; auth.append(secret);
+        var message: u8[>..] = []; message.append(body);
+        tid = thread_spawn(append_peer_thread, ch, url[..], cert[..], auth[..], message[..], timeout_ms);
+    }
+    if !append_rpc(first, ca, secret, body, timeout_ms, reply_a) { reply_a.clear(); }
+    if cluster_ctx::proxy_thread_started(tid) {
+        thread_wait(tid);
+        if channel::try_recv(ch, reply_b) != 1 { reply_b.clear(); }
+    } else if !append_rpc(second, ca, secret, body, timeout_ms, reply_b) {
+        reply_b.clear();
+    }
+}
+
 // Core locked Raft replication implementing two-phase commit:
 // Phase 1: Stage delta/snapshot on followers (.raft-staged.db) WITHOUT advancing follower commit_index/state.db.
 // Phase 2: Once quorum confirms Phase 1, persist leader commit_index + update .raft-base.db/.raft-committed.db,
@@ -1039,6 +1083,23 @@ fn replicate_locked(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_pat
 
     var acks: i64 = 1; // Self
     var acked_urls: u8[..127][>..] = [];
+    var pair_a: i64 = -1;
+    var pair_b: i64 = -1;
+    var reply_a: u8[>..] = [];
+    var reply_b: u8[>..] = [];
+    if send_snap && peers.len == 3 && body.len <= 1048576 {
+        for i in peers.len {
+            if peers[i].name[..] == m.self_name[..] { continue; }
+            if pair_a < 0 { pair_a = i; } else { pair_b = i; }
+        }
+        if raft_ctx::pair_indexes(pair_a, pair_b, peers.len) && peers[pair_a].url[..] != peers[pair_b].url[..] {
+            append_pair(peers[pair_a].url[..], peers[pair_b].url[..], ca_cert_path, m.cluster_secret[..],
+                        body[..], 4000, reply_a, reply_b);
+        } else {
+            pair_a = -1;
+            pair_b = -1;
+        }
+    }
     for i in peers.len {
         if peers[i].name[..] == m.self_name[..] { continue; }
         var phost: u8[>..] = [];
@@ -1046,8 +1107,15 @@ fn replicate_locked(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_pat
         if !tls_pki::parse_https_url(peers[i].url[..], phost, pport) { continue; }
         var st: i32 = 0;
         var resp: u8[>..] = [];
-        let err = tls_pki::https_request(phost[..], pport, ca_cert_path, "POST", "/_k3s/raft/append", m.cluster_secret[..], body[..], st, resp, "", 4000);
-        if !kboot_ddd::is_err(err) && st == 200 {
+        if i == pair_a {
+            resp.append(reply_a[..]);
+        } else if i == pair_b {
+            resp.append(reply_b[..]);
+        } else {
+            let err = tls_pki::https_request(phost[..], pport, ca_cert_path, "POST", "/_k3s/raft/append", m.cluster_secret[..], body[..], st, resp, "", 4000);
+            if kboot_ddd::is_err(err) || st != 200 { continue; }
+        }
+        if resp.len > 0 {
             var nodes: json::Node[>..] = [];
             var buf: u8[>..] = [];
             let root, perr = json::parse(resp[..], nodes, buf);
@@ -1210,12 +1278,17 @@ fn replicate_locked(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_pat
                 json::format_string(p2body, img_hash[..]);
             }
             p2body.push('}');
-            for ai in acked_urls.len {
+            if acked_urls.len == 2 && acked_urls[0][..] != acked_urls[1][..] {
+                var commit_a: u8[>..] = [];
+                var commit_b: u8[>..] = [];
+                append_pair(acked_urls[0][..], acked_urls[1][..], ca_cert_path, final_meta.cluster_secret[..],
+                            p2body[..], 1200, commit_a, commit_b);
+            } else { for ai in acked_urls.len {
                 var ahost: u8[>..] = []; var aport: i32 = 6443;
                 if !tls_pki::parse_https_url(acked_urls[ai][..], ahost, aport) { continue; }
                 var ast: i32 = 0; var aresp: u8[>..] = [];
                 let _ = tls_pki::https_request(ahost[..], aport, ca_cert_path, "POST", "/_k3s/raft/append", final_meta.cluster_secret[..], p2body[..], ast, aresp, "", 1200);
-            }
+            } }
         }
         if ticket > 0 && quorum_peers_csv.len == 0 && new_peers_csv.len == 0 {
             let proof = ConfirmedRound { through: through, meta: final_meta, sent_image: send_snap };
