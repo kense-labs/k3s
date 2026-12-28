@@ -522,3 +522,11 @@ fn secret_aad_matches(is_v2: bool, ns_match: bool, name_match: bool, type_match:
     if !is_v2 { return true; }
     return ns_match && name_match && type_match;
 }
+
+fn pool_frontend(lb: bool, port: i64, chosen: i64) -> i64
+    ensures frontend: !lb || port < 30000 || port > 32767 || result == port
+    ensures fallback: (lb && port >= 30000 && port <= 32767) || result == chosen
+{
+    if lb && port >= 30000 && port <= 32767 { return port; }
+    return chosen;
+}

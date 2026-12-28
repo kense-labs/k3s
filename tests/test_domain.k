@@ -15,6 +15,10 @@ import k3s.src.infrastructure.cri_runtime;
 import k3s.src.infrastructure.secret_cipher;
 
 fn test_cluster_ctx() {
+    assert(config_ctx::pool_frontend(true, 30000, 31000) == 30000);
+    assert(config_ctx::pool_frontend(true, 32767, 31000) == 32767);
+    assert(config_ctx::pool_frontend(true, 80, 31000) == 31000);
+    assert(config_ctx::pool_frontend(false, 30000, 31000) == 31000);
     assert(enterprise_ctx::job_cancelled_pod(1, true, true));
     assert(!enterprise_ctx::job_cancelled_pod(0, true, true));
     assert(!enterprise_ctx::job_cancelled_pod(1, false, true));

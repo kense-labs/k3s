@@ -2698,16 +2698,19 @@ fn reserve_ports(db: const kboot_orm::Db&, svc: config_ctx::ServiceAggregate&, r
     }
     var chosen = requested;
     if chosen == 0 {
-        let free, err = first_free(db,"SELECT listen_port FROM k3s_listeners WHERE listen_port BETWEEN 30000 AND 32767 ORDER BY listen_port",30000,32767);
+        let free, err = first_free(db,"SELECT listen_port FROM k3s_listeners WHERE listen_port BETWEEN 30000 AND 32767 UNION SELECT port AS listen_port FROM k3s_services WHERE service_type='LoadBalancer' AND port BETWEEN 30000 AND 32767 ORDER BY listen_port",30000,32767);
         if kboot_ddd::is_err(err) { return err; }
         if free == 0 { return kboot_ddd::err_infra("service_pool","Service allocation pool exhausted"); }
         chosen = free;
     }
-    let lb = chosen;
-    let stmt, err = kboot_orm::db_prepare(db,"SELECT 1 FROM k3s_listeners WHERE listen_port IN (?,?) LIMIT 1");
+    // A LoadBalancer frontend inside the NodePort pool binds the same host
+    // socket. Preserve shared service ports outside the pool.
+    let lb = config_ctx::pool_frontend(svc.service_type[..] == "LoadBalancer", svc.port, chosen);
+    let stmt, err = kboot_orm::db_prepare(db,"SELECT 1 FROM k3s_listeners WHERE listen_port IN (?,?) UNION ALL SELECT 1 FROM k3s_services WHERE service_type='LoadBalancer' AND port IN (?,?) LIMIT 1");
     if kboot_ddd::is_err(err) { return err; }
     defer kboot_orm::sqlite_finalize(stmt);
-    if kboot_orm::sqlite_bind_int(stmt,1,chosen) != 0 || kboot_orm::sqlite_bind_int(stmt,2,lb) != 0 {
+    if kboot_orm::sqlite_bind_int(stmt,1,chosen) != 0 || kboot_orm::sqlite_bind_int(stmt,2,lb) != 0 ||
+       kboot_orm::sqlite_bind_int(stmt,3,chosen) != 0 || kboot_orm::sqlite_bind_int(stmt,4,lb) != 0 {
         return kboot_ddd::err_infra("service_ports","cannot check Service ports");
     }
     let rc = kboot_orm::sqlite_step(stmt);
