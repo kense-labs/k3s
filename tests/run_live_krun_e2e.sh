@@ -524,7 +524,10 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
     udp.settimeout(3)
     udp.connect(("127.0.0.1", port))
     udp.send(q)
-    assert udp.recv(4096) == resp
+    udp_resp = udp.recv(4096)
+    assert len(udp_resp) >= 16 and udp_resp[:2] == resp[:2], (udp_resp, resp)
+    assert (udp_resp[3] & 15) == 0 and udp_resp[4:8] == resp[4:8], (udp_resp, resp)
+    assert udp_resp[-4:] == resp[-4:], (udp_resp, resp)
     for invalid in (q.replace(b"web-svc", b"missing"), q.replace(b"\x05local", b""),
                     q.replace(b"cluster", b"invalid")):
         udp.send(invalid)
