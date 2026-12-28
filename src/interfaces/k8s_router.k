@@ -4325,17 +4325,22 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                 }
             }
         }
-        // Enforce spec.audiences matching when requested by TokenReview caller.
-        if tid.authenticated && req_auds && req_auds.first {
+        // The ES256 fallback has not passed the middleware's API audience check.
+        let explicit_list = req_auds && req_auds.first;
+        if tid.authenticated && (explicit_list || is_es256) {
             var tok_claims: u8[>..] = [];
             if is_es256 { tok_claims.append(es256_claims[..]); }
             else if ctx.jwt_secret.len > 0 { let _ = kboot_auth::jwt_verify_hs256(tok_copy[..], ctx.jwt_secret[..], now_tr, tok_claims); }
             var aud_matched = false;
+            var api_audience = false;
             if tok_claims.len > 2 {
                 var tn: json::Node[>..] = []; var tb: u8[>..] = [];
                 let tr_c, te_c = json::parse(tok_claims[..], tn, tb);
                 let tan = if te_c.len == 0 && tr_c { json::member(tr_c, "aud") } else { null };
-                if tan {
+                if !explicit_list && te_c.len == 0 && tr_c {
+                    var has_aud = false;
+                    api_audience = auth_middleware::jwt_audience_matches_api(tr_c,has_aud) && has_aud;
+                } else if tan && req_auds {
                     let tas, tas_ok = json::as_string(tan);
                     var ra .= req_auds.first;
                     while ra && !aud_matched {
@@ -4353,7 +4358,7 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
                     }
                 }
             }
-            if !aud_matched { tid.authenticated = false; }
+            tid.authenticated = enterprise_ctx::review_audience_allowed(explicit_list,aud_matched,api_audience);
         }
         var out: u8[>..] = [];
         out.append("{\"apiVersion\":\"authentication.k8s.io/v1\",\"kind\":\"TokenReview\",\"status\":{\"authenticated\":");

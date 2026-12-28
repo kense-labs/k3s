@@ -1188,6 +1188,16 @@ fn subresource_write_scoped(is_status_sub: bool, is_approval_sub: bool, mutates_
     return true;
 }
 
+// Explicit TokenReview audiences require a matching claim. An omitted
+// or empty list requests the API audience, not an unrestricted review.
+fn review_audience_allowed(explicit_list: bool, matched: bool, api_audience: bool) -> bool
+    ensures requested: !explicit_list || (result == matched)
+    ensures default_api: explicit_list || (result == api_audience)
+{
+    if explicit_list { return matched; }
+    return api_audience;
+}
+
 // ServiceAccount JWT audience & UID revocation gate: non-API audiences and recreated SA UIDs must fail closed.
 fn sa_token_audience_ok(has_aud: bool, aud_matches_api: bool, has_sa_uid: bool, sa_uid_matches: bool) -> bool
     ensures aud_must_match: !has_aud || aud_matches_api || !result

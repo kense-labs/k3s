@@ -9,6 +9,7 @@ import k3s.src.domain.cluster_ctx;
 import k3s.src.domain.raft_ctx;
 import k3s.src.domain.workload_ctx;
 import k3s.src.domain.config_ctx;
+import k3s.src.domain.enterprise_ctx;
 import k3s.src.domain.runtime_ctx;
 import k3s.src.infrastructure.cri_runtime;
 import k3s.src.infrastructure.secret_cipher;
@@ -275,6 +276,10 @@ fn test_tls_records() {
 }
 
 fn main() {
+    assert(!enterprise_ctx::review_audience_allowed(false,true,false));
+    assert(enterprise_ctx::review_audience_allowed(false,false,true));
+    assert(!enterprise_ctx::review_audience_allowed(true,false,true));
+    assert(enterprise_ctx::review_audience_allowed(true,true,false));
     assert(config_ctx::should_create_slice(true,true));
     assert(!config_ctx::should_create_slice(true,false));
     assert(!config_ctx::should_create_slice(false,true));
