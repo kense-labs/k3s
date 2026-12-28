@@ -1472,7 +1472,9 @@ thread_fn serve_dns_udp(fd: i64, path: u8[]) {
         if n == -2 { continue; }
         if n < 0 { sleep_ms(10); continue; }
         if ch.id != 0 && wcnt > 0 && q.len <= 4096 && peer.len <= 63 {
-            let job = DnsUdpJob { fd: fd, port: port, peer: kboot_ddd::clip(peer[..], 63), q: kboot_ddd::clip(q[..], 4096) };
+            var q_copy: u8[>..] = []; q_copy.append(q[..]);
+            var peer_copy: u8[>..] = []; peer_copy.append(peer[..]);
+            let job = DnsUdpJob { fd: fd, port: port, peer: peer_copy[..], q: q_copy[..] };
             let raw_job = to_bytes([job]);
             if channel::try_send(ch, raw_job[..]) == 1 { continue; }
         }
