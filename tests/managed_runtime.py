@@ -578,7 +578,15 @@ def observation_cases(root,tag,archive):
             tick()
             assert record()[1]=="Scheduled" and count(sock)==0
             api.create(claims,"late",spec={"resources":{"requests":{"storage":"32Mi"}}})
-            wait_for(api,path,"Running")
+            running = wait_for(api,path,"Running")
+            def binding_record():
+                return db.execute("SELECT phase,version,volume_name,host_path,annotations_json "
+                                  "FROM k3s_pvcs WHERE namespace='default' AND name='late'").fetchone()
+            bound = binding_record()
+            assert bound[0] == "Bound" and bound[2] and Path(bound[3]).is_dir()
+            assert json.loads(bound[4])["volume.kubernetes.io/selected-node"] == running["spec"]["nodeName"]
+            tick()
+            assert binding_record() == bound
             assert count(sock)==2
             api.call(path,"DELETE")
             wait_for(api,path,None)
@@ -718,7 +726,7 @@ def main(root):
                 until(lambda: doctor(worker),"agent gateway before crash",interrupted)
                 os.kill(child_of(interrupted),signal.SIGKILL)
                 assert interrupted.wait(8)==1
-            with delivery_proxy(agent,root,port) as (routed,writes,observed,scheduled), process(routed) as node:
+            with delivery_proxy(agent,root,port) as (routed,writes,observed,scheduled,updates), process(routed) as node:
                 until(lambda: doctor(worker),"managed agent",node)
                 until(lambda: any(n["metadata"]["name"]=="managed-worker"
                                   for n in api.call("/api/v1/nodes")["items"]),"agent registration",node)
@@ -798,6 +806,11 @@ def main(root):
                     for column in ("lease_expires_at_ms","ready"):
                         with stale_worker(root,uid,column):
                             worker_call(root,port,token,endpoint,"POST",binding,403)
+                    # SIGSTOP also pauses heartbeats. Renew via the real registration
+                    # path after both stale-state probes before checking recovery.
+                    renewed = worker_call(root,port,token,"/api/v1/nodes","POST",
+                                          dict(registration(),ready=True,leaseMs=15000))
+                    assert renewed["metadata"]["uid"] == uid
                     data = worker_call(root,port,token,endpoint,"POST",dict(binding,secretRef="input"))
                     assert data=={"configMap":{"GREET":"remote","TOKEN":"shadowed"},"secret":{"TOKEN":"worker-value"}}
                     for invalid_status in ({"containerID":"xyz"},{"podIP":"999.0.0.1"},{"phase":"Succeeded"}):
@@ -806,10 +819,16 @@ def main(root):
                     with reject_running(root):
                         node.send_signal(signal.SIGCONT)
                         assert_compensated(api,pods+"/assigned",worker/"krun",node)
+                        # A real CAS conflict can follow an earlier committed write.
+                        # The worker must retry with the same live container.
+                        until(lambda: len(updates) >= 3, "status conflict retry", node)
+                        assert updates[0][0] == 404 and updates[1][0] == 409, updates
+                        assert updates[0][1] != updates[1][1] and updates[2] == updates[1], updates
                 finally:
                     node.send_signal(signal.SIGCONT)
                 assigned = wait_for(api,pods+"/assigned","Running")
                 assert assigned["spec"]["nodeName"]=="managed-worker"
+                assert assigned["status"]["containerStatuses"][0]["containerID"] == "krun://"+updates[1][1]
                 inventory = worker_call(root,port,token,"/api/v1/pods")
                 assert "worker-value" not in json.dumps(inventory)
                 binding["expectedVersion"]=int(assigned["metadata"]["resourceVersion"])
@@ -840,8 +859,15 @@ def main(root):
                     assert terminal["message"]=="container vanished in krun"
                     events = db.execute("SELECT event_type,aggregate_version FROM _kboot_outbox "
                         "WHERE aggregate_id=? ORDER BY rowid",(meta["uid"],)).fetchall()
-                    assert events[-3:]==[("workload.pod."+event,int(meta["resourceVersion"])+i)
-                                         for i,event in enumerate(("running","address","exited"))]
+                    # Outbox versions are per aggregate. API resourceVersions
+                    # advance independently across all objects in the cluster.
+                    sequence = ("created","scheduled","running","address","exited")
+                    assert events == [("workload.pod."+event,i)
+                                      for i,event in enumerate(sequence,1)], events
+                    version,rv = db.execute("SELECT version,rv FROM k3s_pods WHERE id=?",
+                                            (meta["uid"],)).fetchone()
+                    assert version == len(sequence)
+                    assert int(meta["resourceVersion"]) < rv == int(ended["metadata"]["resourceVersion"])
                 api.call(lost,"DELETE")
                 wait_for(api,lost,None)
                 assert count(str(worker/"krun/cri.sock"))==0

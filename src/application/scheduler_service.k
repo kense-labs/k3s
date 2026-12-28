@@ -1277,6 +1277,19 @@ fn schedule_pending_pods_local(db: const kboot_orm::Db&, hub: kboot_realtime::Wa
     var pending_pri: i64[>..] = [];
     var pcs: enterprise_service::PriorityClassRecord[>..] = [];
     for pi in pods.len {
+        // The claim may be created after scheduling, or the initial bind may
+        // have failed. Retry without rescheduling or touching bound claims.
+        if pods[pi].phase[..] == "Scheduled" && (pods[pi].pvc_name.len > 0 ||
+           find(pods[pi].extra[..], "\"persistentVolumeClaim\"") >= 0) {
+            for ni in nodes.len {
+                let owner = pods[pi].node_name[..] == nodes[ni].name[..] && pods[pi].node_uid[..] == nodes[ni].meta.id[..];
+                if cluster_ctx::retry_claim_binding(pods[pi].phase[..] == "Scheduled", pods[pi].deletion_timestamp_ms,
+                        pods[pi].node_name.len > 0 && pods[pi].node_uid.len > 0, owner) {
+                    bind_wffc_pvcs_for_pod(db, pods[pi], nodes[ni].name[..], now_ms);
+                    break;
+                }
+            }
+        }
         if pods[pi].phase[..] == "Pending" && pods[pi].deletion_timestamp_ms == 0 && pods[pi].node_name.len == 0 &&
            !sched_backoff_active(pods[pi].meta.id[..], now_ms) {
             if pending_idx.len == 0 { let _ = enterprise_service::qry_list_priority_classes(db, pcs); }

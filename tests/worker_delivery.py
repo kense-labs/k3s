@@ -12,6 +12,7 @@ def delivery_proxy(agent, root, port):
     writes = {name: [] for name in ("drop-before", "drop-after", "truncated")}
     observed = set()
     scheduled = []
+    assigned_updates = []
     upstream = ssl.create_default_context(cafile=root/"tls/server-ca.crt")
 
     class Relay(BaseHTTPRequestHandler):
@@ -24,8 +25,19 @@ def delivery_proxy(agent, root, port):
             self.close_connection = True
             body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
             fault = None
+            assigned_id = None
             if self.command == "PUT" and self.path.endswith("/status"):
                 name = self.path.split("/")[-2]
+                if name == "assigned" and json.loads(body)["phase"] == "Running":
+                    assigned_id = json.loads(body)["containerID"]
+                    # A definitive missing Pod must roll back a fresh sandbox.
+                    if not assigned_updates:
+                        assigned_updates.append((404, assigned_id))
+                        self.send_response(404)
+                        self.send_header("Content-Length", "0")
+                        self.send_header("Connection", "close")
+                        self.end_headers()
+                        return
                 if name in writes and json.loads(body)["phase"] == "Running":
                     writes[name].append(json.loads(body)["containerID"])
                     if len(writes[name]) == 1:
@@ -40,6 +52,8 @@ def delivery_proxy(agent, root, port):
                              {"Authorization": self.headers["Authorization"], "Content-Type": "application/json"})
                 response = conn.getresponse()
                 data = response.read()
+                if assigned_id:
+                    assigned_updates.append((response.status, assigned_id))
                 if fault == "drop-after":
                     assert response.status == 200
                     return
@@ -67,7 +81,7 @@ def delivery_proxy(agent, root, port):
         routed = agent.copy()
         routed[routed.index("--server")+1] = f"https://127.0.0.1:{server.server_port}"
         try:
-            yield routed, writes, observed, scheduled
+            yield routed, writes, observed, scheduled, assigned_updates
         finally:
             server.shutdown()
             thread.join()

@@ -76,6 +76,22 @@ class LinuxCoverage(TestCase):
             with self.subTest(field=field), self.assertRaises(SystemExit):
                 gate.validate(report, "job-1", "abc", "x86_64")
 
+    def test_non_integer_counters(self):
+        for field in ("hit", "total"):
+            report = self.report("aarch64")
+            report[field] = float(report[field])
+            with self.subTest(field=field), self.assertRaisesRegex(SystemExit, "counter types"):
+                gate.validate(report, "job-1", "abc", "aarch64")
+
+    def test_fault_gains_cannot_exceed_file_hits(self):
+        report = self.report("aarch64")
+        first, second, _ = sorted(gate.cov.FAULTS)
+        report["fault_tests"][first] = {"main.k": [1]}
+        report["fault_tests"][second] = {"main.k": [2]}
+        report["live_hit"] -= 2
+        with self.assertRaisesRegex(SystemExit, "Fault gains exceed"):
+            gate.validate(report, "job-1", "abc", "aarch64")
+
     def test_one_miss_fails(self):
         report = self.report("aarch64")
         report["files"]["main.k"]["missed"] = [1]

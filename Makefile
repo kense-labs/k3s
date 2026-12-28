@@ -24,6 +24,7 @@ else
 endif
 
 test: build
+	"$(TLS_PYTHON)" -B tests/test_linux_coverage.py
 	"$(K)" run verify_proto_table.k >build/verified-proto.txt
 	"$(TLS_PYTHON)" -B tests/check_proto_table.py <build/verified-proto.txt
 	"$(TLS_PYTHON)" -B tests/test_bench_efficiency.py

@@ -47,12 +47,15 @@ def validate(result):
     total = sum(f["total"] for f in files.values())
     missed = sum(len(f["missed"]) for f in files.values())
     hit = total - missed
+    if type(result["hit"]) is not int or type(result["total"]) is not int:
+        raise SystemExit("Invalid coverage counter types")
     if (result["hit"], result["total"], result["percent"]) != (hit, total, round(100*hit/total, 2)):
         raise SystemExit("Inconsistent coverage counters")
     # Each fault stage claims only lines newly reached since the previous stage.
     if set(result["fault_tests"]) != FAULTS:
         raise SystemExit("Missing or unexpected fault suites")
     gained = set()
+    by_file = {}
     for changes in result["fault_tests"].values():
         for name, lines in changes.items():
             if name not in files or not lines:
@@ -62,6 +65,9 @@ def validate(result):
                         n in files[name]["missed"] or (name, n) in gained):
                     raise SystemExit(f"Invalid fault coverage line: {name}:{n}")
                 gained.add((name, n))
+                by_file[name] = by_file.get(name, 0) + 1
+                if by_file[name] > files[name]["total"] - len(files[name]["missed"]):
+                    raise SystemExit("Fault gains exceed covered lines in " + name)
     if type(result["live_hit"]) is not int or not 0 < result["live_hit"] == hit - len(gained):
         raise SystemExit("Inconsistent live and fault coverage counters")
     return missed
@@ -141,6 +147,8 @@ _Noreturn void __wrap__Exit(int code) { __gcov_dump(); __real__Exit(code); }
         subprocess.run(["gcc", "--coverage", "-pthread", "server.o", "flush.o",
                         "-Wl,--wrap=_Exit", "-lm", "-ldl", "-o", "server"],
                        cwd=work, check=True)
+        if inputs != sources():
+            raise SystemExit("Sources changed during compilation")
         machine = elf_machine(Path(work) / "server")
         def read_gcov():
             subprocess.run(["gcov", "--json-format", "server.gcno"], cwd=work, check=True,

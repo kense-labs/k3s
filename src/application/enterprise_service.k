@@ -1043,7 +1043,10 @@ fn apply_limit_range_defaults(db: const kboot_orm::Db&, ns: const u8[:], extra: 
     if kboot_ddd::is_err(err) { return kboot_ddd::err_infra("admission_read", "cannot load LimitRange configuration"); }
     defer kboot_orm::sqlite_finalize(st);
     if kboot_orm::sqlite_bind_text(st, 1, ns) != 0 { return kboot_ddd::err_infra("admission_read", "cannot load LimitRange configuration"); }
-    var all_lr_docs: u8[..4095][>..] = [];
+    // Keep one complete snapshot for both defaulting and bounds checks.
+    var documents: u8[>..] = [];
+    var ends: i64[>..] = [];
+    var def_lim_s: u8[>..] = []; var def_req_s: u8[>..] = [];
     var doc: u8[>..] = [];
     while true {
         let rc = kboot_orm::sqlite_step(st);
@@ -1055,14 +1058,8 @@ fn apply_limit_range_defaults(db: const kboot_orm::Db&, ns: const u8[:], extra: 
         var ns_n: json::Node[>..] = []; var bs: u8[>..] = [];
         let root, pe = json::parse(doc[..], ns_n, bs);
         if pe.len > 0 || !root || !pod_wire::valid_limit_range(root) { return kboot_ddd::err_infra("admission_read", "cannot load LimitRange configuration"); }
-        if all_lr_docs.len < 32 { all_lr_docs.push(kboot_ddd::clip(doc[..], 4095)); }
-    }
-    if all_lr_docs.len == 0 { return kboot_ddd::ok_err(); }
-    // Collect merged Container defaults across all LimitRanges in the namespace.
-    var def_lim_s: u8[>..] = []; var def_req_s: u8[>..] = [];
-    for lri in all_lr_docs.len {
-        var ns_n: json::Node[>..] = []; var bs: u8[>..] = [];
-        let root, _ = json::parse(all_lr_docs[lri][..], ns_n, bs);
+        documents.append(doc[..]);
+        ends.push(documents.len);
         let lims = json::member(json::member(root, "spec"), "limits");
         if !lims { continue; }
         var li .= lims.first;
@@ -1076,6 +1073,7 @@ fn apply_limit_range_defaults(db: const kboot_orm::Db&, ns: const u8[:], extra: 
             li .= li.next;
         }
     }
+    if ends.len == 0 { return kboot_ddd::ok_err(); }
     var dln: json::Node[>..] = []; var dlb: u8[>..] = [];
     var dl_node: json::Node? = null;
     if def_lim_s.len > 0 { let p, pe = json::parse(def_lim_s[..], dln, dlb); if pe.len == 0 { dl_node .= p; } }
@@ -1170,10 +1168,17 @@ fn apply_limit_range_defaults(db: const kboot_orm::Db&, ns: const u8[:], extra: 
     // Enforce ALL LimitRange objects (Container min/max/maxLimitRequestRatio across main+sidecars+initContainers, AND Pod min/max/ratio).
     var fn_ex: json::Node[>..] = []; var fb_ex: u8[>..] = [];
     let fin_ex, fin_err = json::parse(next_ex[..], fn_ex, fb_ex);
-    if fin_err.len == 0 && fin_ex {
-        for lri in all_lr_docs.len {
+    if fin_err.len > 0 || !fin_ex { return kboot_ddd::err_infra("admission_read", "invalid merged resources"); }
+    if fin_ex {
+        var start: i64 = 0;
+        for stop in ends {
+            if !cluster_ctx::valid_limit_span(start, stop, documents.len) {
+                return kboot_ddd::err_infra("admission_read", "invalid LimitRange document bounds");
+            }
             var ns_n: json::Node[>..] = []; var bs: u8[>..] = [];
-            let root, _ = json::parse(all_lr_docs[lri][..], ns_n, bs);
+            let root, pe = json::parse(documents[start..stop], ns_n, bs);
+            if pe.len > 0 || !root { return kboot_ddd::err_infra("admission_read", "cannot decode LimitRange"); }
+            start = stop;
             let lims = json::member(json::member(root, "spec"), "limits");
             if !lims { continue; }
             var li .= lims.first;

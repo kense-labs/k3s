@@ -123,13 +123,32 @@ def exercise(api, root):
         else:
             api.call(PODS+"/"+name,status=(404,))
     api.call(limits+"/compute","DELETE")
-    # Two valid maps fit individually, but their merged container extra cannot.
+    # A document larger than 4095 bytes must retain every default.
     values = {"quota.example.org/"+"r"*47+str(i):"1" for i in range(470)}
+    subset = dict(list(values.items())[:80])
+    large = dict(type="Container", default=subset, defaultRequest=subset)
+    api.call(limits,"POST",dict(apiVersion="v1",kind="LimitRange",metadata={"name":"large"},
+                               spec=dict(limits=[large])),(201,))
+    assert resources("large-defaults") == {"limits":subset,"requests":subset}
+    api.call(limits+"/large","DELETE")
+    # Two valid maps fit individually, but their merged container extra cannot.
     overflow = dict(type="Container", default=values, defaultRequest=values)
     api.call(limits,"POST",dict(apiVersion="v1",kind="LimitRange",metadata={"name":"capacity"},
                                spec=dict(limits=[overflow])),(201,))
     assert "capacity" in submit("over-capacity","approved:v1",422)["message"]
     api.call(limits+"/capacity","DELETE")
+    # Defaults and bounds still apply after the first 32 documents.
+    for index in range(33):
+        rule = item if index == 32 else dict(type="Container",max={"cpu":"2"})
+        api.call(limits,"POST",dict(apiVersion="v1",kind="LimitRange",
+                 metadata={"name":f"batch-{index:02d}"},spec=dict(limits=[rule])),(201,))
+    assert resources("batch-defaults") == expected
+    excess = dict(name="main",image="approved:v1",resources={"limits":{"cpu":"1500m"}})
+    api.call(PODS,"POST",dict(metadata={"name":"batch-excess"},spec=dict(
+        nodeSelector={"test":"offline"},containers=[excess])),(403,))
+    api.call(PODS+"/batch-excess",status=(404,))
+    for index in range(33):
+        api.call(limits+f"/batch-{index:02d}","DELETE")
     submit("after-limits","approved:v1",201)
     print("PASS LimitRange defaults, explicit bounds, corrupt storage and recovery")
     print("PASS image validation, JSON patch, corrupt admission records, restore and unbind")

@@ -556,3 +556,20 @@ fn follower_pass_current(issued_term: i64, term: i64, started: i64, now: i64) ->
     if term <= 0 || issued_term != term || started <= 0 || now < started { return false; }
     return now - started < 15000;
 }
+
+// Each LimitRange occupies one nonempty half-open span in the snapshot.
+fn valid_limit_span(start: i64, stop: i64, total: i64) -> bool
+    ensures bounded: !result || (start >= 0 && start < stop && stop <= total)
+    ensures complete: start < 0 || stop <= start || total < stop || result
+{
+    return start >= 0 && stop > start && total >= stop;
+}
+
+// A delayed claim may bind only while the same scheduled node owns the Pod.
+fn retry_claim_binding(scheduled: bool, deletion_ms: i64, assigned: bool, same_owner: bool) -> bool
+    ensures live: !result || (scheduled && deletion_ms == 0)
+    ensures owner: !result || (assigned && same_owner)
+    ensures retry: !scheduled || deletion_ms != 0 || !assigned || !same_owner || result
+{
+    return scheduled && deletion_ms == 0 && assigned && same_owner;
+}
