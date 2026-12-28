@@ -229,6 +229,9 @@ PYEOF
     echo "  [OK] Secret encrypted-at-rest & Audit Log JSONL verified (0 plaintext/b64 leaks)"
 
     # 8. Local-Path PVC Persistence across real krun container lifecycle (writer -> delete -> reader!)
+    curl -sf --cacert "$ca_crt" -X POST -H "Authorization: Bearer $token" -H "Content-Type: application/json" \
+        -d '{"metadata":{"name":"live-local-path"},"provisioner":"rancher.io/local-path","reclaimPolicy":"Delete","volumeBindingMode":"Immediate"}' \
+        "https://127.0.0.1:${https_port}/apis/storage.k8s.io/v1/storageclasses" >/dev/null
     cat > "$tmpdir/pvc.yaml" <<'YAML'
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -236,7 +239,7 @@ metadata:
   name: data-pvc
   namespace: demo
 spec:
-  storageClassName: local-path
+  storageClassName: live-local-path
   accessModes: ["ReadWriteOnce"]
 YAML
     "${K[@]}" create -f "$tmpdir/pvc.yaml" >/dev/null
