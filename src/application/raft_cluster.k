@@ -885,7 +885,9 @@ fn raft_sqlite_write_succeeded(step_rc: i32, changes: i64) -> bool
 }
 
 // Persist an uncommitted Log-First Raft journal entry inside state.db before replication.
-fn append_raft_log_entry(db: const kboot_orm::Db&, idx: i64, term: i64, rv: i64) -> bool {
+fn append_raft_log_entry(db: const kboot_orm::Db&, idx: i64, term: i64, rv: i64) -> bool
+    ensures invalid_index_rejected: (idx > 0 && term > 0) || !result
+{
     if idx <= 0 || term <= 0 { return false; }
     let st, err = kboot_orm::db_prepare(db,
         "INSERT INTO k3s_raft_log (idx, term, rv, committed, applied, created_at_ms) VALUES (?, ?, ?, 0, 0, ?) ON CONFLICT(idx) DO UPDATE SET term=excluded.term, rv=excluded.rv, committed=0, applied=0, created_at_ms=excluded.created_at_ms");

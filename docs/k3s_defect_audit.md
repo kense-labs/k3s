@@ -39,7 +39,7 @@ HEADERS 只检查奇数 ID，允许客户端重新使用已经结束的流。现
 - `k test tests/test_application.k --offline --build -v` 通过。
 - `k test tests/test_enterprise.k --offline --build -v` 通过。
 - `k verify main.k --solver builtin --stats` 通过。
-- Native K 统计为 `functions=3451`、`obligations=15006`、`compiler_proved=14787`、`smt_verified=219`、`counterexamples=0`、`vacuous=0`、`unknown=0`、`failed=0`、`assumed_ffi=151`。
+- Native K 统计为 `functions=3451`、`obligations=15008`、`compiler_proved=14789`、`smt_verified=219`、`counterexamples=0`、`vacuous=0`、`unknown=0`、`failed=0`、`assumed_ffi=151`。
 - `python3 -m py_compile` 覆盖新增和修改的 Python 测试，通过。
 - `git diff --check` 通过。
 - 最终 x86 构建 `build/k3s` 已由 `k build --locked --offline main.k -O2 -o build/k3s` 完成，日志以 `built build/k3s` 收尾。随后所有列出的真实门禁均使用该二进制重跑。
