@@ -27,6 +27,23 @@ echo "kubectl:  $KCTL ($("$KCTL" version --client 2>/dev/null | head -n 1))"
 echo "CRI: $K3S_TEST_CRI"
 
 PY="${PYTHON:-$(command -v python3.12 || command -v python3)}"
+OPENSSL_BIN="${OPENSSL:-}"
+if [ -z "$OPENSSL_BIN" ] || [ ! -x "$OPENSSL_BIN" ]; then
+    for candidate in /opt/homebrew/bin/openssl /usr/local/opt/openssl@4/bin/openssl /usr/local/opt/openssl@3/bin/openssl "$(command -v openssl || true)"; do
+        if [ -x "$candidate" ] && "$candidate" version 2>/dev/null | grep -qv "LibreSSL"; then
+            OPENSSL_BIN="$candidate"
+            break
+        fi
+    done
+fi
+if [ -z "$OPENSSL_BIN" ] || [ ! -x "$OPENSSL_BIN" ]; then
+    echo "FATAL: OpenSSL with PKCS#10/DER support not found" >&2
+    exit 1
+fi
+export OPENSSL="$OPENSSL_BIN"
+PATH="$(dirname "$OPENSSL_BIN"):$PATH"
+export PATH
+echo "openssl:  $OPENSSL_BIN ($("$OPENSSL_BIN" version))"
 K3S_BIN="$K3S_BIN" "$PY" -B "$ROOT/tests/cli_contracts.py"
 K3S_BIN="$K3S_BIN" "$PY" -B "$ROOT/tests/secret_checkpoint_contention.py"
 K3S_BIN="$K3S_BIN" "$PY" -B "$ROOT/tests/secret_collection.py"

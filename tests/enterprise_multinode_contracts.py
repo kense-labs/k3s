@@ -2151,20 +2151,29 @@ def run_block3_raft_ha_and_crossnode_relay(tmp: Path, demo_tar: Path, tag: str):
         # Elections may change the leader between current_pair() and the
         # request. Install the fail-closed trigger on every member so a
         # forwarded write cannot bypass the intended SQLite fault injection.
+        # A failed append rolls the live connection back from one of the
+        # committed snapshot files. Keep the trigger in every possible source
+        # image so that rollback cannot erase the injected failure before the
+        # request reaches append_raft_log_entry.
+        fault_paths = []
         for member_dir in directories.values():
-            with closing(sqlite3.connect(member_dir / "state.db")) as fault_db:
-                fault_db.execute("CREATE TRIGGER fail_raft_log_insert BEFORE INSERT ON k3s_raft_log "
-                                 "BEGIN SELECT RAISE(ABORT, 'fault injection: raft log insert'); END")
-                fault_db.execute("CREATE TRIGGER fail_raft_log_update BEFORE UPDATE ON k3s_raft_log "
-                                 "BEGIN SELECT RAISE(ABORT, 'fault injection: raft log update'); END")
-                fault_db.commit()
+            for fault_path in (member_dir / "state.db", member_dir / ".raft-committed.db", member_dir / ".raft-base.db"):
+                if not fault_path.exists():
+                    continue
+                with closing(sqlite3.connect(fault_path)) as fault_db:
+                    fault_db.execute("CREATE TRIGGER fail_raft_log_insert BEFORE INSERT ON k3s_raft_log "
+                                     "BEGIN SELECT RAISE(ABORT, 'fault injection: raft log insert'); END")
+                    fault_db.execute("CREATE TRIGGER fail_raft_log_update BEFORE UPDATE ON k3s_raft_log "
+                                     "BEGIN SELECT RAISE(ABORT, 'fault injection: raft log update'); END")
+                    fault_db.commit()
+                fault_paths.append(fault_path)
         try:
             fault_status, _ = api_json(l2, "POST", "/api/v1/namespaces/default/configmaps", tok,
                                        {"metadata": {"name": fail_log_name}}, expected=(500, 503), ca_path=ca1)
             assert fault_status in (500, 503), fault_status
         finally:
-            for member_dir in directories.values():
-                with closing(sqlite3.connect(member_dir / "state.db")) as fault_db:
+            for fault_path in fault_paths:
+                with closing(sqlite3.connect(fault_path)) as fault_db:
                     fault_db.execute("DROP TRIGGER IF EXISTS fail_raft_log_insert")
                     fault_db.execute("DROP TRIGGER IF EXISTS fail_raft_log_update")
                     fault_db.commit()
@@ -2376,7 +2385,8 @@ def run_block4_split_roles(tmp: Path, demo_tar: Path, tag: str):
     ossl_cnf = tmp / "noski.cnf"
     ossl_cnf.write_text("[req]\ndistinguished_name=dn\nx509_extensions=v3\nprompt=no\n[dn]\nCN=noski-ca\n[v3]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign\nsubjectKeyIdentifier=none\n")
     subprocess.run(["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(dd_noski / "tls/server-ca.key")], check=True, capture_output=True)
-    subprocess.run(["openssl", "req", "-new", "-x509", "-key", str(dd_noski / "tls/server-ca.key"), "-out", str(dd_noski / "tls/server-ca.crt"), "-days", "30", "-config", str(ossl_cnf)], check=True, capture_output=True)
+    noski_req = subprocess.run(["openssl", "req", "-new", "-x509", "-key", str(dd_noski / "tls/server-ca.key"), "-out", str(dd_noski / "tls/server-ca.crt"), "-days", "30", "-config", str(ossl_cnf)], capture_output=True, text=True)
+    assert noski_req.returncode == 0, f"openssl req for no-SKI CA failed: stdout={noski_req.stdout!r} stderr={noski_req.stderr!r}"
     noski_der = ssl.PEM_cert_to_DER_cert((dd_noski / "tls/server-ca.crt").read_text())
     assert b"\x55\x1d\x0e" not in noski_der, "noski CA unexpectedly contains SKI extension"
     p_ns = free_port()

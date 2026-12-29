@@ -287,9 +287,14 @@ def exercise(api, root, port):
             assert spec["nodeUID"] == node_uid and spec["podUID"] == api.call(cert_path)["metadata"]["uid"]
             assert spec["signerName"] == "test.example.com/worker" and spec["maxExpirationSeconds"] == 86400
             csr = base64.b64decode(spec["stubPKCS10Request"],validate=True)
-            cert = subprocess.run(["openssl","x509","-req","-inform","DER","-CA",root/"tls/server-ca.crt",
-                                   "-CAkey",root/"tls/server-ca.key","-set_serial","345","-days","1"],
-                                  input=csr,check=True,capture_output=True,timeout=5).stdout.decode()
+            cert_result = subprocess.run(["openssl","x509","-req","-inform","DER","-CA",root/"tls/server-ca.crt",
+                                          "-CAkey",root/"tls/server-ca.key","-set_serial","345","-days","1"],
+                                         input=csr,capture_output=True,text=False,timeout=5)
+            assert cert_result.returncode == 0, (
+                f"openssl x509 certificate signing failed: stdout={cert_result.stdout!r} "
+                f"stderr={cert_result.stderr!r}"
+            )
+            cert = cert_result.stdout.decode()
             record = collection+"/"+item["metadata"]["name"]
             item["status"] = {"certificateChain":cert}
             api.call(record+"/status","PUT",item)

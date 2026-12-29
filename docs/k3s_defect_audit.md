@@ -26,6 +26,14 @@
 
 `deploy/k3s-worker.service`、`deploy/install-worker-service.sh` 和 `tests/test_worker_deploy.sh` 将 worker 的 `--kubelet-port` 写入 systemd 模板和环境文件。模板测试验证稳定渲染并拒绝非法端口，部署流程不依赖手工远程修改。
 
+### 本轮测试和构建可靠性修复
+
+`tests/enterprise_multinode_contracts.py` 将 Raft 故障注入触发器同时安装到 `state.db`、`.raft-committed.db` 和 `.raft-base.db`。失败 append 的回滚会从提交快照覆盖 live 数据库，只修改 `state.db` 会让触发器消失并把故障注入误报为成功。现在所有可能的回滚源都保持 fail-closed 触发器，并在清理阶段逐一移除。OpenSSL 生成 no-SKI CA 时保留 stdout/stderr，失败会给出可定位诊断。
+
+`tests/run_live_krun_e2e.sh` 在 macOS 上优先选择 Homebrew OpenSSL 或其他非 LibreSSL 实现，并把选择的可执行文件置于 PATH 首位。系统 `/usr/bin/openssl` 是 LibreSSL 3.3.6，不能稳定处理 worker volume 的 PKCS#10 DER 签名流程，导致测试环境误报。`tests/worker_volume.py` 现在在签名失败时报告完整输出。
+
+一次 x86 ClusterIP UDP 失败来自旧的 `build/k3s-x86_64`。该文件的时间早于 `9625cd9`，因此不能作为当前源码的最终构建证据。重新构建到当前源码后，独立 ClusterIP probe、CRI `ContainerStatus` 丢回复测试和完整三轮 E2E 均通过。故障复现期间还发现失败测试可能留下本地 `clusterip-*` 或 `k3s-ent-multi-*` CRI 孤儿进程，清理后资源恢复。该清理对象只在本机测试临时目录，未触碰 4090 浸泡服务。
+
 ## 测试结果
 
 最终构建为 `build/k3s` arm64 和 `build/k3s-x86_64` x86_64。下列命令均通过。
@@ -37,9 +45,11 @@
 - `make test TLS_PYTHON=python3.12`，聚合退出码 `0`
 - `python3.12 -B -m py_compile tests/ga_multinode_dataplane.py tests/api_contracts.py tests/enterprise_multinode_contracts.py tests/cli_contracts.py tests/waveK_upstream_tls_pg.py`
 - `git diff --check`
-- `K3S_BIN=build/k3s python3.12 -u -B tests/waveK_upstream_tls_pg.py`
-- `K3S_BIN=build/k3s-x86_64 python3.12 -u -B tests/waveK_upstream_tls_pg.py`
-- `K3S_BIN=build/k3s-x86_64 KRUN_BIN=build/runtime/krun KRUN_KNIX_BIN=build/runtime/knix python3.12 -u -B tests/enterprise_multinode_contracts.py`
+- `K3S_BIN=build/k3s KRUN_BIN=build/runtime/krun KRUN_KNIX_BIN=build/runtime/knix python3.12 -B tests/waveK_upstream_tls_pg.py`
+- `K3S_BIN=build/k3s-x86_64 KRUN_BIN=build/runtime/krun KRUN_KNIX_BIN=build/runtime/knix python3.12 -B tests/waveK_upstream_tls_pg.py`
+- `K3S_BIN=build/k3s KRUN_BIN=build/runtime/krun KRUN_KNIX_BIN=build/runtime/knix python3.12 -B tests/run_cri_e2e.py python3.12 -B tests/probe_clusterip.py`
+- `K3S_BIN=build/k3s-x86_64 KRUN_BIN=build/runtime/krun KRUN_KNIX_BIN=build/runtime/knix python3.12 -B tests/run_cri_e2e.py python3.12 -B tests/probe_clusterip.py`
+- `K3S_BIN=build/k3s-x86_64 KRUN_BIN=build/runtime/krun KRUN_KNIX_BIN=build/runtime/knix python3.12 -B tests/run_cri_e2e.py python3.12 -B tests/cri_reply_loss.py`
 
 `make test` 的锁定 K 测试 7/7、Phase 0–3、Wave 1–K 均在同一次聚合命令中通过。Wave K 在两个架构均为 4/4，覆盖 HTTP/2、严格 mTLS 和 PostgreSQL wire gate。
 
@@ -59,7 +69,7 @@ Native K 最终统计如下。
 
 ## 真实多节点 E2E
 
-`tests/run_cri_e2e.py tests/run_live_krun_e2e.sh` 使用最新 arm64 构建完成 3/3 轮，也使用最新 x86_64 构建完成 3/3 轮。两组最终日志分别保存为 `build/defect-audit/e2e-arm64-h2-watch-flow.log` 和 `build/defect-audit/e2e-x86-h2-watch-flow.log`。
+`tests/run_cri_e2e.py tests/run_live_krun_e2e.sh` 使用当前重建的 arm64 完成 3/3 轮，也使用当前重建的 x86_64 完成 3/3 轮。最终日志分别保存为 `build/defect-audit/e2e-arm64-final-rebuilt.log` 和 `build/defect-audit/e2e-x86-final-clean.log`。
 
 两组结果都覆盖以下门禁。
 
@@ -71,9 +81,11 @@ Native K 最终统计如下。
 - PVC、WAL crash recovery、RBAC、SSA、Webhook、snapshot restore 和清理
 - 每轮结束时零 Pod、零 container 和零 sandbox 残留
 
-Wave K 的最新日志为 `build/defect-audit/waveK-h2-watch-flow-final-arm64.log` 和 `build/defect-audit/waveK-h2-watch-flow-final-x86.log`，两个架构均为 4/4。新增 watch 小窗口回归验证了初始事件必须等待 connection 与 stream `WINDOW_UPDATE`，并验证 DATA frame 不超过 peer frame cap。
+Wave K 的最新日志为 `build/defect-audit/waveK-final-post-e2e.log`，其中 arm64 和 x86_64 均为 4/4。新增 watch 小窗口回归验证了初始事件必须等待 connection 与 stream `WINDOW_UPDATE`，并验证 DATA frame 不超过 peer frame cap。
 
-一次 x86 完整套件失败在 UDP 回包处。排查发现此前失败尝试留下了 `/private/tmp/clusterip-*` 和 `/private/tmp/k3s-ent-multi-*` 的孤儿测试网关。清理明确属于测试进程，不涉及远程服务。清理后独立 probe 通过，最终 x86 3/3 通过，套件结束后没有残留 `krun` 或 `knix` 进程。arm64 完整套件曾有一次 `kill-created` 恢复时序失败，独立 `cri_reply_loss.py` 通过后重跑最终 arm64 3/3 通过。没有放宽断言、删除门禁或忽略错误。
+一次旧 x86 完整套件在 UDP 回包处失败，随后确认二进制早于最新提交。故障现场还留下了 `/private/tmp/clusterip-*` 和 `/private/tmp/k3s-ent-multi-*` 的本地孤儿测试网关。清理后使用重建的 x86 二进制重复 probe 和完整套件均通过，最终 x86 3/3 通过，套件结束后没有残留 `krun` 或 `knix` 进程。没有放宽断言、删除门禁或忽略错误。
+
+本轮最终 E2E 的独立日志为 `build/defect-audit/probe-clusterip-x86-rebuilt.log`、`build/defect-audit/cri-reply-loss-x86-rebuilt.log`、`build/defect-audit/volume-reclaim-x86-repro.log`、`build/defect-audit/independent-final-gates-post-e2e.log`、`build/defect-audit/waveK-final-post-e2e.log` 和 `build/defect-audit/make-test-post-e2e.log`。
 
 ## 远程拓扑和浸泡
 
@@ -83,7 +95,7 @@ Wave K 的最新日志为 `build/defect-audit/waveK-h2-watch-flow-final-arm64.lo
 
 此前记录的本机 klang soak 进程当前已不在进程表中，最终 JSON 也没有可核验的完成记录。它不是远程 k3s 72 小时服务，不能替代远程证据。本轮没有停止或重置远程浸泡。
 
-本地 live WAL 回归在 pinned reader 场景记录过 `WAL bytes 7399552`，并在 SIGKILL 后完成 128 ConfigMap 和重启写入。这是本地回归指标，远程 WAL 仍不可用。
+本地 live WAL 回归在 pinned reader 场景记录过 `WAL bytes 7399552`，并在 SIGKILL 后完成 128 ConfigMap 和重启写入。这是本地回归指标，远程 WAL 仍不可用。远程周期耗时持续增长与 WAL 变化本轮无法重新采样，因为入口仍未恢复。
 
 ## 尚未完成的 GA 阻塞项
 
