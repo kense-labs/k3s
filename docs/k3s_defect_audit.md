@@ -26,6 +26,12 @@ HEADERS 只检查奇数 ID，允许客户端重新使用已经结束的流。现
 
 单流上限和 64 个并发流上限组合后，连接可累积约 1 GiB 请求体，造成内存压力。现在连接级 body arena 上限为 64 MiB，超限返回 413 并释放该流。
 
+### Raft SQLite 写入失败没有闭环
+
+`append_raft_log_entry` 和 `commit_raft_log_up_to` 原先忽略 SQLite prepare、bind、step 和变更行数。失败时复制流程可能继续推进，导致日志、快照和 `raft-meta.json` 的状态不一致。
+
+修复在 `src/application/raft_cluster.k`。两个写入函数现在返回成功状态并要求 `SQLITE_DONE` 以及正的变更行数。暂存写入、日志提交、快照文件和元数据任一步失败都会恢复 `.raft-committed.db`，清除暂存元数据，恢复失败时立即降级当前 leader。`tests/enterprise_multinode_contracts.py` 新增 SQLite `RAISE(IGNORE)` INSERT 和 UPDATE 触发器故障注入，最终构建下请求返回 500/503 且资源没有残留。
+
 ## 验证结果
 
 - `make audit` 通过，依赖图、架构方向和 runtime pin 检查通过。
@@ -33,21 +39,21 @@ HEADERS 只检查奇数 ID，允许客户端重新使用已经结束的流。现
 - `k test tests/test_application.k --offline --build -v` 通过。
 - `k test tests/test_enterprise.k --offline --build -v` 通过。
 - `k verify main.k --solver builtin --stats` 通过。
-- Native K 统计为 `functions=3449`、`obligations=15005`、`compiler_proved=14787`、`smt_verified=218`、`counterexamples=0`、`vacuous=0`、`unknown=0`、`failed=0`、`assumed_ffi=151`。
+- Native K 统计为 `functions=3451`、`obligations=15006`、`compiler_proved=14787`、`smt_verified=219`、`counterexamples=0`、`vacuous=0`、`unknown=0`、`failed=0`、`assumed_ffi=151`。
 - `python3 -m py_compile` 覆盖新增和修改的 Python 测试，通过。
 - `git diff --check` 通过。
-- `make build` 在本次修复前后均有成功构建记录。最后一次尝试重建时，仓库外已有的长期本机 soak 进程和执行窗口使 runtime 子目标收到 SIGTERM，当前 `build/k3s` 保留此前成功构建产物。K 测试和 Native K 验证直接从最新源码通过。
+- 最终 x86 构建 `build/k3s` 已由 `k build --locked --offline main.k -O2 -o build/k3s` 完成，日志以 `built build/k3s` 收尾。随后所有列出的真实门禁均使用该二进制重跑。
 - Wave 1 真实本地 E2E 通过，包含标准 CRI、三控制面故障转移和观测性。
 - Wave C 真实本地 E2E 通过，包含三节点 Raft、外部 KEK、线性读、租约降级和两阶段快照。
 - Wave K 使用 Python 3.12/OpenSSL 3.5 通过，包含 curl HTTP/2、并发多路复用、严格 mTLS 和 PostgreSQL 线协议。
+- macOS 本机 `tests/probe_clusterip.py` 通过，ClusterIP UDP、TCP、DNS 和发布 UDP relay 均成功。
+- `tests/cri_reply_loss.py` 通过，包含丢失 `ContainerStatus` 回复、重启恢复、worker 重启和无残留 CRI 对象。
+- `tests/run_cri_e2e.py tests/run_live_krun_e2e.sh` 在最终构建上完成 3/3 轮，三轮均通过真实多节点 API、CRI、ClusterIP UDP/TCP、DNS、Ingress、NodePort、Raft、PVC、RBAC 和清理门禁。
 - Enterprise multi-node contracts 五个 Block 全部通过，包含跨节点 Service、UDP relay、NetworkPolicy、SSA、Webhook、镜像 GC、Raft failover 和 datastore endpoint。
+- Enterprise multi-node contracts 新增 Raft SQLite `RAISE(IGNORE)` INSERT/UPDATE 故障注入，Block 3 通过，写入失败返回 500/503，回滚后 GET 为 404。
 - `make test` 已运行至 K CRI 离线 7 测试和多组后续门禁，K CRI 7 测试全部通过，audit delivery、Secret、NetworkPolicy、事务、WAL recovery、ConfigMap capacity 和 Deployment projection 也通过。顶层长命令在后续 phase 测试启动阶段超过本次执行窗口，因此不能把整条 `make test` 记为完整通过。单独重跑的 Phase 0 已通过。
 
 ## 仍然存在的阻塞项和风险
-
-### Raft SQLite 写入错误被忽略
-
-`src/application/raft_cluster.k` 的 `append_raft_log_entry` 和 `commit_raft_log_up_to` 忽略了 SQLite bind 和 step 返回值。日志追加失败时调用者仍可能继续复制，提交失败时元数据可能已经推进。这是持久化一致性风险，尚未在本次审查中改动，应该在企业 GA 前增加故障注入并改为 fail-closed。
 
 ### HTTP/2 SETTINGS 兼容性缺口
 
@@ -64,6 +70,8 @@ macOS 自带 Python 3.9 链接 LibreSSL 2.8.3，`ssl.HAS_TLSv1_3` 为假。使�
 ### 远程浸泡入口当前不可用
 
 SSH 别名 `4090` 当前连接到 Windows OpenSSH（`127.0.0.1:2223`），没有此前 `/work/k3s-multinode-72h-20261227/soak-72h-rolefix/soak.log` 路径，也没有 Linux systemd 服务。为了避免误操作，本次没有停止、重置或替换任何可能存在的浸泡进程。远程 72 小时浸泡的最新周期、WAL 和异常计数仍需恢复原 Linux 入口后读取。
+
+本机另有一个独立的 klang 168 小时 soak 进程，PID 34386，已运行约 44 分钟。它当前只写入构建完成标记，最终 JSON 报告要等进程结束后才生成。该进程不是 4090 上的 k3s 72 小时浸泡，不能替代远程证据，也未被本次测试中断。
 
 ## GA 结论
 

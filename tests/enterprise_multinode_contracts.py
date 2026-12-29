@@ -2138,6 +2138,28 @@ def run_block3_raft_ha_and_crossnode_relay(tmp: Path, demo_tar: Path, tag: str):
             block_rep_dir.rmdir()
         wait_until(lambda: api_req(f2, "GET", "/api/v1/namespaces/default/configmaps/cm-rep-fail",
                                    tok, ca_path=ca1)[0] == 200, "fallback snapshot on follower")
+
+        # Raft log INSERT must fail closed when SQLite reports no changed row.
+        # The trigger simulates an ignored write without weakening the live gate.
+        fail_log_name = "cm-raft-log-write-fail"
+        with closing(sqlite3.connect(directories[l2] / "state.db")) as fault_db:
+            fault_db.execute("CREATE TRIGGER fail_raft_log_insert BEFORE INSERT ON k3s_raft_log "
+                             "BEGIN SELECT RAISE(IGNORE); END")
+            fault_db.execute("CREATE TRIGGER fail_raft_log_update BEFORE UPDATE ON k3s_raft_log "
+                             "BEGIN SELECT RAISE(IGNORE); END")
+            fault_db.commit()
+        try:
+            fault_status, _ = api_json(l2, "POST", "/api/v1/namespaces/default/configmaps", tok,
+                                       {"metadata": {"name": fail_log_name}}, expected=(500, 503), ca_path=ca1)
+            assert fault_status in (500, 503), fault_status
+        finally:
+            with closing(sqlite3.connect(directories[l2] / "state.db")) as fault_db:
+                fault_db.execute("DROP TRIGGER IF EXISTS fail_raft_log_insert")
+                fault_db.execute("DROP TRIGGER IF EXISTS fail_raft_log_update")
+                fault_db.commit()
+        assert api_json(l2, "GET", f"/api/v1/namespaces/default/configmaps/{fail_log_name}", tok,
+                        expected=(404,), ca_path=ca1)[0] == 404
+
         # bootstrap_join CA write fail (raft_cluster:306)
         dd_jfail = tmp / "r_jfail"
         (dd_jfail / "tls/server-ca.crt").mkdir(parents=True)

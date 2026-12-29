@@ -878,28 +878,68 @@ fn release_turn() {
     sync::mutex_unlock(g_meta_mutex);
 }
 
+fn raft_sqlite_write_succeeded(step_rc: i32, changes: i64) -> bool
+    ensures exact: result == (step_rc == 101 && changes > 0)
+{
+    return step_rc == kboot_orm::SQLITE_DONE && changes > 0;
+}
+
 // Persist an uncommitted Log-First Raft journal entry inside state.db before replication.
-fn append_raft_log_entry(db: const kboot_orm::Db&, idx: i64, term: i64, rv: i64) {
-    if idx <= 0 || term <= 0 { return; }
+fn append_raft_log_entry(db: const kboot_orm::Db&, idx: i64, term: i64, rv: i64) -> bool {
+    if idx <= 0 || term <= 0 { return false; }
     let st, err = kboot_orm::db_prepare(db,
         "INSERT INTO k3s_raft_log (idx, term, rv, committed, applied, created_at_ms) VALUES (?, ?, ?, 0, 0, ?) ON CONFLICT(idx) DO UPDATE SET term=excluded.term, rv=excluded.rv, committed=0, applied=0, created_at_ms=excluded.created_at_ms");
-    if kboot_ddd::is_err(err) { return; }
+    if kboot_ddd::is_err(err) { return false; }
     defer kboot_orm::sqlite_finalize(st);
-    let _ = kboot_orm::sqlite_bind_int(st, 1, idx);
-    let _ = kboot_orm::sqlite_bind_int(st, 2, term);
-    let _ = kboot_orm::sqlite_bind_int(st, 3, rv);
-    let _ = kboot_orm::sqlite_bind_int(st, 4, kboot_ddd::now_ms());
-    let _ = kboot_orm::sqlite_step(st);
+    if kboot_orm::sqlite_bind_int(st, 1, idx) != 0 ||
+       kboot_orm::sqlite_bind_int(st, 2, term) != 0 ||
+       kboot_orm::sqlite_bind_int(st, 3, rv) != 0 ||
+       kboot_orm::sqlite_bind_int(st, 4, kboot_ddd::now_ms()) != 0 { return false; }
+    let rc = kboot_orm::sqlite_step(st);
+    return raft_sqlite_write_succeeded(rc, kboot_orm::sqlite_changes(db.handle));
 }
 
 // Mark Raft log entries committed & applied strictly after quorum confirmation (proved invariant).
-fn commit_raft_log_up_to(db: const kboot_orm::Db&, log_idx: i64, commit_idx: i64, has_quorum: bool) {
-    if !raft_ctx::raft_log_commit_safe(log_idx, commit_idx, commit_idx, has_quorum) { return; }
+fn commit_raft_log_up_to(db: const kboot_orm::Db&, log_idx: i64, commit_idx: i64, has_quorum: bool) -> bool {
+    if !raft_ctx::raft_log_commit_safe(log_idx, commit_idx, commit_idx, has_quorum) { return false; }
     let st, err = kboot_orm::db_prepare(db, "UPDATE k3s_raft_log SET committed=1, applied=1 WHERE idx <= ? AND committed=0");
-    if kboot_ddd::is_err(err) { return; }
+    if kboot_ddd::is_err(err) { return false; }
     defer kboot_orm::sqlite_finalize(st);
-    let _ = kboot_orm::sqlite_bind_int(st, 1, commit_idx);
-    let _ = kboot_orm::sqlite_step(st);
+    if kboot_orm::sqlite_bind_int(st, 1, commit_idx) != 0 { return false; }
+    let rc = kboot_orm::sqlite_step(st);
+    return raft_sqlite_write_succeeded(rc, kboot_orm::sqlite_changes(db.handle));
+}
+
+// Restore the last committed snapshot when a local Raft journal or metadata write fails.
+// The caller has not published a new commitIndex, so returning false keeps the leader fail-closed.
+fn rollback_leader_stage(db: const kboot_orm::Db&, data_dir: const u8[:], term: i64) -> bool {
+    var committed_p: u8[>..] = [];
+    committed_snap_path(data_dir, committed_p);
+    let restored = file_exists(committed_p[..]) && !kboot_ddd::is_err(kboot_orm::db_restore_from_file(db, committed_p[..]));
+    if !restored {
+        set_lease_mono(0);
+        step_down_on_lease_expiry(data_dir, term);
+        return false;
+    }
+    schema::bump_write_epoch();
+    var meta_ok = g_meta_mutex.h != 0;
+    if g_meta_mutex.h != 0 {
+        sync::mutex_lock(g_meta_mutex);
+        var rm_rb = RaftMeta { .. };
+        if load_meta(data_dir, rm_rb) && rm_rb.enabled && rm_rb.term == term {
+            rm_rb.staged_index = rm_rb.commit_index;
+            rm_rb.staged_term = rm_rb.last_applied_term;
+            rm_rb.staged_hash = rm_rb.commit_hash;
+            rm_rb.staged_self = false;
+            meta_ok = persist_meta(data_dir, rm_rb);
+        }
+        sync::mutex_unlock(g_meta_mutex);
+    }
+    if !meta_ok {
+        set_lease_mono(0);
+        step_down_on_lease_expiry(data_dir, term);
+    }
+    return meta_ok;
 }
 
 // Transport only. Quorum, term changes and snapshot catch-up are processed
@@ -1004,11 +1044,18 @@ fn replicate_locked(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_pat
         }
     }
     if send_snap {
-        append_raft_log_entry(db, target_index, m.term, cur_rv);
+        if !append_raft_log_entry(db, target_index, m.term, cur_rv) {
+            let _ = rollback_leader_stage(db, data_dir, m.term);
+            return false;
+        }
         if !encode_db_delta_or_snap(db, data_dir, "snap", image, delta_b64, snap_b64) {
-            if !encode_db_snapshot_gz_b64(db, data_dir, "full", snap_b64, false) { return false; }
+            if !encode_db_snapshot_gz_b64(db, data_dir, "full", snap_b64, false) {
+                let _ = rollback_leader_stage(db, data_dir, m.term);
+                return false;
+            }
             var gz_fb: u8[>..] = [];
             if !base64::decode(gz_fb, snap_b64[..]) || !snapshot_io::gzip_decompress(gz_fb[..], image) || image.len < 100 {
+                let _ = rollback_leader_stage(db, data_dir, m.term);
                 return false;
             }
         }
@@ -1016,7 +1063,11 @@ fn replicate_locked(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_pat
         // Persist leader's own staged index/term/hash BEFORE sending Phase 1 RPCs so crash recovery sees our log entry.
         var sp_self: u8[>..] = [];
         staged_snap_path(data_dir, sp_self);
-        if image.len > 0 && !write_raft_file_0600(sp_self[..], image[..]) { return false; }
+        if image.len > 0 && !write_raft_file_0600(sp_self[..], image[..]) {
+            let _ = rollback_leader_stage(db, data_dir, m.term);
+            return false;
+        }
+        var pre_ok = g_meta_mutex.h != 0;
         if g_meta_mutex.h != 0 {
             sync::mutex_lock(g_meta_mutex);
             var pre_m = RaftMeta { .. };
@@ -1025,18 +1076,28 @@ fn replicate_locked(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_pat
                 pre_m.staged_term = m.term;
                 pre_m.staged_self = allow_rollback;
                 pre_m.staged_hash = kboot_ddd::clip(img_hash[..], 64);
-                let _ = persist_meta(data_dir, pre_m);
+                pre_ok = persist_meta(data_dir, pre_m);
+            } else {
+                pre_ok = false;
             }
             sync::mutex_unlock(g_meta_mutex);
+        }
+        if !pre_ok {
+            let _ = rollback_leader_stage(db, data_dir, m.term);
+            return false;
         }
     }
 
     if peers.len <= 1 {
         if !raft_ctx::has_write_quorum(peers.len, 1) { return false; }
         if send_snap {
-            commit_raft_log_up_to(db, target_index, target_index, true);
+            if !commit_raft_log_up_to(db, target_index, target_index, true) {
+                let _ = rollback_leader_stage(db, data_dir, m.term);
+                return false;
+            }
             if image.len > 0 {
                 if !write_raft_file_0600(bp[..], image[..]) || !write_raft_file_0600(committed_p[..], image[..]) {
+                    let _ = rollback_leader_stage(db, data_dir, m.term);
                     return false;
                 }
             }
@@ -1054,7 +1115,11 @@ fn replicate_locked(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_pat
         touch_hb_mono();
         m.lease_until_ms = round_start_ms + LEADER_LEASE_MS;
         m.last_hb_ms = kboot_ddd::now_ms();
-        return save_meta(data_dir, m);
+        let saved = save_meta(data_dir, m);
+        if !saved && send_snap {
+            let _ = rollback_leader_stage(db, data_dir, m.term);
+        }
+        return saved;
     }
 
     // Phase 1 AppendEntries: send stagedIndex=target_index with commitIndex=prev_index
@@ -1202,31 +1267,22 @@ fn replicate_locked(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_pat
         // Only roll back brand-new writes staged by this leader (never an inherited prior-term stage).
         // Fail closed: if restoring the committed baseline fails, demote leader immediately.
         if send_snap && allow_rollback {
-            let rb_ok = file_exists(committed_p[..]) && !kboot_ddd::is_err(kboot_orm::db_restore_from_file(db, committed_p[..]));
-            if rb_ok {
-                schema::bump_write_epoch();
-                if g_meta_mutex.h != 0 {
-                    sync::mutex_lock(g_meta_mutex);
-                    var rm_rb = RaftMeta { .. };
-                    if load_meta(data_dir, rm_rb) && rm_rb.enabled && rm_rb.term == m.term {
-                        rm_rb.staged_index = rm_rb.commit_index;
-                        rm_rb.staged_term = rm_rb.last_applied_term;
-                        rm_rb.staged_hash = rm_rb.commit_hash;
-                        rm_rb.staged_self = false;
-                        let _ = persist_meta(data_dir, rm_rb);
-                    }
-                    sync::mutex_unlock(g_meta_mutex);
-                }
-            } else {
-                set_lease_mono(0);
-                step_down_on_lease_expiry(data_dir, m.term);
-            }
+            let _ = rollback_leader_stage(db, data_dir, m.term);
         }
         return false;
     }
     // Persist committed image files BEFORE advancing commit_index in raft-meta.json (crash-safe durability order).
-    if send_snap && image.len > 0 {
+    if send_snap {
+        if image.len <= 0 {
+            let _ = rollback_leader_stage(db, data_dir, m.term);
+            return false;
+        }
+        if !commit_raft_log_up_to(db, target_index, target_index, quorum_ok) {
+            let _ = rollback_leader_stage(db, data_dir, m.term);
+            return false;
+        }
         if !write_raft_file_0600(bp[..], image[..]) || !write_raft_file_0600(committed_p[..], image[..]) {
+            let _ = rollback_leader_stage(db, data_dir, m.term);
             return false;
         }
     }
@@ -1260,9 +1316,12 @@ fn replicate_locked(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_pat
         }
         sync::mutex_unlock(g_meta_mutex);
     }
+    if !confirmed && send_snap {
+        let _ = rollback_leader_stage(db, data_dir, m.term);
+        return false;
+    }
     if confirmed {
         if send_snap {
-            commit_raft_log_up_to(db, target_index, final_meta.commit_index, quorum_ok);
             // Phase 2 commit push: tell acked followers to apply their .raft-staged.db immediately.
             var p2body: u8[>..] = [];
             format(p2body, "{\"term\":", final_meta.term, ",\"leaderName\":");
