@@ -42,13 +42,14 @@ HEADERS 只检查奇数 ID，允许客户端重新使用已经结束的流。现
 - Native K 统计为 `functions=3451`、`obligations=15008`、`compiler_proved=14789`、`smt_verified=219`、`counterexamples=0`、`vacuous=0`、`unknown=0`、`failed=0`、`assumed_ffi=151`。
 - `python3 -m py_compile` 覆盖新增和修改的 Python 测试，通过。
 - `git diff --check` 通过。
-- 最终 x86 构建 `build/k3s` 已由 `k build --locked --offline main.k -O2 -o build/k3s` 完成，日志以 `built build/k3s` 收尾。随后所有列出的真实门禁均使用该二进制重跑。
+- 本机 arm64 构建 `build/k3s` 已由 `k build --locked --offline main.k -O2 -o build/k3s` 完成。随后使用 Zig `x86_64-apple-macos` 交叉编译器和 `--standalone` 生成 `build/k3s-x86_64`，`file` 确认为 Mach-O x86_64，Rosetta 可启动。x86_64 产物通过 ClusterIP、CRI ContainerStatus、Enterprise 五 Blocks 和完整 3/3 live E2E。
 - Wave 1 真实本地 E2E 通过，包含标准 CRI、三控制面故障转移和观测性。
 - Wave C 真实本地 E2E 通过，包含三节点 Raft、外部 KEK、线性读、租约降级和两阶段快照。
 - Wave K 使用 Python 3.12/OpenSSL 3.5 通过，包含 curl HTTP/2、并发多路复用、严格 mTLS 和 PostgreSQL 线协议。
 - macOS 本机 `tests/probe_clusterip.py` 通过，ClusterIP UDP、TCP、DNS 和发布 UDP relay 均成功。
 - `tests/cri_reply_loss.py` 通过，包含丢失 `ContainerStatus` 回复、重启恢复、worker 重启和无残留 CRI 对象。
 - `tests/run_cri_e2e.py tests/run_live_krun_e2e.sh` 在最终构建上完成 3/3 轮，三轮均通过真实多节点 API、CRI、ClusterIP UDP/TCP、DNS、Ingress、NodePort、Raft、PVC、RBAC 和清理门禁。
+- `tests/run_cri_e2e.py tests/run_live_krun_e2e.sh` 使用 `build/k3s-x86_64` 再次完成 3/3 轮，结果相同。
 - Enterprise multi-node contracts 五个 Block 全部通过，包含跨节点 Service、UDP relay、NetworkPolicy、SSA、Webhook、镜像 GC、Raft failover 和 datastore endpoint。
 - Enterprise multi-node contracts 新增 Raft SQLite `RAISE(IGNORE)` INSERT/UPDATE 故障注入，Block 3 通过，写入失败返回 500/503，回滚后 GET 为 404。
 - `make test` 已运行至 K CRI 离线 7 测试和多组后续门禁，K CRI 7 测试全部通过，audit delivery、Secret、NetworkPolicy、事务、WAL recovery、ConfigMap capacity 和 Deployment projection 也通过。顶层长命令在后续 phase 测试启动阶段超过本次执行窗口，因此不能把整条 `make test` 记为完整通过。单独重跑的 Phase 0 已通过。
