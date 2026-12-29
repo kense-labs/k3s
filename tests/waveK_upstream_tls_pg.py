@@ -536,6 +536,52 @@ def test_wave_k():
                         f"watch response exceeded frame cap: {watch_data_sizes}"
                     )
 
+            # A long-lived watch must yield a completed sibling unary stream
+            # on the same HTTP/2 connection. Before the fairness fix, /readyz
+            # waited for the watch timeout and made CRI ContainerStatus appear
+            # unavailable on macOS ClusterIP paths.
+            with socket.create_connection(("127.0.0.1", api_port), timeout=8.0) as fair_raw:
+                with h2_ctx.wrap_socket(fair_raw, server_hostname="127.0.0.1") as fair_sock:
+                    fair_sock.settimeout(5.0)
+                    fair_sock.sendall(H2_PREFACE + h2_frame(0x4, 0, 0, b""))
+                    ft, fl, sid, _ = h2_read_frame(fair_sock)
+                    assert ft == 0x4 and sid == 0 and (fl & 0x1) == 0
+                    fair_sock.sendall(h2_frame(0x4, 0x1, 0, b""))
+                    fair_sock.sendall(h2_frame(0x1, 0x05, 1, hpack_encode_req(
+                        "GET", "/api/v1/namespaces/default/configmaps?watch=true&resourceVersion=0&timeoutSeconds=3",
+                        [("authorization", f"Bearer {tok}")]
+                    )))
+                    while True:
+                        ft, fl, sid, pl = h2_read_frame(fair_sock)
+                        if ft == 0x1 and sid == 1:
+                            assert hpack_extract_status(pl) == 200, f"fairness watch status was not 200: {pl!r}"
+                            break
+                    started = time.monotonic()
+                    fair_sock.sendall(h2_frame(0x1, 0x05, 3, hpack_encode_req(
+                        "GET", "/readyz", [("authorization", f"Bearer {tok}")]
+                    )))
+                    fair_status = 0
+                    fair_body = bytearray()
+                    fair_done = False
+                    while not fair_done:
+                        ft, fl, sid, pl = h2_read_frame(fair_sock)
+                        if sid != 3:
+                            continue
+                        if ft == 0x1:
+                            fair_status = hpack_extract_status(pl)
+                            fair_done = (fl & 0x1) != 0
+                        elif ft == 0x0:
+                            fair_body.extend(pl)
+                            fair_done = (fl & 0x1) != 0
+                    elapsed = time.monotonic() - started
+                    assert fair_status == 200 and b"ok" in fair_body, (
+                        f"watch fairness unary response failed: status={fair_status} body={fair_body!r}"
+                    )
+                    assert elapsed < 2.0, (
+                        f"unary response waited behind long-lived watch: elapsed={elapsed:.3f}s"
+                    )
+                    print(f"[PASS] HTTP/2 watch fairness /readyz latency={elapsed:.3f}s")
+
             with socket.create_connection(("127.0.0.1", api_port), timeout=8.0) as raw_s:
                 with h2_ctx.wrap_socket(raw_s, server_hostname="127.0.0.1") as ts:
                     assert ts.selected_alpn_protocol() == "h2", f"ALPN did not negotiate h2: {ts.selected_alpn_protocol()}"

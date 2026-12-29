@@ -1515,9 +1515,13 @@ fn udp_pod_roundtrip(rt: const RuntimeClient&, cid: const u8[:], uid: const u8[:
                      node_uid: const u8[:], src_ip: const u8[:] = "127.0.0.1") -> bool {
     reply_out.clear();
     if port < 1 || port > 65535 || payload.len > 4096 || rt.socket_path.len == 0 { return false; }
+    // UDP relay callers have a bounded datagram deadline. Keep the ownership
+    // proof fail-closed while preventing a stalled CRI ContainerStatus from
+    // occupying every relay worker for the general 10 second RPC timeout.
+    let status_rt = RuntimeClient { timeout_ms: if rt.timeout_ms > 1000 { 1000 } else { rt.timeout_ms }, ..rt };
     var st = runtime_ctx::ContainerState { .. };
     var info: u8[>..] = [];
-    let found, err = inspect_with_info(rt, cid, uid, node, st, true, info, node_uid);
+    let found, err = inspect_with_info(status_rt, cid, uid, node, st, true, info, node_uid);
     if !found || kboot_ddd::is_err(err) || !st.running || ip.len == 0 || st.ip_address[..] != ip || st.sandbox_id.len != 32 {
         return false;
     }

@@ -3843,6 +3843,118 @@ async fn handle_h2_connection(fd: i64, ch: crypto_tls::Channel&, sctx: k8s_route
                         if w_ctl.len > 0 { let _ = await send_tls_chunked(fd, ch, w_ctl[..]); }
                         if goaway { break; }
                     }
+                    // A watch must yield completed sibling streams before it polls
+                    // for the next event. This keeps unary requests responsive on
+                    // one HTTP/2 connection without creating a second writer.
+                    for ready_i in ready_sids.len { pending_sids.push(ready_sids[ready_i]); }
+                    ready_sids.clear();
+                    if pending_sids.len > 0 && conn_send_window > 0 {
+                        let psid = pending_sids[0];
+                        var pending_rest: u32[>..] = [];
+                        if pending_sids.len > 1 { pending_rest.append(pending_sids[1..]); }
+                        pending_sids.clear();
+                        pending_sids.append(pending_rest[..]);
+                        let psidx = h2_find_stream(stbl, psid);
+                        if psidx >= 0 {
+                            var preq = kboot_http::RequestSync { .. };
+                            {
+                                let psm = stbl.items[psidx];
+                                var psbody: u8[>..] = [];
+                                h2_collect_body(stbl, psid, psbody);
+                                let ptgt = stbl.hdr_arena[psm.target_off..psm.target_off + psm.target_len];
+                                let phdrs = stbl.hdr_arena[psm.hdrs_off..psm.hdrs_off + psm.hdrs_len];
+                                http2_codec::build_request_sync(psm.method[..], ptgt, phdrs, psbody[..],
+                                                                cli_cn, cli_org, sctx.tls_internal_secret[..], preq);
+                            }
+                            h2_remove_stream(stbl, psidx);
+                            let pending_is_head = preq.method[..] == "HEAD";
+                            var pending_resp = kboot_http::ResponseSync { .. };
+                            var pending_watch = k8s_router::WatchFrame { .. };
+                            let pending_is_watch = preq.method[..] == "GET" &&
+                                (find(preq.query[..], "watch=true") >= 0 || find(preq.query[..], "watch=1") >= 0);
+                            if pending_is_watch {
+                                kboot_http::resp_json(pending_resp, 429, "{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"status\":\"Failure\",\"reason\":\"TooManyRequests\",\"message\":\"a long-lived watch already owns this HTTP/2 time slice\",\"code\":429}");
+                            } else {
+                                let pending_raft_write = sctx.raft_enabled &&
+                                    (preq.method[..] == "POST" || preq.method[..] == "PUT" || preq.method[..] == "PATCH" || preq.method[..] == "DELETE") &&
+                                    !starts_with(preq.path[..], "/_k3s/raft/") && !raft_read_only_endpoint(preq.path[..]);
+                                let pending_lin_read = sctx.raft_enabled && (preq.method[..] == "GET" || preq.method[..] == "HEAD") &&
+                                    (starts_with(preq.path[..], "/api/") || starts_with(preq.path[..], "/apis/")) &&
+                                    !starts_with(preq.path[..], "/_k3s/raft/");
+                                var pending_allowed = true;
+                                if pending_raft_write {
+                                    let pending_path = str(sctx.data_dir[..], "/state.db");
+                                    pending_allowed = await raft_cluster::replicate_async(pending_path[..], sctx.data_dir[..], sctx.ca_cert_path[..], false);
+                                } else if pending_lin_read && !raft_cluster::has_valid_leader_lease(sctx.data_dir[..]) {
+                                    let pending_path = str(sctx.data_dir[..], "/state.db");
+                                    pending_allowed = await raft_cluster::replicate_async(pending_path[..], sctx.data_dir[..], sctx.ca_cert_path[..], false);
+                                }
+                                var pending_write_locked = false;
+                                if pending_raft_write && pending_allowed {
+                                    pending_write_locked = await raft_cluster::acquire_write_slot();
+                                    if !pending_write_locked { pending_allowed = false; }
+                                }
+                                let pending_rv_before = if pending_raft_write { schema::current_rv(db) } else { 0 };
+                                var pending_waiting = false;
+                                if pending_allowed {
+                                    pending_waiting = k8s_router::dispatch(sctx, db, hub, metrics, preq,
+                                                                          pending_resp, true, pending_watch);
+                                } else {
+                                    raft_unavailable(pending_resp);
+                                }
+                                if pending_waiting && pending_watch.streaming {
+                                    kboot_http::resp_json(pending_resp, 429, "{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"status\":\"Failure\",\"reason\":\"TooManyRequests\",\"message\":\"a long-lived watch already owns this HTTP/2 time slice\",\"code\":429}");
+                                } else {
+                                    while pending_waiting && !is_cancelled() {
+                                        let _ = await delay_ms(50);
+                                        pending_waiting = k8s_router::poll_watch(sctx, db, hub, metrics, preq,
+                                                                                 pending_resp, true, pending_watch);
+                                    }
+                                    if pending_raft_write && pending_resp.status >= 200 && pending_resp.status < 300 &&
+                                       schema::current_rv(db) != pending_rv_before {
+                                        let pending_repl_path = str(sctx.data_dir[..], "/state.db");
+                                        if !(await raft_cluster::replicate_async(pending_repl_path[..], sctx.data_dir[..],
+                                                                                  sctx.ca_cert_path[..], true)) {
+                                            raft_unavailable(pending_resp);
+                                        }
+                                    }
+                                }
+                                if pending_write_locked { raft_cluster::release_write_slot(); }
+                            }
+                            let pending_no_body = pending_is_head || pending_resp.body.len == 0 ||
+                                pending_resp.status == 204 || pending_resp.status == 304;
+                            active_send_sid = psid;
+                            active_send_window = peer.initial_window_size;
+                            var pending_hblock: u8[>..] = [];
+                            http2_codec::encode_response_headers(pending_resp, pending_hblock);
+                            wbuf.clear();
+                            http2_codec::append_headers_block(wbuf, psid, pending_hblock[..],
+                                                              pending_no_body, peer.max_frame_size);
+                            if !(await send_tls_chunked(fd, ch, wbuf[..])) { return; }
+                            if !pending_no_body {
+                                var pending_off: i64 = 0;
+                                while pending_off < pending_resp.body.len && !goaway {
+                                    let pending_step = h2_build_data_frame(psid, pending_resp.body[..], true,
+                                                                           peer, conn_send_window,
+                                                                           active_send_window, pending_off, wbuf);
+                                    if pending_step == 1 {
+                                        if !(await send_tls_chunked(fd, ch, wbuf[..])) { return; }
+                                    } else if pending_step < 0 {
+                                        if !(await crypto_tls::receive_app_async(fd, ch, rbuf, 30000)) { return; }
+                                        var pending_ctl: u8[>..] = [];
+                                        while h2_step_frame(rbuf, dt, stbl, cont_sid, last_sid, peer,
+                                                            cli_cn.len > 0, conn_send_window, active_send_sid,
+                                                            active_send_window, pending_ctl, ready_sids, goaway) > 0 && !goaway {}
+                                        if pending_ctl.len > 0 && !(await send_tls_chunked(fd, ch, pending_ctl[..])) { return; }
+                                    } else { break; }
+                                }
+                            }
+                            for pending_i in ready_sids.len { pending_sids.push(ready_sids[pending_i]); }
+                            ready_sids.clear();
+                            active_send_sid = rsid;
+                            active_send_window = peer.initial_window_size;
+                        }
+                    }
                     let cont = k8s_router::poll_watch_stream(sctx, db, hub, metrics, req, true, watch, ev_buf);
                     if ev_buf.len > 0 {
                         var watch_event_off: i64 = 0;

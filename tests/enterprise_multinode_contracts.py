@@ -2270,8 +2270,11 @@ def run_block3_raft_ha_and_crossnode_relay(tmp: Path, demo_tar: Path, tag: str):
                     return pair
         l2, f2 = wait_until(elected, "converged leadership after higher-term vote")
         assert voters(l2) == initial_members
+        # The higher-term failover may have already reclaimed the remote Pod
+        # while its node lease was being re-established. Cleanup is idempotent
+        # in either case and must still verify that no CRI sandbox remains.
         api_json(l2, "DELETE", "/api/v1/namespaces/default/pods/pod-r2", tok,
-                 expected=(200, 202, 204), ca_path=ca1)
+                 expected=(200, 202, 204, 404), ca_path=ca1)
         wait_until(lambda: count(str(d2 / "krun/cri.sock")) == 0, "pod-r2 runtime cleanup", timeout=20)
     finally:
         for pr in procs:

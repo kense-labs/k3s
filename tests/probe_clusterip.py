@@ -34,9 +34,14 @@ def check_udp_route(root, server):
         return entry[2], int(entry[3])
 
     until(destination, 'published ClusterIP UDP route', server)
+    # Keep the exact listener selected by the readiness check. A concurrent
+    # manifest refresh may replace the route between two file reads, leaving
+    # a client attached to a closed UDP socket and misreporting CRI failure.
+    dest = destination()
+    assert dest is not None
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
         client.settimeout(3)
-        client.connect(destination())
+        client.connect(dest)
         assert client.send(b'?') == 1
         assert client.recv(4096) == b'A'
     print('PASS published UDP route to mixed guest on port 1053', flush=True)

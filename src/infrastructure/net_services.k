@@ -4576,12 +4576,21 @@ struct OverlayUdpJob {
     svc_port: i32 = 0,
     uport: i32 = 0,
     rr_seq: i64 = 0,
+    created_ns: i64 = 0,
     vip: u8[..31] = "",
     pod_uid: u8[..63] = "",
     svc_ns: u8[..63] = "",
     svc_name: u8[..63] = "",
     upeer: u8[..63] = "",
     payload: u8[..4096] = "",
+}
+
+fn overlay_udp_job_is_fresh(created_ns: i64, now_ns: i64) -> bool
+    requires non_negative_clock: created_ns >= 0 && now_ns >= 0
+    ensures rejected_age_positive: result || now_ns > created_ns
+{
+    if created_ns <= 0 || now_ns < created_ns { return true; }
+    return now_ns - created_ns <= 2000000000;
 }
 
 fn overlay_udp_payload_offset(payload: const u8[:]) -> i64
@@ -4624,7 +4633,11 @@ thread_fn overlay_udp_worker_thread(uch: channel::ByteChannel, db_path: u8[],
         if !channel::recv_async(uch, raw).join() { return; }
         let jobs, ok = from_bytes<OverlayUdpJob[>..]>(raw[..]);
         if !ok || jobs.len != 1 { continue; }
-        for job in jobs { process_overlay_udp_job(job, udb, rt, local_node[..], relay_secret[..]); }
+        for job in jobs {
+            if overlay_udp_job_is_fresh(job.created_ns, clock_ns()) {
+                process_overlay_udp_job(job, udb, rt, local_node[..], relay_secret[..]);
+            }
+        }
         let tnow = clock_ns();
         if tnow >= next_trim_ns {
             schema::shrink_conn_memory(udb);
@@ -4642,11 +4655,14 @@ thread_fn overlay_sync_thread(db_path: u8[], local_node: u8[], routes_file: u8[]
     if kboot_ddd::is_err(oerr) { channel::close(ch); return; }
     defer kboot_orm::db_close(odb);
     let _ = schema::configure_connection(odb, 256);
-    let uch = channel::open_bytes(64, 16384);
-    var udp_workers: i64[2] = [-1; 2];
+    let uch = channel::open_bytes(128, 16384);
+    var udp_workers: i64[8] = [-1; 8];
     var uw_cnt: i64 = 0;
     if uch.id != 0 {
-        for ui in 0 {
+        // Keep a bounded pool of independent CRI relay workers. A worker can
+        // be delayed by ContainerStatus/PodSandboxStatus while other UDP
+        // datagrams continue through the same ClusterIP route.
+        for ui in 8 {
             var db_u: u8[>..] = []; db_u.append(db_path[..]);
             var ln_u: u8[>..] = []; ln_u.append(local_node[..]);
             var rs_u: u8[>..] = []; rs_u.append(relay_secret[..]);
@@ -4684,21 +4700,33 @@ thread_fn overlay_sync_thread(db_path: u8[], local_node: u8[], routes_file: u8[]
                     if net::recvfrom(active[i].fd, upkt, 4096, upeer, uport, 0) <= 0 { break; }
                     any_evt = true;
                     rr_seq += 1;
-                    if uch.id != 0 || uw_cnt == 0 {
+                    if uch.id != 0 && uw_cnt > 0 {
                         let ujob = OverlayUdpJob {
                             fd: active[i].fd, kind: active[i].kind, vport: active[i].vport,
-                            svc_port: active[i].svc_port, uport: uport, rr_seq: rr_seq,
+                            svc_port: active[i].svc_port, uport: uport, rr_seq: rr_seq, created_ns: now,
                             vip: active[i].vip, pod_uid: active[i].pod_uid,
                             svc_ns: active[i].svc_ns, svc_name: active[i].svc_name,
                             upeer: kboot_ddd::clip(upeer[..], 63),
                             payload: kboot_ddd::clip(upkt[..], 4096),
                         };
-                        if uw_cnt > 0 {
-                            let raw_ujob = to_bytes([ujob]);
-                            let _ = channel::try_send(uch, raw_ujob[..]);
-                        } else {
+                        let raw_ujob = to_bytes([ujob]);
+                        if channel::try_send(uch, raw_ujob[..]) != 1 {
+                            // Preserve the datagram when the bounded queue is
+                            // saturated instead of silently dropping it.
                             process_overlay_udp_job(ujob, odb, rt, local_node[..], relay_secret[..]);
                         }
+                    } else {
+                        // If the channel or all worker spawns failed, process
+                        // inline so a live route never becomes a black hole.
+                        let ujob = OverlayUdpJob {
+                            fd: active[i].fd, kind: active[i].kind, vport: active[i].vport,
+                            svc_port: active[i].svc_port, uport: uport, rr_seq: rr_seq, created_ns: now,
+                            vip: active[i].vip, pod_uid: active[i].pod_uid,
+                            svc_ns: active[i].svc_ns, svc_name: active[i].svc_name,
+                            upeer: kboot_ddd::clip(upeer[..], 63),
+                            payload: kboot_ddd::clip(upkt[..], 4096),
+                        };
+                        process_overlay_udp_job(ujob, odb, rt, local_node[..], relay_secret[..]);
                     }
                 }
                 continue;

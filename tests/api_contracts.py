@@ -1127,6 +1127,23 @@ def enterprise_api_contracts(api):
         assert api.call(rc_path + "/scale")["spec"]["replicas"] == 1
         api.call(rc_path + "/scale", "PATCH", {"spec": {"replicas": 0}})
         api.call(rc_path, "DELETE")
+        # ReplicationController deletion is background garbage collection. A
+        # temporary Ready node registered immediately afterwards must not race
+        # the controller's orphan cleanup and inherit the terminating Pod.
+        cleanup_deadline = time.monotonic() + 10
+        while time.monotonic() < cleanup_deadline:
+            api.call("/k3s/reconcile", "POST")
+            remaining_rc_pods = [
+                p for p in api.call(pods)["items"]
+                if p["metadata"]["name"].startswith("rc-demo-")
+            ]
+            if not remaining_rc_pods:
+                break
+            time.sleep(0.15)
+        assert not [
+            p for p in api.call(pods)["items"]
+            if p["metadata"]["name"].startswith("rc-demo-")
+        ]
 
         # 10. Node registration validation + /status GET/PATCH + relay header + DELETE
         api.call("/api/v1/nodes", "POST", {
