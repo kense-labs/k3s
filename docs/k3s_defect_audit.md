@@ -36,6 +36,8 @@ worker systemd 模板继续把 `--kubelet-port` 纳入可重复部署流程。ma
 - `k test tests/test_domain.k --offline --build -v`
 - `k test tests/test_application.k --offline --build -v`
 - `k verify main.k --solver builtin --stats`
+- `make audit`
+- `bash tests/test_worker_deploy.sh`，worker systemd 模板和 `--kubelet-port` 渲染通过
 - `make TLS_PYTHON=python3.12 test`
 - `make verify`，15 个 TLA+ 规格、56/56 不变量、0 escape hatch，10 个 Native/TLC 状态计数一致
 - `python3.12 -m py_compile tests/ga_multinode_dataplane.py tests/api_contracts.py tests/enterprise_multinode_contracts.py tests/waveK_upstream_tls_pg.py tests/probe_clusterip.py`
