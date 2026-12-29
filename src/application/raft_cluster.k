@@ -1019,7 +1019,7 @@ fn replicate_locked(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_pat
             let same_group = m.self_name[..] == prior.meta.self_name[..] &&
                 m.self_url[..] == prior.meta.self_url[..] && m.peers_csv[..] == prior.meta.peers_csv[..] &&
                 m.cluster_secret[..] == prior.meta.cluster_secret[..];
-            if raft_ctx::covered_by_round(ticket,prior.through,m.term,prior.meta.term,
+            if !send_snap && raft_ctx::covered_by_round(ticket,prior.through,m.term,prior.meta.term,
                  m.commit_index,prior.meta.commit_index,same_group,send_snap,prior.sent_image) {
                 return channel::try_send<ConfirmedRound>(g_round,prior) == 1;
             }

@@ -454,6 +454,47 @@ def test_wave_k():
                         f"peer MAX_FRAME_SIZE was ignored: max_data={max_data}"
                     )
 
+            # A small peer INITIAL_WINDOW_SIZE must pause server DATA until
+            # both the connection and stream windows receive WINDOW_UPDATE.
+            # This exercises the macOS CRI-facing h2 response path under the
+            # same flow-control behavior used by kubelet ContainerStatus.
+            with socket.create_connection(("127.0.0.1", api_port), timeout=8.0) as flow_raw:
+                with h2_ctx.wrap_socket(flow_raw, server_hostname="127.0.0.1") as flow:
+                    flow.settimeout(8.0)
+                    flow.sendall(H2_PREFACE + h2_frame(0x4, 0, 0, struct.pack("!HI", 0x4, 1024)))
+                    ft, fl, sid, _ = h2_read_frame(flow)
+                    assert ft == 0x4 and sid == 0 and (fl & 0x1) == 0
+                    flow.sendall(h2_frame(0x4, 0x1, 0, b""))
+                    flow.sendall(h2_frame(0x1, 0x05, 1, hpack_encode_req(
+                        "GET", "/api/v1/namespaces/default/configmaps/h2-settings-large",
+                        [("authorization", f"Bearer {tok}")]
+                    )))
+                    flow_body = bytearray()
+                    flow_data_sizes = []
+                    flow_update_sent = False
+                    flow_done = False
+                    while not flow_done:
+                        ft, fl, sid, pl = h2_read_frame(flow)
+                        if ft == 0x0 and sid == 1:
+                            flow_data_sizes.append(len(pl))
+                            flow_body.extend(pl)
+                            if not flow_update_sent:
+                                assert len(pl) <= 1024, (
+                                    f"initial stream window was ignored: first DATA={len(pl)}"
+                                )
+                                flow.sendall(
+                                    h2_frame(0x8, 0, 0, struct.pack("!I", 32768)) +
+                                    h2_frame(0x8, 0, 1, struct.pack("!I", 32768))
+                                )
+                                flow_update_sent = True
+                            flow_done = (fl & 0x1) != 0
+                    assert flow_update_sent and flow_data_sizes and b"h2-settings-large" in flow_body, (
+                        f"flow-control response failed: updates={flow_update_sent} sizes={flow_data_sizes}"
+                    )
+                    assert max(flow_data_sizes) <= 16384, (
+                        f"flow-control response exceeded frame cap: {flow_data_sizes}"
+                    )
+
             with socket.create_connection(("127.0.0.1", api_port), timeout=8.0) as raw_s:
                 with h2_ctx.wrap_socket(raw_s, server_hostname="127.0.0.1") as ts:
                     assert ts.selected_alpn_protocol() == "h2", f"ALPN did not negotiate h2: {ts.selected_alpn_protocol()}"

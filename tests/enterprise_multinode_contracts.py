@@ -2154,9 +2154,9 @@ def run_block3_raft_ha_and_crossnode_relay(tmp: Path, demo_tar: Path, tag: str):
         for member_dir in directories.values():
             with closing(sqlite3.connect(member_dir / "state.db")) as fault_db:
                 fault_db.execute("CREATE TRIGGER fail_raft_log_insert BEFORE INSERT ON k3s_raft_log "
-                                 "BEGIN SELECT RAISE(IGNORE); END")
+                                 "BEGIN SELECT RAISE(ABORT, 'fault injection: raft log insert'); END")
                 fault_db.execute("CREATE TRIGGER fail_raft_log_update BEFORE UPDATE ON k3s_raft_log "
-                                 "BEGIN SELECT RAISE(IGNORE); END")
+                                 "BEGIN SELECT RAISE(ABORT, 'fault injection: raft log update'); END")
                 fault_db.commit()
         try:
             fault_status, _ = api_json(l2, "POST", "/api/v1/namespaces/default/configmaps", tok,
