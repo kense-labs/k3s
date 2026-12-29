@@ -495,6 +495,47 @@ def test_wave_k():
                         f"flow-control response exceeded frame cap: {flow_data_sizes}"
                     )
 
+            # Watch responses use the same connection and stream windows as
+            # unary responses. The initial ConfigMap event is larger than the
+            # peer's 1 KiB stream window, so the server must pause until both
+            # WINDOW_UPDATE frames arrive before ending the watch.
+            with socket.create_connection(("127.0.0.1", api_port), timeout=8.0) as watch_raw:
+                with h2_ctx.wrap_socket(watch_raw, server_hostname="127.0.0.1") as watch_sock:
+                    watch_sock.settimeout(8.0)
+                    watch_sock.sendall(H2_PREFACE + h2_frame(0x4, 0, 0, struct.pack("!HI", 0x4, 1024)))
+                    ft, fl, sid, _ = h2_read_frame(watch_sock)
+                    assert ft == 0x4 and sid == 0 and (fl & 0x1) == 0
+                    watch_sock.sendall(h2_frame(0x4, 0x1, 0, b""))
+                    watch_sock.sendall(h2_frame(0x1, 0x05, 1, hpack_encode_req(
+                        "GET", "/api/v1/namespaces/default/configmaps?watch=true&resourceVersion=0&timeoutSeconds=1",
+                        [("authorization", f"Bearer {tok}")]
+                    )))
+                    watch_body = bytearray()
+                    watch_data_sizes = []
+                    watch_updates_sent = False
+                    watch_done = False
+                    while not watch_done:
+                        ft, fl, sid, pl = h2_read_frame(watch_sock)
+                        if ft == 0x1 and sid == 1:
+                            assert hpack_extract_status(pl) == 200, f"watch status was not 200: {pl!r}"
+                        elif ft == 0x0 and sid == 1:
+                            watch_data_sizes.append(len(pl))
+                            watch_body.extend(pl)
+                            if not watch_updates_sent:
+                                assert len(pl) <= 1024, f"watch initial window was ignored: {len(pl)}"
+                                watch_sock.sendall(
+                                    h2_frame(0x8, 0, 0, struct.pack("!I", 32768)) +
+                                    h2_frame(0x8, 0, 1, struct.pack("!I", 32768))
+                                )
+                                watch_updates_sent = True
+                            watch_done = (fl & 0x1) != 0
+                    assert watch_updates_sent and watch_data_sizes and b"h2-settings-large" in watch_body, (
+                        f"watch flow-control response failed: updates={watch_updates_sent} sizes={watch_data_sizes}"
+                    )
+                    assert max(watch_data_sizes) <= 16384, (
+                        f"watch response exceeded frame cap: {watch_data_sizes}"
+                    )
+
             with socket.create_connection(("127.0.0.1", api_port), timeout=8.0) as raw_s:
                 with h2_ctx.wrap_socket(raw_s, server_hostname="127.0.0.1") as ts:
                     assert ts.selected_alpn_protocol() == "h2", f"ALPN did not negotiate h2: {ts.selected_alpn_protocol()}"

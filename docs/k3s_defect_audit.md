@@ -12,9 +12,9 @@
 
 ### HTTP/2 SETTINGS 与发送流控
 
-`src/interfaces/cli.k` 解析并校验 peer `MAX_CONCURRENT_STREAMS`、`MAX_FRAME_SIZE`、`INITIAL_WINDOW_SIZE` 和 `MAX_HEADER_LIST_SIZE`。并发流上限、解压后的 header-list 大小和响应 DATA 分片使用 peer 设置。普通响应现在跟踪连接级和 stream 级发送窗口，处理 SETTINGS 初始窗口变化和 `WINDOW_UPDATE`，在窗口耗尽时等待更新后继续发送。`h2_step_frame` 对输入窗口范围使用 `requires`，并对返回码范围使用 `ensures`。`src/infrastructure/http2_codec.k` 提供 HEADERS、CONTINUATION 和 DATA 分片辅助逻辑。`tests/waveK_upstream_tls_pg.py` 新增了客户端初始窗口为 1024、连接和 stream 窗口更新、大 ConfigMap 响应的回归。
+`src/interfaces/cli.k` 解析并校验 peer `MAX_CONCURRENT_STREAMS`、`MAX_FRAME_SIZE`、`INITIAL_WINDOW_SIZE` 和 `MAX_HEADER_LIST_SIZE`。并发流上限、解压后的 header-list 大小和响应 DATA 分片使用 peer 设置。普通响应、watch 初始事件、watch 增量事件和 429 错误响应现在跟踪连接级和 stream 级发送窗口，处理 SETTINGS 初始窗口变化和 `WINDOW_UPDATE`，在窗口耗尽时等待更新后继续发送。完成的请求 stream 进入 FIFO pending 队列，不会因响应发送期间收到新请求而丢失。`h2_step_frame` 与 `h2_build_data_frame` 对窗口和返回码使用 `requires`、`ensures`。`src/infrastructure/http2_codec.k` 提供 HEADERS、CONTINUATION 和 DATA 分片辅助逻辑。`tests/waveK_upstream_tls_pg.py` 新增了客户端初始窗口为 1024、连接和 stream 窗口更新、大 ConfigMap 响应和 watch 初始事件的回归。
 
-watch 流式响应、错误响应和多 stream 公平调度尚未全部切换到同一发送窗口状态机。这些路径保留为 GA 阻塞项。
+长生命周期 watch 仍在当前连接调度循环中占用处理时段，尚未实现与独立请求完全公平的时间片调度。这一项继续保留为 GA 阻塞项。
 
 ### Raft 故障注入和显式写入轮次
 
@@ -45,10 +45,11 @@ watch 流式响应、错误响应和多 stream 公平调度尚未全部切换到
 
 Native K 最终统计如下。
 
-- `functions=3455`
-- `obligations=15010`
-- `compiler_proved=14791`
+- `functions=3456`
+- `obligations=15011`
+- `compiler_proved=14792`
 - `smt_verified=219`
+- `cached=219`
 - `counterexamples=0`
 - `vacuous=0`
 - `weak_spec=0`
@@ -58,7 +59,7 @@ Native K 最终统计如下。
 
 ## 真实多节点 E2E
 
-`tests/run_cri_e2e.py tests/run_live_krun_e2e.sh` 使用 arm64 构建完成 3/3 轮，也使用 x86_64 构建完成 3/3 轮。两组最终日志分别保存为 `build/defect-audit/e2e-arm64-final-contract-round.log` 和 `build/defect-audit/e2e-x86-final-contract-round.log`。
+`tests/run_cri_e2e.py tests/run_live_krun_e2e.sh` 使用最新 arm64 构建完成 3/3 轮，也使用最新 x86_64 构建完成 3/3 轮。两组最终日志分别保存为 `build/defect-audit/e2e-arm64-h2-watch-flow.log` 和 `build/defect-audit/e2e-x86-h2-watch-flow.log`。
 
 两组结果都覆盖以下门禁。
 
@@ -69,6 +70,8 @@ Native K 最终统计如下。
 - CRI RunPodSandbox、CreateContainer、StartContainer 和 ContainerStatus 丢回复恢复
 - PVC、WAL crash recovery、RBAC、SSA、Webhook、snapshot restore 和清理
 - 每轮结束时零 Pod、零 container 和零 sandbox 残留
+
+Wave K 的最新日志为 `build/defect-audit/waveK-h2-watch-flow-final-arm64.log` 和 `build/defect-audit/waveK-h2-watch-flow-final-x86.log`，两个架构均为 4/4。新增 watch 小窗口回归验证了初始事件必须等待 connection 与 stream `WINDOW_UPDATE`，并验证 DATA frame 不超过 peer frame cap。
 
 一次 x86 完整套件失败在 UDP 回包处。排查发现此前失败尝试留下了 `/private/tmp/clusterip-*` 和 `/private/tmp/k3s-ent-multi-*` 的孤儿测试网关。清理明确属于测试进程，不涉及远程服务。清理后独立 probe 通过，最终 x86 3/3 通过，套件结束后没有残留 `krun` 或 `knix` 进程。arm64 完整套件曾有一次 `kill-created` 恢复时序失败，独立 `cri_reply_loss.py` 通过后重跑最终 arm64 3/3 通过。没有放宽断言、删除门禁或忽略错误。
 
@@ -86,7 +89,7 @@ Native K 最终统计如下。
 
 - 4090 远程入口继续拒绝连接，无法采样远程服务和日志
 - 72 小时浸泡尚未完成，也没有可核验的远程周期、异常和 WAL 报告
-- HTTP/2 watch 流式响应、错误响应和完整多 stream 调度还没有统一发送流控证明
+- HTTP/2 长生命周期 watch 与独立请求的完全公平时间片调度仍未闭合
 
 ## GA 结论
 

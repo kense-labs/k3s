@@ -3625,6 +3625,37 @@ fn h2_step_frame(rbuf: u8[>..]&, dt: http2_codec::HpackTable&, stbl: H2StreamTab
     return 1;
 }
 
+// Build one DATA frame from a response body. A negative result means that the
+// peer window is exhausted, zero means the body is complete, and one means a
+// frame was appended and the caller may send it.
+fn h2_build_data_frame(sid: u32, body: const u8[:], end_stream: bool,
+                       peer: const H2PeerSettings&, conn_send_window: i64&,
+                       active_send_window: i64&, body_off: i64&,
+                       out: u8[>..]&) -> i32
+    requires conn_window_in_range: conn_send_window >= 0 && conn_send_window <= 2147483647
+    requires stream_window_in_range: active_send_window >= -2147483648 && active_send_window <= 2147483647
+    requires body_offset_in_range: body_off >= 0 && body_off <= body.len
+    ensures build_result_is_bounded: result >= -1 && result <= 1
+{
+    out.clear();
+    if body_off >= body.len { return 0; }
+    if conn_send_window <= 0 || active_send_window <= 0 { return -1; }
+    let frame_cap = http2_codec::h2_frame_cap(peer.max_frame_size);
+    var chunk_len = body.len - body_off;
+    if chunk_len > frame_cap { chunk_len = frame_cap; }
+    if chunk_len > conn_send_window { chunk_len = conn_send_window; }
+    if chunk_len > active_send_window { chunk_len = active_send_window; }
+    if chunk_len <= 0 { return -1; }
+    let is_last = body_off + chunk_len >= body.len;
+    let flags = if end_stream && is_last { http2_codec::H2_FLAG_END_STREAM } else { 0 };
+    http2_codec::append_frame(out, http2_codec::H2_FRAME_DATA, flags, sid,
+                              body[body_off..body_off + chunk_len]);
+    body_off += chunk_len;
+    conn_send_window -= chunk_len;
+    active_send_window -= chunk_len;
+    return 1;
+}
+
 // Pure-K RFC 9113 HTTP/2 (`h2`) multiplexed server loop over a TLS 1.3 ALPN `h2` channel.
 async fn handle_h2_connection(fd: i64, ch: crypto_tls::Channel&, sctx: k8s_router::ServerCtx, db: kboot_orm::Db,
                               cli_cn: const u8[:], cli_org: const u8[:]) {
@@ -3641,6 +3672,9 @@ async fn handle_h2_connection(fd: i64, ch: crypto_tls::Channel&, sctx: k8s_route
     var last_sid: u32 = 0;
     var hub = kboot_realtime::WakeHub { .. };
     var metrics = kboot_config::Metrics { .. };
+    var ready_sids: u32[>..] = [];
+    var pending_sids: u32[>..] = [];
+    var goaway = false;
 
     // Read 24-byte HTTP/2 client connection preface and send server SETTINGS.
     while rbuf.len < 24 && !is_cancelled() {
@@ -3658,8 +3692,6 @@ async fn handle_h2_connection(fd: i64, ch: crypto_tls::Channel&, sctx: k8s_route
     http2_codec::append_server_settings(wbuf);
     if !(await send_tls_chunked(fd, ch, wbuf[..])) { return; }
 
-    var ready_sids: u32[>..] = [];
-    var goaway = false;
     while !is_cancelled() && !goaway {
         wbuf.clear();
         ready_sids.clear();
@@ -3669,11 +3701,17 @@ async fn handle_h2_connection(fd: i64, ch: crypto_tls::Channel&, sctx: k8s_route
                                    wbuf, ready_sids, goaway);
             if st <= 0 || goaway { break; }
         }
+        for ready_i in ready_sids.len { pending_sids.push(ready_sids[ready_i]); }
+        ready_sids.clear();
         if wbuf.len > 0 {
             if !(await send_tls_chunked(fd, ch, wbuf[..])) { return; }
         }
-        for r_i in ready_sids.len {
-            let rsid = ready_sids[r_i];
+        if pending_sids.len > 0 {
+            let rsid = pending_sids[0];
+            var pending_rest: u32[>..] = [];
+            if pending_sids.len > 1 { pending_rest.append(pending_sids[1..]); }
+            pending_sids.clear();
+            pending_sids.append(pending_rest[..]);
             let sidx = h2_find_stream(stbl, rsid);
             if sidx < 0 { continue; }
             var req = kboot_http::RequestSync { .. };
@@ -3728,9 +3766,39 @@ async fn handle_h2_connection(fd: i64, ch: crypto_tls::Channel&, sctx: k8s_route
                     if prev_w >= wlim {
                         let _ = sync::atomic_i64_fetch_add(sctx.watch_active, -1);
                         kboot_http::resp_json(resp, 429, "{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"status\":\"Failure\",\"reason\":\"TooManyRequests\",\"message\":\"concurrent watch stream quota exceeded\",\"code\":429}");
+                        active_send_sid = rsid;
+                        active_send_window = peer.initial_window_size;
+                        var err_hblock: u8[>..] = [];
+                        http2_codec::encode_response_headers(resp, err_hblock);
                         wbuf.clear();
-                        http2_codec::append_response_frames(rsid, resp, false, peer.max_frame_size, wbuf);
+                        http2_codec::append_headers_block(wbuf, rsid, err_hblock[..], false, peer.max_frame_size);
                         if !(await send_tls_chunked(fd, ch, wbuf[..])) { return; }
+                        var err_off: i64 = 0;
+                        while err_off < resp.body.len && !goaway {
+                            let err_step = h2_build_data_frame(rsid, resp.body[..], true,
+                                                               peer, conn_send_window,
+                                                               active_send_window, err_off, wbuf);
+                            if err_step == 1 {
+                                if !(await send_tls_chunked(fd, ch, wbuf[..])) { return; }
+                            } else if err_step < 0 {
+                                if !(await crypto_tls::receive_app_async(fd, ch, rbuf, 30000)) { return; }
+                                var err_ctl: u8[>..] = [];
+                                while h2_step_frame(rbuf, dt, stbl, cont_sid, last_sid, peer, cli_cn.len > 0,
+                                                    conn_send_window, active_send_sid, active_send_window,
+                                                    err_ctl, ready_sids, goaway) > 0 && !goaway {}
+                                if err_ctl.len > 0 && !(await send_tls_chunked(fd, ch, err_ctl[..])) { return; }
+                            } else { break; }
+                        }
+                        if resp.body.len == 0 && !goaway {
+                            wbuf.clear();
+                            http2_codec::append_frame(wbuf, http2_codec::H2_FRAME_DATA,
+                                                      http2_codec::H2_FLAG_END_STREAM, rsid, "");
+                            if !(await send_tls_chunked(fd, ch, wbuf[..])) { return; }
+                        }
+                        for err_i in ready_sids.len { pending_sids.push(ready_sids[err_i]); }
+                        ready_sids.clear();
+                        active_send_sid = 0;
+                        active_send_window = 0;
                         continue;
                     }
                 }
@@ -3739,43 +3807,74 @@ async fn handle_h2_connection(fd: i64, ch: crypto_tls::Channel&, sctx: k8s_route
                 wh.push(0x88); // :status 200
                 wh.push(0x0f); wh.push(0x10);
                 http2_codec::hpack_encode_raw_str(wh, "application/json");
+                active_send_sid = rsid;
+                active_send_window = peer.initial_window_size;
                 wbuf.clear();
                 http2_codec::append_frame(wbuf, http2_codec::H2_FRAME_HEADERS, http2_codec::H2_FLAG_END_HEADERS, rsid, wh[..]);
-                http2_codec::append_data_frames(wbuf, rsid, resp.body[..], false, peer.max_frame_size);
                 if !(await send_tls_chunked(fd, ch, wbuf[..])) { return; }
+                if resp.body.len > 0 {
+                    var watch_initial_off: i64 = 0;
+                    while watch_initial_off < resp.body.len && !goaway {
+                        let watch_initial_step = h2_build_data_frame(rsid, resp.body[..], false,
+                                                                     peer, conn_send_window,
+                                                                     active_send_window, watch_initial_off, wbuf);
+                        if watch_initial_step == 1 {
+                            if !(await send_tls_chunked(fd, ch, wbuf[..])) { return; }
+                        } else if watch_initial_step < 0 {
+                            if !(await crypto_tls::receive_app_async(fd, ch, rbuf, 30000)) { return; }
+                            var watch_initial_ctl: u8[>..] = [];
+                            while h2_step_frame(rbuf, dt, stbl, cont_sid, last_sid, peer, cli_cn.len > 0,
+                                                conn_send_window, active_send_sid, active_send_window,
+                                                watch_initial_ctl, ready_sids, goaway) > 0 && !goaway {}
+                            if watch_initial_ctl.len > 0 && !(await send_tls_chunked(fd, ch, watch_initial_ctl[..])) { return; }
+                        } else { break; }
+                    }
+                }
                 var ev_buf: u8[>..] = [];
                 while !is_cancelled() {
                     let pr = net::poll_read(fd, 0);
                     if pr < 0 { return; }
                     if pr > 0 {
                         if !(await crypto_tls::receive_app_async(fd, ch, rbuf, 100)) { return; }
-                        var w_ctl: u8[>..] = []; var w_rdy: u32[>..] = [];
+                        var w_ctl: u8[>..] = [];
                         while h2_step_frame(rbuf, dt, stbl, cont_sid, last_sid, peer, cli_cn.len > 0,
                                             conn_send_window, active_send_sid, active_send_window,
-                                            w_ctl, w_rdy, goaway) > 0 && !goaway {}
+                                            w_ctl, ready_sids, goaway) > 0 && !goaway {}
                         if w_ctl.len > 0 { let _ = await send_tls_chunked(fd, ch, w_ctl[..]); }
                         if goaway { break; }
                     }
                     let cont = k8s_router::poll_watch_stream(sctx, db, hub, metrics, req, true, watch, ev_buf);
                     if ev_buf.len > 0 {
-                        wbuf.clear();
-                        var eoff: i64 = 0;
-                        while eoff < ev_buf.len {
-                            var ecl = ev_buf.len - eoff;
-                            if ecl > peer.max_frame_size { ecl = peer.max_frame_size; }
-                            http2_codec::append_frame(wbuf, http2_codec::H2_FRAME_DATA, 0, rsid, ev_buf[eoff..eoff + ecl]);
-                            eoff += ecl;
+                        var watch_event_off: i64 = 0;
+                        while watch_event_off < ev_buf.len && !goaway {
+                            let watch_event_step = h2_build_data_frame(rsid, ev_buf[..], false,
+                                                                       peer, conn_send_window,
+                                                                       active_send_window, watch_event_off, wbuf);
+                            if watch_event_step == 1 {
+                                if !(await send_tls_chunked(fd, ch, wbuf[..])) { return; }
+                            } else if watch_event_step < 0 {
+                                if !(await crypto_tls::receive_app_async(fd, ch, rbuf, 30000)) { return; }
+                                var watch_event_ctl: u8[>..] = [];
+                                while h2_step_frame(rbuf, dt, stbl, cont_sid, last_sid, peer, cli_cn.len > 0,
+                                                    conn_send_window, active_send_sid, active_send_window,
+                                                    watch_event_ctl, ready_sids, goaway) > 0 && !goaway {}
+                                if watch_event_ctl.len > 0 && !(await send_tls_chunked(fd, ch, watch_event_ctl[..])) { return; }
+                            } else { break; }
                         }
-                        if !(await send_tls_chunked(fd, ch, wbuf[..])) { return; }
                     }
                     if !cont {
                         wbuf.clear();
-                        http2_codec::append_frame(wbuf, http2_codec::H2_FRAME_DATA, http2_codec::H2_FLAG_END_STREAM, rsid, "");
-                        let _ = await send_tls_chunked(fd, ch, wbuf[..]);
+                        http2_codec::append_frame(wbuf, http2_codec::H2_FRAME_DATA,
+                                                  http2_codec::H2_FLAG_END_STREAM, rsid, "");
+                        if !(await send_tls_chunked(fd, ch, wbuf[..])) { return; }
                         break;
                     }
                     let _ = await delay_ms(if ev_buf.len > 0 { 5 } else { 25 });
                 }
+                for watch_i in ready_sids.len { pending_sids.push(ready_sids[watch_i]); }
+                ready_sids.clear();
+                active_send_sid = 0;
+                active_send_window = 0;
                 continue;
             }
             while waiting && !is_cancelled() {
@@ -3825,12 +3924,13 @@ async fn handle_h2_connection(fd: i64, ch: crypto_tls::Channel&, sctx: k8s_route
                     conn_send_window -= chunk_len;
                     active_send_window -= chunk_len;
                 }
-                for deferred_i in deferred_ready.len { ready_sids.push(deferred_ready[deferred_i]); }
+                for deferred_i in deferred_ready.len { pending_sids.push(deferred_ready[deferred_i]); }
             }
             active_send_sid = 0;
             active_send_window = 0;
         }
         if goaway { break; }
+        if pending_sids.len > 0 { continue; }
         if !(await crypto_tls::receive_app_async(fd, ch, rbuf, 30000)) { break; }
     }
     let _ = crypto_tls::shutdown(fd, ch);
