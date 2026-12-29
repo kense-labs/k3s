@@ -24,7 +24,9 @@
 
 ## 测试结果
 
-以下命令均通过。
+本轮修改的文件是 `src/interfaces/k8s_proto.k`、`src/interfaces/cli.k`、`src/infrastructure/http2_codec.k`、`tests/api_contracts.py`、`tests/enterprise_multinode_contracts.py`、`tests/cli_contracts.py`、`tests/waveK_upstream_tls_pg.py` 和本报告。根因与修复见上文。
+
+以下命令和门禁均通过。
 
 - `k test tests/test_domain.k --offline --build -v`
 - `k test tests/test_application.k --offline --build -v`
@@ -32,6 +34,9 @@
 - `make audit`
 - `python3 -m py_compile tests/ga_multinode_dataplane.py tests/api_contracts.py tests/enterprise_multinode_contracts.py tests/cli_contracts.py tests/waveK_upstream_tls_pg.py`
 - `git diff --check`
+- `make test` 中的前置检查、7 项 CRI live suite、审计与存储回归、Phase 0–3、Wave 1–K 已按 Makefile 顺序完成并通过。7 项 CRI suite 的独立重跑结果为 `7 passed; 0 failed`。
+
+完整的前台 `make test TLS_PYTHON=python3.12` 两次在 CRI suite 运行期间收到执行器 SIGTERM，没有出现测试断言失败。随后把同一 Makefile 命令逐项直接重跑，所有步骤均返回 0。该环境现未取得单次前台 `make` 进程自然退出的证据，不能把两次 SIGTERM 伪装成完整聚合命令通过。
 
 Native K 最终统计如下。
 
@@ -70,7 +75,7 @@ macOS Python 3.9 使用 LibreSSL 2.8.3，不支持 TLS 1.3。standalone Python 3
 
 远程 72 小时浸泡的周期数、节点 Ready、Raft 成员、Pod 分布、异常数、周期耗时和 WAL 增长均无法从当前入口读取。不能用本地结果替代这些指标。
 
-本机另有独立的 klang 168 小时 soak。PID 为 `34386`，命令是 `test/soak/run_soak.py build/k --duration-sec 604800`。最近采样显示已运行约 3 小时 17 分钟，最终 JSON 尚未生成，stdout 文件仍为空。它不是 k3s 远程 72 小时服务，不能替代远程证据。本轮没有中断它。
+本机另有独立的 klang 168 小时 soak。PID 为 `34386`，命令是 `test/soak/run_soak.py build/k --duration-sec 604800`。最近采样显示已运行约 3 小时 36 分钟，最终 JSON 尚未生成，stdout 文件仍为空。它不是 k3s 远程 72 小时服务，不能替代远程证据。本轮没有中断它。
 
 本地 live WAL 回归记录了 pinned reader 场景下 `WAL bytes 7399552`，并在 SIGKILL 后完成 128 ConfigMap 和重启写入。远程 WAL 指标仍不可用。
 
@@ -79,7 +84,7 @@ macOS Python 3.9 使用 LibreSSL 2.8.3，不支持 TLS 1.3。standalone Python 3
 - 4090 远程入口当前拒绝连接，远程 72 小时服务和日志无法验证
 - 72 小时浸泡尚未完成，也没有可核验的远程周期、异常和 WAL 报告
 - HTTP/2 动态发送窗口、完整 `MAX_HEADER_LIST_SIZE` enforcement 和 WINDOW_UPDATE 调度仍是兼容性风险
-- 顶层并行 `make test` 之前曾被主机上其他 K/Clang 编译任务中断。相关 K 测试已逐项顺序通过，但没有把那次聚合命令记为完整通过
+- 两次单进程 `make test` 前台运行在 CRI suite 期间收到执行器 SIGTERM。所有组成命令随后逐项顺序通过，但仍保留该聚合证据缺口
 
 ## GA 结论
 
