@@ -19,7 +19,7 @@
 
 ### 其他已保留的 GA 修复
 
-`src/interfaces/cli.k` 的 HTTP/2 SETTINGS、窗口更新和响应公平性修复仍在工作树中，`tests/waveK_upstream_tls_pg.py` 覆盖小窗口、watch 初始事件、ALPN、mTLS 和 PostgreSQL wire gate。
+`src/interfaces/cli.k` 的 HTTP/2 SETTINGS、窗口更新和响应公平性修复已经闭合。`tests/waveK_upstream_tls_pg.py` 现在在长生命周期 watch 存在时同时发送 8 个 sibling stream，其中包含 7 个读取和 1 个 ConfigMap 写入，全部必须在 2 秒内完成。该 gate 同时覆盖小窗口、watch 初始事件、ALPN、mTLS 和 PostgreSQL wire。
 
 `tests/api_contracts.py` 在删除 RC 后等待异步 Pod 清理，再注册临时节点，避免把合法的 `node changed or still owns pods` 并发保护误判为测试失败。
 
@@ -40,6 +40,7 @@ worker systemd 模板继续把 `--kubelet-port` 纳入可重复部署流程。ma
 - `python3.12 -m py_compile tests/ga_multinode_dataplane.py tests/api_contracts.py tests/enterprise_multinode_contracts.py tests/waveK_upstream_tls_pg.py tests/probe_clusterip.py`
 - `bash -n tests/run_live_krun_e2e.sh`
 - `git diff --check`
+- `K3S_BIN=build/k3s KRUN_BIN=build/runtime/krun KRUN_KNIX_BIN=build/runtime/knix python3.12 -B tests/waveK_upstream_tls_pg.py`，watch fairness 8 sibling streams 通过
 
 `make test` 聚合结果为 0，锁定 K 测试 7/7、Phase 0–3 和 Wave A–K 全部通过。Wave K 的 HTTP/2、严格 mTLS 和 PostgreSQL wire gate 均为 4/4。
 
@@ -102,8 +103,7 @@ ssh: connect to host 127.0.0.1 port 2223: Connection refused
 
 - 4090 远程入口继续拒绝连接，无法采样服务和浸泡日志
 - 72 小时浸泡尚未完成，也没有远程周期、异常和 WAL 证据
-- HTTP/2 长生命周期 watch 与独立请求的完全公平时间片调度仍未闭合
 
 ## GA 结论
 
-72 小时浸泡明确未完成。远程浸泡证据尚未恢复，仍存在未闭合的 GA 阻塞项。本报告不宣称企业 GA 放行。
+72 小时浸泡明确未完成。远程浸泡证据尚未恢复，远程可达性是当前未闭合的 GA 阻塞项。本报告不宣称企业 GA 放行。
