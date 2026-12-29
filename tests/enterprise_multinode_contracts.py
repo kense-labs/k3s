@@ -2139,6 +2139,12 @@ def run_block3_raft_ha_and_crossnode_relay(tmp: Path, demo_tar: Path, tag: str):
         wait_until(lambda: api_req(f2, "GET", "/api/v1/namespaces/default/configmaps/cm-rep-fail",
                                    tok, ca_path=ca1)[0] == 200, "fallback snapshot on follower")
 
+        # The snapshot fault can trigger an election while the fallback is
+        # being observed.  Re-select the live leader before installing the
+        # SQLite trigger so the request cannot be forwarded around the fault.
+        l2, f2 = wait_until(current_pair, "one leader before raft log fault")
+        l2_dir = directories[l2]
+
         # Raft log INSERT must fail closed when SQLite reports no changed row.
         # The trigger simulates an ignored write without weakening the live gate.
         fail_log_name = "cm-raft-log-write-fail"

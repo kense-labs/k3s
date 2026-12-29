@@ -360,6 +360,79 @@ def test_wave_k():
             # ------------------------------------------------------------------
             h2_ctx = make_ssl_ctx(ca, client_crt, client_key)
             h2_ctx.set_alpn_protocols(["h2"])
+
+            # Apply a peer SETTINGS_MAX_CONCURRENT_STREAMS value and refuse a
+            # second active request instead of silently using the server default.
+            with socket.create_connection(("127.0.0.1", api_port), timeout=8.0) as limited_raw:
+                with h2_ctx.wrap_socket(limited_raw, server_hostname="127.0.0.1") as limited:
+                    limited.settimeout(8.0)
+                    limited.sendall(H2_PREFACE + h2_frame(0x4, 0, 0, struct.pack("!HI", 0x3, 1)))
+                    ft, fl, sid, _ = h2_read_frame(limited)
+                    assert ft == 0x4 and sid == 0 and (fl & 0x1) == 0
+                    limited.sendall(h2_frame(0x4, 0x1, 0, b""))
+                    limited.sendall(
+                        h2_frame(0x1, 0x05, 1, hpack_encode_req("GET", "/readyz", [("authorization", f"Bearer {tok}")])) +
+                        h2_frame(0x1, 0x05, 3, hpack_encode_req("GET", "/readyz", [("authorization", f"Bearer {tok}")]))
+                    )
+                    saw_refused = False
+                    saw_first_response = False
+                    for _ in range(8):
+                        ft, fl, sid, pl = h2_read_frame(limited)
+                        if ft == 0x3 and sid == 3:
+                            assert len(pl) == 4 and struct.unpack("!I", pl)[0] == 7
+                            saw_refused = True
+                        elif ft == 0x1 and sid == 1:
+                            saw_first_response = True
+                        if saw_refused and saw_first_response:
+                            break
+                    assert saw_refused and saw_first_response, "peer MAX_CONCURRENT_STREAMS was ignored"
+
+            # An invalid peer MAX_FRAME_SIZE must fail the connection before
+            # any request is accepted.
+            with socket.create_connection(("127.0.0.1", api_port), timeout=8.0) as bad_raw:
+                with h2_ctx.wrap_socket(bad_raw, server_hostname="127.0.0.1") as bad:
+                    bad.settimeout(8.0)
+                    bad.sendall(H2_PREFACE + h2_frame(0x4, 0, 0, struct.pack("!HI", 0x5, 1024)))
+                    ft, fl, sid, _ = h2_read_frame(bad)
+                    assert ft == 0x4 and sid == 0 and (fl & 0x1) == 0
+                    bad.sendall(h2_frame(0x4, 0x1, 0, b""))
+                    ft, _, sid, pl = h2_read_frame(bad)
+                    assert ft == 0x7 and sid == 0 and len(pl) >= 8
+                    assert struct.unpack("!I", pl[4:8])[0] == 1, "invalid SETTINGS was not rejected"
+
+            # A valid peer MAX_FRAME_SIZE is used for server DATA frames. The
+            # response is larger than the default 16 KiB frame size.
+            large_body = json.dumps({
+                "apiVersion": "v1", "kind": "ConfigMap",
+                "metadata": {"name": "h2-settings-large"},
+                "data": {"blob": "x" * 20000},
+            }).encode()
+            with socket.create_connection(("127.0.0.1", api_port), timeout=8.0) as sized_raw:
+                with h2_ctx.wrap_socket(sized_raw, server_hostname="127.0.0.1") as sized:
+                    sized.settimeout(8.0)
+                    sized.sendall(H2_PREFACE + h2_frame(0x4, 0, 0, struct.pack("!HI", 0x5, 32768)))
+                    ft, fl, sid, _ = h2_read_frame(sized)
+                    assert ft == 0x4 and sid == 0 and (fl & 0x1) == 0
+                    sized.sendall(h2_frame(0x4, 0x1, 0, b""))
+                    sized.sendall(h2_frame(0x1, 0x04, 1, hpack_encode_req(
+                        "POST", "/api/v1/namespaces/default/configmaps",
+                        [("authorization", f"Bearer {tok}"), ("content-type", "application/json")]
+                    )))
+                    sized.sendall(h2_frame(0x0, 0x00, 1, large_body[:16000]))
+                    sized.sendall(h2_frame(0x0, 0x01, 1, large_body[16000:]))
+                    max_data = 0
+                    response_body = bytearray()
+                    done = False
+                    while not done:
+                        ft, fl, sid, pl = h2_read_frame(sized)
+                        if ft == 0x0 and sid == 1:
+                            max_data = max(max_data, len(pl))
+                            response_body.extend(pl)
+                            done = (fl & 0x1) != 0
+                    assert max_data > 16384 and b"h2-settings-large" in response_body, (
+                        f"peer MAX_FRAME_SIZE was ignored: max_data={max_data}"
+                    )
+
             with socket.create_connection(("127.0.0.1", api_port), timeout=8.0) as raw_s:
                 with h2_ctx.wrap_socket(raw_s, server_hostname="127.0.0.1") as ts:
                     assert ts.selected_alpn_protocol() == "h2", f"ALPN did not negotiate h2: {ts.selected_alpn_protocol()}"

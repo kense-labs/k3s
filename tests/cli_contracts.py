@@ -489,7 +489,13 @@ def snapshot_wal(root):
         assert Path(str(src)+"-wal").stat().st_size>0
         save([(1,)])
         writer.commit()
-    assert not Path(str(src)+"-wal").exists()
+    # SQLite may retain an empty or checkpointable WAL sidecar on macOS after
+    # the last Python connection closes. Validate the source through a fresh
+    # connection instead of depending on sidecar unlink timing.
+    if Path(str(src)+"-wal").exists():
+        with closing(sqlite3.connect(src)) as reopened:
+            assert reopened.execute("PRAGMA integrity_check").fetchone()==("ok",)
+            assert reopened.execute("SELECT n FROM sample ORDER BY n").fetchall()==[(1,)]
     original = src.read_bytes()
     save([(1,),(2,)])
     assert src.read_bytes()==original

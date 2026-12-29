@@ -681,7 +681,8 @@ fn tag_seen(seen: const u32[:], cnt: i64, t: u32) -> bool {
     return false;
 }
 
-// Protobuf wire spec: repeated scalar tags use last-wins merge semantics.
+// Protobuf wire spec: repeated occurrences of a singular field use the final
+// value. Repeated and map fields are handled by decode_msg_fields separately.
 fn has_later_tag(buf: const u8[:], start_p: i64, target_tag: u32) -> bool {
     var q = start_p;
     while q < buf.len {
@@ -713,13 +714,9 @@ recursive fn decode_msg_fields(buf: const u8[:], mid: i32, out: u8[>..]&, first:
             p = np;
             continue;
         }
-        // Reject duplicate singular fields before decoding. Repeated fields
-        // and maps keep their protobuf merge semantics below.
-        if !f.rep && !is_map_kind(f.kind) {
-            if seen_cnt >= 256 || tag_seen(seen_fields[..], seen_cnt, tag) { return false; }
-            seen_fields[seen_cnt] = tag;
-            seen_cnt += 1;
-        }
+        // Singular protobuf fields use last-wins semantics for scalar values.
+        // The later-tag check below skips earlier occurrences, so a duplicate
+        // field is accepted while malformed wire data still fails closed.
         if f.kind == K_INLINE {
             if wt != krun_cri::PB_WIRE_BYTES { return false; }
             let st, ln, np, bok = krun_cri::pb_read_bytes_range(buf, next, buf.len);
@@ -860,7 +857,7 @@ fn is_k8s_protobuf(body: const u8[:]) -> bool {
     return body.len >= 4 && body[0] == 'k' && body[1] == '8' && body[2] == 's' && body[3] == 0;
 }
 
-// Kubernetes write protobufs reject duplicate singular envelope/message fields.
+// Kubernetes write protobufs reject duplicate singular envelope containers.
 // Unknown fields remain forward-compatible and are skipped by decode_msg_fields.
 fn pb_validate_unique(buf: const u8[:], wanted: u32) -> bool {
     var p: i64 = 0;
@@ -892,8 +889,11 @@ fn transcode_envelope(raw: const u8[:], out: u8[>..]&) -> bool {
     var api_ver: u8[>..] = [];
     var kind: u8[>..] = [];
     var metadata: u8[>..] = [];
+    // The runtime.Unknown envelope and its TypeMeta are singular wire
+    // containers. ObjectMeta itself may contain repeated scalar occurrences,
+    // which decode_msg_fields resolves using protobuf last-wins semantics.
     if !pb_validate_unique(payload[..], 1) || !pb_validate_unique(header[..], 1) ||
-       !api_write::pb_part(payload[..], 1, metadata) || !pb_validate_unique(metadata[..], 1) {
+       !api_write::pb_part(payload[..], 1, metadata) {
         return false;
     }
     if !api_write::pb_part(header[..], 1, api_ver) || !api_write::pb_part(header[..], 2, kind) {

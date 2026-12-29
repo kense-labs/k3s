@@ -561,17 +561,21 @@ fn append_goaway(out: u8[>..]&, last_stream_id: u32, err_code: u32) {
     append_frame(out, H2_FRAME_GOAWAY, 0, 0, pl[..]);
 }
 
-fn append_response_frames(stream_id: u32, resp: const kboot_http::ResponseSync&, suppress_body: bool, out: u8[>..]&) {
+fn append_response_frames(stream_id: u32, resp: const kboot_http::ResponseSync&, suppress_body: bool,
+                          max_frame_size: i64, out: u8[>..]&) {
     var hblock: u8[>..] = [];
     encode_response_headers(resp, hblock);
     let no_body = suppress_body || resp.body.len == 0 || resp.status == 204 || resp.status == 304;
     let hflags: u8 = if no_body { H2_FLAG_END_HEADERS | H2_FLAG_END_STREAM } else { H2_FLAG_END_HEADERS };
     append_frame(out, H2_FRAME_HEADERS, hflags, stream_id, hblock[..]);
     if no_body { return; }
+    let frame_cap = if max_frame_size >= H2_DEFAULT_MAX_FRAME_SIZE && max_frame_size <= 16777215 {
+        max_frame_size
+    } else { H2_DEFAULT_MAX_FRAME_SIZE };
     var off: i64 = 0;
     while off < resp.body.len {
         var chunk_len = resp.body.len - off;
-        if chunk_len > H2_DEFAULT_MAX_FRAME_SIZE { chunk_len = H2_DEFAULT_MAX_FRAME_SIZE; }
+        if chunk_len > frame_cap { chunk_len = frame_cap; }
         let is_last = off + chunk_len >= resp.body.len;
         let dflags: u8 = if is_last { H2_FLAG_END_STREAM } else { 0 };
         append_frame(out, H2_FRAME_DATA, dflags, stream_id, resp.body[off..off + chunk_len]);

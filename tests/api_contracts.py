@@ -102,15 +102,28 @@ def configmap_wire(api, collection):
     header = pb_field(1, meta)
     for broken in (header + b"\x12\x04x", header + b"\x20\x80", header + unknown[:-1],
                    header + b"\x7f", header + b"\x10\x01", header + header,
-                   pb_field(1, meta + b"\x5a\x02x"), pb_field(1, meta + pb_field(1,b"other")),
+                   pb_field(1, meta + b"\x5a\x02x"),
                    pb_field(1, meta + pb_field(11,b"\x0a\x02x")),
                    header + pb_field(2,b"\x0a\x01k\x12\x02x"),
                    header + pb_field(2,data + pb_field(2,b"duplicate"))):
         api.call(collection, "POST", protobuf(b"ConfigMap", broken), (422,))
         api.call(collection+"/wire", status=(404,))
+    # Singular scalar fields follow protobuf last-wins semantics.  Keep the
+    # duplicate metadata container checks above strict while accepting a
+    # repeated ObjectMeta.name and verifying the final value is persisted.
+    duplicate = api.call(collection, "POST",
+                         protobuf(b"ConfigMap", pb_field(1, meta + pb_field(1, b"other"))),
+                         (201,))
+    assert duplicate["metadata"]["name"] == "other"
+    api.call(collection+"/other", "DELETE")
     payload = pb_field(1, meta) + pb_field(2, data) + b"\x20\x01" + unknown
+    mutable = api.call(collection, "POST",
+                       protobuf(b"ConfigMap", payload + b"\x20\x00"),
+                       (201,))
+    assert mutable["metadata"]["name"] == "wire" and not mutable.get("immutable", False)
+    api.call(collection+"/wire", "DELETE")
     for wire in (protobuf(b"Secret",payload), protobuf(b"ConfigMap",header+b"\x20\x02"),
-                 protobuf(b"ConfigMap",payload+b"\x20\x00"), protobuf(b"ConfigMap",header+pb_field(3,data+pb_field(2,b"duplicate")))):
+                 protobuf(b"ConfigMap",header+pb_field(3,data+pb_field(2,b"duplicate")))):
         api.call(collection,"POST",wire,(422,))
         api.call(collection+"/wire", status=(404,))
     # ConfigMap field 3 is binaryData in the Kubernetes v1 protobuf schema.
@@ -128,9 +141,12 @@ def configmap_wire(api, collection):
     secrets = collection.rsplit("/",1)[0]+"/secrets"
     pair = pb_field(1,b"key") + pb_field(2,b"original")
     raw = header + pb_field(2,pair) + pb_field(3,b"Opaque")
-    for tail in (b"\x28\x02",pb_field(3,b"Opaque"),pb_field(4,b"\x0a\x02x")):
+    for tail in (b"\x28\x02",pb_field(4,b"\x0a\x02x")):
         api.call(secrets,"POST",protobuf(b"Secret",raw+tail),(422,))
         api.call(secrets+"/wire",status=(404,))
+    duplicate_type = api.call(secrets,"POST",protobuf(b"Secret",raw+pb_field(3,b"Opaque")),(201,))
+    assert duplicate_type["type"] == "Opaque"
+    api.call(secrets+"/wire","DELETE")
     locked = api.call(secrets,"POST",protobuf(b"Secret",raw+b"\x28\x01"),(201,))
     assert locked["immutable"] is True
     api.call(secrets+"/wire","PATCH",{"stringData":{"key":"changed"}},(422,))
@@ -142,7 +158,7 @@ def configmap_wire(api, collection):
     secret = api.call(secrets,"POST",protobuf(b"Secret",raw),(201,))
     assert {k:base64.b64decode(v) for k,v in secret["data"].items()} == {"key":b"replacement","other":b"\x01\t\n"}
     api.call(secrets+"/wire","DELETE")
-    print("  [OK] Protobuf rejects partial writes and ambiguous fields, Secret stringData overrides data")
+    print("  [OK] Protobuf rejects malformed partial writes, applies last-wins scalars, Secret stringData overrides data")
 
 
 def node_writes(api, db_path):
@@ -539,7 +555,11 @@ def pod_lifecycle(api):
     api.call(target, "DELETE", {"preconditions":{"resourceVersion":"0"}}, (409,))
     uid = pb_field(1, first["metadata"]["uid"].encode())
     api.call(target, "DELETE", protobuf(b"DeleteOptions", pb_field(2, uid)), (409,))
-    api.call(target, "DELETE", protobuf(b"DeleteOptions", pb_field(2, uid+uid)), (422,))
+    # Repeated singular message fields are valid protobuf and retain the
+    # precondition.  The stale UID therefore remains a conflict after the
+    # decoder applies the duplicate field.
+    api.call(target, "DELETE", protobuf(b"DeleteOptions", pb_field(2, uid+uid)), (409,))
+    api.call(target, "DELETE", protobuf(b"DeleteOptions", b"\x12\x01\x01"), (422,))
     api.call(target, "DELETE", {"preconditions":{"uid":False}}, (422,))
     api.call(target+"/finalize","POST",stale,(409,))
     current = api.call(target)
