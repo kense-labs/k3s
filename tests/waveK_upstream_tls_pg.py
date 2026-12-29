@@ -400,6 +400,27 @@ def test_wave_k():
                     assert ft == 0x7 and sid == 0 and len(pl) >= 8
                     assert struct.unpack("!I", pl[4:8])[0] == 1, "invalid SETTINGS was not rejected"
 
+            # SETTINGS_MAX_HEADER_LIST_SIZE must bound the decompressed RFC
+            # 7541 list size, including pseudo-header overhead.
+            with socket.create_connection(("127.0.0.1", api_port), timeout=8.0) as hdr_raw:
+                with h2_ctx.wrap_socket(hdr_raw, server_hostname="127.0.0.1") as hdr:
+                    hdr.settimeout(8.0)
+                    hdr.sendall(H2_PREFACE + h2_frame(0x4, 0, 0, struct.pack("!HI", 0x6, 64)))
+                    ft, fl, sid, _ = h2_read_frame(hdr)
+                    assert ft == 0x4 and sid == 0 and (fl & 0x1) == 0
+                    hdr.sendall(h2_frame(0x4, 0x1, 0, b""))
+                    hdr.sendall(h2_frame(0x1, 0x05, 1, hpack_encode_req(
+                        "GET", "/readyz", [("authorization", f"Bearer {tok}")]
+                    )))
+                    saw_header_limit = False
+                    for _ in range(4):
+                        ft, _, sid, pl = h2_read_frame(hdr)
+                        if ft == 0x7 and sid == 0 and len(pl) >= 8:
+                            assert struct.unpack("!I", pl[4:8])[0] == 9, "header-list overflow was not rejected"
+                            saw_header_limit = True
+                            break
+                    assert saw_header_limit, "SETTINGS_MAX_HEADER_LIST_SIZE was ignored"
+
             # A valid peer MAX_FRAME_SIZE is used for server DATA frames. The
             # response is larger than the default 16 KiB frame size.
             large_body = json.dumps({

@@ -362,13 +362,15 @@ fn is_hop_by_hop(name: const u8[:]) -> bool {
 
 // Decode an HPACK header block into pseudo-headers and HTTP/1.1-style raw_hdrs lines.
 // Strips any client-supplied X-K3s-* headers at the protocol boundary.
-fn decode_request_headers(dt: HpackTable&, hblock: const u8[:],
+fn decode_request_headers(dt: HpackTable&, hblock: const u8[:], max_header_list_size: i64,
                           method_out: u8[>..]&, target_out: u8[>..]&,
                           authority_out: u8[>..]&, hdrs_out: u8[>..]&,
                           has_auth_out: bool&) -> bool {
+    if max_header_list_size < 0 { return false; }
     method_out.clear(); target_out.clear(); authority_out.clear(); hdrs_out.clear();
     has_auth_out = false;
     var pos: i64 = 0;
+    var header_list_size: i64 = 0;
     var name_buf: u8[>..] = [];
     var val_buf: u8[>..] = [];
     var unused: u8[>..] = [];
@@ -407,6 +409,9 @@ fn decode_request_headers(dt: HpackTable&, hblock: const u8[:],
         }
         if !emit { continue; }
         if name_buf.len == 0 { return false; }
+        let header_cost = name_buf.len + val_buf.len + 32;
+        if header_cost < 0 || header_list_size > max_header_list_size - header_cost { return false; }
+        header_list_size += header_cost;
         if name_buf[0] == ':' {
             if seen_regular { return false; }
             if name_buf[..] == ":method" {
@@ -561,26 +566,60 @@ fn append_goaway(out: u8[>..]&, last_stream_id: u32, err_code: u32) {
     append_frame(out, H2_FRAME_GOAWAY, 0, 0, pl[..]);
 }
 
+fn h2_frame_cap(max_frame_size: i64) -> i64 {
+    if max_frame_size >= H2_DEFAULT_MAX_FRAME_SIZE && max_frame_size <= 16777215 {
+        return max_frame_size;
+    }
+    return H2_DEFAULT_MAX_FRAME_SIZE;
+}
+
+fn append_headers_block(out: u8[>..]&, stream_id: u32, hblock: const u8[:], end_stream: bool, max_frame_size: i64) {
+    let frame_cap = h2_frame_cap(max_frame_size);
+    if hblock.len <= frame_cap {
+        let flags = H2_FLAG_END_HEADERS | (if end_stream { H2_FLAG_END_STREAM } else { 0 });
+        append_frame(out, H2_FRAME_HEADERS, flags, stream_id, hblock);
+        return;
+    }
+    var off: i64 = 0;
+    var first = true;
+    while off < hblock.len {
+        var chunk_len = hblock.len - off;
+        if chunk_len > frame_cap { chunk_len = frame_cap; }
+        let is_last = off + chunk_len >= hblock.len;
+        if first {
+            let flags = if end_stream { H2_FLAG_END_STREAM } else { 0 };
+            append_frame(out, H2_FRAME_HEADERS, flags, stream_id, hblock[off..off + chunk_len]);
+            first = false;
+        } else {
+            let flags = if is_last { H2_FLAG_END_HEADERS } else { 0 };
+            append_frame(out, H2_FRAME_CONTINUATION, flags, stream_id, hblock[off..off + chunk_len]);
+        }
+        off += chunk_len;
+    }
+}
+
+fn append_data_frames(out: u8[>..]&, stream_id: u32, body: const u8[:], end_stream: bool, max_frame_size: i64) {
+    if body.len == 0 { return; }
+    let frame_cap = h2_frame_cap(max_frame_size);
+    var off: i64 = 0;
+    while off < body.len {
+        var chunk_len = body.len - off;
+        if chunk_len > frame_cap { chunk_len = frame_cap; }
+        let is_last = off + chunk_len >= body.len;
+        let flags = if end_stream && is_last { H2_FLAG_END_STREAM } else { 0 };
+        append_frame(out, H2_FRAME_DATA, flags, stream_id, body[off..off + chunk_len]);
+        off += chunk_len;
+    }
+}
+
 fn append_response_frames(stream_id: u32, resp: const kboot_http::ResponseSync&, suppress_body: bool,
                           max_frame_size: i64, out: u8[>..]&) {
     var hblock: u8[>..] = [];
     encode_response_headers(resp, hblock);
     let no_body = suppress_body || resp.body.len == 0 || resp.status == 204 || resp.status == 304;
-    let hflags: u8 = if no_body { H2_FLAG_END_HEADERS | H2_FLAG_END_STREAM } else { H2_FLAG_END_HEADERS };
-    append_frame(out, H2_FRAME_HEADERS, hflags, stream_id, hblock[..]);
+    append_headers_block(out, stream_id, hblock[..], no_body, max_frame_size);
     if no_body { return; }
-    let frame_cap = if max_frame_size >= H2_DEFAULT_MAX_FRAME_SIZE && max_frame_size <= 16777215 {
-        max_frame_size
-    } else { H2_DEFAULT_MAX_FRAME_SIZE };
-    var off: i64 = 0;
-    while off < resp.body.len {
-        var chunk_len = resp.body.len - off;
-        if chunk_len > frame_cap { chunk_len = frame_cap; }
-        let is_last = off + chunk_len >= resp.body.len;
-        let dflags: u8 = if is_last { H2_FLAG_END_STREAM } else { 0 };
-        append_frame(out, H2_FRAME_DATA, dflags, stream_id, resp.body[off..off + chunk_len]);
-        off += chunk_len;
-    }
+    append_data_frames(out, stream_id, resp.body[..], true, max_frame_size);
 }
 
 fn read_u24_be(b: const u8[:], off: i64) -> i64 {

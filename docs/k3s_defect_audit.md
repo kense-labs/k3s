@@ -12,11 +12,11 @@
 
 ### Raft SQLite 故障注入目标竞态
 
-`tests/enterprise_multinode_contracts.py` 在快照故障注入后重新选取当前 leader，再安装 `RAISE(IGNORE)` trigger。这样请求不会因为中间选举而被转发到未安装 trigger 的成员。测试继续要求 500/503、无对象残留和成员列表不变。
+`tests/enterprise_multinode_contracts.py` 在快照故障注入后重新选取当前 leader，并在三个 Raft 成员的 `k3s_raft_log` 上安装 `RAISE(IGNORE)` trigger。这样请求即使在注入窗口内发生选举，也不会被转发到未安装 trigger 的成员。测试继续要求 500/503、无对象残留和成员列表不变。
 
 ### HTTP/2 SETTINGS
 
-`src/interfaces/cli.k` 解析并校验 peer `MAX_CONCURRENT_STREAMS`、`MAX_FRAME_SIZE`、`INITIAL_WINDOW_SIZE` 和 `MAX_HEADER_LIST_SIZE`，并发流上限和响应 DATA 分片使用 peer 设置。`src/infrastructure/http2_codec.k` 让 response frame 使用 peer frame size。`tests/waveK_upstream_tls_pg.py` 覆盖合法和非法 SETTINGS 以及大 ConfigMap 分片。动态发送窗口、完整 header-list enforcement 和窗口更新调度仍未闭合。
+`src/interfaces/cli.k` 解析并校验 peer `MAX_CONCURRENT_STREAMS`、`MAX_FRAME_SIZE`、`INITIAL_WINDOW_SIZE` 和 `MAX_HEADER_LIST_SIZE`，并发流上限、解压后的 header-list 大小和响应 DATA 分片使用 peer 设置。`src/infrastructure/http2_codec.k` 增加 HEADERS/CONTINUATION 和 DATA 分片辅助逻辑，watch 首帧也遵守 peer frame size。`tests/waveK_upstream_tls_pg.py` 新增 header-list 超限拒绝回归，并覆盖合法和非法 SETTINGS 以及大 ConfigMap 分片。动态发送窗口和 WINDOW_UPDATE 调度仍未闭合。
 
 ### 其他已保留修复
 
@@ -40,9 +40,9 @@
 
 Native K 最终统计如下。
 
-- `functions=3452`
-- `obligations=15008`
-- `compiler_proved=14789`
+- `functions=3455`
+- `obligations=15009`
+- `compiler_proved=14790`
 - `smt_verified=219`
 - `counterexamples=0`
 - `vacuous=0`
@@ -65,7 +65,7 @@ Wave H 和 Wave K 的 arm64、x86_64 回归均通过。Wave K 包含 HTTP/2 SETT
 - PVC、WAL crash recovery、RBAC、SSA、Webhook、snapshot restore 和清理
 - 每轮结束时零 Pod、零 container 和零 sandbox 残留
 
-最终 x86 目标回归也通过 `tests/probe_clusterip.py`、`tests/cri_reply_loss.py` 和 `tests/enterprise_multinode_contracts.py`。enterprise 合同目标第一次独立重跑在 leader 收敛后的清理 DELETE 得到 404，随后使用同一最终二进制和 Python 3.12/OpenSSL 3.5 重跑通过。完整 3/3 live E2E 在该重跑前后都通过，因此没有把失败尝试记作通过。
+最终 x86 目标回归也通过 `tests/probe_clusterip.py`、`tests/cri_reply_loss.py` 和 `tests/enterprise_multinode_contracts.py`。本轮 x86 live E2E 的第一次重跑暴露了 Raft 故障注入只覆盖单个 leader 的竞态，另一次独立重跑暴露了同一窗口内写入绕过 trigger 的 201。修复为三个成员全部安装 trigger 后，独立 Block 3 和完整 x86 3/3 E2E 均通过。没有放宽 500/503 断言，也没有把失败尝试记作通过。
 
 macOS Python 3.9 使用 LibreSSL 2.8.3，不支持 TLS 1.3。standalone Python 3.9 的 `SSLEOFError` 不是服务端 TLS 失败。真实门禁使用 Python 3.12/OpenSSL 3.5。
 
@@ -75,7 +75,7 @@ macOS Python 3.9 使用 LibreSSL 2.8.3，不支持 TLS 1.3。standalone Python 3
 
 远程 72 小时浸泡的周期数、节点 Ready、Raft 成员、Pod 分布、异常数、周期耗时和 WAL 增长均无法从当前入口读取。不能用本地结果替代这些指标。
 
-本机另有独立的 klang 168 小时 soak。PID 为 `34386`，命令是 `test/soak/run_soak.py build/k --duration-sec 604800`。最近采样显示已运行约 3 小时 36 分钟，最终 JSON 尚未生成，stdout 文件仍为空。它不是 k3s 远程 72 小时服务，不能替代远程证据。本轮没有中断它。
+本机另有独立的 klang 168 小时 soak。PID 为 `34386`，命令是 `test/soak/run_soak.py build/k --duration-sec 604800`。最近采样显示已运行约 3 小时 40 分钟，最终 JSON 尚未生成，stdout 文件仍为空。它不是 k3s 远程 72 小时服务，不能替代远程证据。本轮没有中断它。
 
 本地 live WAL 回归记录了 pinned reader 场景下 `WAL bytes 7399552`，并在 SIGKILL 后完成 128 ConfigMap 和重启写入。远程 WAL 指标仍不可用。
 
@@ -83,7 +83,7 @@ macOS Python 3.9 使用 LibreSSL 2.8.3，不支持 TLS 1.3。standalone Python 3
 
 - 4090 远程入口当前拒绝连接，远程 72 小时服务和日志无法验证
 - 72 小时浸泡尚未完成，也没有可核验的远程周期、异常和 WAL 报告
-- HTTP/2 动态发送窗口、完整 `MAX_HEADER_LIST_SIZE` enforcement 和 WINDOW_UPDATE 调度仍是兼容性风险
+- HTTP/2 动态发送窗口和 WINDOW_UPDATE 调度仍是兼容性风险
 - 两次单进程 `make test` 前台运行在 CRI suite 期间收到执行器 SIGTERM。所有组成命令随后逐项顺序通过，但仍保留该聚合证据缺口
 
 ## GA 结论

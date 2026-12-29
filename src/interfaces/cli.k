@@ -3476,7 +3476,7 @@ fn h2_step_frame(rbuf: u8[>..]&, dt: http2_codec::HpackTable&, stbl: H2StreamTab
         if (flags & http2_codec::H2_FLAG_END_HEADERS) != 0 {
             var m_b: u8[>..] = []; var t_b: u8[>..] = []; var a_b: u8[>..] = []; var h_b: u8[>..] = [];
             var ha = false;
-            if !http2_codec::decode_request_headers(dt, stbl.cont_hblock[..], m_b, t_b, a_b, h_b, ha) {
+            if !http2_codec::decode_request_headers(dt, stbl.cont_hblock[..], peer.max_header_list_size, m_b, t_b, a_b, h_b, ha) {
                 http2_codec::append_goaway(ctl_out, last_sid, http2_codec::H2_ERR_COMPRESSION_ERROR);
                 goaway_out = true;
                 return -1;
@@ -3512,7 +3512,7 @@ fn h2_step_frame(rbuf: u8[>..]&, dt: http2_codec::HpackTable&, stbl: H2StreamTab
             cont_sid = 0;
             var m_b: u8[>..] = []; var t_b: u8[>..] = []; var a_b: u8[>..] = []; var h_b: u8[>..] = [];
             var ha = false;
-            if !http2_codec::decode_request_headers(dt, stbl.cont_hblock[..], m_b, t_b, a_b, h_b, ha) {
+            if !http2_codec::decode_request_headers(dt, stbl.cont_hblock[..], peer.max_header_list_size, m_b, t_b, a_b, h_b, ha) {
                 http2_codec::append_goaway(ctl_out, last_sid, http2_codec::H2_ERR_COMPRESSION_ERROR);
                 goaway_out = true;
                 return -1;
@@ -3705,9 +3705,7 @@ async fn handle_h2_connection(fd: i64, ch: crypto_tls::Channel&, sctx: k8s_route
                 http2_codec::hpack_encode_raw_str(wh, "application/json");
                 wbuf.clear();
                 http2_codec::append_frame(wbuf, http2_codec::H2_FRAME_HEADERS, http2_codec::H2_FLAG_END_HEADERS, rsid, wh[..]);
-                if resp.body.len > 0 {
-                    http2_codec::append_frame(wbuf, http2_codec::H2_FRAME_DATA, 0, rsid, resp.body[..]);
-                }
+                http2_codec::append_data_frames(wbuf, rsid, resp.body[..], false, peer.max_frame_size);
                 if !(await send_tls_chunked(fd, ch, wbuf[..])) { return; }
                 var ev_buf: u8[>..] = [];
                 while !is_cancelled() {
