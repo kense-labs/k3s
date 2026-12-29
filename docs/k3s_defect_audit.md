@@ -41,6 +41,7 @@ worker systemd 模板继续把 `--kubelet-port` 纳入可重复部署流程。ma
 - `bash -n tests/run_live_krun_e2e.sh`
 - `git diff --check`
 - `K3S_BIN=build/k3s KRUN_BIN=build/runtime/krun KRUN_KNIX_BIN=build/runtime/knix python3.12 -B tests/waveK_upstream_tls_pg.py`，watch fairness 8 sibling streams 通过
+- `make TLS_PYTHON=python3.12 test`，追加 gate 日志为 `build/defect-audit/make-test-fairness-batch.log`
 
 `make test` 聚合结果为 0，锁定 K 测试 7/7、Phase 0–3 和 Wave A–K 全部通过。Wave K 的 HTTP/2、严格 mTLS 和 PostgreSQL wire gate 均为 4/4。
 
@@ -81,7 +82,7 @@ Native K 最终统计来自 `build/defect-audit/k-verify-udp-fresh.log`。
 
 ## 远程拓扑和浸泡
 
-远程基线仍是 3 个 control-plane 加 1 个 worker，入口是 SSH 主机 `4090`。UU 客户端已按用户授权重启，但当前检查仍返回以下结果。
+远程基线仍是 3 个 control-plane 加 1 个 worker，入口是 SSH 主机 `4090`。UU 客户端本轮再次按用户授权退出并重新打开，但当前检查仍返回以下结果。
 
 ```
 ssh -o ConnectTimeout=5 4090 ...
