@@ -604,7 +604,7 @@ def raft_quorum_safety():
         return channel::try_send<ConfirmedRound>(g_round,proof) == 1;
     """)
     require(raft, """
-        if raft_ctx::covered_by_round(ticket,prior.through,m.term,prior.meta.term,
+        if !send_snap && raft_ctx::covered_by_round(ticket,prior.through,m.term,prior.meta.term,
              m.commit_index,prior.meta.commit_index,same_group,send_snap,prior.sent_image) {
             return channel::try_send<ConfirmedRound>(g_round,prior) == 1;
         }

@@ -37,6 +37,7 @@ worker systemd 模板继续把 `--kubelet-port` 纳入可重复部署流程。ma
 - `k test tests/test_application.k --offline --build -v`
 - `k verify main.k --solver builtin --stats`
 - `make TLS_PYTHON=python3.12 test`
+- `make verify`，15 个 TLA+ 规格、56/56 不变量、0 escape hatch，10 个 Native/TLC 状态计数一致
 - `python3.12 -m py_compile tests/ga_multinode_dataplane.py tests/api_contracts.py tests/enterprise_multinode_contracts.py tests/waveK_upstream_tls_pg.py tests/probe_clusterip.py`
 - `bash -n tests/run_live_krun_e2e.sh`
 - `git diff --check`
@@ -59,7 +60,7 @@ Native K 最终统计来自 `build/defect-audit/k-verify-udp-fresh.log`。
 - `failed=0`
 - `assumed_ffi=151`
 
-新增的 `overlay_udp_job_is_fresh` 具有 `requires` 和 `ensures`，证明没有 counterexample、unknown 或 failed obligation。
+新增的 `overlay_udp_job_is_fresh` 具有 `requires` 和 `ensures`，证明没有 counterexample、unknown 或 failed obligation。`tests/verify_api.py` 同步检查 Raft `!send_snap` 保护条件，避免证明入口落后于生产安全逻辑。
 
 ## 真实多节点 E2E
 
