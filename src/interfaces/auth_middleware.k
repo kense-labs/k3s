@@ -44,9 +44,22 @@ fn is_bootstrap_token_part(s: const u8[:]) -> bool {
     return true;
 }
 
+fn calendar_day_valid(month: i64, day: i64, leap: bool) -> bool
+    ensures valid_day_bounds: !result || (day >= 1 && day <= 31)
+{
+    if month < 1 || month > 12 || day < 1 { return false; }
+    let max_day = if month == 2 { if leap { 29 } else { 28 } }
+        else if month == 4 || month == 6 || month == 9 || month == 11 { 30 }
+        else { 31 };
+    return day <= max_day;
+}
+
 fn parse_rfc3339_utc_sec(ts: const u8[:], out_sec: i64&) -> bool {
-    // Expect YYYY-MM-DDTHH:MM:SSZ (minimum 20 chars)
-    if ts.len < 20 || ts[4] != '-' || ts[7] != '-' || (ts[10] != 'T' && ts[10] != 't') || ts[13] != ':' || ts[16] != ':' { return false; }
+    // Bootstrap Secret expiration is stored in the canonical UTC form
+    // YYYY-MM-DDTHH:MM:SSZ. Reject extra suffixes instead of silently
+    // accepting malformed dates with an ignored timezone or fractional tail.
+    out_sec = 0;
+    if ts.len != 20 || ts[4] != '-' || ts[7] != '-' || (ts[10] != 'T' && ts[10] != 't') || ts[13] != ':' || ts[16] != ':' || (ts[19] != 'Z' && ts[19] != 'z') { return false; }
     let yr, ok1 = parse_int(ts[0..4]);
     let mo, ok2 = parse_int(ts[5..7]);
     let dy, ok3 = parse_int(ts[8..10]);
@@ -63,6 +76,7 @@ fn parse_rfc3339_utc_sec(ts: const u8[:], out_sec: i64&) -> bool {
     }
     let mdays: i64[12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
     let cur_leap = (yr % 4 == 0 && (yr % 100 != 0 || yr % 400 == 0));
+    if !calendar_day_valid(mo, dy, cur_leap) { return false; }
     for m in 1..mo {
         days += mdays[m - 1];
         if m == 2 && cur_leap { days += 1; }

@@ -3241,6 +3241,14 @@ struct H2DataChunk {
     len: i64 = 0,
 }
 
+let H2_MAX_CONNECTION_BODY: i64 = 67108864;
+
+fn h2_client_stream_id_valid(last_sid: u32, sid: u32) -> bool
+    ensures exact: result == (sid > last_sid && (sid & 1) == 1)
+{
+    return sid > last_sid && (sid & 1) == 1;
+}
+
 root struct H2StreamTable {
     items: H2StreamMeta[>..] = [],
     hdr_arena: u8[>..<] = [],
@@ -3379,7 +3387,10 @@ fn h2_step_frame(rbuf: u8[>..]&, dt: http2_codec::HpackTable&, stbl: H2StreamTab
         return 1;
     }
     if ftype == http2_codec::H2_FRAME_HEADERS {
-        if sid == 0 || (sid & 1) == 0 {
+        // Client-initiated stream IDs are strictly increasing and odd. Reusing
+        // an already closed ID would otherwise create a second request on a
+        // stream the peer has already retired.
+        if !h2_client_stream_id_valid(last_sid, sid) {
             http2_codec::append_goaway(ctl_out, last_sid, http2_codec::H2_ERR_PROTOCOL_ERROR);
             goaway_out = true;
             return -1;
@@ -3517,6 +3528,13 @@ fn h2_step_frame(rbuf: u8[>..]&, dt: http2_codec::HpackTable&, stbl: H2StreamTab
             var r413 = kboot_http::ResponseSync { .. };
             kboot_http::resp_json(r413, 413, "{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"status\":\"Failure\",\"reason\":\"RequestEntityTooLarge\",\"code\":413}");
             http2_codec::append_response_frames(sid, r413, false, ctl_out);
+            h2_remove_stream(stbl, idx);
+            return 1;
+        }
+        if stbl.body_arena.len + dslice.len > H2_MAX_CONNECTION_BODY {
+            var r413_total = kboot_http::ResponseSync { .. };
+            kboot_http::resp_json(r413_total, 413, "{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"status\":\"Failure\",\"reason\":\"RequestEntityTooLarge\",\"message\":\"connection request body budget exceeded\",\"code\":413}");
+            http2_codec::append_response_frames(sid, r413_total, false, ctl_out);
             h2_remove_stream(stbl, idx);
             return 1;
         }
@@ -4875,6 +4893,18 @@ fn detect_node_ip6(ip: const u8[:], address: u8[>..]&) -> bool {
     return false;
 }
 
+fn is_loopback_address(addr: const u8[:]) -> bool {
+    if addr == "localhost" || addr == "::1" { return true; }
+    var octets: u8[4] = [0; 4];
+    return tls_pki::parse_ipv4(addr, octets[..]) && octets[0] == 127;
+}
+
+fn plaintext_bind_allowed(plaintext_enabled: bool, is_loopback: bool) -> bool
+    ensures exact: result == (!plaintext_enabled || is_loopback)
+{
+    return !plaintext_enabled || is_loopback;
+}
+
 fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocation&) -> i64 {
     let audit_log = cli_get(app, inv, F_AUDIT_LOG);
     if !cluster_ctx::valid_audit_path(kcli::resolved_count(inv,F_AUDIT_LOG) > 0,audit_log.len) {
@@ -5011,6 +5041,13 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
         bind_addr_buf.append(cli_get(app, inv, F_BIND_ADDR));
     }
     let bind_addr = bind_addr_buf[..];
+    // Plain HTTP is a local-only escape hatch. Reject configurations that
+    // would expose either the explicit `--port` listener or `--disable-tls`
+    // fallback on a non-loopback interface.
+    if !plaintext_bind_allowed(http_port > 0 || disable_tls, is_loopback_address(bind_addr)) {
+        write_stderr("fatal: plaintext HTTP requires a loopback --bind-address\n");
+        return kcli::EXIT_USAGE;
+    }
 
     let cli_ip = cli_get(app, inv, F_NODE_IP);
     var configured_ip: u8[>..] = [];

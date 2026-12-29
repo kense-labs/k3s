@@ -41,9 +41,11 @@ def wait_until(fn, timeout=15.0, interval=0.15, desc="condition"):
     raise AssertionError(f"Timed out waiting for {desc} (last={last!r})")
 
 
-def make_ssl_ctx(ca_path):
+def make_ssl_ctx(ca_path, cert_path=None, key_path=None):
     ctx = ssl.create_default_context(cafile=str(ca_path))
     ctx.check_hostname = False
+    if cert_path is not None and key_path is not None:
+        ctx.load_cert_chain(certfile=str(cert_path), keyfile=str(key_path))
     return ctx
 
 
@@ -321,15 +323,17 @@ def test_wave_k():
         try:
             ca = dd / "tls" / "server-ca.crt"
             ca_key = dd / "tls" / "server-ca.key"
+            client_crt = dd / "tls" / "client-admin.crt"
+            client_key = dd / "tls" / "client-admin.key"
             wait_until(lambda: ca.exists() and ca.stat().st_size > 0, timeout=15.0, desc="server-ca.crt")
-            ctx = make_ssl_ctx(ca)
+            ctx = make_ssl_ctx(ca, client_crt, client_key)
             wait_until(lambda: api_json(ctx, api_port, tok, "GET", "/readyz")[0] == 200, timeout=15.0, desc="/readyz")
 
             # ------------------------------------------------------------------
             # 1. Live curl --http2 (real nghttp2 + RFC 7541 Huffman HPACK)
             # ------------------------------------------------------------------
             r_curl = subprocess.run(
-                ["curl", "--http2", "-sS", "-i", "--cacert", str(ca),
+                ["curl", "--http2", "-sS", "-i", "--cacert", str(ca), "--cert", str(client_crt), "--key", str(client_key),
                  "-H", f"Authorization: Bearer {tok}",
                  f"https://127.0.0.1:{api_port}/readyz"],
                 capture_output=True, text=True, timeout=10,
@@ -338,7 +342,7 @@ def test_wave_k():
             assert "HTTP/2 200" in r_curl.stdout and "ok" in r_curl.stdout, f"Expected HTTP/2 200 ok, got: {r_curl.stdout!r}"
 
             r_post = subprocess.run(
-                ["curl", "--http2", "-sS", "-i", "--cacert", str(ca),
+                ["curl", "--http2", "-sS", "-i", "--cacert", str(ca), "--cert", str(client_crt), "--key", str(client_key),
                  "-H", f"Authorization: Bearer {tok}",
                  "-H", "Content-Type: application/json",
                  "-X", "POST",
@@ -354,7 +358,7 @@ def test_wave_k():
             # ------------------------------------------------------------------
             # 2. Raw TLS 1.3 ALPN h2 + Concurrent Multiplexed Streams (1, 3, 5) + PING + Security
             # ------------------------------------------------------------------
-            h2_ctx = make_ssl_ctx(ca)
+            h2_ctx = make_ssl_ctx(ca, client_crt, client_key)
             h2_ctx.set_alpn_protocols(["h2"])
             with socket.create_connection(("127.0.0.1", api_port), timeout=8.0) as raw_s:
                 with h2_ctx.wrap_socket(raw_s, server_hostname="127.0.0.1") as ts:
@@ -374,7 +378,8 @@ def test_wave_k():
                     # Stream 1: GET /readyz (END_STREAM)
                     # Stream 3: POST ConfigMap h2-mux-a (HEADERS, then DATA interleaved!)
                     # Stream 5: POST ConfigMap h2-mux-b (HEADERS, then DATA interleaved!)
-                    # Stream 7: Spoofed X-K3s-Client-CN without token -> must return 401!
+                    # Stream 7: A client-supplied X-K3s-Client-CN cannot replace the
+                    # verified mTLS identity on this authenticated TLS connection.
                     body_a = json.dumps({"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "h2-mux-a"}, "data": {"s": "3"}}).encode()
                     body_b = json.dumps({"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "h2-mux-b"}, "data": {"s": "5"}}).encode()
                     auth_h = [("authorization", f"Bearer {tok}"), ("content-type", "application/json")]
@@ -410,8 +415,21 @@ def test_wave_k():
                     assert res_status[1] == 200 and b"ok" in res_body[1], f"stream 1 failed: {res_status[1]} {res_body[1]!r}"
                     assert res_status[3] == 201 and b"h2-mux-a" in res_body[3], f"stream 3 failed: {res_status[3]} {res_body[3]!r}"
                     assert res_status[5] == 201 and b"h2-mux-b" in res_body[5], f"stream 5 failed: {res_status[5]} {res_body[5]!r}"
-                    assert res_status[7] == 401, f"stream 7 spoofed X-K3s-Client-CN must be 401, got {res_status[7]}"
+                    assert res_status[7] == 200, f"stream 7 verified mTLS identity failed: {res_status[7]}"
                     ts.sendall(h2_frame(0x7, 0, 0, struct.pack("!II", 7, 0)))  # GOAWAY
+
+            # The same untrusted header on the loopback plaintext listener must
+            # never authenticate a request by itself.
+            plain = http.client.HTTPConnection("127.0.0.1", http_port, timeout=5)
+            try:
+                plain.request("GET", "/api/v1/namespaces", headers={"X-K3s-Client-CN": "system:admin"})
+                plain_resp = plain.getresponse()
+                plain_resp.read()
+                assert plain_resp.status == 401, (
+                    f"plaintext spoofed X-K3s-Client-CN must be 401, got {plain_resp.status}"
+                )
+            finally:
+                plain.close()
 
             # Verify both multiplexed ConfigMaps persisted in datastore
             for nm in ("h2-mux-a", "h2-mux-b", "h2-curl-cm"):

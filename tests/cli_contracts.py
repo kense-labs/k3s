@@ -365,6 +365,10 @@ def startup_failures(root):
         run(root,*args,"--https-listen-port",port,error="failed binding pure-K TLS")
         run(root,*args,"--disable-tls","--port",port,error="failed binding HTTP port")
         run(root,*args,"--disable-tls","--port",free,"--dns-port",port,error="failed binding UDP/TCP DNS")
+    unsafe_bind = ("server","--data-dir",root,"--bind-address","0.0.0.0",
+                   "--container-runtime-endpoint",root/"absent.sock")
+    run(root,*unsafe_bind,"--disable-tls",error="plaintext HTTP requires a loopback")
+    run(root,*unsafe_bind,"--port","18080",error="plaintext HTTP requires a loopback")
     # These cases must reach node settings even on a host already serving 6443.
     args += ("--https-listen-port", "0")
     run(root,*args,"--node-label","k3s.io/runtime=other",error="invalid node labels")

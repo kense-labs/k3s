@@ -440,6 +440,27 @@ fn main() {
     let bt_bad = auth_middleware::authenticate_full(db, bt_bad_req, "admin-secret", "jwt-secret", "tls-secret", 1700000000);
     assert(!bt_bad.authenticated);
 
+    // Bootstrap-token expiration must reject impossible calendar dates and
+    // non-canonical timestamp suffixes instead of silently accepting them.
+    var bt_exp_sec = config_ctx::SecretAggregate { .. };
+    let bt_exp_plain = "{\"token-id\":\"074002\",\"token-secret\":\"abcdef1234567890\",\"usage-bootstrap-authentication\":\"true\",\"expiration\":\"2024-04-31T00:00:00Z\"}";
+    assert(!kboot_ddd::is_err(apiserver_service::cmd_write_secret(db, hub, "kube-system", "bootstrap-token-074002", "bootstrap.kubernetes.io/token", bt_exp_plain, corr, bt_exp_sec)));
+    var bt_exp_raw: u8[>..] = [];
+    bt_exp_raw.append("GET /api/v1/nodes HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer 074002.abcdef1234567890\r\n\r\n");
+    var bt_exp_req = kboot_http::RequestSync { .. };
+    assert(net_services::try_parse_http_request(bt_exp_raw, bt_exp_req, "", "", "", bt_close) > 0);
+    let bt_exp_id = auth_middleware::authenticate_full(db, bt_exp_req, "admin-secret", "jwt-secret", "tls-secret", 1700000000);
+    assert(!bt_exp_id.authenticated);
+
+    let bt_suffix_plain = "{\"token-id\":\"074003\",\"token-secret\":\"abcdef1234567890\",\"usage-bootstrap-authentication\":\"true\",\"expiration\":\"2099-01-01T00:00:00Z+00:00\"}";
+    assert(!kboot_ddd::is_err(apiserver_service::cmd_write_secret(db, hub, "kube-system", "bootstrap-token-074003", "bootstrap.kubernetes.io/token", bt_suffix_plain, corr, bt_exp_sec)));
+    var bt_suffix_raw: u8[>..] = [];
+    bt_suffix_raw.append("GET /api/v1/nodes HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer 074003.abcdef1234567890\r\n\r\n");
+    var bt_suffix_req = kboot_http::RequestSync { .. };
+    assert(net_services::try_parse_http_request(bt_suffix_raw, bt_suffix_req, "", "", "", bt_close) > 0);
+    let bt_suffix_id = auth_middleware::authenticate_full(db, bt_suffix_req, "admin-secret", "jwt-secret", "tls-secret", 1700000000);
+    assert(!bt_suffix_id.authenticated);
+
     // 11l. Pure-K RFC 1952 Gzip Compress/Decompress + CRC tamper rejection + AWS SigV4
     var sample_snap: u8[>..] = [];
     sample_snap.append("SQLite format 3\0");
