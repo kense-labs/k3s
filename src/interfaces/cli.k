@@ -3657,6 +3657,12 @@ fn h2_build_data_frame(sid: u32, body: const u8[:], end_stream: bool,
 }
 
 // Pure-K RFC 9113 HTTP/2 (`h2`) multiplexed server loop over a TLS 1.3 ALPN `h2` channel.
+fn h2_should_forward_raft_request(raft_enabled: bool, request_needs_forward: bool) -> bool
+    ensures exact: result == (raft_enabled && request_needs_forward)
+{
+    return raft_enabled && request_needs_forward;
+}
+
 async fn handle_h2_connection(fd: i64, ch: crypto_tls::Channel&, sctx: k8s_router::ServerCtx, db: kboot_orm::Db,
                               cli_cn: const u8[:], cli_org: const u8[:]) {
     var rbuf: u8[>..] = [];
@@ -3737,17 +3743,39 @@ async fn handle_h2_connection(fd: i64, ch: crypto_tls::Channel&, sctx: k8s_route
                 !raft_read_only_endpoint(req.path[..]);
             let is_lin_read = sctx.raft_enabled && (req.method[..] == "GET" || req.method[..] == "HEAD") &&
                 (starts_with(req.path[..], "/api/") || starts_with(req.path[..], "/apis/")) &&
-                !starts_with(req.path[..], "/_k3s/raft/");
-            var allowed = true;
-            if raft_write {
+                !starts_with(req.path[..], "/_k3s/raft/") &&
+                find(req.query[..], "watch=true") < 0 && find(req.query[..], "watch=1") < 0 &&
+                find(req.query[..], "resourceVersion=0") < 0 && !ends_with(req.path[..], "/log") &&
+                !ends_with(req.path[..], "/proxy");
+            // HTTP/2 clients, including kubectl, use the same follower-to-leader
+            // forwarding path as HTTP/1.1. A follower must never run the leader's
+            // pre-write quorum probe locally because it has no replication role.
+            var fwd_state: i32 = 0;
+            if h2_should_forward_raft_request(sctx.raft_enabled,
+                                              (req.method[..] != "GET" && req.method[..] != "HEAD" && req.method[..] != "OPTIONS") || is_lin_read) {
+                let fch = channel::open_bytes(2, 4194304);
+                defer channel::release(fch);
+                var ftid: i64 = -1;
+                fwd_state = raft_cluster::start_forward_mutation(sctx.data_dir[..], sctx.ca_cert_path[..],
+                                                                 sctx.tls_internal_secret[..], req, resp, fch,
+                                                                 ftid, is_lin_read);
+                if fwd_state == 2 {
+                    var packed: u8[>..] = [];
+                    let fgot = await channel::recv_async(fch, packed);
+                    if cluster_ctx::proxy_thread_started(ftid) { thread_wait(ftid); }
+                    raft_cluster::finish_forward_mutation(fgot, packed[..], resp);
+                }
+            }
+            var allowed = fwd_state == 0;
+            if fwd_state == 0 && raft_write {
                 let path = str(sctx.data_dir[..], "/state.db");
                 allowed = await raft_cluster::replicate_async(path[..], sctx.data_dir[..], sctx.ca_cert_path[..], false);
-            } else if is_lin_read && !raft_cluster::has_valid_leader_lease(sctx.data_dir[..]) {
+            } else if fwd_state == 0 && is_lin_read && !raft_cluster::has_valid_leader_lease(sctx.data_dir[..]) {
                 let path = str(sctx.data_dir[..], "/state.db");
                 allowed = await raft_cluster::replicate_async(path[..], sctx.data_dir[..], sctx.ca_cert_path[..], false);
             }
             var write_locked = false;
-            if raft_write && allowed {
+            if fwd_state == 0 && raft_write && allowed {
                 write_locked = await raft_cluster::acquire_write_slot();
                 if !write_locked { allowed = false; }
             }
@@ -3756,7 +3784,7 @@ async fn handle_h2_connection(fd: i64, ch: crypto_tls::Channel&, sctx: k8s_route
             var waiting = false;
             if allowed {
                 waiting = k8s_router::dispatch(sctx, db, hub, metrics, req, resp, true, watch);
-            } else {
+            } else if fwd_state == 0 {
                 raft_unavailable(resp);
             }
             if waiting && watch.streaming {
@@ -3993,7 +4021,7 @@ async fn handle_h2_connection(fd: i64, ch: crypto_tls::Channel&, sctx: k8s_route
                 let _ = await delay_ms(50);
                 waiting = k8s_router::poll_watch(sctx, db, hub, metrics, req, resp, true, watch);
             }
-            if raft_write && resp.status >= 200 && resp.status < 300 && schema::current_rv(db) != rv_before {
+            if fwd_state == 0 && raft_write && resp.status >= 200 && resp.status < 300 && schema::current_rv(db) != rv_before {
                 let rdbp = str(sctx.data_dir[..], "/state.db");
                 if !(await raft_cluster::replicate_async(rdbp[..], sctx.data_dir[..], sctx.ca_cert_path[..], true)) {
                     raft_unavailable(resp);

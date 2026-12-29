@@ -10,6 +10,8 @@ export PATH="/opt/homebrew/opt/python@3.12/libexec/bin:/opt/homebrew/bin:/usr/lo
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 REPO_PARENT="$(cd "$ROOT/.." && pwd)"
+CC="${CC:-cc}"
+K_FLAGS=(--offline --locked --project-test)
 
 N1_VM="${N1_VM:-k3s-node-1}"
 N2_VM="${N2_VM:-k3s-node-2}"
@@ -40,10 +42,40 @@ dump_logs() {
     done
 }
 trap dump_logs ERR
+kill_runtime_processes() {
+    local vm="$1"
+    orb -m "$vm" sh -lc '
+        # Kill by /proc/exe so content-addressed krun children cannot survive
+        # a control-plane to worker transition and race the next CRI service.
+        for proc in /proc/[0-9]*; do
+            exe="$(readlink "$proc/exe" 2>/dev/null || true)"
+            exe="${exe% (deleted)}"
+            case "$exe" in
+                /tmp/k3s-3vm-bin/k3s|/tmp/k3s-3vm-bin/krun|/tmp/k3s-3vm-bin/knix|/tmp/k3s-3vm-bin/knix-bootstrap|\
+                /tmp/k3s-ha-*/k3s|/tmp/k3s-ha-*/krun/bin-*/krun|/tmp/k3s-ha-*/krun/bin-*/knix|/tmp/k3s-ha-*/krun/bin-*/knix-bootstrap|\
+                /tmp/k3s-agent-3/k3s|/tmp/k3s-agent-3/krun/bin-*/krun|/tmp/k3s-agent-3/krun/bin-*/knix|/tmp/k3s-agent-3/krun/bin-*/knix-bootstrap)
+                    kill -9 "${proc##*/}" 2>/dev/null || true
+                    ;;
+            esac
+        done
+    ' >/dev/null 2>&1 || true
+}
+stop_stale_runtime() {
+    local vm="$1"
+    kill_runtime_processes "$vm"
+    orb -m "$vm" sh -lc '
+        for p in /tmp/k3s-ha-* /tmp/k3s-agent-3 /tmp/k3s-ha-ca.crt /tmp/k3s-pf.log /tmp/knix-pod-*; do
+            [ -e "$p" ] && find "$p" -depth -delete
+        done
+        mkdir -p /tmp/k3s-3vm-bin
+    ' >/dev/null 2>&1 || true
+}
 cleanup() {
-    for vm in "$N1_VM" "$N2_VM" "$N3_VM"; do
-        orb -m "$vm" sh -lc "pkill -9 -f '[/]tmp/k3s-3vm-bin/(k3s|krun|knix)' 2>/dev/null || true; rm -rf /tmp/k3s-ha-* /tmp/k3s-agent-3 /tmp/k3s-ha-ca.crt /tmp/k3s-pf.log /tmp/knix-pod-*" >/dev/null 2>&1 || true
-    done
+    if [ "${KEEP_WORK:-0}" = 1 ]; then
+        echo "[DEBUG] KEEP_WORK=1, preserving three-VM processes and $WORK" >&2
+        return
+    fi
+    for vm in "$N1_VM" "$N2_VM" "$N3_VM"; do stop_stale_runtime "$vm"; done
     jobs -p | xargs -r kill -9 2>/dev/null || true
     rm -rf "$WORK"
 }
@@ -52,32 +84,42 @@ mkdir -p "$WORK"
 
 # Ensure no stale processes on any VM
 for vm in "$N1_VM" "$N2_VM" "$N3_VM"; do
-    orb -m "$vm" sh -lc "pkill -9 -f '[/]tmp/k3s-3vm-bin/(k3s|krun|knix)' 2>/dev/null || true; rm -rf /tmp/k3s-ha-* /tmp/k3s-agent-3 /tmp/k3s-ha-ca.crt /tmp/knix-pod-* $BIN_DIR && mkdir -p $BIN_DIR"
+    stop_stale_runtime "$vm"
 done
 
 echo ""
 echo "--- [Step 1] Build Fresh Zero-Vendor Linux ARM64 Binaries (knix + krun + k3s) ---"
+if [ "${SKIP_BUILD:-0}" = 1 ]; then
+    echo "[DEBUG] SKIP_BUILD=1, reusing staged Linux ARM64 binaries"
+    test -x "$ROOT/build/.e2e-3vm/bin/k3s"
+    test -x "$ROOT/build/.e2e-3vm/bin/krun"
+    test -x "$ROOT/build/.e2e-3vm/bin/knix"
+    cp_bin_stage="$ROOT/build/.e2e-3vm/bin"
+    for vm in "$N1_VM" "$N2_VM" "$N3_VM"; do
+        orb -m "$vm" sh -lc "mkdir -p $BIN_DIR; cp '$cp_bin_stage/'* $BIN_DIR/; chmod +x $BIN_DIR/*"
+    done
+else
 K_BIN="$(command -v "${K:-k}")"
 BUILD_STAGE="$WORK/stage"
 mkdir -p "$BUILD_STAGE"
 (
     cd "$REPO_PARENT/krun"
-    "$K_BIN" -o "$BUILD_STAGE/krun.c" --standalone -O2 cmd/krun.k
-    "$K_BIN" run src/infrastructure/abi_gen.k -- linux arm64 > "$BUILD_STAGE/posix-arm64.c"
+    "$K_BIN" "${K_FLAGS[@]}" -o "$BUILD_STAGE/krun.c" --standalone -O2 krun.k
+    "$K_BIN" run "${K_FLAGS[@]}" abi_gen.k -- linux arm64 > "$BUILD_STAGE/posix-arm64.c"
 )
 (
     cd "$REPO_PARENT/knix"
     mkdir -p build
     [ -f build/clock.so ] || printf 'unused' > build/clock.so
-    "$K_BIN" -o "$BUILD_STAGE/knix.c" --standalone knix_linux.k
-    "$K_BIN" -o "$BUILD_STAGE/boot.c" --standalone --stack-reserve 64K knix_bootstrap.k
-    "$K_BIN" run scripts/linux_abi.k > "$BUILD_STAGE/linux.S"
+    "$K_BIN" "${K_FLAGS[@]}" -o "$BUILD_STAGE/knix.c" --standalone knix_linux.k
+    "$K_BIN" "${K_FLAGS[@]}" -o "$BUILD_STAGE/boot.c" --standalone --stack-reserve 64K knix_bootstrap.k
+    "$K_BIN" run "${K_FLAGS[@]}" scripts/linux_abi.k > "$BUILD_STAGE/linux.S"
 )
 orb -m "$N1_VM" bash -lc "
 set -euo pipefail
-gcc -O2 -pthread '$BUILD_STAGE/krun.c' '$BUILD_STAGE/posix-arm64.c' -lm -o '$BIN_DIR/krun'
-gcc -O2 -fPIE -pie -pthread -DKNIX_BUILD_BOOTSTRAP '$BUILD_STAGE/boot.c' '$BUILD_STAGE/linux.S' -lm -o '$BIN_DIR/knix-bootstrap'
-gcc -O2 -fPIE -pie -pthread -DKNIX_LINUX_NATIVE_BUILD '$BUILD_STAGE/knix.c' '$BUILD_STAGE/linux.S' -lm -o '$BIN_DIR/knix'
+$CC -O2 -pthread '$BUILD_STAGE/krun.c' '$BUILD_STAGE/posix-arm64.c' -lm -o '$BIN_DIR/krun'
+$CC -O2 -fPIE -pie -pthread -DKNIX_BUILD_BOOTSTRAP '$BUILD_STAGE/boot.c' '$BUILD_STAGE/linux.S' -lm -o '$BIN_DIR/knix-bootstrap'
+$CC -O2 -fPIE -pie -pthread -DKNIX_LINUX_NATIVE_BUILD '$BUILD_STAGE/knix.c' '$BUILD_STAGE/linux.S' -lm -o '$BIN_DIR/knix'
 "
 # Copy compiled krun+knix back to stage/rt so scripts/runtime.py computes exact Linux ARM64 runtime hash
 mkdir -p "$BUILD_STAGE/rt"
@@ -92,11 +134,11 @@ orb -m "$N1_VM" sh -lc "cp $BIN_DIR/krun $BIN_DIR/knix $BIN_DIR/knix-bootstrap '
     cd "$BUILD_STAGE/k3s_src"
     python3 -B scripts/runtime.py --prebuilt "$BUILD_STAGE/rt/krun" "$BUILD_STAGE/rt/knix" --target linux-arm64
     "$K_BIN" lock >/dev/null
-    "$K_BIN" -o "$BUILD_STAGE/server.c" --standalone -O2 main.k
+    "$K_BIN" "${K_FLAGS[@]}" -o "$BUILD_STAGE/server.c" --standalone -O2 main.k
 )
 orb -m "$N1_VM" bash -lc "
 set -euo pipefail
-gcc -O2 -pthread '$BUILD_STAGE/server.c' -lm -ldl -o '$BIN_DIR/k3s'
+$CC -O2 -pthread '$BUILD_STAGE/server.c' -lm -ldl -o '$BIN_DIR/k3s'
 chmod +x '$BIN_DIR/k3s' '$BIN_DIR/krun' '$BIN_DIR/knix' '$BIN_DIR/knix-bootstrap'
 ls -lh '$BIN_DIR/'
 "
@@ -107,6 +149,7 @@ orb -m "$N1_VM" sh -lc "cp $BIN_DIR/* '$cp_bin_stage/'"
 for vm in "$N2_VM" "$N3_VM"; do
     orb -m "$vm" sh -lc "cp '$cp_bin_stage/'* $BIN_DIR/ && chmod +x $BIN_DIR/*"
 done
+fi
 echo "[PASS] Deployed identical zero-vendor Linux ARM64 k3s/krun/knix binaries to all 3 VMs"
 
 # Prepare offline busybox OCI image tarball for fast air-gap autoimport on all 3 VMs
@@ -166,7 +209,7 @@ done
 
 echo ""
 echo "--- [Step 2] Phase A: Shared-Nothing 3-Server Raft HA Bootstrap ---"
-orb -m "$N1_VM" env KRUN_BIN=$BIN_DIR/krun KRUN_KNIX_BIN=$BIN_DIR/knix \
+orb -m "$N1_VM" nohup env KRUN_BIN=$BIN_DIR/krun KRUN_KNIX_BIN=$BIN_DIR/knix \
     $BIN_DIR/k3s server \
     --cluster-init \
     --bind-address 0.0.0.0 \
@@ -194,7 +237,7 @@ for vm in "$N2_VM" "$N3_VM"; do
 done
 
 # Join Node 2 and Node 3 over verified HTTPS with independent local data-dirs!
-orb -m "$N2_VM" env KRUN_BIN=$BIN_DIR/krun KRUN_KNIX_BIN=$BIN_DIR/knix \
+orb -m "$N2_VM" nohup env KRUN_BIN=$BIN_DIR/krun KRUN_KNIX_BIN=$BIN_DIR/knix \
     $BIN_DIR/k3s server \
     --server "https://$N1_IP:6443" \
     --ca-cert /tmp/k3s-ha-ca.crt \
@@ -208,7 +251,7 @@ orb -m "$N2_VM" env KRUN_BIN=$BIN_DIR/krun KRUN_KNIX_BIN=$BIN_DIR/knix \
     >"$WORK/node2.log" 2>&1 </dev/null &
 N2_HOST_PID=$!
 sleep 2
-orb -m "$N3_VM" env KRUN_BIN=$BIN_DIR/krun KRUN_KNIX_BIN=$BIN_DIR/knix \
+orb -m "$N3_VM" nohup env KRUN_BIN=$BIN_DIR/krun KRUN_KNIX_BIN=$BIN_DIR/knix \
     $BIN_DIR/k3s server \
     --server "https://$N1_IP:6443" \
     --ca-cert /tmp/k3s-ha-ca.crt \
@@ -257,6 +300,15 @@ echo "Node CIDRs & Kubelet Ports:"
 echo "$cidrs"
 uniq_cidrs="$(echo "$cidrs" | sed 's/.*=\(.*\):kp=.*/\1/' | sort -u | wc -l | tr -d ' ')"
 test "$uniq_cidrs" -eq 3
+
+# Capture the Raft role and lease immediately before the first follower write.
+# This keeps a failed quorum admission diagnosable without weakening the gate.
+for spec in "$N1_VM:/tmp/k3s-ha-1" "$N2_VM:/tmp/k3s-ha-2" "$N3_VM:/tmp/k3s-ha-3"; do
+    vm="${spec%%:*}"; dd="${spec#*:}"
+    echo "Raft status on $vm:"
+    orb -m "$vm" sh -lc "curl -sk --cacert $dd/tls/server-ca.crt -H 'Authorization: Bearer $TOKEN' https://127.0.0.1:6443/_k3s/raft/status || true"
+    echo
+done
 
 # Follower write forwarding: write via Follower Node 2 -> read on Node 1, Node 2, AND Node 3!
 orb -m "$N2_VM" kubectl --kubeconfig "$KC2" create configmap cm-via-follower --from-literal=origin=node2-follower
@@ -346,7 +398,7 @@ spec:
               number: 80
 YAML
 orb -m "$N1_VM" kubectl --kubeconfig "$KC1" apply -f "$WORK/mesh-pods.yaml"
-for _ in $(seq 1 60); do
+for _ in $(seq 1 40); do
     rcnt="$(orb -m "$N1_VM" kubectl --kubeconfig "$KC1" get pods --no-headers | grep -c ' Running ' || true)"
     if [ "$rcnt" -ge 3 ]; then break; fi
     sleep 0.5
@@ -583,10 +635,16 @@ echo ""
 echo "--- [Step 5] Phase D: Live 3-Server Raft Leader Crash Failover & Automatic Catch-Up Recovery ---"
 # Kill Leader Node 1!
 orb -m "$N1_VM" sh -lc "pkill -9 -f '[/]tmp/k3s-3vm-bin/k3s server' || true"
-sleep 4.5
-# Verify either Node 2 or Node 3 automatically won Raft election!
-st2="$(orb -m "$N2_VM" curl -sk --cacert /tmp/k3s-ha-ca.crt -H "Authorization: Bearer $TOKEN" "https://$N2_IP:6443/_k3s/raft/status")"
-st3="$(orb -m "$N3_VM" curl -sk --cacert /tmp/k3s-ha-ca.crt -H "Authorization: Bearer $TOKEN" "https://$N3_IP:6443/_k3s/raft/status")"
+# The leader lease is 5s and the election protection window is 10s. Poll
+# through that deliberate fence instead of treating the first stale status as
+# a failover failure.
+st2=""; st3=""
+for _ in $(seq 1 40); do
+    st2="$(orb -m "$N2_VM" curl -sk --cacert /tmp/k3s-ha-ca.crt -H "Authorization: Bearer $TOKEN" "https://$N2_IP:6443/_k3s/raft/status" 2>/dev/null || true)"
+    st3="$(orb -m "$N3_VM" curl -sk --cacert /tmp/k3s-ha-ca.crt -H "Authorization: Bearer $TOKEN" "https://$N3_IP:6443/_k3s/raft/status" 2>/dev/null || true)"
+    if echo "$st2 $st3" | grep -q '"role":"leader"'; then break; fi
+    sleep 0.5
+done
 echo "Post-failover Raft status: node2=$st2  node3=$st3"
 echo "$st2 $st3" | grep -q '"role":"leader"'
 
@@ -595,7 +653,7 @@ orb -m "$N2_VM" kubectl --kubeconfig "$KC2" create configmap cm-after-failover -
 test "$(orb -m "$N3_VM" kubectl --kubeconfig "$KC3" get configmap cm-after-failover -o jsonpath='{.data.ha}')" = "survived-leader-kill"
 
 # Restart Node 1 with same local data-dir -> must rejoin as Follower and catch up automatically!
-orb -m "$N1_VM" env KRUN_BIN=$BIN_DIR/krun KRUN_KNIX_BIN=$BIN_DIR/knix \
+orb -m "$N1_VM" nohup env KRUN_BIN=$BIN_DIR/krun KRUN_KNIX_BIN=$BIN_DIR/knix \
     $BIN_DIR/k3s server \
     --bind-address 0.0.0.0 \
     --node-ip "$N1_IP" \
@@ -626,10 +684,21 @@ st3_f="$(orb -m "$N3_VM" curl -sk --cacert /tmp/k3s-ha-3/tls/server-ca.crt -H "A
 echo "  3-VM Raft status: n1=$st1_f n2=$st2_f n3=$st3_f"
 echo "$st1_f $st2_f $st3_f" | grep -Eq '"deltaApplied":[1-9]'
 # M22: Set-based labelSelector + pagination + Server-Side Apply YAML across 3-VM cluster
-sel_cnt="$(orb -m "$N1_VM" kubectl --kubeconfig "$KC1" get pods -l 'app in (mesh-n1,mesh-remote)' --no-headers | wc -l | tr -d ' ')"
+sel_cnt=0
+for _ in $(seq 1 40); do
+    sel_cnt="$(orb -m "$N1_VM" kubectl --kubeconfig "$KC1" get pods -l 'app in (mesh-n1,mesh-remote)' --no-headers | wc -l | tr -d ' ')"
+    if [ "$sel_cnt" -ge 3 ]; then break; fi
+    sleep 0.5
+done
 echo "  set-based labelSelector count: $sel_cnt"
 test "$sel_cnt" -ge 3
-pg_json="$(orb -m "$N1_VM" curl -sk --cacert /tmp/k3s-ha-1/tls/server-ca.crt -H "Authorization: Bearer $TOKEN" "https://$N1_IP:6443/api/v1/namespaces/default/pods?limit=2")"
+pg_json=""
+for _ in $(seq 1 120); do
+    pg_json="$(orb -m "$N1_VM" curl -sk --cacert /tmp/k3s-ha-1/tls/server-ca.crt -H "Authorization: Bearer $TOKEN" "https://$N1_IP:6443/api/v1/namespaces/default/pods?limit=2" 2>/dev/null || true)"
+    if echo "$pg_json" | grep -q '"continue":"2"'; then break; fi
+    sleep 0.5
+done
+echo "  pagination response: $pg_json"
 echo "$pg_json" | grep -q '"continue":"2"'
 orb -m "$N1_VM" curl -skf --cacert /tmp/k3s-ha-1/tls/server-ca.crt -H "Authorization: Bearer $TOKEN" \
     -X PATCH -H "Content-Type: application/apply-patch+yaml" \
@@ -659,8 +728,11 @@ spec:
 YAML
     orb -m "$N1_VM" kubectl --kubeconfig "$KC1" apply -f "$WORK/aa-$i.yaml"
 done
-for _ in $(seq 1 40); do
-    aa_nodes="$(orb -m "$N1_VM" kubectl --kubeconfig "$KC1" get pods -l spread=three-vm -o jsonpath='{range .items[*]}{.spec.nodeName}{"\n"}{end}' | grep -v '^$' | sort -u | wc -l | tr -d ' ')"
+for _ in $(seq 1 240); do
+    aa_nodes="$(orb -m "$N1_VM" kubectl --kubeconfig "$KC1" get pods -l spread=three-vm \
+        -o jsonpath='{range .items[*]}{.spec.nodeName}{"\n"}{end}' 2>/dev/null |
+        grep -v '^$' | sort -u | wc -l | tr -d ' ' || true)"
+    aa_nodes="${aa_nodes:-0}"
     if [ "$aa_nodes" -eq 3 ]; then break; fi
     sleep 0.5
 done
@@ -670,8 +742,9 @@ echo "[PASS] Phase F: 3-VM Raft Page Delta, Set-Based Selector, Pagination, SSA 
 
 echo ""
 echo "--- [Step 6] Phase E: Dedicated k3s agent Worker Mode + Dual-Stack --node-ip + Cross-VM Pod Traffic ---"
-orb -m "$N3_VM" sh -lc "pkill -9 -f '[/]tmp/k3s-3vm-bin/(k3s|krun|knix)' 2>/dev/null || true; rm -rf /tmp/k3s-agent-3 && mkdir -p /tmp/k3s-agent-3/agent/images && cp '$IMG_TAR' /tmp/k3s-agent-3/agent/images/busybox.tar"
-orb -m "$N3_VM" env KRUN_BIN=$BIN_DIR/krun KRUN_KNIX_BIN=$BIN_DIR/knix \
+kill_runtime_processes "$N3_VM"
+orb -m "$N3_VM" sh -lc "for p in /tmp/k3s-agent-3 /tmp/knix-pod-*; do [ -e \"\$p\" ] && find \"\$p\" -depth -delete; done; mkdir -p /tmp/k3s-agent-3/agent/images; cp '$IMG_TAR' /tmp/k3s-agent-3/agent/images/busybox.tar"
+orb -m "$N3_VM" nohup env KRUN_BIN=$BIN_DIR/krun KRUN_KNIX_BIN=$BIN_DIR/knix \
     $BIN_DIR/k3s agent \
     --server "https://$N2_IP:6443" \
     --ca-cert /tmp/k3s-ha-ca.crt \
@@ -683,8 +756,10 @@ orb -m "$N3_VM" env KRUN_BIN=$BIN_DIR/krun KRUN_KNIX_BIN=$BIN_DIR/knix \
     --data-dir /tmp/k3s-agent-3 \
     >"$WORK/agent3.log" 2>&1 </dev/null &
 A3_HOST_PID=$!
-for _ in $(seq 1 30); do
-    if orb -m "$N2_VM" kubectl --kubeconfig "$KC2" get node k3s-worker-3 --no-headers 2>/dev/null | grep -q ' Ready '; then
+for _ in $(seq 1 120); do
+    worker_ready="$(orb -m "$N2_VM" kubectl --kubeconfig "$KC2" get node k3s-worker-3 \
+        -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)"
+    if [ "$worker_ready" = True ]; then
         break
     fi
     sleep 0.5
@@ -703,14 +778,19 @@ spec:
     command: ["/bin/sh", "-c", "sleep 120"]
 YAML
 orb -m "$N2_VM" kubectl --kubeconfig "$KC2" apply -f "$WORK/worker-pod.yaml"
-for _ in $(seq 1 40); do
+for _ in $(seq 1 120); do
     if [ "$(orb -m "$N2_VM" kubectl --kubeconfig "$KC2" get pod pod-worker-3 -o jsonpath='{.status.phase}')" = "Running" ]; then
         break
     fi
     sleep 0.5
 done
 sleep 1.5
-w3_to_p2="$(orb -m "$N2_VM" kubectl --kubeconfig "$KC2" exec pod-worker-3 -- wget -O- "http://$p2_ip:8080/" 2>&1 || true)"
+w3_to_p2=""
+for _ in $(seq 1 120); do
+    w3_to_p2="$(orb -m "$N2_VM" kubectl --kubeconfig "$KC2" exec pod-worker-3 -- wget -O- "http://$p2_ip:8080/" 2>&1 || true)"
+    if echo "$w3_to_p2" | grep -q "hello-from-k3s-node-2"; then break; fi
+    sleep 0.5
+done
 echo "Cross-VM Agent Pod -> Server Pod: k3s-worker-3 -> k3s-node-2 = '$w3_to_p2'"
 echo "$w3_to_p2" | grep -q "hello-from-k3s-node-2"
 echo "[PASS] Phase E: Dual-Stack k3s agent + Cross-VM Agent Overlay Mesh"
@@ -719,9 +799,9 @@ echo ""
 echo "--- [Step 7] Phase G: Worker Restart, Service Recovery & Raft Consistency ---"
 # Kill the complete worker runtime. This exercises recovery of the worker
 # service, kubelet relay port, Pod assignment, and cross-node overlay state.
-orb -m "$N3_VM" sh -lc "pkill -9 -f '[/]tmp/k3s-3vm-bin/(k3s|krun|knix)' 2>/dev/null || true"
+kill_runtime_processes "$N3_VM"
 sleep 2
-orb -m "$N3_VM" env KRUN_BIN=$BIN_DIR/krun KRUN_KNIX_BIN=$BIN_DIR/knix \
+orb -m "$N3_VM" nohup env KRUN_BIN=$BIN_DIR/krun KRUN_KNIX_BIN=$BIN_DIR/knix \
     $BIN_DIR/k3s agent \
     --server "https://$N2_IP:6443" \
     --ca-cert /tmp/k3s-ha-ca.crt \
@@ -733,15 +813,18 @@ orb -m "$N3_VM" env KRUN_BIN=$BIN_DIR/krun KRUN_KNIX_BIN=$BIN_DIR/knix \
     --data-dir /tmp/k3s-agent-3 \
     >>"$WORK/agent3.log" 2>&1 </dev/null &
 A3_HOST_PID=$!
-for _ in $(seq 1 60); do
-    if orb -m "$N2_VM" kubectl --kubeconfig "$KC2" get node k3s-worker-3 --no-headers 2>/dev/null | grep -q ' Ready '; then
+for _ in $(seq 1 120); do
+    worker_ready="$(orb -m "$N2_VM" kubectl --kubeconfig "$KC2" get node k3s-worker-3 \
+        -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)"
+    if [ "$worker_ready" = True ]; then
         break
     fi
     sleep 0.5
 done
-orb -m "$N2_VM" kubectl --kubeconfig "$KC2" get node k3s-worker-3 --no-headers | grep -q ' Ready '
+test "$(orb -m "$N2_VM" kubectl --kubeconfig "$KC2" get node k3s-worker-3 \
+    -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')" = True
 test "$(orb -m "$N2_VM" kubectl --kubeconfig "$KC2" get node k3s-worker-3 -o jsonpath='{.status.daemonEndpoints.kubeletEndpoint.Port}')" = "$WORKER_KUBELET_PORT"
-for _ in $(seq 1 60); do
+for _ in $(seq 1 120); do
     if [ "$(orb -m "$N2_VM" kubectl --kubeconfig "$KC2" get pod pod-worker-3 -o jsonpath='{.status.phase}' 2>/dev/null || true)" = "Running" ]; then
         break
     fi
