@@ -64,6 +64,19 @@ def build_gateway(work, instrument_gateway=None):
     log = '        let logged = log_chunk(log, "stdout", data[..], max_bytes, files);'
     inject(session, log, '''        if data.len > 0 && !os::append_file(str(trace[..],".main"),data[..]) { exit(92); }
 '''+log)
+    # Linux normally uses one shared supervisor. Its launch and output
+    # paths are distinct from the per-container fallback above.
+    mux_spawn = '    let jid = krun_posix::job_spawn(flat[..], "", "", "", 0, 0, 0, -1, false);'
+    inject(session, mux_spawn, '''    var probe: u8[>..] = [];
+    if !env("START_TRACE",probe) { exit(90); }
+    let trace = str(probe[..],"/",getpid());
+    if !os::append_file(str(trace[..],".cid"),dir[..]) { exit(91); }
+'''+mux_spawn)
+    mux_log = '    let logged = log_chunk(log, "stdout", data[..], s.max_bytes, s.files);'
+    inject(session, mux_log, '''    var probe: u8[>..] = [];
+    if !env("START_TRACE",probe) { exit(90); }
+    if data.len > 0 && !os::append_file(str(probe[..],"/",getpid(),".main"),data[..]) { exit(92); }
+'''+mux_log)
     # Patch the generator, not the generated C file that make can overwrite.
     parent = '    int isolated = setpgid(pid, pid) == 0 || getpgid(pid) == pid;'
     inject(infra/'abi_unix.k', parent, '''    if (g_supervisor) {
@@ -117,6 +130,8 @@ def check(root, workers):
 
 
 def check_execution(root, cid):
+    traces = {ext: sorted(p.stem for p in root.glob('*.'+ext)) for ext in ('fork','cid','main')}
+    assert len(traces['fork']) == 1 and traces['fork'] == traces['cid'] == traces['main'], traces
     fork, = root.glob('*.fork')
     child, = struct.unpack('i',fork.read_bytes())
     assert child>0 and list(root.glob('*.cid'))==[fork.with_suffix('.cid')]

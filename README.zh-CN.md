@@ -102,9 +102,11 @@ sudo sh ./install.sh server   # 安装至 /usr/local/bin/k3s（默认不覆盖�
 > 可通过 `INSTALL_K3S_BIN_DIR` 指定安装目录；RPM 发行版若需自行管理 SELinux 策略，设置 `INSTALL_K3S_SKIP_SELINUX_RPM=true`。
 
 <details>
-<summary><strong>或从源码构建</strong>（需 K 编译器 <code>&gt;= 0.8.3</code>、Python 3.12、Make、C 编译器、Zig）</summary>
+<summary><strong>或从源码构建</strong>（需 K 编译器 <code>&gt;= 0.9.2</code>、Python 3.12、Make、C 编译器、Zig）</summary>
 
 在同级目录检出 [.github/runtime/revisions](.github/runtime/revisions) 锁定的 `krun`、`knix`、`kcli` 版本（发布流水线使用 K `v0.9.2`）：
+
+K 项目与运行时构建共用 `../knix/src` 中的 `knix_core`。获取依赖、审计和构建时请保留锁定版本的同级目录，使用预编译运行时也需要这一目录。
 
 ```bash
 bash scripts/prepare_runtime_sources.sh

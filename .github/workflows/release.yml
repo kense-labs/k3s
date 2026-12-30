@@ -50,6 +50,9 @@ jobs:
           ref: 655c31253818f93645e8efe3e9bae20db88e3b03
           path: knix
           persist-credentials: false
+      - name: Check runtime pins and the shared knix core
+        working-directory: k3s
+        run: python3 -B tests/runtime_pins.py
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -142,12 +145,6 @@ jobs:
           repository: kense-labs/klang
           ref: d756cff4658cd3e067ac7abaa71cdc8fdda1de74
           path: klang
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: kense-labs/knix
-          ref: 29319fcb701f1b5284b2c62aa6b0b0b3739fa0da
-          path: knix_core
           persist-credentials: false
       - name: Prepare pinned krun sources
         run: bash k3s/scripts/prepare_runtime_sources.sh

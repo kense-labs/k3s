@@ -16,6 +16,8 @@ import k3s.src.application.controller_service;
 
 import k3s.src.application.kubelet_service;
 import k3s.src.interfaces.k8s_router;
+import k3s.src.application.raft_cluster;
+import k3s.src.interfaces.k8s_proto;
 
 fn check_kubelet_pass_gate() {
     assert(k8s_router::kubelet_pass_admitted(true, false, true));
@@ -85,7 +87,45 @@ fn check_slice_events(db: const kboot_orm::Db&, expected: i64) {
     assert(kboot_orm::sqlite_col_int(stmt,3) == expected - 1);
 }
 
+fn check_debug_contract_boundaries() {
+    var db, err = kboot_orm::db_open_sqlite(":memory:");
+    assert(!kboot_ddd::is_err(err));
+    defer kboot_orm::db_close(db);
+    assert(!kboot_ddd::is_err(schema::migrate_all(db)));
+    assert(!raft_cluster::append_raft_log_entry(db,0,1,1));
+    assert(!raft_cluster::append_raft_log_entry(db,1,-1,1));
+    assert(!raft_cluster::append_raft_log_entry(db,-1,1,1));
+    assert(!raft_cluster::append_raft_log_entry(db,1,0,1));
+    assert(raft_cluster::append_raft_log_entry(db,1,1,2));
+    let st, e = kboot_orm::db_prepare(db, "SELECT idx,term,rv FROM k3s_raft_log");
+    assert(!kboot_ddd::is_err(e));
+    assert(kboot_orm::sqlite_step(st)==kboot_orm::SQLITE_ROW);
+    assert(kboot_orm::sqlite_col_int(st,0)==1 && kboot_orm::sqlite_col_int(st,1)==1 && kboot_orm::sqlite_col_int(st,2)==2);
+    assert(kboot_orm::sqlite_step(st)==kboot_orm::SQLITE_DONE);
+    kboot_orm::sqlite_finalize(st);
+    assert(!kboot_ddd::is_err(kboot_orm::db_exec(db, "DROP TABLE k3s_raft_log")));
+    assert(!raft_cluster::append_raft_log_entry(db,1,1,3));
+
+    var out: u8[>..] = [];
+    var first = true;
+    assert(k8s_proto::decode_msg_fields("",0,out,first,24));
+    assert(!k8s_proto::decode_msg_fields("",0,out,first,25));
+    assert(!k8s_proto::decode_msg_fields("\x80",0,out,first,24));
+    assert(out.len == 0 && first);
+
+    let envelope = "k8s\x00\x0a\x13\x0a\x02v1\x12\x0dDeleteOptions\x12";
+    assert(k8s_proto::transcode_envelope(str(envelope,"\x00")[..],out));
+    assert(k8s_proto::transcode_envelope(str(envelope,"\x02\x08\x00")[..],out));
+    assert(find(out[..],"\"gracePeriodSeconds\":0") >= 0);
+    assert(k8s_proto::transcode_envelope(str(envelope,"\x02\x08\x01")[..],out));
+    assert(find(out[..],"\"gracePeriodSeconds\":1") >= 0);
+    assert(!k8s_proto::transcode_envelope(str(envelope,"\x02\x0a\x00")[..],out));
+    assert(!k8s_proto::transcode_envelope(str(envelope,"\x04\x08\x00\x08\x01")[..],out));
+    assert(!k8s_proto::transcode_envelope(str(envelope,"\x02\x08\x80")[..],out));
+}
+
 fn main() {
+    check_debug_contract_boundaries();
     check_kubelet_pass_gate();
     check_host_port_conflicts();
     var db, eopen = kboot_orm::db_open_sqlite(":memory:");

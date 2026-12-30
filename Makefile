@@ -12,6 +12,7 @@ audit:
 	"$(K)" audit --locked
 	python3 -B tests/architecture.py
 	python3 -B tests/runtime_pins.py
+	python3 -B tests/test_runtime_pins.py
 
 # Set RUNTIME_PREBUILT to a directory containing krun, knix and (Linux only)
 # knix-bootstrap. Never fall back to compiling when a supplied input is invalid.
@@ -64,6 +65,7 @@ test: build
 	K3S_BIN="$(CURDIR)/build/k3s" KRUN_BIN="$(CURDIR)/build/runtime/krun" KRUN_KNIX_BIN="$(CURDIR)/build/runtime/knix" "$(TLS_PYTHON)" -B tests/waveI_controllers_sched_kubelet.py
 	K3S_BIN="$(CURDIR)/build/k3s" KRUN_BIN="$(CURDIR)/build/runtime/krun" KRUN_KNIX_BIN="$(CURDIR)/build/runtime/knix" "$(TLS_PYTHON)" -B tests/waveJ_dataplane_dns_ingress.py
 	K3S_BIN="$(CURDIR)/build/k3s" KRUN_BIN="$(CURDIR)/build/runtime/krun" KRUN_KNIX_BIN="$(CURDIR)/build/runtime/knix" "$(TLS_PYTHON)" -B tests/waveK_upstream_tls_pg.py
+	K3S_BIN="$(CURDIR)/build/k3s" "$(TLS_PYTHON)" -B tests/h2_raft_watch.py
 
 .PHONY: probe-clusterip probe-coredns
 probe-clusterip: build

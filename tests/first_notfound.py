@@ -18,6 +18,7 @@ from cri_inventory import count, cleanup_test_sandboxes
 def instrument(work):
     project = work / 'k3s'
     project.mkdir()
+    shutil.copytree(ROOT.parent/'knix/src', work/'knix/src')
     for name in ('main.k', 'k.kcl', 'k.lock'):
         shutil.copyfile(ROOT/name, project/name)
     for name in ('src', 'build/runtime'):

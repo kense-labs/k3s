@@ -885,20 +885,27 @@ fn raft_sqlite_write_succeeded(step_rc: i32, changes: i64) -> bool
 }
 
 // Persist an uncommitted Log-First Raft journal entry inside state.db before replication.
-fn append_raft_log_entry(db: const kboot_orm::Db&, idx: i64, term: i64, rv: i64) -> bool
-    ensures invalid_index_rejected: (idx > 0 && term > 0) || !result
+fn append_raft_log_entry(db: const kboot_orm::Db&, idx: i64, term: i64, rv: i64) -> bool {
+    return append_raft_log_status(db, idx, term, rv) == 1;
+}
+
+// Use an integer success flag so the debug compiler can prove the bound
+// even on paths that call SQLite. Zero always denotes failure.
+fn append_raft_log_status(db: const kboot_orm::Db&, idx: i64, term: i64, rv: i64) -> i32
+    ensures invalid_index_rejected: (idx > 0 && term > 0) || result == 0
 {
-    if idx <= 0 || term <= 0 { return false; }
+    if idx <= 0 || term <= 0 { return 0; }
     let st, err = kboot_orm::db_prepare(db,
         "INSERT INTO k3s_raft_log (idx, term, rv, committed, applied, created_at_ms) VALUES (?, ?, ?, 0, 0, ?) ON CONFLICT(idx) DO UPDATE SET term=excluded.term, rv=excluded.rv, committed=0, applied=0, created_at_ms=excluded.created_at_ms");
-    if kboot_ddd::is_err(err) { return false; }
+    if kboot_ddd::is_err(err) { return 0; }
     defer kboot_orm::sqlite_finalize(st);
     if kboot_orm::sqlite_bind_int(st, 1, idx) != 0 ||
        kboot_orm::sqlite_bind_int(st, 2, term) != 0 ||
        kboot_orm::sqlite_bind_int(st, 3, rv) != 0 ||
-       kboot_orm::sqlite_bind_int(st, 4, kboot_ddd::now_ms()) != 0 { return false; }
+       kboot_orm::sqlite_bind_int(st, 4, kboot_ddd::now_ms()) != 0 { return 0; }
     let rc = kboot_orm::sqlite_step(st);
-    return raft_sqlite_write_succeeded(rc, kboot_orm::sqlite_changes(db.handle));
+    if !raft_sqlite_write_succeeded(rc, kboot_orm::sqlite_changes(db.handle)) { return 0; }
+    return 1;
 }
 
 // Mark Raft log entries committed & applied strictly after quorum confirmation (proved invariant).

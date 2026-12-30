@@ -59,6 +59,8 @@ def start_k3s(td: pathlib.Path, port: int, token: str, cluster_init: bool = Fals
         f"--https-listen-port={port}",
         f"--token={token}",
         "--node-name=wave4-node",
+        # The test binds locally. The Raft leader RPC must advertise the same address.
+        "--node-ip=127.0.0.1",
         "--disable=traefik",
     ]
     if cluster_init:

@@ -102,9 +102,11 @@ sudo sh ./install.sh server   # installs to /usr/local/bin/k3s without overwriti
 > Customize install destination via `INSTALL_K3S_BIN_DIR`; set `INSTALL_K3S_SKIP_SELINUX_RPM=true` on RPM distros if managing SELinux policy externally.
 
 <details>
-<summary><strong>Or build from source</strong> (K compiler <code>&gt;= 0.8.3</code>, Python 3.12, Make, C compiler, Zig)</summary>
+<summary><strong>Or build from source</strong> (K compiler <code>&gt;= 0.9.2</code>, Python 3.12, Make, C compiler, Zig)</summary>
 
 Requires sibling checkouts (`krun`, `knix`, `kcli`) at the commits pinned in [.github/runtime/revisions](.github/runtime/revisions) (release CI uses K `v0.9.2`):
+
+The K project and the runtime build both resolve `knix_core` from `../knix/src`. Keep that pinned checkout available for fetch, audit and builds, including prebuilt runtime builds.
 
 ```bash
 bash scripts/prepare_runtime_sources.sh

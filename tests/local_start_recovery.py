@@ -60,6 +60,7 @@ fn test_gate(point: const u8[:], cid: const u8[:]) -> bool {
 def crash_binary(work, instrument_rpc=None):
     project = work/'k3s'
     project.mkdir()
+    shutil.copytree(ROOT.parent/'knix/src', work/'knix/src')
     for name in ('main.k', 'k.kcl', 'k.lock'):
         shutil.copyfile(ROOT/name, project/name)
     for name in ('src', 'build/runtime'):

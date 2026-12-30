@@ -698,19 +698,27 @@ fn has_later_tag(buf: const u8[:], start_p: i64, target_tag: u32) -> bool {
 
 recursive fn decode_msg_fields(buf: const u8[:], mid: i32, out: u8[>..]&, first: bool&, depth: i32) -> bool
     requires non_negative_depth: depth >= 0
-    ensures successful_depth_bound: !result || depth <= 24
 {
-    if depth > 24 { return false; }
+    return decode_fields_status(buf, mid, out, first, depth) == 1;
+}
+
+// The integer flag is provable across recursive calls in debug builds.
+// Reject excess depth before consuming input or modifying the output.
+recursive fn decode_fields_status(buf: const u8[:], mid: i32, out: u8[>..]&, first: bool&, depth: i32) -> i32
+    requires non_negative_depth: depth >= 0
+    ensures successful_depth_bound: result == 0 || depth <= 24
+{
+    if depth > 24 { return 0; }
     var seen_fields: u32[256] = [0; 256];
     var seen_cnt: i64 = 0;
     var p: i64 = 0;
     while p < buf.len {
         let tag, wt, next, ok = krun_cri::pb_read_tag(buf, p, buf.len);
-        if !ok { return false; }
+        if !ok { return 0; }
         let f = lookup_field(mid, tag);
         if f.kind == K_NONE {
             let np, sok = krun_cri::pb_skip_field(buf, next, buf.len, wt, 1);
-            if !sok { return false; }
+            if !sok { return 0; }
             p = np;
             continue;
         }
@@ -718,21 +726,21 @@ recursive fn decode_msg_fields(buf: const u8[:], mid: i32, out: u8[>..]&, first:
         // The later-tag check below skips earlier occurrences, so a duplicate
         // field is accepted while malformed wire data still fails closed.
         if f.kind == K_INLINE {
-            if wt != krun_cri::PB_WIRE_BYTES { return false; }
+            if wt != krun_cri::PB_WIRE_BYTES { return 0; }
             let st, ln, np, bok = krun_cri::pb_read_bytes_range(buf, next, buf.len);
-            if !bok { return false; }
-            if !decode_msg_fields(buf[st..st+ln], f.sub, out, first, depth + 1) { return false; }
+            if !bok { return 0; }
+            if !decode_msg_fields(buf[st..st+ln], f.sub, out, first, depth + 1) { return 0; }
             p = np;
             continue;
         }
         if f.rep || is_map_kind(f.kind) {
             if tag_seen(seen_fields[..], seen_cnt, tag) {
                 let np, sok = krun_cri::pb_skip_field(buf, next, buf.len, wt, 1);
-                if !sok { return false; }
+                if !sok { return 0; }
                 p = np;
                 continue;
             }
-            if seen_cnt >= 256 { return false; }
+            if seen_cnt >= 256 { return 0; }
             seen_fields[seen_cnt] = tag; seen_cnt += 1;
             if !first { out.push(','); }
             first = false;
@@ -744,16 +752,16 @@ recursive fn decode_msg_fields(buf: const u8[:], mid: i32, out: u8[>..]&, first:
                 var q = p;
                 while q < buf.len {
                     let qt, qwt, qn, qok = krun_cri::pb_read_tag(buf, q, buf.len);
-                    if !qok { return false; }
+                    if !qok { return 0; }
                     if qt == tag {
-                        if qwt != krun_cri::PB_WIRE_BYTES { return false; }
+                        if qwt != krun_cri::PB_WIRE_BYTES { return 0; }
                         let st, ln, np, bok = krun_cri::pb_read_bytes_range(buf, qn, buf.len);
-                        if !bok { return false; }
-                        if !decode_map_entry(buf[st..st+ln], f, out, mfirst, depth) { return false; }
+                        if !bok { return 0; }
+                        if !decode_map_entry(buf[st..st+ln], f, out, mfirst, depth) { return 0; }
                         q = np;
                     } else {
                         let np, sok = krun_cri::pb_skip_field(buf, qn, buf.len, qwt, 1);
-                        if !sok { return false; }
+                        if !sok { return 0; }
                         q = np;
                     }
                 }
@@ -764,19 +772,19 @@ recursive fn decode_msg_fields(buf: const u8[:], mid: i32, out: u8[>..]&, first:
                 var q = p;
                 while q < buf.len {
                     let qt, qwt, qn, qok = krun_cri::pb_read_tag(buf, q, buf.len);
-                    if !qok { return false; }
+                    if !qok { return 0; }
                     if qt == tag {
                         // Support packed repeated varints as well as unpacked
                         if (f.kind == K_INT || f.kind == K_UINT || f.kind == K_SINT || f.kind == K_BOOL) && qwt == krun_cri::PB_WIRE_BYTES {
                             let st, ln, np, bok = krun_cri::pb_read_bytes_range(buf, qn, buf.len);
-                            if !bok { return false; }
+                            if !bok { return 0; }
                             var pp = st;
                             let pend = st + ln;
                             while pp < pend {
                                 if !afirst { out.push(','); }
                                 afirst = false;
                                 let npp, dok = decode_single_val(buf, pp, krun_cri::PB_WIRE_VARINT, f, out, depth);
-                                if !dok { return false; }
+                                if !dok { return 0; }
                                 pp = npp;
                             }
                             q = np;
@@ -784,26 +792,26 @@ recursive fn decode_msg_fields(buf: const u8[:], mid: i32, out: u8[>..]&, first:
                             if !afirst { out.push(','); }
                             afirst = false;
                             let np, dok = decode_single_val(buf, qn, qwt, f, out, depth);
-                            if !dok { return false; }
+                            if !dok { return 0; }
                             q = np;
                         }
                     } else {
                         let np, sok = krun_cri::pb_skip_field(buf, qn, buf.len, qwt, 1);
-                        if !sok { return false; }
+                        if !sok { return 0; }
                         q = np;
                     }
                 }
                 out.push(']');
             }
             let np, sok = krun_cri::pb_skip_field(buf, next, buf.len, wt, 1);
-            if !sok { return false; }
+            if !sok { return 0; }
             p = np;
             continue;
         }
         // Single scalar or nested message field: apply Protobuf last-wins semantics for repeated tags.
         {
             let np_skip, sok_l = krun_cri::pb_skip_field(buf, next, buf.len, wt, 1);
-            if !sok_l { return false; }
+            if !sok_l { return 0; }
             if has_later_tag(buf, np_skip, tag) {
                 p = np_skip;
                 continue;
@@ -813,29 +821,29 @@ recursive fn decode_msg_fields(buf: const u8[:], mid: i32, out: u8[>..]&, first:
         if f.omit {
             if f.kind == K_STR && wt == krun_cri::PB_WIRE_BYTES {
                 let _, ln, np, bok = krun_cri::pb_read_bytes_range(buf, next, buf.len);
-                if !bok { return false; }
+                if !bok { return 0; }
                 if ln == 0 { p = np; continue; }
             } else if (f.kind == K_INT || f.kind == K_UINT || f.kind == K_SINT || f.kind == K_BOOL) && wt == krun_cri::PB_WIRE_VARINT {
                 let v, np, vok = read_varint_u64(buf, next, buf.len);
-                if !vok { return false; }
+                if !vok { return 0; }
                 if v == 0 { p = np; continue; }
             } else if f.kind == K_TIME && wt == krun_cri::PB_WIRE_BYTES {
                 let st, ln, np, bok = krun_cri::pb_read_bytes_range(buf, next, buf.len);
-                if !bok { return false; }
+                if !bok { return 0; }
                 if ln == 0 { p = np; continue; }
                 var tsecs: u64 = 0;
                 var tp = st;
                 let tend = st + ln;
                 while tp < tend {
                     let tt, twt, tn, tok = krun_cri::pb_read_tag(buf, tp, tend);
-                    if !tok { return false; }
+                    if !tok { return 0; }
                     if tt == 1 && twt == krun_cri::PB_WIRE_VARINT {
                         let tv, tnp, tvok = read_varint_u64(buf, tn, tend);
-                        if !tvok { return false; }
+                        if !tvok { return 0; }
                         tsecs = tv; tp = tnp;
                     } else {
                         let tnp, tsok = krun_cri::pb_skip_field(buf, tn, tend, twt, 1);
-                        if !tsok { return false; }
+                        if !tsok { return 0; }
                         tp = tnp;
                     }
                 }
@@ -847,10 +855,10 @@ recursive fn decode_msg_fields(buf: const u8[:], mid: i32, out: u8[>..]&, first:
         json::format_string(out, f.name);
         out.push(':');
         let np, dok = decode_single_val(buf, next, wt, f, out, depth);
-        if !dok { return false; }
+        if !dok { return 0; }
         p = np;
     }
-    return true;
+    return 1;
 }
 
 fn is_k8s_protobuf(body: const u8[:]) -> bool {
@@ -888,20 +896,20 @@ fn transcode_envelope(raw: const u8[:], out: u8[>..]&) -> bool {
     }
     var api_ver: u8[>..] = [];
     var kind: u8[>..] = [];
-    var metadata: u8[>..] = [];
-    // The runtime.Unknown envelope and its TypeMeta are singular wire
-    // containers. ObjectMeta itself may contain repeated scalar occurrences,
-    // which decode_msg_fields resolves using protobuf last-wins semantics.
-    if !pb_validate_unique(payload[..], 1) || !pb_validate_unique(header[..], 1) ||
-       !api_write::pb_part(payload[..], 1, metadata) {
-        return false;
-    }
     if !api_write::pb_part(header[..], 1, api_ver) || !api_write::pb_part(header[..], 2, kind) {
         return false;
     }
     if kind.len == 0 { return false; }
     let mid = root_msg_id(api_ver[..], kind[..]);
     if mid == 0 { return false; }
+    // Field 1 is ObjectMeta for resources, but a varint grace period for
+    // DeleteOptions. Keep uniqueness checks and let the typed decoder
+    // validate that scalar's wire type and value.
+    if !pb_validate_unique(payload[..], 1) || !pb_validate_unique(header[..], 1) { return false; }
+    if kind[..] != "DeleteOptions" {
+        var metadata: u8[>..] = [];
+        if !api_write::pb_part(payload[..], 1, metadata) { return false; }
+    }
     out.push('{');
     var first = true;
     if api_ver.len > 0 {

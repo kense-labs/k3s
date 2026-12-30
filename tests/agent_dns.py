@@ -49,8 +49,19 @@ def check(root):
     with ExitStack() as stack:
         server = stack.enter_context(process(args))
         until(lambda: (root/"kubeconfig.yaml").is_file(),"server configuration",server)
-        expected = query(host,upstream,False)
-        assert expected == socket.inet_aton("10.43.0.1")
+        # The kubeconfig is written before the DNS listener binds. Wait
+        # only for initial connection refusal, never retry a wrong answer.
+        expected = socket.inet_aton("10.43.0.1")
+
+        def dns_ready():
+            try:
+                answer = query(host,upstream,False)
+            except ConnectionRefusedError:
+                return False
+            assert answer == expected
+            return True
+
+        until(dns_ready,"server UDP DNS",server)
         ports = set()
         proxies = set()
         for name in ("east","west"):

@@ -3286,6 +3286,9 @@ fn h2_apply_peer_settings(payload: const u8[:], dt: http2_codec::HpackTable&, pe
 }
 
 root struct H2StreamTable {
+    // A dispatched watch no longer has a request entry in items. Track its
+    // stream until completion so RST_STREAM can release the watch promptly.
+    watch_sid: u32 = 0,
     items: H2StreamMeta[>..] = [],
     hdr_arena: u8[>..<] = [],
     chunks: H2DataChunk[>..] = [],
@@ -3450,6 +3453,7 @@ fn h2_step_frame(rbuf: u8[>..]&, dt: http2_codec::HpackTable&, stbl: H2StreamTab
             goaway_out = true;
             return -1;
         }
+        if stbl.watch_sid == sid { stbl.watch_sid = 0; }
         let idx = h2_find_stream(stbl, sid);
         if idx >= 0 { h2_remove_stream(stbl, idx); }
         return 1;
@@ -3663,6 +3667,20 @@ fn h2_should_forward_raft_request(raft_enabled: bool, request_needs_forward: boo
     return raft_enabled && request_needs_forward;
 }
 
+fn h2_linearizable_read(raft_enabled: bool, req: const kboot_http::RequestSync&) -> bool {
+    return raft_enabled && (req.method[..] == "GET" || req.method[..] == "HEAD") &&
+        (starts_with(req.path[..], "/api/") || starts_with(req.path[..], "/apis/")) &&
+        !starts_with(req.path[..], "/_k3s/raft/") &&
+        find(req.query[..], "watch=true") < 0 && find(req.query[..], "watch=1") < 0 &&
+        find(req.query[..], "resourceVersion=0") < 0 && !ends_with(req.path[..], "/log") &&
+        !ends_with(req.path[..], "/proxy");
+}
+
+fn h2_needs_leader(raft_enabled: bool, req: const kboot_http::RequestSync&, is_lin_read: bool) -> bool {
+    let changes_state = req.method[..] != "GET" && req.method[..] != "HEAD" && req.method[..] != "OPTIONS";
+    return h2_should_forward_raft_request(raft_enabled, changes_state || is_lin_read);
+}
+
 async fn handle_h2_connection(fd: i64, ch: crypto_tls::Channel&, sctx: k8s_router::ServerCtx, db: kboot_orm::Db,
                               cli_cn: const u8[:], cli_org: const u8[:]) {
     var rbuf: u8[>..] = [];
@@ -3741,18 +3759,12 @@ async fn handle_h2_connection(fd: i64, ch: crypto_tls::Channel&, sctx: k8s_route
                 (req.method[..] == "POST" || req.method[..] == "PUT" || req.method[..] == "PATCH" || req.method[..] == "DELETE") &&
                 !starts_with(req.path[..], "/_k3s/raft/") &&
                 !raft_read_only_endpoint(req.path[..]);
-            let is_lin_read = sctx.raft_enabled && (req.method[..] == "GET" || req.method[..] == "HEAD") &&
-                (starts_with(req.path[..], "/api/") || starts_with(req.path[..], "/apis/")) &&
-                !starts_with(req.path[..], "/_k3s/raft/") &&
-                find(req.query[..], "watch=true") < 0 && find(req.query[..], "watch=1") < 0 &&
-                find(req.query[..], "resourceVersion=0") < 0 && !ends_with(req.path[..], "/log") &&
-                !ends_with(req.path[..], "/proxy");
+            let is_lin_read = h2_linearizable_read(sctx.raft_enabled, req);
             // HTTP/2 clients, including kubectl, use the same follower-to-leader
             // forwarding path as HTTP/1.1. A follower must never run the leader's
             // pre-write quorum probe locally because it has no replication role.
             var fwd_state: i32 = 0;
-            if h2_should_forward_raft_request(sctx.raft_enabled,
-                                              (req.method[..] != "GET" && req.method[..] != "HEAD" && req.method[..] != "OPTIONS") || is_lin_read) {
+            if h2_needs_leader(sctx.raft_enabled, req, is_lin_read) {
                 let fch = channel::open_bytes(2, 4194304);
                 defer channel::release(fch);
                 var ftid: i64 = -1;
@@ -3831,6 +3843,7 @@ async fn handle_h2_connection(fd: i64, ch: crypto_tls::Channel&, sctx: k8s_route
                     }
                 }
                 defer if sctx.watch_active.h != 0 { let _ = sync::atomic_i64_fetch_add(sctx.watch_active, -1); };
+                stbl.watch_sid = rsid;
                 var wh: u8[>..] = [];
                 wh.push(0x88); // :status 200
                 wh.push(0x0f); wh.push(0x10);
@@ -3842,7 +3855,7 @@ async fn handle_h2_connection(fd: i64, ch: crypto_tls::Channel&, sctx: k8s_route
                 if !(await send_tls_chunked(fd, ch, wbuf[..])) { return; }
                 if resp.body.len > 0 {
                     var watch_initial_off: i64 = 0;
-                    while watch_initial_off < resp.body.len && !goaway {
+                    while stbl.watch_sid == rsid && watch_initial_off < resp.body.len && !goaway {
                         let watch_initial_step = h2_build_data_frame(rsid, resp.body[..], false,
                                                                      peer, conn_send_window,
                                                                      active_send_window, watch_initial_off, wbuf);
@@ -3859,7 +3872,7 @@ async fn handle_h2_connection(fd: i64, ch: crypto_tls::Channel&, sctx: k8s_route
                     }
                 }
                 var ev_buf: u8[>..] = [];
-                while !is_cancelled() {
+                while stbl.watch_sid == rsid && !is_cancelled() && !goaway {
                     let pr = net::poll_read(fd, 0);
                     if pr < 0 { return; }
                     if pr > 0 {
@@ -3869,7 +3882,7 @@ async fn handle_h2_connection(fd: i64, ch: crypto_tls::Channel&, sctx: k8s_route
                                             conn_send_window, active_send_sid, active_send_window,
                                             w_ctl, ready_sids, goaway) > 0 && !goaway {}
                         if w_ctl.len > 0 { let _ = await send_tls_chunked(fd, ch, w_ctl[..]); }
-                        if goaway { break; }
+                        if goaway || stbl.watch_sid != rsid { break; }
                     }
                     // A watch must yield completed sibling streams before it polls
                     // for the next event. This keeps unary requests responsive on
@@ -3906,14 +3919,29 @@ async fn handle_h2_connection(fd: i64, ch: crypto_tls::Channel&, sctx: k8s_route
                                 let pending_raft_write = sctx.raft_enabled &&
                                     (preq.method[..] == "POST" || preq.method[..] == "PUT" || preq.method[..] == "PATCH" || preq.method[..] == "DELETE") &&
                                     !starts_with(preq.path[..], "/_k3s/raft/") && !raft_read_only_endpoint(preq.path[..]);
-                                let pending_lin_read = sctx.raft_enabled && (preq.method[..] == "GET" || preq.method[..] == "HEAD") &&
-                                    (starts_with(preq.path[..], "/api/") || starts_with(preq.path[..], "/apis/")) &&
-                                    !starts_with(preq.path[..], "/_k3s/raft/");
-                                var pending_allowed = true;
-                                if pending_raft_write {
+                                let pending_lin_read = h2_linearizable_read(sctx.raft_enabled, preq);
+                                // The watch owns a different stream. Forward sibling requests
+                                // before any local quorum check, just as in the main loop.
+                                var pending_fwd: i32 = 0;
+                                if h2_needs_leader(sctx.raft_enabled, preq, pending_lin_read) {
+                                    let pending_ch = channel::open_bytes(2, 4194304);
+                                    defer channel::release(pending_ch);
+                                    var pending_tid: i64 = -1;
+                                    pending_fwd = raft_cluster::start_forward_mutation(sctx.data_dir[..], sctx.ca_cert_path[..],
+                                                                                     sctx.tls_internal_secret[..], preq, pending_resp, pending_ch,
+                                                                                     pending_tid, pending_lin_read);
+                                    if pending_fwd == 2 {
+                                        var pending_packed: u8[>..] = [];
+                                        let pending_got = await channel::recv_async(pending_ch, pending_packed);
+                                        if cluster_ctx::proxy_thread_started(pending_tid) { thread_wait(pending_tid); }
+                                        raft_cluster::finish_forward_mutation(pending_got, pending_packed[..], pending_resp);
+                                    }
+                                }
+                                var pending_allowed = pending_fwd == 0;
+                                if pending_fwd == 0 && pending_raft_write {
                                     let pending_path = str(sctx.data_dir[..], "/state.db");
                                     pending_allowed = await raft_cluster::replicate_async(pending_path[..], sctx.data_dir[..], sctx.ca_cert_path[..], false);
-                                } else if pending_lin_read && !raft_cluster::has_valid_leader_lease(sctx.data_dir[..]) {
+                                } else if pending_fwd == 0 && pending_lin_read && !raft_cluster::has_valid_leader_lease(sctx.data_dir[..]) {
                                     let pending_path = str(sctx.data_dir[..], "/state.db");
                                     pending_allowed = await raft_cluster::replicate_async(pending_path[..], sctx.data_dir[..], sctx.ca_cert_path[..], false);
                                 }
@@ -3927,7 +3955,7 @@ async fn handle_h2_connection(fd: i64, ch: crypto_tls::Channel&, sctx: k8s_route
                                 if pending_allowed {
                                     pending_waiting = k8s_router::dispatch(sctx, db, hub, metrics, preq,
                                                                           pending_resp, true, pending_watch);
-                                } else {
+                                } else if pending_fwd == 0 {
                                     raft_unavailable(pending_resp);
                                 }
                                 if pending_waiting && pending_watch.streaming {
@@ -3938,7 +3966,7 @@ async fn handle_h2_connection(fd: i64, ch: crypto_tls::Channel&, sctx: k8s_route
                                         pending_waiting = k8s_router::poll_watch(sctx, db, hub, metrics, preq,
                                                                                  pending_resp, true, pending_watch);
                                     }
-                                    if pending_raft_write && pending_resp.status >= 200 && pending_resp.status < 300 &&
+                                    if pending_fwd == 0 && pending_raft_write && pending_resp.status >= 200 && pending_resp.status < 300 &&
                                        schema::current_rv(db) != pending_rv_before {
                                         let pending_repl_path = str(sctx.data_dir[..], "/state.db");
                                         if !(await raft_cluster::replicate_async(pending_repl_path[..], sctx.data_dir[..],
@@ -3983,10 +4011,11 @@ async fn handle_h2_connection(fd: i64, ch: crypto_tls::Channel&, sctx: k8s_route
                             active_send_window = peer.initial_window_size;
                         }
                     }
+                    if goaway || stbl.watch_sid != rsid { break; }
                     let cont = k8s_router::poll_watch_stream(sctx, db, hub, metrics, req, true, watch, ev_buf);
                     if ev_buf.len > 0 {
                         var watch_event_off: i64 = 0;
-                        while watch_event_off < ev_buf.len && !goaway {
+                        while stbl.watch_sid == rsid && watch_event_off < ev_buf.len && !goaway {
                             let watch_event_step = h2_build_data_frame(rsid, ev_buf[..], false,
                                                                        peer, conn_send_window,
                                                                        active_send_window, watch_event_off, wbuf);
@@ -4002,6 +4031,7 @@ async fn handle_h2_connection(fd: i64, ch: crypto_tls::Channel&, sctx: k8s_route
                             } else { break; }
                         }
                     }
+                    if goaway || stbl.watch_sid != rsid { break; }
                     if !cont {
                         wbuf.clear();
                         http2_codec::append_frame(wbuf, http2_codec::H2_FRAME_DATA,
@@ -4011,6 +4041,7 @@ async fn handle_h2_connection(fd: i64, ch: crypto_tls::Channel&, sctx: k8s_route
                     }
                     let _ = await delay_ms(if ev_buf.len > 0 { 5 } else { 25 });
                 }
+                stbl.watch_sid = 0;
                 for watch_i in ready_sids.len { pending_sids.push(ready_sids[watch_i]); }
                 ready_sids.clear();
                 active_send_sid = 0;

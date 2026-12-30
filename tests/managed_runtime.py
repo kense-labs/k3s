@@ -196,6 +196,12 @@ def child_of(parent):
     return children[0]
 
 
+# These two probes need the original Pod binding after the node lease
+# expires. Tolerate eviction only for the simulated unreachable condition.
+UNREACHABLE_TOLERATION = {"key":"node.kubernetes.io/unreachable",
+                          "operator":"Exists","effect":"NoExecute"}
+
+
 @contextmanager
 def stale_worker(root, uid, column):
     assert column in ("ready","lease_expires_at_ms")
@@ -206,6 +212,11 @@ def stale_worker(root, uid, column):
         try:
             assert db.execute(f"UPDATE k3s_nodes SET {column}=0 WHERE id=?",(uid,)).rowcount==1
             yield
+            # Exercise the controller tick that can otherwise race this probe.
+            if column == "lease_expires_at_ms":
+                until(lambda: db.execute("SELECT ready FROM k3s_nodes WHERE id=?",
+                                         (uid,)).fetchone() == (0,),
+                      "controller observed expired worker lease")
         finally:
             # The controller can clear Ready while the injected lease is expired.
             # Restore both fields together without extending the paused agent's lease.
@@ -769,6 +780,7 @@ def main(root):
                 assert api.call(deployments+"/refs")["spec"]==dep["spec"]
                 api.call(deployments+"/refs","DELETE")
                 api.create(pods,"assigned",spec={"restartPolicy":"Never",
+                    "tolerations":[UNREACHABLE_TOLERATION],
                     "securityContext":{"runAsUser":405,"runAsGroup":100},"containers":[
                     {"name":"guest","image":tag,"command":["/bin/hello"],"envFrom":[cm,sec]}]})
                 pending = wait_for(api,pods+"/assigned","Pending")

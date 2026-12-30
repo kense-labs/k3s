@@ -3,12 +3,13 @@ import base64
 import json
 import os
 import signal
+import sqlite3
 from contextlib import closing
 from pathlib import Path
 import subprocess
 import tempfile
 
-from managed_runtime import (Api, BIN, ENV, RUN, command, count, doctor, free_port, issue,
+from managed_runtime import (Api, BIN, ENV, RUN, UNREACHABLE_TOLERATION, command, count, doctor, free_port, issue,
                              prepare_image, process, registration, stale_worker, until, wait_for, worker_call)
 
 
@@ -100,6 +101,7 @@ def exercise(api, root, port):
         mounts = [{"name":name,"mountPath":"/etc/coredns" if name=="settings" else "/password","readOnly":True} for name in ("settings","password")]
         mounts.append({"name":"later","mountPath":"/later","readOnly":True})
         api.create(pods,"mounted",spec={"nodeName":"managed-worker","volumes":volumes,
+            "tolerations":[UNREACHABLE_TOLERATION],
             "containers":[{"name":"guest","image":tag,"command":["/bin/hello","projection"],"securityContext":{"runAsUser":405,"runAsGroup":100},"volumeMounts":mounts}]})
         try:
             pod = wait_for(api,path,"Running")
@@ -159,12 +161,23 @@ def exercise(api, root, port):
             node.send_signal(signal.SIGSTOP)
             try:
                 assert os.WIFSTOPPED(os.waitpid(node.pid,os.WUNTRACED)[1])
+                def ready_lease():
+                    with closing(sqlite3.connect(root/"state.db")) as db:
+                        ready, expires = db.execute(
+                            "SELECT ready,lease_expires_at_ms FROM k3s_nodes WHERE id=?",
+                            (node_uid,)).fetchone()
+                        return expires if ready else 0
+
+                paused_lease = ready_lease()
                 for column in ("lease_expires_at_ms","ready"):
                     with stale_worker(root,node_uid,column):
                         worker_call(root,port,token,endpoint,"POST",secret,403)
                         worker_call(root,port,token,endpoint,"POST",binding,403)
             finally:
                 node.send_signal(signal.SIGCONT)
+            # SIGCONT resumes the process before it has sent another heartbeat.
+            # Observe a real renewal for this UID before testing recovery.
+            until(lambda: ready_lease() > paused_lease,"worker heartbeat after resume",node)
             assert worker_call(root,port,token,endpoint,"POST",secret)=={
                 "data":{"value":base64.b64encode(b"scoped").decode()}}
             print("PASS stale worker denied Secret and ConfigMap until recovery")
