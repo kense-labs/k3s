@@ -129,6 +129,10 @@ orb -m "$N1_VM" sh -lc "cp $BIN_DIR/krun $BIN_DIR/knix $BIN_DIR/knix-bootstrap '
     ln -s "$REPO_PARENT/kboot" "$BUILD_STAGE/kboot"
     ln -s "$REPO_PARENT/klang" "$BUILD_STAGE/klang"
     ln -s "$REPO_PARENT/k-crypto-tls" "$BUILD_STAGE/k-crypto-tls"
+    # k3s/k.lock resolves knix_core from the sibling checkout. Keep the
+    # isolated three-VM build graph complete instead of relying on a stale
+    # pre-existing symlink in build/.e2e-3vm.
+    ln -s "$REPO_PARENT/knix" "$BUILD_STAGE/knix"
     ln -s "$REPO_PARENT/krun" "$BUILD_STAGE/krun"
     cp -a "$ROOT/src" "$ROOT/scripts" "$ROOT/main.k" "$ROOT/k3s.k" "$ROOT/k.kcl" "$ROOT/k.lock" "$BUILD_STAGE/k3s_src/"
     cd "$BUILD_STAGE/k3s_src"

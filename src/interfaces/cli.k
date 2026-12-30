@@ -2015,8 +2015,29 @@ fn cmd_agent(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocation
             write_stderr("k3s agent: node credential rejected\n");
             return 1;
         }
+        // A newly joined node may be accepted before the control plane has
+        // finished allocating its disjoint Pod CIDR. Do not start krun with
+        // the default cluster CIDR in that window. Retry the idempotent
+        // pre-registration until the assigned CIDR is visible or the
+        // bounded startup budget is exhausted.
+        if pod_cidr_buf.len == 0 && assigned_cidr.len == 0 {
+            for attempt in 20 {
+                sleep_ms(250);
+                assigned_cidr.clear();
+                let retry_st = agent_service::heartbeat_node_ext(probe_cfg, empty_rt, pre_uid, relay_sec_buf, assigned_cidr, relay_admin_buf);
+                if retry_st == 401 || retry_st == 403 {
+                    write_stderr("k3s agent: node credential rejected\n");
+                    return 1;
+                }
+                if assigned_cidr.len > 0 { break; }
+            }
+        }
         if pod_cidr_buf.len == 0 && assigned_cidr.len > 0 {
             pod_cidr_buf.append(assigned_cidr[..]);
+        }
+        if pod_cidr_buf.len == 0 {
+            write_stderr("k3s agent: control plane did not assign podCIDR\n");
+            return 1;
         }
     }
 
