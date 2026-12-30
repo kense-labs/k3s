@@ -1,5 +1,10 @@
 K ?= k
-TLS_PYTHON ?= $(shell command -v python3.12 || command -v python3)
+# CRI and API gates require TLS 1.3. Prefer a native Python 3.12+ OpenSSL
+# interpreter when the host exposes one through uv, then fall back to PATH.
+TLS_PYTHON ?= $(shell \
+  if command -v python3.12 >/dev/null 2>&1 && python3.12 -c 'import ssl; raise SystemExit(0 if hasattr(ssl,"TLSVersion") and ssl.OPENSSL_VERSION.find("LibreSSL") < 0 else 1)' >/dev/null 2>&1; then command -v python3.12; \
+  elif command -v uv >/dev/null 2>&1 && uv python find 3.12 >/dev/null 2>&1; then uv python find 3.12; \
+  else command -v python3; fi)
 JAVA_BIN ?= /opt/homebrew/opt/openjdk/bin
 TLA_SKILL ?= $(HOME)/.gemini/config/plugins/dmoka-skills/skills/model-check-design
 
