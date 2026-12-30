@@ -1,5 +1,6 @@
 """Exercise k3s reconciliation against real krun and a static Linux guest."""
 import fcntl
+import importlib.util
 import os
 from pathlib import Path
 import platform
@@ -13,6 +14,22 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 KRUN = ROOT.parent / "krun"
 sys.path.insert(0, str(KRUN / "tests"))
+
+# Both k3s and krun have a module named ``cri_inventory``.  Loading the krun
+# test directory first used to make this import resolve to krun/tests/
+# cri_inventory.py, which does not provide the k3s inventory helpers.  That
+# made any invocation that imported this module after the path mutation
+# resolve the wrong implementation.  Load the local module by filename and
+# publish it under its legacy name so all k3s tests share the same module
+# regardless of their import order.
+_inventory_spec = importlib.util.spec_from_file_location(
+    "cri_inventory", ROOT / "tests/cri_inventory.py"
+)
+if _inventory_spec is None or _inventory_spec.loader is None:
+    raise ImportError("cannot load k3s tests/cri_inventory.py")
+_inventory = importlib.util.module_from_spec(_inventory_spec)
+sys.modules["cri_inventory"] = _inventory
+_inventory_spec.loader.exec_module(_inventory)
 from cri_inventory import count, cleanup_test_sandboxes
 from cri_gateway_e2e import build_minimal_oci_tar, start_cri_daemon
 

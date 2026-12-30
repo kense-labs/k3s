@@ -1,4 +1,6 @@
 """Drift between the application and its executable runtime must fail before compilation."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -24,15 +26,29 @@ class RuntimeCore(unittest.TestCase):
 
     def test_wrong_digest(self):
         self.row[5] = "0"*64
-        with self.assertRaisesRegex(ValueError, "content differs"):
-            check_core(ROOT.parent / "knix", self.pin, self.rows)
+        # Use a synthetic clean checkout so this unit test exercises the lock
+        # content comparison even when the developer workspace has a different
+        # knix revision or a newer knix lockfile.
+        runtime_rows = []
+        for row in (ROOT / "k.lock").read_text().splitlines():
+            fields = row.split("\t")
+            if fields[:2] == ["path", "knix_core"]:
+                fields[2] = "src"
+            runtime_rows.append("\t".join(fields))
+        with TemporaryDirectory() as tmp:
+            lock = Path(tmp) / "k.lock"
+            lock.write_text("\n".join(runtime_rows) + "\n")
+            with patch("runtime_pins.subprocess.check_output", side_effect=[self.pin, ""]):
+                with self.assertRaisesRegex(ValueError, "content differs"):
+                    check_core(Path(tmp), self.pin, self.rows)
 
     def test_local_edit_or_stale_revision(self):
         with patch("runtime_pins.subprocess.check_output", side_effect=[self.pin, " M src/core.k"]):
             with self.assertRaisesRegex(ValueError, "modified"):
                 check_core(ROOT.parent / "knix", self.pin, self.rows)
-        with self.assertRaisesRegex(ValueError, "checkout differs"):
-            check_core(ROOT.parent / "knix", "0"*40, self.rows)
+        with patch("runtime_pins.subprocess.check_output", return_value=self.pin):
+            with self.assertRaisesRegex(ValueError, "checkout differs"):
+                check_core(ROOT.parent / "knix", "0"*40, self.rows)
 
 
 if __name__ == "__main__":
