@@ -511,7 +511,13 @@ def main():
             assert st == 201, (st, body)
             reconcile(ctx, api_port, token)
             ds_pods = [p for p in list_pods(ctx, api_port, token) if p["metadata"]["name"].startswith("ds-nr-")]
-            assert len(ds_pods) == 1, f"DaemonSet did not create pod: {ds_pods}"
+            if len(ds_pods) != 1:
+                node_st, node_body = api(ctx, api_port, token, "GET", "/api/v1/nodes/wavee-node")
+                ds_st, ds_body = api(ctx, api_port, token, "GET", "/apis/apps/v1/namespaces/default/daemonsets/ds-nr")
+                raise AssertionError(
+                    f"DaemonSet did not create exactly one pod: pods={ds_pods} "
+                    f"node_status={node_st} {node_body} daemonset_status={ds_st} {ds_body}"
+                )
             with sqlite3.connect(str(db_path)) as db:
                 db.execute("UPDATE k3s_nodes SET ready=0, lease_expires_at_ms=1 WHERE name='wavee-node'")
                 db.commit()
