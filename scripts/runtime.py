@@ -15,7 +15,7 @@ def stage_sources(work, projects):
     # Keep compiler output separate from any active sibling build.
     inputs = {
         "krun": ("Makefile","k.kcl","k.lock","abi_gen.k","krun.k","krun.build","cmd","src","sdks/k"),
-        "knix": ("Makefile","k.kcl","k.lock","knix_linux.k","knix_bootstrap.k","knix_darwin.k","src","scripts","tests/abi"),
+        "knix": ("Makefile","k.kcl","k.lock","knix_linux.k","knix_bootstrap.k","knix_darwin.k","src","scripts","tests/abi","tests/fixtures"),
     }
     for project in projects:
         for name in inputs[project]:
