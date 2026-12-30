@@ -38,7 +38,7 @@ def mint_client_cert(tls_dir: Path, name: str, cn: str, org: str):
                    check=True, capture_output=True)
     subprocess.run(["openssl", "req", "-new", "-key", str(key), "-subj", f"/CN={cn}/O={org}", "-out", str(csr)],
                    check=True, capture_output=True)
-    subprocess.run(["openssl", "x509", "-req", "-in", str(csr), "-CA", str(tls_dir / "server-ca.crt"),
+    subprocess.run(["openssl", "x509", "-req", "-sha256", "-in", str(csr), "-CA", str(tls_dir / "server-ca.crt"),
                     "-CAkey", str(tls_dir / "server-ca.key"), "-CAcreateserial",
                     "-out", str(crt), "-days", "2", "-extfile", str(ext)],
                    check=True, capture_output=True)
