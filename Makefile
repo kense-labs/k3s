@@ -30,6 +30,7 @@ else
 endif
 
 test: build
+	"$(TLS_PYTHON)" -B -m unittest discover -s tests/soak
 	"$(TLS_PYTHON)" -B tests/test_linux_coverage.py
 	"$(K)" run verify_proto_table.k >build/verified-proto.txt
 	"$(TLS_PYTHON)" -B tests/check_proto_table.py <build/verified-proto.txt
@@ -41,6 +42,7 @@ test: build
 	"$(TLS_PYTHON)" -B tests/tls_dispatch.py
 	"$(TLS_PYTHON)" -B tests/tls_validity.py
 	"$(TLS_PYTHON)" -B tests/tls_resumption.py
+	"$(TLS_PYTHON)" -B tests/node_cidr.py
 	"$(TLS_PYTHON)" -B tests/raft_race.py
 	"$(TLS_PYTHON)" -B tests/raft_image.py
 	"$(TLS_PYTHON)" -B tests/test_coredns_stability.py -v

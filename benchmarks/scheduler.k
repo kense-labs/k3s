@@ -22,8 +22,11 @@ fn bench(n: i64, replicas: i64) {
     for i in n {
         var node = cluster_ctx::NodeAggregate { .. };
         let name = str("worker-",i);
+        let ip = str("192.168.",i / 250,".",1 + i % 250);
+        let prefix = str("10.",88 + i / 254,".");
         assert(!kboot_ddd::is_err(apiserver_service::cmd_register_or_renew_node(
-            db,hub,name[..],"192.0.2.1","test","amd64",60000,now,corr,node,true)));
+            db,hub,name[..],ip[..],"krun://1","amd64",60000,now,corr,node,true,
+            "",0,"","",prefix[..])));
     }
     let posture = workload_ctx::PodSecurityPosture { .. };
     for i in replicas {

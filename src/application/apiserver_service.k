@@ -568,33 +568,47 @@ fn hydrate_node(stmt: u64) -> cluster_ctx::NodeAggregate {
 }
 
 // Allocate the lowest unused /24 subnet in <pfx><slot>.0/24 (slot 1..254) for disjoint multi-node Pod CIDRs.
-fn allocate_node_pod_cidr(db: const kboot_orm::Db&, out: u8[>..]&, pfx: const u8[:] = "10.88.") {
+fn allocate_node_pod_cidr(db: const kboot_orm::Db&, out: u8[>..]&, pfx: const u8[:],
+                          requested: const u8[:]) -> kboot_ddd::DomainError {
     out.clear();
+    if requested.len > 31 || contains(requested, 0) {
+        return kboot_ddd::err_validation("podCIDR", "invalid node Pod CIDR");
+    }
     let eff_pfx: const u8[:] = if pfx.len > 0 { pfx } else { "10.88." };
     var used: bool[256] = [false; 256];
     let st, err = kboot_orm::db_prepare(db, "SELECT pod_cidr FROM k3s_nodes WHERE pod_cidr != ''");
-    if !kboot_ddd::is_err(err) {
-        while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
-            var c: u8[>..] = []; col_str(st, 0, c);
-            if starts_with(c[..], eff_pfx) {
-                let rest = c[eff_pfx.len..];
-                let dot = find(rest, ".");
-                if dot > 0 {
-                    let s, ok = parse_int(rest[..dot]);
-                    if ok && s >= 1 && s <= 254 { used[s] = true; }
-                }
+    if kboot_ddd::is_err(err) { return err; }
+    defer kboot_orm::sqlite_finalize(st);
+    while true {
+        let rc = kboot_orm::sqlite_step(st);
+        if rc == kboot_orm::SQLITE_DONE { break; }
+        if rc != kboot_orm::SQLITE_ROW {
+            return kboot_ddd::err_infra("pod_cidr_scan", "cannot complete node subnet scan");
+        }
+        var c: u8[>..] = []; col_str(st, 0, c);
+        if requested.len > 0 && c[..] == requested {
+            return kboot_ddd::err_conflict("pod_cidr_in_use", requested);
+        }
+        if starts_with(c[..], eff_pfx) {
+            let rest = c[eff_pfx.len..];
+            let dot = find(rest, ".");
+            if dot > 0 {
+                let s, ok = parse_int(rest[..dot]);
+                if ok && s >= 1 && s <= 254 { used[s] = true; }
             }
         }
-        kboot_orm::sqlite_finalize(st);
     }
-    var chosen: i64 = 254;
+    if requested.len > 0 {
+        out.append(requested);
+        return kboot_ddd::ok_err();
+    }
     for slot in 1..255 {
         if !used[slot] {
-            chosen = slot;
-            break;
+            format(out, eff_pfx, slot, ".0/24");
+            return kboot_ddd::ok_err();
         }
     }
-    format(out, eff_pfx, chosen, ".0/24");
+    return kboot_ddd::err_conflict("pod_cidr_exhausted", eff_pfx);
 }
 
 @kboot_ddd::QueryHandlerSync("GetNode")
@@ -710,7 +724,8 @@ fn cmd_register_or_renew_node(db: const kboot_orm::Db&, hub: kboot_realtime::Wak
         if kubelet_port > 0 { existing.kubelet_port = kubelet_port; }
         if existing.pod_cidr.len == 0 {
             var ac: u8[>..] = [];
-            if req_pod_cidr.len > 0 { ac.append(req_pod_cidr); } else { allocate_node_pod_cidr(db, ac, pod_cidr_pfx); }
+            let cidr_err = allocate_node_pod_cidr(db, ac, pod_cidr_pfx, req_pod_cidr);
+            if kboot_ddd::is_err(cidr_err) { return cidr_err; }
             existing.pod_cidr = kboot_ddd::clip(ac[..], 31);
         }
         let stmt, perr = kboot_orm::db_prepare(db, "UPDATE k3s_nodes SET ready = ?, runtime_version = ?, lease_expires_at_ms = ?, rv = ?, version = ?, updated_at_ms = ?, internal_ip = ?, arch = ?, kubelet_port = ?, internal_ip6 = ?, pod_cidr = ?, external_ip = ?, node_role = ? WHERE id = ? AND version = ?");
@@ -750,7 +765,8 @@ fn cmd_register_or_renew_node(db: const kboot_orm::Db&, hub: kboot_realtime::Wak
     if external_ip.len > 0 { node.external_ip = kboot_ddd::clip(external_ip, 63); }
     node.kubelet_port = kubelet_port;
     var alloc_cidr: u8[>..] = [];
-    if req_pod_cidr.len > 0 { alloc_cidr.append(req_pod_cidr); } else { allocate_node_pod_cidr(db, alloc_cidr, pod_cidr_pfx); }
+    let cidr_err = allocate_node_pod_cidr(db, alloc_cidr, pod_cidr_pfx, req_pod_cidr);
+    if kboot_ddd::is_err(cidr_err) { return cidr_err; }
     node.pod_cidr = kboot_ddd::clip(alloc_cidr[..], 31);
 
     if worker_grant.len > 0 && !check_worker_grant(db,worker_grant,node,true,now_ms) {
