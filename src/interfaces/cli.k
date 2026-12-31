@@ -1835,6 +1835,44 @@ fn cmd_snapshot(app: kcli::AppSpec&, inv: kcli::Invocation&, mode: i32) -> i64 {
     return 0;
 }
 
+// Route socket directory krun publishes for a virtual IP:
+// /tmp/knix-pod-<network24>/<ip8hex><32 zero hex> (krun_cri_net::route/directory).
+fn ext_vip_route_dir(nid: const u8[:], ip: const u8[:]) -> u8[>..] {
+    var out: u8[>..] = [];
+    var octets: u8[4] = [0;4];
+    if nid.len != 24 || !tls_pki::parse_ipv4(ip, octets[..]) { return out; }
+    let digits = "0123456789abcdef";
+    out.append("/tmp/knix-pod-");
+    out.append(nid);
+    out.push('/');
+    for b in octets {
+        out.push(digits[b >> 4]);
+        out.push(digits[b & 15]);
+    }
+    out.append("00000000000000000000000000000000");
+    return out;
+}
+
+fn ext_route_socket_present(nid: const u8[:], ip: const u8[:], sock_name: const u8[:]) -> bool {
+    var p = ext_vip_route_dir(nid, ip);
+    if p.len == 0 { return false; }
+    p.push('/');
+    p.append(sock_name);
+    // stat_kind: 0=missing, 1=file, 2=dir, 3=symlink, 4=other (Unix domain socket).
+    return stat_kind(p[..], true) == 4;
+}
+
+fn read_external_network_id(state_dir: const u8[:]) -> u8[>..] {
+    var nid: u8[>..] = [];
+    if state_dir.len == 0 { return nid; }
+    var raw: u8[>..] = [];
+    if read_file(str(state_dir, "/network_id")[..], raw) {
+        let t = trim(raw[..]);
+        if t.len == 24 { nid.append(t); }
+    }
+    return nid;
+}
+
 fn cmd_agent(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocation&) -> i64 {
     let server_dns_port, valid_dns_port = cli_get_int(app, inv, F_SERVER_DNS_PORT);
     if !valid_dns_port || server_dns_port < 1 || server_dns_port > 65535 {
@@ -1987,58 +2025,60 @@ fn cmd_agent(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocation
     let pc_arg = cli_get(app, inv, F_POD_CIDR);
     if pc_arg.len > 0 { pod_cidr_buf.append(pc_arg); }
 
-    // Pre-register with server before spawning managed krun to obtain disjoint per-node podCIDR + relaySecret
-    // (skipped when an explicit external `--container-runtime-endpoint` is supplied).
+    // Pre-register with the server before starting the agent to obtain the
+    // disjoint per-node Pod CIDR and relay credentials.  This must also run
+    // when an external `--container-runtime-endpoint` is supplied.  The
+    // endpoint only changes who owns the CRI process.  It must not disable
+    // node-relay credentials, since the relay is required for cross-node
+    // Service, Ingress, exec, and port-forward traffic.
     var relay_sec_buf: u8[>..] = [];
     var relay_admin_buf: u8[>..] = [];
     var assigned_cidr: u8[>..] = [];
-    if sock.len == 0 {
-        var probe_cfg = agent_service::AgentConfig {
-            server_host: kboot_ddd::clip(host[..], 127),
-            server_urls: kboot_ddd::clip(srv, 1023),
-            cp_urls_file: kboot_ddd::clip(cp_urls_file[..], 255),
-            active_cp: active_cp,
-            node_ip: kboot_ddd::clip(ip4_buf[..], 63),
-            node_ip6: kboot_ddd::clip(ip6_buf[..], 63),
-            server_port: port,
-            ca_cert_path: kboot_ddd::clip(ca, 255),
-            token: kboot_ddd::clip(tok, 127),
-            node_name: kboot_ddd::clip(nd, 63),
-            tick_ms: tick as! i32,
-            pod_cidr: kboot_ddd::clip(pod_cidr_buf[..], 31),
-            ..
-        };
-        var pre_uid: u8[>..] = [];
-        let empty_rt = cri_runtime::RuntimeClient { .. };
-        let pre_st = agent_service::heartbeat_node_ext(probe_cfg, empty_rt, pre_uid, relay_sec_buf, assigned_cidr, relay_admin_buf);
-        if pre_st == 401 || pre_st == 403 {
-            write_stderr("k3s agent: node credential rejected\n");
-            return 1;
-        }
-        // A newly joined node may be accepted before the control plane has
-        // finished allocating its disjoint Pod CIDR. Do not start krun with
-        // the default cluster CIDR in that window. Retry the idempotent
-        // pre-registration until the assigned CIDR is visible or the
-        // bounded startup budget is exhausted.
-        if pod_cidr_buf.len == 0 && assigned_cidr.len == 0 {
-            for attempt in 20 {
-                sleep_ms(250);
-                assigned_cidr.clear();
-                let retry_st = agent_service::heartbeat_node_ext(probe_cfg, empty_rt, pre_uid, relay_sec_buf, assigned_cidr, relay_admin_buf);
-                if retry_st == 401 || retry_st == 403 {
-                    write_stderr("k3s agent: node credential rejected\n");
-                    return 1;
-                }
-                if assigned_cidr.len > 0 { break; }
+    var probe_cfg = agent_service::AgentConfig {
+        server_host: kboot_ddd::clip(host[..], 127),
+        server_urls: kboot_ddd::clip(srv, 1023),
+        cp_urls_file: kboot_ddd::clip(cp_urls_file[..], 255),
+        active_cp: active_cp,
+        node_ip: kboot_ddd::clip(ip4_buf[..], 63),
+        node_ip6: kboot_ddd::clip(ip6_buf[..], 63),
+        server_port: port,
+        ca_cert_path: kboot_ddd::clip(ca, 255),
+        token: kboot_ddd::clip(tok, 127),
+        node_name: kboot_ddd::clip(nd, 63),
+        tick_ms: tick as! i32,
+        pod_cidr: kboot_ddd::clip(pod_cidr_buf[..], 31),
+        ..
+    };
+    var pre_uid: u8[>..] = [];
+    let empty_rt = cri_runtime::RuntimeClient { .. };
+    let pre_st = agent_service::heartbeat_node_ext(probe_cfg, empty_rt, pre_uid, relay_sec_buf, assigned_cidr, relay_admin_buf);
+    if pre_st == 401 || pre_st == 403 {
+        write_stderr("k3s agent: node credential rejected\n");
+        return 1;
+    }
+    // A newly joined node may be accepted before the control plane has
+    // finished allocating its disjoint Pod CIDR. Do not start krun with
+    // the default cluster CIDR in that window. Retry the idempotent
+    // pre-registration until the assigned CIDR is visible or the
+    // bounded startup budget is exhausted.
+    if pod_cidr_buf.len == 0 && assigned_cidr.len == 0 {
+        for attempt in 20 {
+            sleep_ms(250);
+            assigned_cidr.clear();
+            let retry_st = agent_service::heartbeat_node_ext(probe_cfg, empty_rt, pre_uid, relay_sec_buf, assigned_cidr, relay_admin_buf);
+            if retry_st == 401 || retry_st == 403 {
+                write_stderr("k3s agent: node credential rejected\n");
+                return 1;
             }
+            if assigned_cidr.len > 0 { break; }
         }
-        if pod_cidr_buf.len == 0 && assigned_cidr.len > 0 {
-            pod_cidr_buf.append(assigned_cidr[..]);
-        }
-        if pod_cidr_buf.len == 0 {
-            write_stderr("k3s agent: control plane did not assign podCIDR\n");
-            return 1;
-        }
+    }
+    if pod_cidr_buf.len == 0 && assigned_cidr.len > 0 {
+        pod_cidr_buf.append(assigned_cidr[..]);
+    }
+    if pod_cidr_buf.len == 0 {
+        write_stderr("k3s agent: control plane did not assign podCIDR\n");
+        return 1;
     }
 
     tls_pki::install_signals();
@@ -2122,7 +2162,63 @@ fn cmd_agent(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocation
         }
     }
     defer node_relay::stop_relay_pool(relay_pool);
-    let routes_p = if child > 0 { str(agent_dd, "/krun/overlay-routes.txt") } else { str("") };
+    // Overlay route manifest consumed by krun at <state-dir>/overlay-routes.txt.
+    // For external CRI the runtime state directory follows the socket parent
+    // (and <dir>/cri.sock convention used by runtime_host::launch), so Pods on
+    // external runtimes also receive cross-node Pod IP and ClusterIP routes.
+    var routes_p: u8[>..] = [];
+    var ext_state_dir: u8[>..] = [];
+    if child > 0 {
+        routes_p.append(agent_dd[..]); routes_p.append("/krun/overlay-routes.txt");
+    } else if !rt.standard_cri && rt.socket_path.len > 0 {
+        let sp = rt.socket_path[..];
+        var cut: i64 = sp.len;
+        if ends_with(sp, "/cri.sock") {
+            cut = sp.len - "/cri.sock".len;
+        } else {
+            var slash: i64 = -1;
+            for i in sp.len { if sp[i] == '/' { slash = i; } }
+            cut = if slash > 0 { slash } else { 0 };
+        }
+        if cut > 0 {
+            ext_state_dir.append(sp[..cut]);
+            routes_p.append(sp[..cut]);
+            routes_p.append("/overlay-routes.txt");
+            if routes_p.len > 255 {
+                write_stderr("k3s agent: overlay routes path too long for external CRI socket\n");
+                return 1;
+            }
+        }
+    }
+    // Managed krun receives KRUN_DNS_PROXY / KRUN_API_PROXY at process launch.
+    // For an external krun that did NOT publish the DNS/API VIP sockets itself,
+    // bridge DNS and API ClusterIPs to this agent's local loopback forwarders
+    // through overlay-routes.txt. Detect existing sockets on the filesystem
+    // rather than this agent's environment, because an external runtime is a
+    // separate process that may have its own KRUN_DNS_PROXY/KRUN_API_PROXY env;
+    // if those sockets already exist, publishing the same VIP/port in
+    // overlay-routes.txt would make krun's relay unlink and steal them.
+    var ext_dns_p: i32 = 0;
+    var ext_api_p: i32 = 0;
+    if child == 0 && routes_p.len > 0 {
+        // On agent restart the previous overlay bridges can still be live.
+        // Their loopback ports belong to the old agent and must be replaced.
+        var previous: u8[>..] = [];
+        let _ = read_file(routes_p[..], previous);
+        let lines = str("\n", previous[..]);
+        var ext_nid: u8[>..] = read_external_network_id(ext_state_dir[..]);
+        if agent_dns_p > 0 {
+            let dns_owned = ext_nid.len == 24 && find(lines[..], "\n10.43.0.10 53 127.0.0.1 ") < 0 &&
+                ext_route_socket_present(ext_nid[..], "10.43.0.10", "u53") &&
+                ext_route_socket_present(ext_nid[..], "10.43.0.10", "t53");
+            if !dns_owned { ext_dns_p = agent_dns_p as! i32; }
+        }
+        if agent_api_p > 0 {
+            let api_owned = ext_nid.len == 24 && find(lines[..], "\n10.43.0.1 443 127.0.0.1 ") < 0 &&
+                ext_route_socket_present(ext_nid[..], "10.43.0.1", "t443");
+            if !api_owned { ext_api_p = agent_api_p as! i32; }
+        }
+    }
     var ag_ext_ip: u8[>..] = [];
     if cfg_yaml.len > 0 && read_yaml_key(cfg_yaml[..], "node-external-ip", ag_ext_ip) && ag_ext_ip.len > 0 {
         let cm = find(ag_ext_ip[..], ",");
@@ -2146,6 +2242,8 @@ fn cmd_agent(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocation
         routes_file: kboot_ddd::clip(routes_p[..], 255),
         relay_secret: kboot_ddd::clip(relay_sec_buf[..], 63),
         api_proxy_fd: agent_api_fd,
+        ext_dns_port: ext_dns_p,
+        ext_api_port: ext_api_p,
     };
     sd_notify_ready();
     return agent_service::run_agent_forever(cfg,rt,child) as i64;
@@ -5096,6 +5194,12 @@ thread_fn reconcile_bg_thread(tick_ms: i32, sctx: k8s_router::ServerCtx, db_path
         }
         let now = kboot_ddd::now_ms();
         stats.clear();
+        // Capture the term before this background pass. An explicit write
+        // may already have replicated the observed revision by the time
+        // this pass acquires its turn. Keep the normal heartbeat in that case.
+        var rec_meta = raft_cluster::RaftMeta { .. };
+        let rec_term = if sctx.raft_enabled && raft_cluster::load_meta(data_dir[..], rec_meta) &&
+                          rec_meta.role[..] == "leader" { rec_meta.term } else { 0 };
         let rv_before_rec = if sctx.raft_enabled { schema::current_rv(db) } else { 0 };
         let has_lease = raft_cluster::has_valid_leader_lease(data_dir[..]);
         if has_lease {
@@ -5121,7 +5225,7 @@ thread_fn reconcile_bg_thread(tick_ms: i32, sctx: k8s_router::ServerCtx, db_path
                 last_prune_ms = now;
             }
             if sctx.raft_enabled && schema::current_rv(db) != rv_before_rec {
-                let _ = raft_cluster::replicate_to_quorum(db, data_dir[..], sctx.ca_cert_path[..], true);
+                let _ = raft_cluster::replicate_to_quorum(db, data_dir[..], sctx.ca_cert_path[..], true, true, rec_term);
             }
         }
     }

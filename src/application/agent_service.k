@@ -44,6 +44,11 @@ struct AgentConfig {
     routes_file: u8[..255] = "",
     relay_secret: u8[..63] = "",
     api_proxy_fd: i64 = 0,
+    // Non-zero only when an external CRI runtime has not already bound its own
+    // DNS/API VIP route sockets (e.g. started without KRUN_DNS_PROXY/KRUN_API_PROXY):
+    // publish loopback forwarder routes for 10.43.0.10:53 and 10.43.0.1:443.
+    ext_dns_port: i32 = 0,
+    ext_api_port: i32 = 0,
 }
 
 fn parse_https_url(url: const u8[:], host_out: u8[>..]&, port_out: i32&) -> bool {
@@ -2264,14 +2269,25 @@ fn sync_agent_overlay(cfg: const AgentConfig&, active: AgentOverlayTarget[>..]&,
             };
             all_pods.push(t);
             if p_nd != cfg.node_name[..] {
-                push_agent_overlay(wanted, t);
+                // A UDP-only container port must not also publish a TCP `src` route on
+                // the same VIP:vport (which otherwise triggers krun's has_udp peer teardown).
+                var pport_udp_only = false;
+                let p_ports = json::member(cur, "ports");
+                if p_ports {
+                    var pu .= p_ports.first;
+                    while pu {
+                        let uv, uok = json::as_i64(json::member(pu, "port"));
+                        if uok && uv == p_port && jstr(pu, "protocol") == "UDP" { pport_udp_only = true; break; }
+                        pu .= pu.next;
+                    }
+                }
+                if !pport_udp_only { push_agent_overlay(wanted, t); }
                 if p_port <= 0 {
                     var t8080 = t; t8080.vport = 8080; t8080.target_port = 8080;
                     push_agent_overlay(wanted, t8080);
                     var t8081 = t; t8081.vport = 8081; t8081.target_port = 8081; t8081.is_udp = true;
                     push_agent_overlay(wanted, t8081);
                 }
-                let p_ports = json::member(cur, "ports");
                 if p_ports {
                     var pp .= p_ports.first;
                     while pp {
@@ -2468,13 +2484,17 @@ fn sync_agent_overlay(cfg: const AgentConfig&, active: AgentOverlayTarget[>..]&,
             sc .= sc.next;
         }
     }
+    // Listener sockets are identified only by their local bind/protocol identity.
+    // Policy existence (`has_netpol`), backend targetPort and endpoint/backend lists
+    // are per-connection metadata refreshed below in `next`; reusing the fd/port
+    // avoids closing listeners and forcing krun VIP bridge teardown/rebind on
+    // NetworkPolicy create/delete or backend changes.
     var next: AgentOverlayTarget[>..] = [];
     for i in active.len {
         var keep = false;
         for w in wanted.len {
-            if wanted[w].vip[..] == active[i].vip[..] && wanted[w].vport == active[i].vport &&
-               wanted[w].target_port == active[i].target_port &&
-               wanted[w].send_src == active[i].send_src && wanted[w].is_udp == active[i].is_udp && wanted[w].has_netpol == active[i].has_netpol {
+            if wanted[w].fd <= 0 && wanted[w].vip[..] == active[i].vip[..] && wanted[w].vport == active[i].vport &&
+               wanted[w].send_src == active[i].send_src && wanted[w].is_udp == active[i].is_udp {
                 wanted[w].fd = active[i].fd;
                 wanted[w].listen_port = active[i].listen_port;
                 keep = true;
@@ -2542,9 +2562,21 @@ fn sync_agent_overlay(cfg: const AgentConfig&, active: AgentOverlayTarget[>..]&,
             }
         }
     }
+    // External CRI without KRUN_DNS_PROXY / KRUN_API_PROXY: bridge cluster DNS
+    // and API virtual IPs straight to the agent's local loopback forwarders.
+    // Plain TCP / `udp` flags omit the `SRC` header expected by overlay targets,
+    // because the DNS and API forwarders expect raw unmodified payloads.
+    if cfg.ext_dns_port > 0 {
+        format(manifest, "10.43.0.10 53 127.0.0.1 ", cfg.ext_dns_port, "\n");
+        format(manifest, "10.43.0.10 53 127.0.0.1 ", cfg.ext_dns_port, " udp\n");
+    }
+    if cfg.ext_api_port > 0 {
+        format(manifest, "10.43.0.1 443 127.0.0.1 ", cfg.ext_api_port, "\n");
+    }
     if manifest[..] != last_manifest[..] {
         if manifest.len > 0 || file_exists(cfg.routes_file[..]) {
-            let _ = write_file_atomic(cfg.routes_file[..], manifest[..]);
+            // Retry on the next reconciliation if publication failed.
+            if !write_file_atomic(cfg.routes_file[..], manifest[..]) { return; }
         }
         last_manifest.clear();
         last_manifest.append(manifest[..]);

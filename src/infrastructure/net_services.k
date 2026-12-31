@@ -4469,7 +4469,8 @@ fn sync_overlay_routes_local(db: const kboot_orm::Db&, local_node: const u8[:], 
     }
     if manifest[..] != last_manifest[..] {
         if manifest.len > 0 || file_exists(routes_file) {
-            let _ = write_file_atomic(routes_file, manifest[..]);
+            // Retry on the next reconciliation if publication failed.
+            if !write_file_atomic(routes_file, manifest[..]) { return; }
         }
         last_manifest.clear();
         last_manifest.append(manifest[..]);

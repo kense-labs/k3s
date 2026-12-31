@@ -13,7 +13,30 @@ require(source, """
         table[i] = v;
     }
     var c: u32 = 0xffffffff;
-    for b in data {
+""")
+require(source, """
+    var pos: i64 = 0;
+    if data.len >= 16384 {
+        var slices: u32[1792] = [0; 1792];
+        for i in 256 {
+            var v = table[i];
+            for n in 7 {
+                v = (v >> 8) ^ table[v & 255];
+                slices[n * 256 + i] = v;
+            }
+        }
+        let end = data.len - data.len % 8;
+        while pos < end {
+            c = slices[1536 + ((c ^ data[pos]) & 255)] ^
+                slices[1280 + (((c >> 8) ^ data[pos+1]) & 255)] ^
+                slices[1024 + (((c >> 16) ^ data[pos+2]) & 255)] ^
+                slices[768 + ((c >> 24) ^ data[pos+3])] ^
+                slices[512 + (data[pos+4] as i64)] ^ slices[256 + (data[pos+5] as i64)] ^
+                slices[data[pos+6]] ^ table[data[pos+7]];
+            pos += 8;
+        }
+    }
+    for b in data[pos..] {
         c = (c >> 8) ^ table[ieee_crc::table_index(c,b)];
     }
     return c ^ 0xffffffff;
@@ -44,3 +67,26 @@ check(formula())
 check(formula(shift=7), "sat")
 check(formula(polynomial="edb88321"), "sat")
 print("PASS IEEE CRC-32 byte transition for all states and bytes, 2 counterexamples")
+
+# The reflected recurrence is linear in the incoming state and eight
+# bytes. Check each of the 96 basis inputs against the serial recurrence.
+def advance(value):
+    for _ in range(8):
+        value = (value >> 1) ^ (0xedb88320 if value & 1 else 0)
+    return value
+
+
+tables = [[advance(i) for i in range(256)]]
+for _ in range(7):
+    tables.append([advance(v) for v in tables[-1]])
+for bit in range(96):
+    state = (1 << bit) & 0xffffffff
+    data = (1 << bit) >> 32
+    serial = state
+    bulk = 0
+    for i in range(8):
+        serial = advance(serial ^ ((data >> (8*i)) & 255))
+        bulk ^= tables[7-i][((data ^ state) >> (8*i)) & 255]
+    if bulk != serial:
+        raise AssertionError(bit)
+print("PASS CRC slicing-by-8 transition on all 96 basis inputs")

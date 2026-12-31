@@ -134,3 +134,23 @@ Require a successful check in addition to placement and cleanup. A new
 invocation, missing join, expired acknowledgement or self-fence blocks the
 run. Review retry diagnostics alongside the independent lease and traffic
 samples. Journal retention must cover the join and the entire test.
+
+### External KRun gateway on a worker
+
+For the KRun overlay, keep the CRI socket in the gateway state directory.
+For example, pair `krun cri serve --state-dir /var/lib/krun --socket /var/lib/krun/cri.sock`
+with `k3s agent --container-runtime-endpoint /var/lib/krun/cri.sock` and the
+usual worker identity and server flags. Give the agent write access to this
+private directory. Use one agent per gateway. Standard CRI mode skips the
+KRun route manifest.
+
+The agent publishes `overlay-routes.txt` beside the socket. When the agent
+restarts and the gateway stays up, the agent replaces its previous loopback
+targets. KRun reserves the virtual IP directories for its built-in DNS and
+API proxies, including the legacy DNS alias. With a loopback control plane
+the agent does not start a DNS forwarder.
+
+Run `make -C kstack/platform external-overlay PYTHON=python3.12` from the
+parent of the four sibling repositories to exercise the local sandbox and
+API bridge before and after an agent restart. This test uses the guest-facing
+Unix socket directly and does not exercise cross-host packet delivery.

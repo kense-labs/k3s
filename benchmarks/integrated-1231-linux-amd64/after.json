@@ -1,0 +1,76 @@
+{
+  "cycles": 41,
+  "delete_s": {
+    "max": 1.1931,
+    "p50": 0.4181,
+    "p95": 1.0688,
+    "p99": 1.1931
+  },
+  "launch_s": {
+    "max": 2.8302,
+    "p50": 0.9744,
+    "p95": 2.0355,
+    "p99": 2.8302
+  },
+  "slowest": {
+    "delete_s": 0.4659,
+    "end": 1798698255.2274303,
+    "errors": {},
+    "launch_s": 2.8302,
+    "max_http_s": 2.8233,
+    "node": "k3s-worker-1",
+    "pod": "mn-00000050",
+    "requests": {
+      "/_k3s/raft/status": 33,
+      "/api/v1/namespaces/default/endpoints/soak-multinode": 2,
+      "/api/v1/namespaces/default/pods": 7,
+      "/api/v1/namespaces/default/pods/mn-00000034": 1,
+      "/api/v1/nodes": 2,
+      "/db/info": 6,
+      "/k3s/reconcile": 2,
+      "/version": 6
+    },
+    "slow_calls": [
+      [
+        1.2627,
+        "POST",
+        "/api/v1/namespaces/default/pods",
+        2.8233
+      ],
+      [
+        4.456,
+        "POST",
+        "/k3s/reconcile",
+        1.5955
+      ]
+    ],
+    "slow_path": "/api/v1/namespaces/default/pods",
+    "start": 1798698249.1363466,
+    "through_verify_s": 6.0911,
+    "verify_s": 2.005,
+    "victim": "mn-00000034",
+    "wait_pod_absent_s": 0.7833
+  },
+  "slowest_call_per_cycle": {
+    "/api/v1/namespaces/default/pods": 24,
+    "/k3s/reconcile": 17
+  },
+  "through_verify_s": {
+    "max": 6.0911,
+    "p50": 3.4396,
+    "p95": 4.6945,
+    "p99": 6.0911
+  },
+  "verify_s": {
+    "max": 2.5727,
+    "p50": 1.4532,
+    "p95": 2.3992,
+    "p99": 2.5727
+  },
+  "wait_pod_absent_s": {
+    "max": 1.0904,
+    "p50": 0.3818,
+    "p95": 0.8914,
+    "p99": 1.0904
+  }
+}

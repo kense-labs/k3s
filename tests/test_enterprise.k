@@ -473,6 +473,18 @@ fn main() {
     var all_bytes: u8[>..] = [];
     for i in 256 { all_bytes.push(i as u8); }
     assert(snapshot_io::crc32(all_bytes[..]) == 0x29058c73);
+    // zlib reference values across the bulk CRC threshold and all tail sizes.
+    var bulk_crc: u8[>..] = [];
+    for _ in 65 { bulk_crc.append(all_bytes[..]); }
+    assert(snapshot_io::crc32(bulk_crc[1..16384]) == 0xc9c65f7f);
+    assert(snapshot_io::crc32(bulk_crc[1..16385]) == 0x1271457f);
+    assert(snapshot_io::crc32(bulk_crc[1..16386]) == 0x65adc2f3);
+    assert(snapshot_io::crc32(bulk_crc[1..16387]) == 0x18dd80c5);
+    assert(snapshot_io::crc32(bulk_crc[1..16388]) == 0xa01d5588);
+    assert(snapshot_io::crc32(bulk_crc[1..16389]) == 0x36ac3dd3);
+    assert(snapshot_io::crc32(bulk_crc[1..16390]) == 0xbd843451);
+    assert(snapshot_io::crc32(bulk_crc[1..16391]) == 0x27b0afee);
+    assert(snapshot_io::crc32(bulk_crc[1..16392]) == 0x0bf305fe);
     snapshot_io::gzip_compress(sample_snap[..], gz_buf);
     assert(snapshot_io::is_gzip(gz_buf[..]) && gz_buf.len < sample_snap.len);
     var ungz_buf: u8[>..] = [];

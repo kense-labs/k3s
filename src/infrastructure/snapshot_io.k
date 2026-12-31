@@ -29,7 +29,30 @@ fn crc32(data: const u8[:]) -> u32 {
         table[i] = v;
     }
     var c: u32 = 0xffffffff;
-    for b in data {
+    // Raft validates both complete images even for a one-page delta.
+    // Slicing-by-8 shortens the dependency chain without unaligned loads.
+    var pos: i64 = 0;
+    if data.len >= 16384 {
+        var slices: u32[1792] = [0; 1792];
+        for i in 256 {
+            var v = table[i];
+            for n in 7 {
+                v = (v >> 8) ^ table[v & 255];
+                slices[n * 256 + i] = v;
+            }
+        }
+        let end = data.len - data.len % 8;
+        while pos < end {
+            c = slices[1536 + ((c ^ data[pos]) & 255)] ^
+                slices[1280 + (((c >> 8) ^ data[pos+1]) & 255)] ^
+                slices[1024 + (((c >> 16) ^ data[pos+2]) & 255)] ^
+                slices[768 + ((c >> 24) ^ data[pos+3])] ^
+                slices[512 + (data[pos+4] as i64)] ^ slices[256 + (data[pos+5] as i64)] ^
+                slices[data[pos+6]] ^ table[data[pos+7]];
+            pos += 8;
+        }
+    }
+    for b in data[pos..] {
         c = (c >> 8) ^ table[ieee_crc::table_index(c,b)];
     }
     return c ^ 0xffffffff;
