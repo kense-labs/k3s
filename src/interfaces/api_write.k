@@ -137,6 +137,49 @@ fn smp_in_order_list(order_arr: json::Node?, mkey: const u8[:], item: json::Node
     return false;
 }
 
+fn keep_base_key(restricted: bool, listed: bool) -> bool
+    ensures preserve: restricted || result
+    ensures exclude: !restricted || listed || !result
+    ensures include: !listed || result
+{
+    return !restricted || listed;
+}
+
+fn retained_key(keys: json::Node?, key: const u8[:]) -> bool {
+    guard keys else { return true; }
+    var item .= keys.first;
+    while item {
+        let text, ok = json::as_string(item);
+        if ok && text == key { return true; }
+        item .= item.next;
+    }
+    return false;
+}
+
+// Helm emits $retainKeys when changing the source of a named volume.
+// Reject malformed directives before they can remove stored template fields.
+recursive fn retain_keys_valid(node: json::Node?, depth: i32) -> bool {
+    guard node else { return true; }
+    if depth > 64 { return false; }
+    let keys = json::member(node, "$retainKeys");
+    if keys {
+        match keys.val { Arr => {}, _ => { return false; }, }
+        var item .= keys.first;
+        while item {
+            let _, ok = json::as_string(item);
+            if !ok { return false; }
+            item .= item.next;
+        }
+    }
+    var child .= node.first;
+    while child {
+        if keys && !starts_with(child.key,"$") && !is_null(child) && !retained_key(keys,child.key) { return false; }
+        if !retain_keys_valid(child, depth + 1) { return false; }
+        child .= child.next;
+    }
+    return true;
+}
+
 recursive fn strategic_merge_nodes(base: json::Node?, patch: json::Node?, field_name: const u8[:],
                                    out: u8[>..]&, depth: i32, ord_dir: json::Node? = null) {
     if depth > 24 { serialize_json_node(patch, out, 0); return; }
@@ -271,7 +314,7 @@ recursive fn strategic_merge_nodes(base: json::Node?, patch: json::Node?, field_
         var first = true;
         var pf .= patch.first;
         while pf {
-            if pf.key != "$patch" && !is_null(pf) {
+            if pf.key != "$patch" && pf.key != "$retainKeys" && !is_null(pf) {
                 if !first { out.push(','); }
                 first = false;
                 json::format_string(out, pf.key);
@@ -286,8 +329,10 @@ recursive fn strategic_merge_nodes(base: json::Node?, patch: json::Node?, field_
     out.push('{');
     var first = true;
     guard base else { out.push('}'); return; }
+    let retained = json::member(patch, "$retainKeys");
     var bf .= base.first;
     while bf {
+        if !keep_base_key(retained != null, retained_key(retained,bf.key)) { bf .= bf.next; continue; }
         let pm = json::member(patch, bf.key);
         let del_dir = smp_find_dir(patch, "$deleteFromPrimitiveList/", bf.key);
         let ord_dir = smp_find_dir(patch, "$setElementOrder/", bf.key);
@@ -339,7 +384,7 @@ recursive fn strategic_merge_nodes(base: json::Node?, patch: json::Node?, field_
     }
     var pf2 .= patch.first;
     while pf2 {
-        let is_dir_key = pf2.key == "$patch" || starts_with(pf2.key, "$deleteFromPrimitiveList/") || starts_with(pf2.key, "$setElementOrder/");
+        let is_dir_key = pf2.key == "$patch" || pf2.key == "$retainKeys" || starts_with(pf2.key, "$deleteFromPrimitiveList/") || starts_with(pf2.key, "$setElementOrder/");
         if !is_dir_key && !json::member(base, pf2.key) && !is_null(pf2) && !smp_is_directive(pf2, "delete") {
             if !first { out.push(','); }
             first = false;
@@ -849,6 +894,7 @@ fn prepare_patch_body(req: const kboot_http::RequestSync&, current: const u8[:],
         let croot, cerr = json::parse(current, cn, cb);
         let proot, perr = json::parse(req.body[..], pn, pb);
         if cerr.len == 0 && croot && perr.len == 0 && proot {
+            if !retain_keys_valid(proot,0) { return kboot_ddd::err_validation("patch","invalid $retainKeys directive"); }
             strategic_merge_nodes(croot, proot, "", out_body, 0);
             is_full_replace = true;
             return kboot_ddd::ok_err();

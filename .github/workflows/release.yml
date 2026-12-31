@@ -41,13 +41,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: kense-labs/krun
-          ref: 8a57b7dad778a2197b8683723761ddd6304741e2
+          ref: ebbbf7235d3de53f875d0dd3c7b17e9b45a42188
           path: krun
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: kense-labs/knix
-          ref: fb799d5eddc47bd6c21177a3446ca50d8099a6b3
+          ref: d9d714c9caac7e75c152e4a0603a247dd7d2fe7f
           path: knix
           persist-credentials: false
       - name: Check runtime pins and the shared knix core
@@ -113,13 +113,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: kense-labs/krun
-          ref: 8a57b7dad778a2197b8683723761ddd6304741e2
+          ref: ebbbf7235d3de53f875d0dd3c7b17e9b45a42188
           path: krun
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: kense-labs/knix
-          ref: fb799d5eddc47bd6c21177a3446ca50d8099a6b3
+          ref: d9d714c9caac7e75c152e4a0603a247dd7d2fe7f
           path: knix
           persist-credentials: false
       - uses: actions/checkout@v4

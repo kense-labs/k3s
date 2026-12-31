@@ -1896,6 +1896,13 @@ fn cmd_rollback_deployment(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHu
 }
 
 @kboot_ddd::CommandHandlerSync("ChangeDeployment")
+fn deployment_command_fits(size: i64) -> bool
+    ensures bounded: !result || (size >= 0 && size <= 4095)
+    ensures accepts: size < 0 || size > 4095 || result
+{
+    return size >= 0 && size <= 4095;
+}
+
 fn cmd_change_deployment(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                          dep: workload_ctx::DeploymentAggregate&, replicas: i64, image: const u8[:],
                          args: const u8[:], corr: const kboot_ddd::CorrelationContext&,
@@ -1904,7 +1911,8 @@ fn cmd_change_deployment(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&
                          extra_json: const u8[:] = "", apply_tpl_fields: bool = false) -> kboot_ddd::DomainError {
     var next = dep;
     if apply_tpl_fields {
-        next.command = kboot_ddd::clip(command, 255);
+        if !deployment_command_fits(command.len) { return kboot_ddd::err_validation("command","command too long"); }
+        next.command = kboot_ddd::clip(command, 4095);
         next.env_json = kboot_ddd::clip(env_json, 1023);
         if extra_json.len > 0 { next.extra = kboot_ddd::clip(extra_json, 65535); }
     }

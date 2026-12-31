@@ -6436,6 +6436,37 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         var tpl_changed = false;
         let tmpl = if !scale && spec { json::member(spec,"template") } else { null };
         let inner = json::member(tmpl,"spec");
+        // Strategic merge already produced the full Pod template. Persist changed
+        // PVC references with the rollout, without accepting new host mounts.
+        let changed_volumes = json::member(inner, "volumes");
+        if changed_volumes && (is_jp || req.method[..] == "PUT") {
+            var old_nodes: json::Node[>..] = []; var old_buf: u8[>..] = [];
+            let old_extra, parse_err = json::parse(updated.extra[..], old_nodes, old_buf);
+            if parse_err.len > 0 || !old_extra { reply_err(resp,kboot_ddd::err_validation("volumes","invalid stored template")); return; }
+            var original: u8[>..] = []; var replacement: u8[>..] = [];
+            pod_wire::append_value(json::member(old_extra,"volumes"), original);
+            pod_wire::append_value(changed_volumes, replacement);
+            if original[..] != replacement[..] {
+                if !pod_wire::valid_volumes(changed_volumes, json::member(old_extra,"volumeMounts")) ||
+                   find(replacement[..], "\"hostPath\"") >= 0 {
+                    reply_err(resp,kboot_ddd::err_validation("volumes","invalid or unsupported volume change")); return;
+                }
+                var serialized: u8[>..] = [];
+                serialized.append("{\"volumes\":"); serialized.append(replacement[..]);
+                var member .= old_extra.first;
+                while member {
+                    if member.key != "volumes" {
+                        serialized.push(','); json::format_string(serialized, member.key);
+                        serialized.push(':'); generic_store::write_json(member, serialized, 0);
+                    }
+                    member .= member.next;
+                }
+                serialized.push('}');
+                if serialized.len > 65535 { reply_err(resp,kboot_ddd::err_validation("volumes","template too large")); return; }
+                updated.extra = kboot_ddd::clip(serialized[..],65535);
+                tpl_changed = true;
+            }
+        }
         let tmpl_ctrs = json::member(inner,"containers");
         if tmpl_ctrs {
             match tmpl_ctrs.val {

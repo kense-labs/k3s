@@ -636,6 +636,16 @@ fn valid_empty_dir(ed: json::Node?) -> bool {
     return true;
 }
 
+// The scheduler and PVC store index claims by a nonempty 63-byte key.
+// Reject an oversized reference before it can alias a truncated claim.
+fn claim_length_valid(size: i64) -> bool
+    ensures nonempty: !result || size > 0
+    ensures fits: !result || size <= 63
+    ensures complete: size < 1 || size > 63 || result
+{
+    return size > 0 && size <= 63;
+}
+
 fn valid_volumes(volumes: json::Node?, mounts: json::Node?, allow_empty_dir: bool = true) -> bool {
     if !volumes && !mounts { return true; }
     if !volumes || !array(volumes) { return false; }
@@ -678,7 +688,7 @@ fn valid_volumes(volumes: json::Node?, mounts: json::Node?, allow_empty_dir: boo
         } else if has_dapi {
             if !only(v,"name","downwardAPI") || !valid_downward_api_vol(has_dapi) { return false; }
         } else if has_pvc {
-            if !only(v,"name","persistentVolumeClaim") || field(has_pvc,"claimName").len == 0 { return false; }
+            if !only(v,"name","persistentVolumeClaim") || !claim_length_valid(field(has_pvc,"claimName").len) { return false; }
         } else if has_csi {
             if !only(v,"name","csi") || field(has_csi,"driver").len == 0 { return false; }
         } else if has_hp {
@@ -838,7 +848,7 @@ recursive fn append_value(node: json::Node?, out: u8[>..]&) {
             out.push('{');
             var first = true;
             for key in ["name","containerPort","hostPort","hostIP","protocol","requests","limits","cpu","memory","ephemeral-storage","configMap","emptyDir",
-                        "secret","secretName","projected","sources","downwardAPI","fieldRef","fieldPath","resourceFieldRef","resource","divisor","containerName",
+                        "persistentVolumeClaim","claimName","secret","secretName","projected","sources","downwardAPI","fieldRef","fieldPath","resourceFieldRef","resource","divisor","containerName",
                         "serviceAccountToken","audience","expirationSeconds","clusterTrustBundle","signerName","labelSelector","matchLabels","matchExpressions","operator","values","podCertificate",
                         "keyType","credentialBundlePath","keyPath","certificateChainPath","maxExpirationSeconds","userAnnotations","subPath","subPathExpr","hostPath","type","image","reference","pullPolicy",
                         "optional","defaultMode","mode","items","key","path","mountPath","readOnly","add","drop"] {
