@@ -5,17 +5,17 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 case "$PLATFORM" in
-  macos-arm64) target=macos-arm64-core; digest=acb87faa289a53690edf270f94e678c4124cbd1c87af5722b4d2140ca7e166c0 ;;
-  linux-x64) target=linux-x64; digest=e03f5b66f6137d6a42528d12a6ee815df984afdb4ce8a8550986fe29b1562145 ;;
-  linux-arm64) target=linux-arm64-cloud; digest=f8be527349e08572be7b3ef9401db16fe5a4807727a50a240fdf20ff18640cf6 ;;
+  macos-arm64) target=macos-arm64-core; digest=cef1123889e8514e2f8387aa0c909dba66010c2aac66fce9ab0e69fe2fb77610 ;;
+  linux-x64) target=linux-x64; digest=2d93ec2cc17c3bf90510a8f1ac0303ed7117f48df97fc981243c8ec098cbf82b ;;
+  linux-arm64) target=linux-arm64-core; digest=b5341ed8e76692287cc2903f589a0a2e2f5d4d82c6dd8d4871153ec68e86495a ;;
   *) echo "Unsupported PLATFORM=$PLATFORM" >&2; exit 1 ;;
 esac
 
-compiler=klang-v0.9.2-$target
+compiler=klang-v0.9.6-$target
 if [[ -n "${K3S_COMPILER_ARCHIVE:-}" ]]; then
   cp "$K3S_COMPILER_ARCHIVE" "$work/k.tar.gz"
 else
-  curl -fsSL --retry 3 "https://github.com/kense-labs/klang/releases/download/v0.9.2/$compiler.tar.gz" -o "$work/k.tar.gz"
+  curl -fsSL --retry 3 "https://github.com/kense-labs/klang/releases/download/v0.9.6/$compiler.tar.gz" -o "$work/k.tar.gz"
 fi
 echo "$digest  $work/k.tar.gz" | shasum -a 256 -c -
 tar xzf "$work/k.tar.gz" -C "$work"
@@ -33,7 +33,7 @@ bash scripts/prepare_runtime_sources.sh
 "$K" build --locked --offline -O2 main.k -o build/k3s
 
 # Run all non-container pure-K test suites against the exact release compiler
-for t in tests/test_domain.k tests/test_application.k tests/test_enterprise.k; do
+for t in tests/test_domain.k tests/test_application.k tests/test_enterprise.k tests/test_pod_cidr_capacity.k tests/test_restore_source.k; do
   echo "=== Running $t ==="
   "$K" test --build --locked --offline "$t"
 done
@@ -43,6 +43,8 @@ done
 "$python" -B ../krun/tests/cri_pull_lifetime.py --krun "$PWD/build/runtime/krun"
 export KRUN_BIN="$PWD/build/runtime/krun" KRUN_KNIX_BIN="$PWD/build/runtime/knix" K3S_BIN="$PWD/build/k3s"
 "$python" -B tests/run_cri_e2e.py "$python" -B tests/krun_only.py
+"$python" -B tests/node_cidr.py
+"$python" -B tests/raft_stage.py
 "$python" -B tests/cli_contracts.py
 "$python" -B tests/audit_delivery.py
 "$python" -B tests/network_policy_store.py

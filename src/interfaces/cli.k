@@ -3897,6 +3897,8 @@ async fn handle_h2_connection(fd: i64, ch: crypto_tls::Channel&, sctx: k8s_route
                     raft_cluster::finish_forward_mutation(fgot, packed[..], resp);
                 }
             }
+            let timing = fwd_state == 0 && raft_write && req.path[..] == "/k3s/reconcile" && req.method[..] == "POST";
+            let timing_start = if timing { clock_ns() } else { 0 };
             var allowed = fwd_state == 0;
             if fwd_state == 0 && raft_write {
                 let path = str(sctx.data_dir[..], "/state.db");
@@ -3905,12 +3907,14 @@ async fn handle_h2_connection(fd: i64, ch: crypto_tls::Channel&, sctx: k8s_route
                 let path = str(sctx.data_dir[..], "/state.db");
                 allowed = await raft_cluster::replicate_async(path[..], sctx.data_dir[..], sctx.ca_cert_path[..], false);
             }
+            let timing_admitted = if timing { clock_ns() } else { 0 };
             var write_locked = false;
             if fwd_state == 0 && raft_write && allowed {
                 write_locked = await raft_cluster::acquire_write_slot();
                 if !write_locked { allowed = false; }
             }
             defer if write_locked { raft_cluster::release_write_slot(); };
+            let timing_locked = if timing { clock_ns() } else { 0 };
             let rv_before = if raft_write { schema::current_rv(db) } else { 0 };
             var waiting = false;
             if allowed {
@@ -4056,6 +4060,8 @@ async fn handle_h2_connection(fd: i64, ch: crypto_tls::Channel&, sctx: k8s_route
                                         raft_cluster::finish_forward_mutation(pending_got, pending_packed[..], pending_resp);
                                     }
                                 }
+                                let pending_timing = pending_fwd == 0 && pending_raft_write && preq.path[..] == "/k3s/reconcile" && preq.method[..] == "POST";
+                                let pending_timing_start = if pending_timing { clock_ns() } else { 0 };
                                 var pending_allowed = pending_fwd == 0;
                                 if pending_fwd == 0 && pending_raft_write {
                                     let pending_path = str(sctx.data_dir[..], "/state.db");
@@ -4064,11 +4070,13 @@ async fn handle_h2_connection(fd: i64, ch: crypto_tls::Channel&, sctx: k8s_route
                                     let pending_path = str(sctx.data_dir[..], "/state.db");
                                     pending_allowed = await raft_cluster::replicate_async(pending_path[..], sctx.data_dir[..], sctx.ca_cert_path[..], false);
                                 }
+                                let pending_timing_admitted = if pending_timing { clock_ns() } else { 0 };
                                 var pending_write_locked = false;
                                 if pending_raft_write && pending_allowed {
                                     pending_write_locked = await raft_cluster::acquire_write_slot();
                                     if !pending_write_locked { pending_allowed = false; }
                                 }
+                                let pending_timing_locked = if pending_timing { clock_ns() } else { 0 };
                                 let pending_rv_before = if pending_raft_write { schema::current_rv(db) } else { 0 };
                                 var pending_waiting = false;
                                 if pending_allowed {
@@ -4085,6 +4093,7 @@ async fn handle_h2_connection(fd: i64, ch: crypto_tls::Channel&, sctx: k8s_route
                                         pending_waiting = k8s_router::poll_watch(sctx, db, hub, metrics, preq,
                                                                                  pending_resp, true, pending_watch);
                                     }
+                                    let pending_timing_handled = if pending_timing { clock_ns() } else { 0 };
                                     if pending_fwd == 0 && pending_raft_write && pending_resp.status >= 200 && pending_resp.status < 300 &&
                                        schema::current_rv(db) != pending_rv_before {
                                         let pending_repl_path = str(sctx.data_dir[..], "/state.db");
@@ -4093,6 +4102,7 @@ async fn handle_h2_connection(fd: i64, ch: crypto_tls::Channel&, sctx: k8s_route
                                             raft_unavailable(pending_resp);
                                         }
                                     }
+                                    if pending_timing { record_reconcile_timing(pending_resp, pending_timing_start, pending_timing_admitted, pending_timing_locked, pending_timing_handled); }
                                 }
                                 if pending_write_locked { raft_cluster::release_write_slot(); }
                             }
@@ -4171,12 +4181,14 @@ async fn handle_h2_connection(fd: i64, ch: crypto_tls::Channel&, sctx: k8s_route
                 let _ = await delay_ms(50);
                 waiting = k8s_router::poll_watch(sctx, db, hub, metrics, req, resp, true, watch);
             }
+            let timing_handled = if timing { clock_ns() } else { 0 };
             if fwd_state == 0 && raft_write && resp.status >= 200 && resp.status < 300 && schema::current_rv(db) != rv_before {
                 let rdbp = str(sctx.data_dir[..], "/state.db");
                 if !(await raft_cluster::replicate_async(rdbp[..], sctx.data_dir[..], sctx.ca_cert_path[..], true)) {
                     raft_unavailable(resp);
                 }
             }
+            if timing { record_reconcile_timing(resp, timing_start, timing_admitted, timing_locked, timing_handled); }
             let no_body = is_head || resp.body.len == 0 || resp.status == 204 || resp.status == 304;
             var hblock: u8[>..] = [];
             http2_codec::encode_response_headers(resp, hblock);
@@ -4528,6 +4540,8 @@ async fn handle_tls_connection(fd: i64, sctx: k8s_router::ServerCtx, db: kboot_o
             var waiting = false;
             // Do not dispatch a mutation or linearizable read when the leader has lost quorum/lease.
             // Pre-write admission runs concurrently via g_ticket/g_round batching before taking g_write_sem.
+            let timing = raft_write && req.path[..] == "/k3s/reconcile" && req.method[..] == "POST";
+            let timing_start = if timing { clock_ns() } else { 0 };
             var allowed = true;
             if raft_write {
                 let path = str(sctx.data_dir[..], "/state.db");
@@ -4536,12 +4550,14 @@ async fn handle_tls_connection(fd: i64, sctx: k8s_router::ServerCtx, db: kboot_o
                 let path = str(sctx.data_dir[..], "/state.db");
                 allowed = await raft_cluster::replicate_async(path[..], sctx.data_dir[..], sctx.ca_cert_path[..], false);
             }
+            let timing_admitted = if timing { clock_ns() } else { 0 };
             var write_locked = false;
             if raft_write && allowed {
                 write_locked = await raft_cluster::acquire_write_slot();
                 if !write_locked { allowed = false; }
             }
             defer if write_locked { raft_cluster::release_write_slot(); };
+            let timing_locked = if timing { clock_ns() } else { 0 };
             let rv_before = if raft_write { schema::current_rv(db) } else { 0 };
             if allowed {
                 waiting = k8s_router::dispatch(sctx, db, hub, metrics, req, resp, true, watch);
@@ -4599,12 +4615,14 @@ async fn handle_tls_connection(fd: i64, sctx: k8s_router::ServerCtx, db: kboot_o
                 let _ = await delay_ms(50);
                 waiting = k8s_router::poll_watch(sctx, db, hub, metrics, req, resp, true, watch);
             }
+            let timing_handled = if timing { clock_ns() } else { 0 };
             if raft_write && resp.status >= 200 && resp.status < 300 && schema::current_rv(db) != rv_before {
                 let rdbp = str(sctx.data_dir[..], "/state.db");
                 if !(await raft_cluster::replicate_async(rdbp[..], sctx.data_dir[..], sctx.ca_cert_path[..], true)) {
                     raft_unavailable(resp);
                 }
             }
+            if timing { record_reconcile_timing(resp, timing_start, timing_admitted, timing_locked, timing_handled); }
         }
         record_req_telemetry(sctx, req, resp, clock_ns() - req_t0);
         let ka = !want_close && !is_cancelled();
@@ -4646,6 +4664,18 @@ fn record_req_telemetry(sctx: const k8s_router::ServerCtx&, req: const kboot_htt
         };
         let _ = auth_middleware::write_audit_event(sctx.audit_log_path[..], aid, req.method[..], req.path[..], "response", resp.status);
     }
+}
+
+// Add disjoint timings only to the leader's successful manual pass. Background
+// passes compare their stats byte-for-byte to detect idle work. A forwarded
+// response already carries the serving leader's timings.
+fn record_reconcile_timing(resp: kboot_http::ResponseSync&, start: i64, admitted: i64, locked: i64, handled: i64) {
+    let end = clock_ns();
+    if resp.status != 200 || resp.body.len < 3 || resp.body[resp.body.len-1] != '}' ||
+       !starts_with(resp.body[..], "{\"controller_ops\":") { return; }
+    let _ = resp.body.pop();
+    format(resp.body, ",\"raft_timing_ns\":{\"admission\":", admitted-start, ",\"write_slot\":", locked-admitted,
+           ",\"dispatch\":", handled-locked, ",\"post_dispatch\":", end-handled, "}}");
 }
 
 fn raft_unavailable(resp: kboot_http::ResponseSync&) {
@@ -5847,7 +5877,8 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
     if allow_hp_srv.len > 0 { configmap_projection::set_allow_host_path_prefix(allow_hp_srv); }
     let child: i64 = if disable_agent { 0 } else { runtime_host::acquire(runtime,data_dir,runtime_sock,dns_p,rt,true,api_p,preg_buf[..],pod_cidr_buf[..],std_cri_srv) };
     if child < 0 { return 1; }
-    defer runtime_host::release(child);
+    var release_early_failure = true;
+    defer if release_early_failure { runtime_host::release(child); };
     if runtime_sock.len == 0 { runtime_host::configure_worker_memory(); }
 
     if pod_cidr_buf.len > 0 && !file_exists(pod_cidr_file[..]) {
@@ -6282,7 +6313,12 @@ fn cmd_server(runtime: const u8[:][:], app: kcli::AppSpec&, inv: kcli::Invocatio
     let pull_t1 = thread_spawn(cri_runtime::pull_worker,rt.socket_path[..]);
     let pull_t2 = thread_spawn(cri_runtime::pull_worker,rt.socket_path[..]);
     let pull_t3 = thread_spawn(cri_runtime::pull_worker,rt.socket_path[..]);
+    // Later defers stop reconciliation and the listeners first. Close our
+    // private gateway before waiting for outstanding PullImage replies.
+    // An external gateway has no child handle and stays running.
+    release_early_failure = false;
     defer {
+        runtime_host::release(child);
         for _ in 4 {
             let _ = qget<cri_runtime::PullSlot>();
             qput(cri_runtime::PullRequest { .. });

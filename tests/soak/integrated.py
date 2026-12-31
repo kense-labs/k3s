@@ -41,7 +41,14 @@ def rows(path):
             yield row
 
 
-def manifest(folder):
+def service_identity(lines):
+    fields = unique([line.split("=", 1) for line in lines if "=" in line])
+    require(fields["NRestarts"] == "0" and re.fullmatch("[0-9a-f]{32}", fields["InvocationID"]),
+            "invalid service identity or restart")
+    return int(fields["MainPID"]), fields["InvocationID"]
+
+
+def manifest(folder, require_service):
     lines = (folder / "manifest").read_text().splitlines()
     hashes = {}
     for line in lines:
@@ -52,8 +59,13 @@ def manifest(folder):
             if key in ARTIFACTS:
                 require(hashes.setdefault(key, digest) == digest, f"{folder} conflicting {key}")
     require(set(hashes) == set(ARTIFACTS), f"{folder} missing artifacts")
-    require(lines[2].startswith("MainPID=") and lines[3] == "NRestarts=0", f"{folder} service")
-    return hashes, lines[1], int(lines[2].split("=")[1])
+    identity = service_identity(lines[2:6])
+    snapshot = folder / "service"
+    if require_service or snapshot.exists():
+        current = snapshot.read_text().splitlines()
+        require("ActiveState=active" in current and identity == service_identity(current),
+                f"{folder} stopped or replaced")
+    return hashes, lines[1], identity[0]
 
 
 def observe(folder, kind, start, end, gap, check):
@@ -86,7 +98,7 @@ def windows(trace):
         yield dict(offset_s=offset, **summary)
 
 
-def audit(root, expected, runtime):
+def audit(root, expected, runtime, require_service=False):
     primary = root / "node1"
     require((primary / "errors").stat().st_size == 0, "driver stderr")
     first, *reports = rows(primary / "log")
@@ -133,7 +145,7 @@ def audit(root, expected, runtime):
     commits = {}
     for i in range(1, 5):
         folder = root / f"node{i}"
-        hashes, unit, pid = manifest(folder)
+        hashes, unit, pid = manifest(folder, require_service)
         if reference is None:
             reference = hashes
             bundle = b"".join(bytes.fromhex(hashes[key]) for key in ARTIFACTS[3:])
@@ -144,7 +156,14 @@ def audit(root, expected, runtime):
                 f"{folder} identity mismatch")
         node = counts[folder.name] = {}
 
+        baseline = {}
+        window_start = {}
+
         def resources(row):
+            written = number(row["write_bytes"])
+            require(written >= baseline.get("last", 0), f"{folder} write counter regression")
+            baseline["last"] = written
+            node["written_bytes"] = written - baseline.setdefault("start", written)
             for key in ("server_rss_kib", "server_fds", "server_threads"):
                 value = number(row[key])
                 if value == 0:
@@ -158,9 +177,18 @@ def audit(root, expected, runtime):
                 require(index >= node.get("commit_index", 0) and
                         node.get("applied", 0) <= applied <= index, f"{folder} Raft regression")
                 node.update(commit_index=index, applied=applied)
+                advances = index - baseline.setdefault("index", index)
+                node["commits"] = advances
+                if advances:
+                    node["bytes_per_commit"] = round(node["written_bytes"] / advances)
                 offset = int((row["time"] - start) // 300) * 300
                 if offset in intervals:
-                    intervals[offset].setdefault("last_db_bytes", {})[folder.name] = number(row["db_bytes"])
+                    interval = intervals[offset]
+                    interval.setdefault("last_db_bytes", {})[folder.name] = number(row["db_bytes"])
+                    first_index, first_bytes = window_start.setdefault(offset, (index, written))
+                    if index > first_index:
+                        interval.setdefault("bytes_per_commit", {})[folder.name] = round(
+                            (written - first_bytes) / (index - first_index))
             return row["pid"] == pid and row["unit"] == unit and row["sha256"] == expected
 
         def cri(row):
@@ -181,16 +209,48 @@ def audit(root, expected, runtime):
                 driver_worst_s=worst, samples=counts, artifacts=reference, rotations=stats, windows=list(intervals.values()))
 
 
+def apply_slo(result, limits):
+    # Nearest-rank percentiles cover deletion through verification. For the
+    # ceiling include driver overhead and any completed but unreported cycles.
+    keys = ("p95_s", "p99_s", "max_s")
+    require(isinstance(limits, dict) and set(limits) == set(keys), "expected p95_s, p99_s, max_s")
+    p95, p99, maximum = (number(limits[k]) for k in keys)
+    require(0 < p95 <= p99 <= maximum, "unordered latency limits")
+    trace = result["rotations"]["through_verify_s"]
+    observed = dict(p95_s=trace["p95"], p99_s=trace["p99"],
+                    max_s=max(trace["max"], result["driver_worst_s"]))
+    exceeded = [k for k in keys if observed[k] > limits[k]]
+    violations = []
+    for window in result["windows"]:
+        values = window["through_verify_s"]
+        over = [key for key in keys if values[key[:-2]] > limits[key]]
+        if over:
+            violations.append(dict(offset_s=window["offset_s"], exceeded=over))
+    result["slo"] = dict(limits=limits, observed=observed, exceeded=exceeded,
+                         windows_exceeded=violations)
+    # Percentiles can change before completion. Preserve the incomplete status.
+    if result["status"] == "PASS" and (exceeded or violations):
+        result["status"] = "FAIL"
+    return result
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
     parser.add_argument("--sha256", required=True)
     parser.add_argument("--runtime", required=True)
+    parser.add_argument("--require-service", action="store_true",
+                        help="require live systemd invocation evidence for every node")
+    parser.add_argument("--slo", type=Path, help="approved Pod rotation limits in seconds (JSON)")
     args = parser.parse_args()
     try:
-        result = audit(args.root, args.sha256, args.runtime)
+        result = audit(args.root, args.sha256, args.runtime, args.require_service or args.slo is not None)
+        if args.slo is not None:
+            apply_slo(result, json.loads(args.slo.read_text(), object_pairs_hook=unique))
     except (ValueError, OSError, KeyError, IndexError, TypeError, OverflowError) as exc:
         print(json.dumps(dict(status="FAIL", reason=str(exc))))
         raise SystemExit(1)
     print(json.dumps(result, allow_nan=False))
+    if result["status"] == "FAIL":
+        raise SystemExit(1)
     raise SystemExit(0 if result["status"] == "PASS" else 2)

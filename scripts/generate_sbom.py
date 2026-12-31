@@ -151,7 +151,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--binary", required=True, type=Path)
     p.add_argument("--platform", default="linux-x64")
-    p.add_argument("--compiler", default="klang-v0.9.2")
+    p.add_argument("--compiler", default="klang-v0.9.6")
     p.add_argument("--src-commit", default="")
     p.add_argument("--out-dir", type=Path)
     p.add_argument("--verify", action="store_true")

@@ -18,6 +18,7 @@ audit:
 	python3 -B tests/architecture.py
 	python3 -B tests/runtime_pins.py
 	python3 -B tests/test_runtime_pins.py
+	python3 -B tests/test_runtime_stage.py
 
 # Set RUNTIME_PREBUILT to a directory containing krun, knix and (Linux only)
 # knix-bootstrap. Never fall back to compiling when a supplied input is invalid.
@@ -45,6 +46,7 @@ test: build
 	"$(TLS_PYTHON)" -B tests/node_cidr.py
 	"$(TLS_PYTHON)" -B tests/raft_race.py
 	"$(TLS_PYTHON)" -B tests/raft_image.py
+	"$(TLS_PYTHON)" -B tests/raft_stage.py
 	"$(TLS_PYTHON)" -B tests/test_coredns_stability.py -v
 	KRUN_BIN="$(CURDIR)/build/runtime/krun" KRUN_KNIX_BIN="$(CURDIR)/build/runtime/knix" python3 -B tests/run_cri_e2e.py "$(K)" test --build --locked --offline
 	KRUN_BIN="$(CURDIR)/build/runtime/krun" KRUN_KNIX_BIN="$(CURDIR)/build/runtime/knix" "$(TLS_PYTHON)" -B tests/audit_delivery.py
@@ -120,6 +122,7 @@ verify-proofs: verify-native
 	python3 -B tests/verify_darwin_elf.py
 	PATH="$(JAVA_BIN):$$PATH" bash tests/verify_raft_campaign.sh
 	PATH="$(JAVA_BIN):$$PATH" bash tests/verify_raft_image.sh
+	PATH="$(JAVA_BIN):$$PATH" bash tests/verify_job_retirement.sh
 	PATH="$(JAVA_BIN):$$PATH" bash tests/verify_raft_round.sh
 	PATH="$(JAVA_BIN):$$PATH" bash tests/verify_raft_turn.sh
 	PATH="$(JAVA_BIN):$$PATH" bash tests/verify_pod_identity.sh

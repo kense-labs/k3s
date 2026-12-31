@@ -5,7 +5,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 export PATH="/opt/homebrew/opt/openjdk/bin:$PATH"
-export TLA2TOOLS_JAR="${TLA2TOOLS_JAR:-$ROOT/../kact/build/tla2tools.jar}"
+# The design checker pins its own jar digest, independently of the CI TLC jobs.
+export TLA2TOOLS_JAR="${DMOKA_TLA2TOOLS_JAR:-${TLA2TOOLS_JAR:-$ROOT/../kact/build/tla2tools.jar}}"
 SCRIPTS="${DMOKA_TLA_SCRIPTS:-$HOME/.gemini/config/plugins/dmoka-skills/skills/model-check-design/scripts}"
 BASE_REF="${BASE_REF:-ddc5a0a1f0af}"
 

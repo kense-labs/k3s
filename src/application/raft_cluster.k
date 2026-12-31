@@ -494,8 +494,7 @@ fn staged_snap_path(data_dir: const u8[:], out: u8[>..]&) {
 
 fn write_raft_file_0600(path: const u8[:], data: const u8[:]) -> bool {
     if !write_file_atomic(path, data) { return false; }
-    let _ = chmod(path, 384);
-    return true;
+    return chmod(path, 384);
 }
 
 fn encode_db_snapshot_gz_b64(db: const kboot_orm::Db&, data_dir: const u8[:], tag: const u8[:],
@@ -528,23 +527,14 @@ fn encode_db_snapshot_gz_b64(db: const kboot_orm::Db&, data_dir: const u8[:], ta
 
 // Compute a 4 KiB SQLite page-level binary delta against `<data_dir>/.raft-base.db`.
 // Falls back cleanly to a full gzip snapshot if no prior base exists or delta is not smaller.
-fn encode_db_delta_or_snap(db: const kboot_orm::Db&, data_dir: const u8[:], tag: const u8[:],
+fn encode_db_delta_or_snap(db: const kboot_orm::Db&, data_dir: const u8[:], tmp: const u8[:],
                            raw: u8[>..]&, delta_b64_out: u8[>..]&, snap_b64_out: u8[>..]&) -> bool {
     delta_b64_out.clear();
     snap_b64_out.clear();
-    var rb: u8[4] = [0; 4];
-    let _ = random_bytes(rb[..]);
-    let rnd_u: u32 = rb[0] | ((rb[1] as u32) << 8) | ((rb[2] as u32) << 16) | ((rb[3] as u32) << 24);
-    let tmp = str(data_dir, "/.raft-", tag, "-", rnd_u, ".db");
-    let _ = delete_file(tmp[..]);
-    let berr = kboot_orm::db_backup_to_file(db, tmp[..]);
-    if kboot_ddd::is_err(berr) {
-        let _ = delete_file(tmp[..]);
-        return false;
-    }
+    let berr = kboot_orm::db_backup_to_file(db, tmp);
+    if kboot_ddd::is_err(berr) { return false; }
     raw.clear();
-    let rok = read_file(tmp[..], raw);
-    let _ = delete_file(tmp[..]);
+    let rok = read_file(tmp, raw);
     if !rok || raw.len == 0 || raw.len > 268435456 { return false; }
 
     var bp: u8[>..] = [];
@@ -587,19 +577,23 @@ fn encode_db_delta_or_snap(db: const kboot_orm::Db&, data_dir: const u8[:], tag:
     return true;
 }
 
-fn decode_gz_b64_to_file(snap_b64: const u8[:], dst_path: const u8[:], base_dir: const u8[:] = "") -> bool {
+fn decode_raft_image(snap_b64: const u8[:], raw: u8[>..]&) -> bool {
     if snap_b64.len == 0 { return false; }
     var gz: u8[>..] = [];
     if !base64::decode(gz, snap_b64) || gz.len < 18 { return false; }
+    return snapshot_io::gzip_decompress(gz[..], raw) && raw.len >= 100 && raw.len <= 268435456;
+}
+
+fn decode_gz_b64_to_file(snap_b64: const u8[:], dst_path: const u8[:], base_dir: const u8[:] = "") -> bool {
     var raw: u8[>..] = [];
-    if !snapshot_io::gzip_decompress(gz[..], raw) || raw.len < 100 { return false; }
+    if !decode_raft_image(snap_b64, raw) { return false; }
     if base_dir.len > 0 {
         var bp: u8[>..] = [];
         base_snap_path(base_dir, bp);
-        let _ = write_raft_file_0600(bp[..], raw[..]);
+        if !write_raft_file_0600(bp[..], raw[..]) { return false; }
         var cp: u8[>..] = [];
         committed_snap_path(base_dir, cp);
-        let _ = write_raft_file_0600(cp[..], raw[..]);
+        if !write_raft_file_0600(cp[..], raw[..]) { return false; }
     }
     return write_raft_file_0600(dst_path, raw[..]);
 }
@@ -633,24 +627,59 @@ fn decode_delta_to_buf(data_dir: const u8[:], delta_b64: const u8[:], buf_out: u
     return snapshot_io::crc32(buf_out[..]) == new_crc;
 }
 
+// The restore API can open its source read/write. Only reuse the closed
+// scratch file as a delta baseline if it still contains the exact wire image.
+fn restore_source_matches(path: const u8[:], raw: const u8[:]) -> bool {
+    let id = os_reader::open(path);
+    if id == 0 { return false; }
+    defer os_reader::close(id);
+    var chunk: u8[>..] = [];
+    var pos: i64 = 0;
+    while pos < raw.len {
+        chunk.clear();
+        let n = os_reader::read(id,chunk,65536);
+        if n <= 0 || n > raw.len-pos || chunk[..] != raw[pos..pos+n] { return false; }
+        pos += n;
+    }
+    chunk.clear();
+    return os_reader::read(id,chunk,1) == 0;
+}
+
+// Only the closed, private backup used for this exact round can be promoted.
+// Never alias a staged file with the rollback baseline or committed image.
+fn publish_leader_stage(dir: const u8[:], tmp: const u8[:], staged: const u8[:], raw: const u8[:]) -> bool {
+    if raw.len < 100 { return false; }
+    if tmp.len > 0 && restore_source_matches(tmp, raw) && chmod(tmp, 384) &&
+       sync_file(tmp) && rename_file(tmp, staged) && sync_file(dir) {
+        return true;
+    }
+    return write_raft_file_0600(staged, raw);
+}
+
 fn apply_raw_db_image(db: const kboot_orm::Db&, data_dir: const u8[:], raw: const u8[:]) -> bool {
     if raw.len < 100 { return false; }
     var tmp: u8[>..] = [];
     unique_apply_path(data_dir, tmp);
     if !write_raft_file_0600(tmp[..], raw) { return false; }
     let rerr = kboot_orm::db_restore_from_file(db, tmp[..]);
-    let _ = delete_file(tmp[..]);
+    defer { let _ = delete_file(tmp[..]); }
     let _ = delete_file(str(tmp[..], "-wal")[..]);
     let _ = delete_file(str(tmp[..], "-shm")[..]);
+    let _ = delete_file(str(tmp[..], "-journal")[..]);
     if kboot_ddd::is_err(rerr) { return false; }
+    // Restore changed the live DB even if later publication fails. Invalidate
+    // caches in both cases, but never acknowledge an unpublishable image.
+    defer schema::bump_write_epoch();
     var bp: u8[>..] = [];
     base_snap_path(data_dir, bp);
-    let _ = write_raft_file_0600(bp[..], raw);
+    // The scratch image was flushed by write_file_atomic. Keep the committed
+    // copy independent, and fall back to the original atomic write on failure.
+    if !restore_source_matches(tmp[..],raw) || !chmod(tmp[..],384) || !rename_file(tmp[..],bp[..]) {
+        if !write_raft_file_0600(bp[..], raw) { return false; }
+    }
     var cp: u8[>..] = [];
     committed_snap_path(data_dir, cp);
-    let _ = write_raft_file_0600(cp[..], raw);
-    schema::bump_write_epoch();
-    return true;
+    return write_raft_file_0600(cp[..], raw);
 }
 
 fn encode_file_gz_b64(src_path: const u8[:], snap_b64_out: u8[>..]&) -> bool {
@@ -688,38 +717,6 @@ fn decode_and_apply_delta(db: const kboot_orm::Db&, data_dir: const u8[:], delta
     var buf: u8[>..] = [];
     if !decode_delta_to_buf(data_dir, delta_b64, buf) { return false; }
     return apply_raw_db_image(db, data_dir, buf[..]);
-}
-
-fn decode_and_apply_snapshot(db: const kboot_orm::Db&, data_dir: const u8[:], snap_b64: const u8[:]) -> bool {
-    var tmp: u8[>..] = [];
-    unique_apply_path(data_dir, tmp);
-    // Decode to temp file WITHOUT overwriting .raft-base.db until db_restore_from_file succeeds.
-    if !decode_gz_b64_to_file(snap_b64, tmp[..], "") {
-        write_stderr("k3s raft: decode_gz_b64_to_file failed\n");
-        return false;
-    }
-    let rerr = kboot_orm::db_restore_from_file(db, tmp[..]);
-    if kboot_ddd::is_err(rerr) {
-        let _ = delete_file(tmp[..]);
-        let _ = delete_file(str(tmp[..], "-wal")[..]);
-        let _ = delete_file(str(tmp[..], "-shm")[..]);
-        write_stderr(str("k3s raft: db_restore_from_file failed: ", rerr.message[..], "\n"));
-        return false;
-    }
-    var raw: u8[>..] = [];
-    if read_file(tmp[..], raw) && raw.len > 0 {
-        var bp: u8[>..] = [];
-        base_snap_path(data_dir, bp);
-        let _ = write_raft_file_0600(bp[..], raw[..]);
-        var cp: u8[>..] = [];
-        committed_snap_path(data_dir, cp);
-        let _ = write_raft_file_0600(cp[..], raw[..]);
-    }
-    let _ = delete_file(tmp[..]);
-    let _ = delete_file(str(tmp[..], "-wal")[..]);
-    let _ = delete_file(str(tmp[..], "-shm")[..]);
-    schema::bump_write_epoch();
-    return true;
 }
 
 // Join an existing cluster leader over HTTPS during `k3s server --server <url> --token <secret>`.
@@ -953,6 +950,15 @@ fn rollback_leader_stage(db: const kboot_orm::Db&, data_dir: const u8[:], term: 
 
 // Transport only. Quorum, term changes and snapshot catch-up are processed
 // on the original replication turn after both transports have finished.
+fn append_reply_term(reply: const u8[:]) -> i64 {
+    if reply.len == 0 { return -1; }
+    var nodes: json::Node[>..] = [];
+    var buf: u8[>..] = [];
+    let root, err = json::parse(reply, nodes, buf);
+    if err.len > 0 || !root { return -1; }
+    return ji64(root, "term", -1);
+}
+
 fn append_rpc(url: const u8[:], ca: const u8[:], secret: const u8[:], body: const u8[:],
               timeout_ms: i32, response: u8[>..]&) -> bool {
     var host: u8[>..] = [];
@@ -1057,7 +1063,16 @@ fn replicate_locked(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_pat
             let _ = rollback_leader_stage(db, data_dir, m.term);
             return false;
         }
-        if !encode_db_delta_or_snap(db, data_dir, "snap", image, delta_b64, snap_b64) {
+        var backup: u8[>..] = [];
+        unique_apply_path(data_dir, backup);
+        defer {
+            let _ = delete_file(backup[..]);
+            let _ = delete_file(str(backup[..], "-wal")[..]);
+            let _ = delete_file(str(backup[..], "-shm")[..]);
+            let _ = delete_file(str(backup[..], "-journal")[..]);
+        }
+        let captured = encode_db_delta_or_snap(db, data_dir, backup[..], image, delta_b64, snap_b64);
+        if !captured {
             if !encode_db_snapshot_gz_b64(db, data_dir, "full", snap_b64, false) {
                 let _ = rollback_leader_stage(db, data_dir, m.term);
                 return false;
@@ -1072,7 +1087,8 @@ fn replicate_locked(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_pat
         // Persist leader's own staged index/term/hash BEFORE sending Phase 1 RPCs so crash recovery sees our log entry.
         var sp_self: u8[>..] = [];
         staged_snap_path(data_dir, sp_self);
-        if image.len > 0 && !write_raft_file_0600(sp_self[..], image[..]) {
+        let source: const u8[:] = if captured { backup[..] } else { "" };
+        if !publish_leader_stage(data_dir, source, sp_self[..], image[..]) {
             let _ = rollback_leader_stage(db, data_dir, m.term);
             return false;
         }
@@ -1161,7 +1177,9 @@ fn replicate_locked(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_pat
     var pair_b: i64 = -1;
     var reply_a: u8[>..] = [];
     var reply_b: u8[>..] = [];
-    if send_snap && peers.len == 3 && body.len <= 1048576 {
+    // Heartbeats also require two independent replies to be inspected (a
+    // higher term overrides an ACK). Overlap transport only, never counting.
+    if peers.len == 3 && body.len <= 1048576 {
         for i in peers.len {
             if peers[i].name[..] == m.self_name[..] { continue; }
             if pair_a < 0 { pair_a = i; } else { pair_b = i; }
@@ -1346,17 +1364,29 @@ fn replicate_locked(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_pat
                 json::format_string(p2body, img_hash[..]);
             }
             p2body.push('}');
+            var observed_term = final_meta.term;
             if acked_urls.len == 2 && acked_urls[0][..] != acked_urls[1][..] {
                 var commit_a: u8[>..] = [];
                 var commit_b: u8[>..] = [];
                 append_pair(acked_urls[0][..], acked_urls[1][..], ca_cert_path, final_meta.cluster_secret[..],
                             p2body[..], 1200, commit_a, commit_b);
+                let ta = append_reply_term(commit_a[..]);
+                let tb = append_reply_term(commit_b[..]);
+                if ta > observed_term { observed_term = ta; }
+                if tb > observed_term { observed_term = tb; }
             } else { for ai in acked_urls.len {
-                var ahost: u8[>..] = []; var aport: i32 = 6443;
-                if !tls_pki::parse_https_url(acked_urls[ai][..], ahost, aport) { continue; }
-                var ast: i32 = 0; var aresp: u8[>..] = [];
-                let _ = tls_pki::https_request(ahost[..], aport, ca_cert_path, "POST", "/_k3s/raft/append", final_meta.cluster_secret[..], p2body[..], ast, aresp, "", 1200);
+                var aresp: u8[>..] = [];
+                if append_rpc(acked_urls[ai][..], ca_cert_path, final_meta.cluster_secret[..], p2body[..], 1200, aresp) {
+                    let term = append_reply_term(aresp[..]);
+                    if term > observed_term { observed_term = term; break; }
+                }
             } }
+            // The quorum already committed this write. Relinquish authority
+            // without undoing it or publishing a stale reusable admission.
+            if observed_term > final_meta.term {
+                step_down_to_term(data_dir, final_meta, observed_term);
+                return true;
+            }
         }
         if ticket > 0 && quorum_peers_csv.len == 0 && new_peers_csv.len == 0 {
             let proof = ConfirmedRound { through: through, meta: final_meta, sent_image: send_snap };
@@ -1688,14 +1718,16 @@ fn handle_raft_rpc(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path
                 // Phase 1 full snapshot fallback: stage to .raft-staged.db without advancing commit_index!
                 // Never overwrite an already-committed index with an uncommitted stage (TLC NoCrossTermStagedApply).
                 if sidx > m.commit_index {
-                    ok = decode_gz_b64_to_file(snap_b64, sp[..], "");
+                    // Validate before replacing the last accepted stage. A rejected
+                    // retransmission must leave the previous phase-2 input intact.
+                    var sraw: u8[>..] = [];
+                    ok = decode_raft_image(snap_b64, sraw);
                     if ok {
-                        var sraw: u8[>..] = [];
                         var sh: u8[>..] = [];
-                        if read_file(sp[..], sraw) && sraw.len > 0 { image_hash_hex(sraw[..], sh); }
-                        if shash_in.len > 0 && sh[..] != shash_in {
-                            ok = false;
-                        } else {
+                        image_hash_hex(sraw[..], sh);
+                        ok = (shash_in.len == 0 || sh[..] == shash_in) &&
+                             write_raft_file_0600(sp[..], sraw[..]);
+                        if ok {
                             m.staged_index = sidx;
                             m.staged_term = sterm;
                             m.staged_self = false;
@@ -1705,13 +1737,13 @@ fn handle_raft_rpc(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path
                     }
                 }
             } else if cidx > m.last_applied || lterm_applied > m.last_applied_term || rterm > old_term {
-                ok = decode_and_apply_snapshot(db, data_dir, snap_b64);
+                // Direct catch-up has the same publication requirements as
+                // phase two. Hash the exact wire image, not a stale disk copy.
+                var craw: u8[>..] = [];
+                ok = decode_raft_image(snap_b64, craw) && apply_raw_db_image(db, data_dir, craw[..]);
                 if ok {
-                    var craw: u8[>..] = [];
                     var chash: u8[>..] = [];
-                    var cp_chk: u8[>..] = [];
-                    committed_snap_path(data_dir, cp_chk);
-                    if read_file(cp_chk[..], craw) && craw.len > 0 { image_hash_hex(craw[..], chash); }
+                    image_hash_hex(craw[..], chash);
                     m.commit_index = cidx;
                     m.last_applied = cidx;
                     m.last_applied_term = lterm_applied;

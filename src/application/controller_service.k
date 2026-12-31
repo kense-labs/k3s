@@ -4,6 +4,7 @@ namespace controller_service;
 
 import std;
 import os;
+import channel;
 import json;
 import kboot_ddd;
 import kboot_orm;
@@ -1187,56 +1188,6 @@ fn reconcile_daemonsets(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     return actions;
 }
 
-fn release_job_tracker(db: const kboot_orm::Db&, p: const workload_ctx::PodAggregate&) {
-    if find(p.extra[..], "\"batch.kubernetes.io/job-tracking\"") >= 0 {
-        var clean_ex: u8[>..] = [];
-        if p.extra.len > 2 {
-            var jxn: json::Node[>..] = []; var jxb: u8[>..] = [];
-            let jxr, jxe = json::parse(p.extra[..], jxn, jxb);
-            if jxe.len == 0 && jxr {
-                clean_ex.push('{'); var jf = true;
-                var kf .= jxr.first;
-                while kf {
-                    if kf.key == "_userFinalizers" {
-                        var rem_f: u8[>..] = []; rem_f.push('['); var rc_f: i64 = 0;
-                        var fi .= kf.first;
-                        while fi {
-                            let fs, fok = json::as_string(fi);
-                            if !fok { return; }
-                            if fs != "batch.kubernetes.io/job-tracking" {
-                                if rc_f > 0 { rem_f.push(','); } json::format_string(rem_f, fs); rc_f += 1;
-                            }
-                            fi .= fi.next;
-                        }
-                        rem_f.push(']');
-                        if rc_f > 0 {
-                            if !jf { clean_ex.push(','); } jf = false;
-                            clean_ex.append("\"_userFinalizers\":"); clean_ex.append(rem_f[..]);
-                        }
-                    } else {
-                        if !jf { clean_ex.push(','); } jf = false;
-                        json::format_string(clean_ex, kf.key); clean_ex.push(':');
-                        generic_store::write_json(kf, clean_ex, 0);
-                    }
-                    kf .= kf.next;
-                }
-                clean_ex.push('}');
-            }
-        }
-        if clean_ex.len >= 2 {
-            let ust_jt, uerr_jt = kboot_orm::db_prepare(db, "UPDATE k3s_pods SET template_extra=?, version=version+1 WHERE id=? AND version=? AND owner_uid=?");
-            if !kboot_ddd::is_err(uerr_jt) {
-                let _ = kboot_orm::sqlite_bind_text(ust_jt, 1, clean_ex[..]);
-                let _ = kboot_orm::sqlite_bind_text(ust_jt, 2, p.meta.id[..]);
-                let _ = kboot_orm::sqlite_bind_int(ust_jt, 3, p.meta.version);
-                let _ = kboot_orm::sqlite_bind_text(ust_jt, 4, p.owner_uid[..]);
-                let _ = kboot_orm::sqlite_step(ust_jt);
-                kboot_orm::sqlite_finalize(ust_jt);
-            }
-        }
-    }
-}
-
 // Reconcile Batch Jobs: spawn Pods up to parallelism, mark Complete/Failed respecting backoffLimit.
 fn reconcile_jobs(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                   lock: const kboot_orm::DistributedLock&, now_ms: i64,
@@ -1302,7 +1253,7 @@ fn reconcile_jobs(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         // TTL controller: purge finished Jobs once ttlSecondsAfterFinished has elapsed.
         if (job.status[..] == "Complete" || job.status[..] == "Failed") && j_ttl >= 0 &&
            now_ms - job.meta.updated_at_ms >= j_ttl * 1000 {
-            if !kboot_ddd::is_err(enterprise_service::cmd_delete_job(db, hub, job.ns[..], job.name[..], now_ms, corr)) {
+            if !kboot_ddd::is_err(enterprise_service::cmd_delete_job(db, hub, job.ns[..], job.name[..], now_ms, corr, job.meta.id[..])) {
                 var jmd: u8[>..] = [];
                 let _ = generic_store::cmd_delete(db, "_internal/job-meta", "JobMeta", job.ns[..], job.name[..], jmd);
                 actions += 1;
@@ -1321,7 +1272,7 @@ fn reconcile_jobs(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                 let p = owned[pi];
                 if enterprise_ctx::job_cancelled_pod(p.deletion_timestamp_ms, p.phase[..] == "Terminating",
                     p.ns[..] == job.ns[..] && p.owner_uid[..] == job.meta.id[..]) {
-                    release_job_tracker(db, p);
+                    let _ = enterprise_service::release_job_tracker(db,p);
                 }
             }
             continue;
@@ -1392,7 +1343,7 @@ fn reconcile_jobs(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                 }
             }
             if p.phase[..] == "Succeeded" || p.phase[..] == "Failed" {
-                release_job_tracker(db, p);
+                let _ = enterprise_service::release_job_tracker(db,p);
             }
             if p.phase[..] == "Succeeded" {
                 suc += 1;
@@ -1695,7 +1646,7 @@ fn reconcile_jobs(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
             if !kboot_ddd::is_err(apiserver_service::cmd_create_pod_ext(
                 db, hub, job.ns[..], pname[..], job.image[..], job.command[..], job.args[..],
                 jenv[..], jlbl[..], "", "", 0, 0, j_rp[..], job.meta.id[..], "", "", "", "", "",
-                job.security, corr, created, jex_pod[..], jann[..], "", 0, pod_wire::container_name(j_extra[..])[..],
+                job.security, corr, created, jex_pod[..], jann[..], "", 0, pod_wire::container_name(j_extra[..])[..], 0, true,
             )) {
                 actions += 1;
             }
@@ -1821,7 +1772,7 @@ fn reconcile_cronjobs(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
             for pi in suc_idxs.len {
                 if to_prune <= 0 { break; }
                 let jdel = existing_jobs[suc_idxs[pi]];
-                if !kboot_ddd::is_err(enterprise_service::cmd_delete_job(db, hub, cj.ns[..], jdel.name[..], now_ms, corr)) {
+                if !kboot_ddd::is_err(enterprise_service::cmd_delete_job(db, hub, cj.ns[..], jdel.name[..], now_ms, corr, jdel.meta.id[..])) {
                     var jmd: u8[>..] = [];
                     let _ = generic_store::cmd_delete(db, "_internal/job-meta", "JobMeta", cj.ns[..], jdel.name[..], jmd);
                     actions += 1;
@@ -1834,7 +1785,7 @@ fn reconcile_cronjobs(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
             for pi in fail_idxs.len {
                 if to_prune <= 0 { break; }
                 let jdel = existing_jobs[fail_idxs[pi]];
-                if !kboot_ddd::is_err(enterprise_service::cmd_delete_job(db, hub, cj.ns[..], jdel.name[..], now_ms, corr)) {
+                if !kboot_ddd::is_err(enterprise_service::cmd_delete_job(db, hub, cj.ns[..], jdel.name[..], now_ms, corr, jdel.meta.id[..])) {
                     var jmd: u8[>..] = [];
                     let _ = generic_store::cmd_delete(db, "_internal/job-meta", "JobMeta", cj.ns[..], jdel.name[..], jmd);
                     actions += 1;
@@ -1870,9 +1821,13 @@ fn reconcile_cronjobs(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         if cj_sds >= 0 && (now_ms - fire_min * 60000) > cj_sds * 1000 { continue; }
         if cj.concurrency_policy[..] == "Forbid" && active_idxs.len > 0 { continue; }
         if cj.concurrency_policy[..] == "Replace" && active_idxs.len > 0 {
+            var retired = true;
             for ai in active_idxs.len {
-                let _ = enterprise_service::cmd_delete_job(db, hub, cj.ns[..], existing_jobs[active_idxs[ai]].name[..], now_ms, corr);
+                let prior = existing_jobs[active_idxs[ai]];
+                let err = enterprise_service::cmd_delete_job(db, hub, cj.ns[..], prior.name[..], now_ms, corr, prior.meta.id[..]);
+                if kboot_ddd::is_err(err) { retired = false; break; }
             }
+            if !retired { continue; }
         }
         // Atomic CAS on last_schedule_minute BEFORE Job creation prevents duplicate triggers on concurrent ticks.
         let rv_cj, _ = schema::next_rv(db);
@@ -1953,6 +1908,59 @@ fn remove_volume_tree(path: const u8[:]) -> bool {
     return true;
 }
 
+// A job contains one complete, already validated path ending in the
+// 40-byte claim UID. Workers never access the controller's SQLite handle.
+thread_fn remove_retired_volumes(jobs: channel::ByteChannel, removed: channel::ByteChannel) {
+    drain_retired_volumes(jobs,removed);
+}
+
+fn drain_retired_volumes(jobs: channel::ByteChannel, removed: channel::ByteChannel) {
+    var path: u8[>..] = [];
+    while channel::try_recv(jobs,path) == 1 {
+        if path.len >= 40 && remove_volume_tree(path[..]) {
+            let _ = channel::try_send(removed,path[path.len-40..]);
+        }
+        path.clear();
+    }
+}
+
+fn remove_retired_batch(paths: const u8[..1023][:], done: u8[..63][>..]&) {
+    if paths.len == 0 { return; }
+    if paths.len >= 4 {
+        let jobs = channel::open_bytes(paths.len,1023);
+        let removed = channel::open_bytes(paths.len,40);
+        defer {
+            if jobs.id != 0 { channel::close(jobs); channel::release(jobs); }
+            if removed.id != 0 { channel::close(removed); channel::release(removed); }
+        }
+        if jobs.id != 0 && removed.id != 0 {
+            var queued: i64 = 0;
+            for i in paths.len {
+                if channel::try_send(jobs,paths[i][..]) != 1 { break; }
+                queued += 1;
+            }
+            if queued == paths.len {
+                var tids: i64[4] = [-1; 4];
+                for i in 4 { tids[i] = thread_spawn(remove_retired_volumes,jobs,removed); }
+                for i in 4 { if tids[i] >= 0 { let _ = thread_wait(tids[i]); } }
+                // Drain unclaimed work if spawning failed. Missing responses
+                // leave their rows pending for the next reconciliation.
+                drain_retired_volumes(jobs,removed);
+                var uid: u8[>..] = [];
+                while channel::try_recv(removed,uid) == 1 {
+                    if uid.len == 40 { done.push(uid[..]); }
+                    uid.clear();
+                }
+                return;
+            }
+        }
+    }
+    for i in paths.len {
+        let p = paths[i][..];
+        if p.len >= 40 && remove_volume_tree(p) { done.push(p[p.len-40..]); }
+    }
+}
+
 // The trigger runs for explicit and namespace deletes in their transaction.
 // Acknowledge only after cleanup. A crash between removal and acknowledgement
 // leaves an absent directory, which is safe to acknowledge on the next pass.
@@ -1961,6 +1969,7 @@ fn reclaim_pvcs(db: const kboot_orm::Db&, base: const u8[:]) -> i64 {
         "SELECT r.id,r.namespace,r.name,r.host_path FROM k3s_pvc_reclaims r WHERE NOT EXISTS (SELECT 1 FROM k3s_pods p WHERE p.namespace=r.namespace AND p.pvc_name=r.name) AND NOT EXISTS (SELECT 1 FROM k3s_pvcs v WHERE v.id=r.id OR v.host_path=r.host_path)");
     if kboot_ddd::is_err(err) { return 0; }
     var done: u8[..63][>..] = [];
+    var batch: u8[..1023][>..] = [];
     var uid: u8[>..] = []; var ns: u8[>..] = []; var name: u8[>..] = []; var path: u8[>..] = [];
     while kboot_orm::sqlite_step(rows) == kboot_orm::SQLITE_ROW {
         uid.clear(); ns.clear(); name.clear(); path.clear();
@@ -1970,17 +1979,39 @@ fn reclaim_pvcs(db: const kboot_orm::Db&, base: const u8[:]) -> i64 {
         let leaf = str(ns[..],"_",name[..],"_",uid[..]);
         if contains(leaf[..],47) || contains(leaf[..],0) || stat_kind(base,false) != 2 ||
            path[..] != str(base,"/",leaf[..])[..] { continue; }
-        if stat_kind(path[..],false) == 0 || remove_volume_tree(path[..]) { done.push(uid[..]); }
+        if stat_kind(path[..],false) == 0 {
+            done.push(uid[..]);
+        } else if path.len > 1023 {
+            if remove_volume_tree(path[..]) { done.push(uid[..]); }
+        } else {
+            batch.push(path[..]);
+            if batch.len == 64 {
+                remove_retired_batch(batch[..],done);
+                batch.clear();
+            }
+        }
     }
     kboot_orm::sqlite_finalize(rows);
+    remove_retired_batch(batch[..],done);
+    if done.len == 0 { return 0; }
+    // Only batch acknowledgements, never hold the writer lock during tree
+    // removal. After a failed commit the absent paths are safe to retry.
+    let own_tx, begin_err = schema::tx_begin(db);
+    if kboot_ddd::is_err(begin_err) { return 0; }
+    var committed = false;
+    defer { if !committed { schema::tx_rollback(db,own_tx); } }
+    let ack, failure = kboot_orm::db_prepare(db,"DELETE FROM k3s_pvc_reclaims WHERE id=?");
+    if kboot_ddd::is_err(failure) { return 0; }
+    defer kboot_orm::sqlite_finalize(ack);
     var removed: i64 = 0;
     for i in done.len {
-        let ack, failure = kboot_orm::db_prepare(db,"DELETE FROM k3s_pvc_reclaims WHERE id=?");
-        if kboot_ddd::is_err(failure) { break; }
-        if kboot_orm::sqlite_bind_text(ack,1,done[i][..]) == 0 &&
-           kboot_orm::sqlite_step(ack) == kboot_orm::SQLITE_DONE { removed += 1; }
-        kboot_orm::sqlite_finalize(ack);
+        if kboot_orm::sqlite_bind_text(ack,1,done[i][..]) != 0 ||
+           kboot_orm::sqlite_step(ack) != kboot_orm::SQLITE_DONE { return 0; }
+        if kboot_orm::sqlite_changes(db.handle) == 1 { removed += 1; }
+        if kboot_orm::sqlite_reset(ack) != 0 { return 0; }
     }
+    if kboot_ddd::is_err(schema::tx_commit(db,own_tx)) { return 0; }
+    committed = true;
     return removed;
 }
 

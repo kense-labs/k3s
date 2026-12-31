@@ -60,8 +60,32 @@ def cleanup_test_sandboxes(sock):
         client.close()
 
 
+def remaining_pods(sock, db_file):
+    import json
+    import sqlite3
+    import time
+    from contextlib import closing
+
+    uri = Path(db_file).resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True, timeout=1)) as db:
+        db.row_factory = sqlite3.Row
+        pods = [dict(row) for row in db.execute("""
+            SELECT id, namespace, name, phase, node_name, node_uid, owner_uid,
+                   finalizer, deletion_timestamp_ms, runtime_container_id
+              FROM k3s_pods ORDER BY id
+        """)]
+    print(json.dumps(dict(time_ms=time.time_ns() // 1_000_000, remaining=pods)), flush=True)
+    details = {}
+    count(sock, details=details)
+    print(json.dumps(details), flush=True)
+
+
 if __name__ == "__main__":
-    print(count(os.environ["K3S_TEST_CRI"].removeprefix("unix://"), *sys.argv[1:]))
+    endpoint = os.environ["K3S_TEST_CRI"].removeprefix("unix://")
+    if sys.argv[1:2] == ["--remaining-pods"]:
+        remaining_pods(endpoint, sys.argv[2])
+    else:
+        print(count(endpoint, *sys.argv[1:]))
 
 
 def stage_created(sock, pod, node_uid, *, sandbox_attempt=None):

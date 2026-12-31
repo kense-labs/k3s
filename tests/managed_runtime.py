@@ -332,7 +332,10 @@ def retry_registration(agent,root):
         routed[routed.index("--token")+1] = "temporary-test-token"
         endpoint = root/"borrowed.sock"
         endpoint.symlink_to(root/"krun/cri.sock")
-        routed.extend(["--container-runtime-endpoint",str(endpoint)])
+        # This listener never assigns a subnet. Pin one so the failed
+        # pre-registration can proceed to the live CRI heartbeat loop.
+        routed.extend(["--container-runtime-endpoint",str(endpoint),
+                       "--pod-cidr","10.88.2.0/24"])
         with process(routed) as worker:
             # A bound socket without listen() refuses the initial connection.
             time.sleep(.55)
@@ -342,10 +345,11 @@ def retry_registration(agent,root):
                 conn.settimeout(4)
                 hello = conn.recv(4096)
                 assert hello.startswith(b"\x16") and b"temporary-test-token" not in hello
-                # Lose only the agent's endpoint after its initial CRI handshake.
-                endpoint.unlink()
                 conn.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
-            for reply in (b"HTTP/1.1 403 Forbidden\r\nContent-Len",
+            # A TLS hello can be pre-registration. Wait for a ready heartbeat
+            # before withdrawing the runtime socket, independent of startup time.
+            unavailable = b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\n\r\n"
+            for reply in (unavailable, b"HTTP/1.1 403 Forbidden\r\nContent-Len",
                           b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n",
                           b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n"):
                 raw,_ = listener.accept()
@@ -361,6 +365,8 @@ def retry_registration(agent,root):
                         endpoint.symlink_to(root/"krun/cri.sock")
                     else:
                         assert body["ready"] is True and body["runtimeVersion"]!="krun://agent-offline"
+                    if reply == unavailable:
+                        endpoint.unlink()
                     peer.sendall(reply)
             assert worker.wait(timeout=6) == 1
         endpoint.unlink()

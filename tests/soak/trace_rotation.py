@@ -44,6 +44,7 @@ def instrument(driver, trace):
                 row.update(victim=args[1], start=time.time(), requests=Counter(), errors=Counter(), slow_calls=[])
             if name == 'launch' and row:
                 row.update(pod=args[1], node=args[2])
+            result = None
             try:
                 result = original(*args, **kwargs)
             except Exception as exc:
@@ -59,6 +60,9 @@ def instrument(driver, trace):
                         if elapsed >= 0.5:
                             method = args[2] if len(args) > 2 else kwargs.get('method', 'GET')
                             row['slow_calls'].append([round(start-cycle_start, 4), method, key, elapsed])
+                            if method == 'POST' and key == '/k3s/reconcile':
+                                timing = result.get('raft_timing_ns') if isinstance(result, dict) else None
+                                row.setdefault('slow_reconcile_ns', []).append(timing)
                         if elapsed > row.get('max_http_s', -1):
                             row.update(max_http_s=elapsed, slow_path=key)
                     else:

@@ -468,7 +468,19 @@ def exec_poll():
     # The K process API reports readable stdout/stderr in bits 0/1 and exit
     # in bit 2. Model valid polls only. Kill and error handling are separate.
     patch = (ROOT.parents[2]/"krun/src/infrastructure/posix.k").read_text()
-    require(patch, "if st < 0 || (st & 4) != 0 { break; }")
+    capture = patch.split("fn run_capture(", 1)[1].split("\n}", 1)[0]
+    require(capture, """let done = if is_windows() {
+        let _ = c_proc_wait_io(id, wait_ms);
+        var native_code: i32 = 0;
+        c_proc_poll_exit(id, native_code) != 0
+    } else {
+        let st = proc_poll(id, wait_ms);
+        st < 0 || (st & 4) != 0
+    };""")
+    require(capture, "if done { break; }")
+    if not (capture.index("let done =") < capture.index("proc_read_out(id,") <
+            capture.index("proc_read_err(id,") < capture.index("if done { break; }")):
+        raise ValueError("ExecSync must drain both streams before exit")
     model = """
 (declare-const stdout Bool)
 (declare-const stderr Bool)
@@ -666,10 +678,201 @@ def round_coverage():
               else model.replace(guard, "true", 1), "sat")
 
 
+def pvc_ack_batch():
+    source = (ROOT.parent/"application/controller_service.k").read_text()
+    body = source.split("fn reclaim_pvcs(", 1)[1].split("\n}", 1)[0]
+    require(body, """if stat_kind(path[..],false) == 0 { done.push(uid[..]); }
+        else if path.len > 1023 {
+            if remove_volume_tree(path[..]) { done.push(uid[..]); }
+        } else {
+            batch.push(path[..]);""")
+    require(body, 'uid.len != 40 || !starts_with(uid[..],"pvc_")')
+    require(body, 'let leaf = str(ns[..],"_",name[..],"_",uid[..]);')
+    require(body, 'path[..] != str(base,"/",leaf[..])[..] { continue; }')
+    require(source, """if path.len >= 40 && remove_volume_tree(path[..]) {
+        let _ = channel::try_send(removed,path[path.len-40..]);
+    }""")
+    require(source, """if p.len >= 40 && remove_volume_tree(p) { done.push(p[p.len-40..]); }""")
+    # Every job is enqueued once before workers start. Model an arbitrary
+    # prefix of moves between the queue, four workers and the reply buffer.
+    queues = """
+(set-logic QF_LIA)
+(declare-const size Int)
+(declare-const waiting Int)
+(declare-const active Int)
+(declare-const replies Int)
+(declare-const failed Int)
+(assert (and (<= 4 size 64) (<= 0 waiting) (<= 1 active 4)
+             (<= 0 replies) (<= 0 failed)
+             (= size (+ waiting active replies failed))))
+(assert (> (+ replies 1) size))
+"""
+    check(queues)
+    check(queues.replace("(+ replies 1)", "(+ replies 2)"), "sat")
+    require(body, """let own_tx, begin_err = schema::tx_begin(db);
+        if kboot_ddd::is_err(begin_err) { return 0; }
+        var committed = false;
+        defer { if !committed { schema::tx_rollback(db,own_tx); } }""")
+    require(body, """for i in done.len {
+        if kboot_orm::sqlite_bind_text(ack,1,done[i][..]) != 0 ||
+           kboot_orm::sqlite_step(ack) != kboot_orm::SQLITE_DONE { return 0; }
+        if kboot_orm::sqlite_changes(db.handle) == 1 { removed += 1; }
+        if kboot_orm::sqlite_reset(ack) != 0 { return 0; }
+    }
+    if kboot_ddd::is_err(schema::tx_commit(db,own_tx)) { return 0; }
+    committed = true;
+    return removed;""")
+    # Given SQLite atomic commit/rollback, consider an arbitrary distinct UID
+    # in a stable queue. Only the first 'eligible' entries are absent on disk.
+    model = """
+(set-logic QF_LIA)
+(declare-const total Int)
+(declare-const eligible Int)
+(declare-const processed Int)
+(declare-const uid Int)
+(declare-const success Bool)
+(assert (and (<= 0 processed eligible total) (<= 0 uid) (< uid total)))
+(define-fun committed () Bool (and success (= processed eligible)))
+(define-fun removed () Int (ite committed processed 0))
+(assert (or (and (>= uid eligible) (< uid removed))
+            (and (not committed) (< uid removed))
+            (and committed (< uid eligible) (>= uid removed))))
+"""
+    check(model)
+    check(model.replace("ite committed processed 0", "ite committed processed processed"), "sat")
+    check(model.replace("ite committed processed 0", "ite committed total 0"), "sat")
+    check(model.replace("ite committed processed 0", "ite committed 0 0"), "sat")
+
+
+def restore_comparison():
+    raft = (ROOT.parent/"application/raft_cluster.k").read_text()
+    require(raft, """var pos: i64 = 0;
+        while pos < raw.len {
+            chunk.clear();
+            let n = os_reader::read(id,chunk,65536);
+            if n <= 0 || n > raw.len-pos || chunk[..] != raw[pos..pos+n] { return false; }
+            pos += n;
+        }
+        chunk.clear();
+        return os_reader::read(id,chunk,1) == 0;""")
+    apply = raft.split("fn apply_raw_db_image(", 1)[1].split("\n}", 1)[0]
+    require(apply, "if kboot_ddd::is_err(rerr) { return false; }")
+    require(apply, "defer schema::bump_write_epoch();")
+    require(apply, """if !restore_source_matches(tmp[..],raw) || !chmod(tmp[..],384) || !rename_file(tmp[..],bp[..]) {
+        if !write_raft_file_0600(bp[..], raw) { return false; }
+    }
+    var cp: u8[>..] = [];
+    committed_snap_path(data_dir, cp);
+    return write_raft_file_0600(cp[..], raw);""")
+    require(raft, "ok = decode_raft_image(snap_b64, craw) && apply_raw_db_image(db, data_dir, craw[..]);")
+    require(raft, "if !write_file_atomic(path, data) { return false; } return chmod(path, 384);")
+    # Model the outcomes of the filesystem primitives, not power loss.
+    publish = """
+(set-logic QF_UF)
+(declare-const restored Bool)
+(declare-const matches Bool)
+(declare-const mode Bool)
+(declare-const moved Bool)
+(declare-const fallback Bool)
+(declare-const committed Bool)
+(define-fun reuse () Bool (and matches mode moved))
+(define-fun success () Bool (and restored (or reuse fallback) committed))
+(assert (and success (or (not restored) (not committed)
+  (and (not fallback) (or (not matches) (not mode) (not moved))))))
+"""
+    check(publish)
+    prelude, model = publish.split("(define-fun reuse", 1)
+    for guard in ("restored", "committed", "matches", "mode", "moved", "fallback"):
+        check(prelude + "(define-fun reuse" + model.replace(guard, "true", 1), "sat")
+    # Induction on the verified prefix. A mismatch at arbitrary offset bad
+    # cannot be skipped by any successful short read from a stable file.
+    step = """
+(set-logic QF_LIA)
+(declare-const pos Int)
+(declare-const size Int)
+(declare-const n Int)
+(declare-const bad Int)
+(assert (and (<= 0 pos bad) (< bad size) (<= size 9223372036854775807)))
+(assert (and (> n 0) (<= n 65536) (<= n (- size pos))))
+(assert (not (and (<= pos bad) (< bad (+ pos n)))))
+(define-fun next () Int (+ pos n))
+(assert (or (<= next pos) (> next size) (< bad next)))
+"""
+    check(step)
+    check(step.replace("(< bad (+ pos n))", "(< bad (- (+ pos n) 1))"), "sat")
+    check(step.replace("(> n 0)", "(>= n 0)"), "sat")
+    # At the loop exit all size bytes were read. A final read must
+    # distinguish EOF from both a trailing byte and an I/O error.
+    end = """
+(set-logic QF_LIA)
+(declare-const remaining Int)
+(declare-const error Bool)
+(assert (>= remaining 0))
+(define-fun result () Int (ite error (- 1) (ite (= remaining 0) 0 1)))
+(assert (and (= result 0) (or error (> remaining 0))))
+"""
+    check(end)
+    check(end.replace("(= result 0)", "(<= result 0)"), "sat")
+    check(end.replace("(= result 0)", "(>= result 0)"), "sat")
+
+
 def pod_cidr_disjointness():
     svc = (ROOT.parent/"application/apiserver_service.k").read_text()
     require(svc, "fn allocate_node_pod_cidr(")
-    require(svc, 'format(out, eff_pfx, chosen, ".0/24");')
+    allocator = svc.split("fn allocate_node_pod_cidr(", 1)[1].split("\n}", 1)[0]
+    require(allocator, """if req_lo <= hi && lo <= req_hi {
+        return kboot_ddd::err_conflict("pod_cidr_in_use", requested);
+    }""")
+    require(allocator, """let first = lo / 256 - pool_slot;
+        let last = hi / 256 - pool_slot;
+        var slot = if first < 1 { 1 } else { first };
+        while slot <= last && slot <= 254 {
+            used[slot] = true;
+            slot += 1;
+        }""")
+    # Arithmetic projection of any stored interval onto the /24 bitmap.
+    overlap = """
+(set-logic QF_LIA)
+(declare-const lo Int)
+(declare-const hi Int)
+(declare-const pool Int)
+(declare-const slot Int)
+(assert (and (<= 0 lo hi 4294967295) (<= 1 slot 254) (<= 0 pool 16776960)))
+(define-fun start () Int (* 256 (+ pool slot)))
+(define-fun marked () Bool (<= (- (div lo 256) pool) slot (- (div hi 256) pool)))
+(define-fun intersects () Bool (and (<= lo (+ start 255)) (<= start hi)))
+(assert (xor marked intersects))
+"""
+    check(overlap)
+    check(overlap.replace("(div hi 256)", "(div lo 256)"), "sat")
+    check(overlap.replace("(+ start 255)", "(+ start 254)"), "sat")
+    require(allocator, """for slot in 1..255 {
+        if !used[slot] {
+            format(out, eff_pfx, slot, ".0/24");
+            return kboot_ddd::ok_err();
+        }
+    }
+    return kboot_ddd::err_conflict("pod_cidr_exhausted", eff_pfx);""")
+    for dest in ("ac", "alloc_cidr"):
+        require(svc, f"""let cidr_err = allocate_node_pod_cidr(db, {dest}, pod_cidr_pfx, req_pod_cidr);
+                         if kboot_ddd::is_err(cidr_err) {{ return cidr_err; }}""")
+    # Unroll the exact slot range. Zero represents failure, never a subnet.
+    # The bitmap is arbitrary, covering every possible prior allocation set.
+    slots = range(1, 255)
+    declarations = [f"(declare-const used{i} Bool)" for i in slots]
+    choices = [f"(define-fun pick{i} () Int (ite used{i} pick{i+1} {i}))"
+               for i in reversed(slots)]
+    selection = "\n".join(["(set-logic QF_LIA)", *declarations,
+                           "(define-fun pick255 () Int 0)", *choices])
+    bad = ["(< pick1 0)", "(> pick1 254)"]
+    for i in slots:
+        bad.append(f"(and (= pick1 {i}) used{i})")
+        bad.append(f"(and (not used{i}) (or (= pick1 0) (> pick1 {i})))")
+    selection += "\n(assert (or " + " ".join(bad) + "))"
+    check(selection)
+    check(selection.replace("pick255 () Int 0", "pick255 () Int 254"), "sat")
+    check(selection.replace("ite used1 pick2 1", "ite used1 1 pick2"), "sat")
+    check(selection.replace("ite used254 pick255 254", "ite used254 pick255 0"), "sat")
     # Distinct /24 slots s1 != s2 in [1..254] under any /16 prefix (p0, p1) yield strictly disjoint IPv4 intervals.
     model = """
 (set-logic QF_LIA)
@@ -827,8 +1030,12 @@ if __name__ == "__main__":
     print("PASS PodDisruptionBudget eviction minAvailable safety, 2 counterexamples")
     scheduler_preemption_safety()
     print("PASS Scheduler priority preemption PDB & capacity safety, 2 counterexamples")
+    pvc_ack_batch()
+    print("PASS PVC reply capacity, batch acknowledgement and rollback, 4 counterexamples")
+    restore_comparison()
+    print("PASS restore prefix, EOF and publication checks, 10 counterexamples")
     pod_cidr_disjointness()
-    print("PASS per-node /24 Pod CIDR disjointness for slots 1..254, 2 counterexamples")
+    print("PASS IPv4 overlap, per-node /24 disjointness, least free slot and exhaustion for 1..254, 7 counterexamples")
     taint_toleration_safety()
     print("PASS NoSchedule/NoExecute taint-toleration scheduler safety, 2 counterexamples")
     rbac_names()

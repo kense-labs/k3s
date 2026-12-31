@@ -24,13 +24,19 @@ def exercise(root):
         first = register("worker-a", "192.0.2.1", "10.88.1.0/24")
         assert first["spec"]["podCIDR"] == "10.88.1.0/24"
         register("worker-b", "192.0.2.2", "10.88.1.0/24", (409,))
+        for invalid in ("10.88.1.256/24", "10.88.1.0/33", "10.88.1.0/-1", "10.88.1.0/"):
+            register("worker-b", "192.0.2.2", invalid, (400, 422))
+        for overlap in ("10.88.1.128/25", "10.88.0.0/23", "10.88.1.255/32", "0.0.0.0/0"):
+            register("worker-b", "192.0.2.2", overlap, (409,))
+        register("worker-c", "192.0.2.3", "10.88.2.0/23")
+        register("worker-d", "192.0.2.4", "10.88.4.128/25")
     with process(args):
         wait_ready(port, token, ca)
         api_json(port, "GET", "/api/v1/nodes/worker-b", token, expected=(404,), ca_path=ca)
         renewed = register("worker-a", "192.0.2.1", "10.88.1.0/24")
         assert renewed["metadata"]["uid"] == first["metadata"]["uid"]
         second = register("worker-b", "192.0.2.2", "")
-        assert second["spec"]["podCIDR"] == "10.88.2.0/24"
+        assert second["spec"]["podCIDR"] == "10.88.5.0/24"
 
 
 if __name__ == "__main__":

@@ -104,7 +104,7 @@ sudo sh ./install.sh server   # installs to /usr/local/bin/k3s without overwriti
 <details>
 <summary><strong>Or build from source</strong> (K compiler <code>&gt;= 0.9.2</code>, Python 3.12, Make, C compiler, Zig)</summary>
 
-Requires sibling checkouts (`krun`, `knix`, `kcli`) at the commits pinned in [.github/runtime/revisions](.github/runtime/revisions) (release CI uses K `v0.9.2`):
+Requires sibling checkouts (`krun`, `knix`, `kcli`) at the commits pinned in [.github/runtime/revisions](.github/runtime/revisions) (release CI uses K `v0.9.6`):
 
 The K project and the runtime build both resolve `knix_core` from `../knix/src`. Keep that pinned checkout available for fetch, audit and builds, including prebuilt runtime builds.
 
@@ -112,6 +112,15 @@ The K project and the runtime build both resolve `knix_core` from `../knix/src`.
 bash scripts/prepare_runtime_sources.sh
 k fetch main.k
 make audit test build
+```
+
+The live multi-node suite needs a Linux Alpine 3.10 archive for the host CPU. Set `K3S_ALPINE_TAR` to an existing archive or prepare the test fixture with Docker. Use this image only for the compatibility test.
+
+```bash
+mkdir -p build/fixtures
+docker pull alpine:3.10
+docker save -o build/fixtures/alpine.tar alpine:3.10
+make e2e
 ```
 
 </details>

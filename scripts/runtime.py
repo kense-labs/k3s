@@ -10,6 +10,12 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT/"build"
 
+# A krun-vm binary has the same executable header as krun. Check the
+# gateway's CLI and wire paths without executing a cross-target input.
+# This catches packaging errors. It does not authenticate a prebuilt file.
+GATEWAY_MARKERS = (b"cri serve", b"cri load", b"/runtime.v1.RuntimeService/Version",
+                   b"/runtime.v1.RuntimeService/RunPodSandbox", b"/runtime.v1.ImageService/PullImage")
+
 
 def stage_sources(work, projects):
     # Keep compiler output separate from any active sibling build.
@@ -50,6 +56,8 @@ def stage(gateway, knix, target):
             if image[:4]!=b"\xcf\xfa\xed\xfe" or int.from_bytes(image[4:8],"little")!=cpu:
                 raise ValueError(f"{name} does not match {target}")
         digest.update(hashlib.sha256(image).digest())
+    if not all(marker in files["krun"] for marker in GATEWAY_MARKERS):
+        raise ValueError("expected the krun CRI gateway, not krun-vm or another executable")
     out = BUILD/"runtime"
     out.mkdir(exist_ok=True)
     for name, image in files.items():

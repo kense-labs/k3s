@@ -51,11 +51,20 @@ def check(root,proxy):
     args = command(root/"server",*endpoint)
     args[args.index("--tick-ms")+1] = "120000"
     port = int(args[args.index("--https-listen-port")+1])
+    agent = [BIN, "agent", "--data-dir", root/"worker", "--server", "https://127.0.0.1:1",
+             "--token", "test", "--ca-cert", root/"unused", *endpoint]
+    # Without a control plane the agent must fail before opening the runtime.
+    before = len(proxy.requests)
+    reject(agent, b"control plane did not assign podCIDR")
+    assert len(proxy.requests) == before
+    # Supply the missing prerequisite to exercise the CRI rejection itself.
     for mode in ("foreign","duplicate","api","version","truncated"):
         proxy.mode = mode
-        for cmd in (args,[BIN,"agent","--data-dir",root/"worker","--server","https://127.0.0.1:1",
-                          "--token","test","--ca-cert",root/"unused",*endpoint]):
+        for cmd in (args, [*agent, "--pod-cidr", "10.88.2.0/24"]):
+            before = len(proxy.requests)
             reject(cmd,b"krun CRI v1 required")
+            assert any(m == mode and b"/runtime.v1.RuntimeService/Version" in data
+                       for m, data in proxy.requests[before:]), mode
     proxy.mode = "valid"
     with process(args) as server:
         until(lambda: (root/"server/kubeconfig.yaml").exists() and serving(root/"server",port),"API",server)

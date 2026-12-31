@@ -1,6 +1,6 @@
 """Churn real local Pod sandboxes and verify every advertised Service backend."""
 import argparse
-from contextlib import closing
+from contextlib import closing, nullcontext
 import hashlib
 import json
 from pathlib import Path
@@ -92,7 +92,7 @@ def server_resources(pid):
     return out
 
 
-def run(root, replicas, duration, pause):
+def run(root, replicas, duration, pause, trace=None):
     tag = prepare_image(root)
     state = root/"krun"
     subprocess.run([RUN,"cri","load",root/"demo.tar","--tag",tag,"--state-dir",state],
@@ -120,11 +120,20 @@ def run(root, replicas, duration, pause):
                 tick = time.monotonic()
                 path = PODS+"/"+names.pop(0)
                 api.call(path,"DELETE")
+                deleted = time.monotonic()
                 wait_for(api,path,None)
+                absent = time.monotonic()
                 names.append(launch(api,replicas+rounds))
+                launched = time.monotonic()
                 verify(api,sock,names)
                 rounds += 1
-                worst = max(worst,time.monotonic()-tick)
+                verified = time.monotonic()
+                worst = max(worst, verified-tick)
+                if trace is not None:
+                    print(json.dumps(dict(cycle=rounds, offset_s=tick-steady,
+                                          delete_s=deleted-tick, wait_pod_absent_s=absent-deleted,
+                                          launch_s=launched-absent, verify_s=verified-launched,
+                                          through_verify_s=verified-tick)), file=trace, flush=True)
                 wal = root/"state.db-wal"
                 if wal.exists():
                     peak = max(peak,wal.stat().st_size)
@@ -153,9 +162,11 @@ if __name__=="__main__":
     parser.add_argument("--replicas",type=int,default=16)
     parser.add_argument("--seconds",type=int,default=60)
     parser.add_argument("--pause",type=float,default=.2)
+    parser.add_argument("--trace", type=Path, help="new JSONL file for local rotation timings")
     args = parser.parse_args()
     if not 1 <= args.replicas <= 110 or args.seconds < 0 or args.pause < 0:
         parser.error("expected 1..110 replicas and nonnegative durations")
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     with tempfile.TemporaryDirectory(dir="/tmp",prefix="k3-soak-") as tmp:
-        run(Path(tmp),args.replicas,args.seconds,args.pause)
+        with (args.trace.open("x") if args.trace else nullcontext()) as trace:
+            run(Path(tmp),args.replicas,args.seconds,args.pause,trace)

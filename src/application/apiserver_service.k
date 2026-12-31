@@ -11,6 +11,7 @@ import kboot_ddd;
 import kboot_orm;
 import kboot_realtime;
 import src.domain.cluster_ctx;
+import src.domain.enterprise_ctx;
 import src.domain.workload_ctx;
 import src.domain.config_ctx;
 import src.infrastructure.schema;
@@ -567,6 +568,22 @@ fn hydrate_node(stmt: u64) -> cluster_ctx::NodeAggregate {
     };
 }
 
+// Inclusive IPv4 bounds. Keep arithmetic in i64 so /0 spans 2^32 addresses.
+fn pod_network_bounds(cidr: const u8[:], lo: i64&, hi: i64&) -> bool {
+    let slash = find(cidr, "/");
+    if slash <= 0 || slash+1 >= cidr.len || cidr.len-slash > 3 { return false; }
+    for i in (slash+1)..cidr.len {
+        if cidr[i] < '0' || cidr[i] > '9' { return false; }
+    }
+    let bits, ok = parse_int(cidr[slash+1..]);
+    var ip: u32 = 0;
+    if !ok || bits < 0 || bits > 32 || !enterprise_ctx::parse_ipv4_u32(cidr[..slash],ip) { return false; }
+    let size = (1 as i64) << (32-bits);
+    lo = ((ip as i64) / size) * size;
+    hi = lo + size - 1;
+    return true;
+}
+
 // Allocate the lowest unused /24 subnet in <pfx><slot>.0/24 (slot 1..254) for disjoint multi-node Pod CIDRs.
 fn allocate_node_pod_cidr(db: const kboot_orm::Db&, out: u8[>..]&, pfx: const u8[:],
                           requested: const u8[:]) -> kboot_ddd::DomainError {
@@ -575,6 +592,15 @@ fn allocate_node_pod_cidr(db: const kboot_orm::Db&, out: u8[>..]&, pfx: const u8
         return kboot_ddd::err_validation("podCIDR", "invalid node Pod CIDR");
     }
     let eff_pfx: const u8[:] = if pfx.len > 0 { pfx } else { "10.88." };
+    var req_lo: i64 = 0; var req_hi: i64 = 0;
+    if requested.len > 0 && !pod_network_bounds(requested,req_lo,req_hi) {
+        return kboot_ddd::err_validation("podCIDR", "invalid IPv4 subnet");
+    }
+    var pool: u32 = 0;
+    if requested.len == 0 && !enterprise_ctx::parse_ipv4_u32(str(eff_pfx,"0.0")[..],pool) {
+        return kboot_ddd::err_validation("podCIDR", "invalid IPv4 pool");
+    }
+    let pool_slot = (pool as i64) / 256;
     var used: bool[256] = [false; 256];
     let st, err = kboot_orm::db_prepare(db, "SELECT pod_cidr FROM k3s_nodes WHERE pod_cidr != ''");
     if kboot_ddd::is_err(err) { return err; }
@@ -586,16 +612,23 @@ fn allocate_node_pod_cidr(db: const kboot_orm::Db&, out: u8[>..]&, pfx: const u8
             return kboot_ddd::err_infra("pod_cidr_scan", "cannot complete node subnet scan");
         }
         var c: u8[>..] = []; col_str(st, 0, c);
-        if requested.len > 0 && c[..] == requested {
-            return kboot_ddd::err_conflict("pod_cidr_in_use", requested);
+        var lo: i64 = 0; var hi: i64 = 0;
+        if !pod_network_bounds(c[..],lo,hi) {
+            return kboot_ddd::err_infra("pod_cidr_scan", "invalid stored IPv4 subnet");
         }
-        if starts_with(c[..], eff_pfx) {
-            let rest = c[eff_pfx.len..];
-            let dot = find(rest, ".");
-            if dot > 0 {
-                let s, ok = parse_int(rest[..dot]);
-                if ok && s >= 1 && s <= 254 { used[s] = true; }
+        if requested.len > 0 {
+            if req_lo <= hi && lo <= req_hi {
+                return kboot_ddd::err_conflict("pod_cidr_in_use", requested);
             }
+            continue;
+        }
+        // Include every /24 touched by a wider subnet or a partial allocation.
+        let first = lo / 256 - pool_slot;
+        let last = hi / 256 - pool_slot;
+        var slot = if first < 1 { 1 } else { first };
+        while slot <= last && slot <= 254 {
+            used[slot] = true;
+            slot += 1;
         }
     }
     if requested.len > 0 {
@@ -1052,7 +1085,7 @@ fn cmd_create_pod_ext(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                       out: workload_ctx::PodAggregate&,
                       extra: const u8[:] = "", annotations_json: const u8[:] = "{}", target_uid: const u8[:] = "",
                       deployment_version: i64 = 0, container_name: const u8[:] = "main",
-                      daemonset_version: i64 = 0) -> kboot_ddd::DomainError {
+                      daemonset_version: i64 = 0, require_job: bool = false) -> kboot_ddd::DomainError {
     if annotations_json.len > 4095 { return kboot_ddd::err_validation("annotations", "annotations exceed 4095 byte limit"); }
     if extra.len > 65535 { return kboot_ddd::err_validation("spec", "pod spec exceeds 65535 byte limit"); }
     let own_tx, eb = schema::tx_begin(db);
@@ -1082,6 +1115,17 @@ fn cmd_create_pod_ext(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
     let rv, rerr = schema::next_rv(db);
     if kboot_ddd::is_err(rerr) { return rerr; }
 
+    // A Job reconciler can outlive the Job it read. Recheck the UID
+    // after acquiring the SQLite writer, including on same-name recreation.
+    if require_job {
+        let owner, oe = kboot_orm::db_prepare(db,"SELECT 1 FROM k3s_jobs WHERE id=? AND namespace=?");
+        if kboot_ddd::is_err(oe) { return oe; }
+        let valid = kboot_orm::sqlite_bind_text(owner,1,owner_uid) == 0 &&
+                    kboot_orm::sqlite_bind_text(owner,2,ns_name) == 0 &&
+                    kboot_orm::sqlite_step(owner) == kboot_orm::SQLITE_ROW;
+        kboot_orm::sqlite_finalize(owner);
+        if !valid { return kboot_ddd::err_concurrency("job owner changed"); }
+    }
     // A reconcile pass may still hold a deleted or superseded Deployment snapshot.
     // Negative deployment_version allows proportional scale-up of an older RS while still fencing on Deployment version.
     if daemonset_version != 0 {

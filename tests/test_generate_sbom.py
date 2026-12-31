@@ -19,7 +19,7 @@ class TestGenerateSbom(unittest.TestCase):
             out = t / "out"
             subprocess.run([sys.executable, "-B", str(SCRIPT),
                             "--binary", str(fake_bin), "--platform", "linux-x64",
-                            "--compiler", "klang-v0.9.2", "--out-dir", str(out)], check=True)
+                            "--compiler", "klang-v0.9.6", "--out-dir", str(out)], check=True)
             sbom = json.loads((out / "sbom.cdx.json").read_text())
             prov = json.loads((out / "provenance.json").read_text())
             self.assertEqual(sbom["bomFormat"], "CycloneDX")

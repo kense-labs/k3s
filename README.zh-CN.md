@@ -104,7 +104,7 @@ sudo sh ./install.sh server   # 安装至 /usr/local/bin/k3s（默认不覆盖�
 <details>
 <summary><strong>或从源码构建</strong>（需 K 编译器 <code>&gt;= 0.9.2</code>、Python 3.12、Make、C 编译器、Zig）</summary>
 
-在同级目录检出 [.github/runtime/revisions](.github/runtime/revisions) 锁定的 `krun`、`knix`、`kcli` 版本（发布流水线使用 K `v0.9.2`）：
+在同级目录检出 [.github/runtime/revisions](.github/runtime/revisions) 锁定的 `krun`、`knix`、`kcli` 版本（发布流水线使用 K `v0.9.6`）：
 
 K 项目与运行时构建共用 `../knix/src` 中的 `knix_core`。获取依赖、审计和构建时请保留锁定版本的同级目录，使用预编译运行时也需要这一目录。
 
@@ -112,6 +112,15 @@ K 项目与运行时构建共用 `../knix/src` 中的 `knix_core`。获取依赖
 bash scripts/prepare_runtime_sources.sh
 k fetch main.k
 make audit test build
+```
+
+多节点端到端测试需要与宿主 CPU 架构匹配的 Linux Alpine 3.10 归档。可设置 `K3S_ALPINE_TAR` 指向已有归档，或使用 Docker 准备。该镜像仅用于兼容性测试。
+
+```bash
+mkdir -p build/fixtures
+docker pull alpine:3.10
+docker save -o build/fixtures/alpine.tar alpine:3.10
+make e2e
 ```
 
 </details>

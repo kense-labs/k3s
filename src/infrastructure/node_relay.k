@@ -1102,6 +1102,11 @@ fn remote_container_logs(node_ip: const u8[:], relay_port: i32, secret: const u8
     if !enc_read_line(fd, ch, rbuf, hdr, 1024) { return kboot_ddd::err_infra("remote_logs", "read header failed"); }
     var pos: i64 = 0;
     let status = next_tok(hdr[..], pos);
+    // Preserve the local API's 404 for a missing named container. Other
+    // relay failures (including malformed frames) remain infrastructure errors.
+    if cname.len > 0 && hdr[..] == "ERR container_not_found" {
+        return kboot_ddd::err_not_found("container", cname);
+    }
     if status != "OK" { return kboot_ddd::err_infra("remote_logs", hdr[..]); }
     let len_s = next_tok(hdr[..], pos);
     let n_bytes, ok = parse_int(len_s);

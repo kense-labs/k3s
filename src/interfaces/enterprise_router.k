@@ -4616,7 +4616,8 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
         var lsel: u8[>..] = []; let _ = er_query_param(req.query[..], "labelSelector", lsel);
         var fsel: u8[>..] = []; let _ = er_query_param(req.query[..], "fieldSelector", fsel);
         var items: enterprise_ctx::JobAggregate[>..] = [];
-        let _ = enterprise_service::qry_list_jobs(db, ns, items);
+        let listed = enterprise_service::qry_list_jobs(db, ns, items);
+        if kboot_ddd::is_err(listed) { reply_err(resp, listed); return true; }
         let corr = kboot_ddd::correlation_new("user", id.subject[..], ns);
         let now_ms = kboot_ddd::now_ms();
         for i in items.len {
@@ -4635,7 +4636,8 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                 if lsel.len > 0 && !generic_store::doc_matches_label_selector(jdoc[..], lsel[..]) { continue; }
                 if fsel.len > 0 && !generic_store::doc_matches_field_selector(jdoc[..], items[i].ns[..], items[i].name[..], fsel[..]) { continue; }
             }
-            let _ = enterprise_service::cmd_delete_job(db, hub, ns, items[i].name[..], now_ms, corr);
+            let removed = enterprise_service::cmd_delete_job(db, hub, ns, items[i].name[..], now_ms, corr, items[i].meta.id[..]);
+            if kboot_ddd::is_err(removed) { reply_err(resp, removed); return true; }
         }
         kboot_http::resp_json(resp, 200, "{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"status\":\"Success\"}");
         return true;

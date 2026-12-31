@@ -1749,30 +1749,129 @@ fn qry_list_jobs(db: const kboot_orm::Db&, ns: const u8[:],
     return kboot_ddd::ok_err();
 }
 
+// Only the Job controller owns this finalizer. Preserve arbitrary nested
+// Pod fields verbatim and keep the order of every unrelated finalizer.
+// An empty result means the Pod has no tracker to release.
+fn without_job_tracker(extra: const u8[:], cleaned: u8[>..]&) -> bool {
+    cleaned.clear();
+    if extra.len == 0 || find(extra, "\"_userFinalizers\"") < 0 { return true; }
+    var reader = json::reader(extra);
+    var seen = false;
+    var removed = false;
+    cleaned.push('{');
+    json::each_member(reader) { key =>
+        let start = reader.pos;
+        json::skip_value(reader);
+        if key == "_userFinalizers" {
+            if seen { return false; }
+            seen = true;
+            var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
+            let list, err = json::parse(extra[start..reader.pos],nodes,buf);
+            if err.len > 0 || !list { return false; }
+            match list.val { Arr => {}, _ => { return false; }, }
+            var kept: u8[>..] = [];
+            var item .= list.first;
+            while item {
+                let name, ok = json::as_string(item);
+                if !ok { return false; }
+                if name == "batch.kubernetes.io/job-tracking" {
+                    removed = true;
+                } else {
+                    if kept.len > 0 { kept.push(','); }
+                    json::format_string(kept,name);
+                }
+                item .= item.next;
+            }
+            if kept.len > 0 {
+                if cleaned.len > 1 { cleaned.push(','); }
+                cleaned.append("\"_userFinalizers\":["); cleaned.append(kept[..]); cleaned.push(']');
+            }
+        } else {
+            if cleaned.len > 1 { cleaned.push(','); }
+            json::format_string(cleaned,key); cleaned.push(':');
+            cleaned.append(extra[start..reader.pos]);
+        }
+    }
+    if !json::finish(reader) { return false; }
+    cleaned.push('}');
+    if !removed { cleaned.clear(); }
+    return cleaned.len <= 65535;
+}
+
+fn release_job_tracker(db: const kboot_orm::Db&, p: const workload_ctx::PodAggregate&) -> kboot_ddd::DomainError {
+    var cleaned: u8[>..] = [];
+    if !without_job_tracker(p.extra[..],cleaned) {
+        return kboot_ddd::err_infra("job_tracker","invalid Pod finalizers");
+    }
+    if cleaned.len == 0 { return kboot_ddd::ok_err(); }
+    let stmt, err = kboot_orm::db_prepare(db,"UPDATE k3s_pods SET template_extra=?, version=version+1 WHERE id=? AND version=? AND owner_uid=?");
+    if kboot_ddd::is_err(err) { return err; }
+    defer kboot_orm::sqlite_finalize(stmt);
+    if kboot_orm::sqlite_bind_text(stmt,1,cleaned[..]) != 0 ||
+       kboot_orm::sqlite_bind_text(stmt,2,p.meta.id[..]) != 0 ||
+       kboot_orm::sqlite_bind_int(stmt,3,p.meta.version) != 0 ||
+       kboot_orm::sqlite_bind_text(stmt,4,p.owner_uid[..]) != 0 ||
+       kboot_orm::sqlite_step(stmt) != kboot_orm::SQLITE_DONE {
+        return kboot_ddd::err_infra("job_tracker","cannot release Job tracker");
+    }
+    if kboot_orm::sqlite_changes(db.handle) != 1 { return kboot_ddd::err_concurrency("Job Pod changed"); }
+    return kboot_ddd::ok_err();
+}
+
 fn cmd_delete_job(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                   ns: const u8[:], name: const u8[:], now_ms: i64,
-                  corr: const kboot_ddd::CorrelationContext&) -> kboot_ddd::DomainError {
-    var list: enterprise_ctx::JobAggregate[>..] = [];
-    let read_err = qry_list_jobs(db, ns, list);
-    if kboot_ddd::is_err(read_err) { return read_err; }
-    var found_id: u8[..63] = "";
-    for i in list.len { if list[i].name[..] == name { found_id = list[i].meta.id; break; } }
-    if found_id.len == 0 { return kboot_ddd::err_not_found("job", name); }
+                  corr: const kboot_ddd::CorrelationContext&,
+                  expected_uid: const u8[:] = "") -> kboot_ddd::DomainError {
+    // Select the owner and mark all of its children under the same writer.
+    // Do not publish individual Pod events before the parent delete commits.
+    let own_tx, begin = schema::tx_begin(db);
+    if kboot_ddd::is_err(begin) { return begin; }
+    var committing = false;
+    defer { if !committing { schema::tx_rollback(db, own_tx); } }
+    var found_id: u8[>..] = [];
+    let query, qe = kboot_orm::db_prepare(db, "SELECT id FROM k3s_jobs WHERE namespace=? AND name=?");
+    if kboot_ddd::is_err(qe) { return qe; }
+    let bound = kboot_orm::sqlite_bind_text(query,1,ns) == 0 &&
+                kboot_orm::sqlite_bind_text(query,2,name) == 0;
+    let rc = if bound { kboot_orm::sqlite_step(query) } else { -1 };
+    if rc == kboot_orm::SQLITE_ROW { col_s(query,0,found_id); }
+    kboot_orm::sqlite_finalize(query);
+    if rc == kboot_orm::SQLITE_DONE { return kboot_ddd::err_not_found("job",name); }
+    if found_id.len == 0 { return kboot_ddd::err_infra("job_lookup","failed reading job identity"); }
+    if expected_uid.len > 0 && expected_uid != found_id[..] {
+        return kboot_ddd::err_concurrency("job owner changed");
+    }
     var owned: workload_ctx::PodAggregate[>..] = [];
-    let inventory = apiserver_service::qry_list_pods_by_owner(db, found_id[..], owned);
+    let inventory = apiserver_service::qry_list_pods_by_owner(db,found_id[..],owned);
     if kboot_ddd::is_err(inventory) { return inventory; }
+    var events = kboot_ddd::EventCollector { .. };
     for i in owned.len {
-        var dummy = workload_ctx::PodAggregate { .. };
-        let _ = apiserver_service::cmd_delete_pod(db, hub, owned[i].ns[..], owned[i].name[..], now_ms, corr, dummy, owned[i].meta.id[..], str(owned[i].meta.version)[..]);
+        if owned[i].deletion_timestamp_ms > 0 {
+            let released = release_job_tracker(db,owned[i]);
+            if kboot_ddd::is_err(released) { return released; }
+            continue;
+        }
+        var cleaned: u8[>..] = [];
+        if !without_job_tracker(owned[i].extra[..],cleaned) {
+            return kboot_ddd::err_infra("job_tracker","invalid Pod finalizers");
+        }
+        if cleaned.len > 0 { owned[i].extra = kboot_ddd::clip(cleaned[..],65535); }
+        let rv, re = schema::next_rv(db);
+        if kboot_ddd::is_err(re) { return re; }
+        let mark = apiserver_service::mark_pod_terminating(db,owned[i],now_ms,rv,events,corr);
+        if kboot_ddd::is_err(mark) { return mark; }
     }
     let stmt, perr = kboot_orm::db_prepare(db, "DELETE FROM k3s_jobs WHERE id = ?");
     if kboot_ddd::is_err(perr) { return perr; }
-    let _ = kboot_orm::sqlite_bind_text(stmt, 1, found_id[..]);
-    let rc = kboot_orm::sqlite_step(stmt);
+    let saved = kboot_orm::sqlite_bind_text(stmt,1,found_id[..]) == 0 &&
+                kboot_orm::sqlite_step(stmt) == kboot_orm::SQLITE_DONE;
     kboot_orm::sqlite_finalize(stmt);
-    if rc != kboot_orm::SQLITE_DONE { return kboot_ddd::err_infra("job_delete_failed", "failed deleting job"); }
-    let _, _ = schema::next_rv(db);
-    return kboot_ddd::ok_err();
+    if !saved { return kboot_ddd::err_infra("job_delete_failed","failed deleting job"); }
+    if kboot_orm::sqlite_changes(db.handle) != 1 { return kboot_ddd::err_concurrency("job changed"); }
+    let _, revision_error = schema::next_rv(db);
+    if kboot_ddd::is_err(revision_error) { return revision_error; }
+    committing = true;
+    return apiserver_service::commit_uow(db,events,hub,"jobs",own_tx);
 }
 
 fn cmd_create_cronjob(db: const kboot_orm::Db&, ns: const u8[:], name: const u8[:],

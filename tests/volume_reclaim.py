@@ -5,10 +5,20 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import tempfile
+import time
 import argparse
 
 from managed_runtime import Api, ENV, RUN, command, count, free_port, process, serving, until, wait_for
 from run_cri_e2e import prepare_image
+
+
+@contextmanager
+def timed_phase(name):
+    started = time.monotonic()
+    try:
+        yield
+    finally:
+        print(f"PVC {name} elapsed_s={time.monotonic()-started:.3f}", flush=True)
 
 
 def check(root, static, managed=False):
@@ -91,7 +101,8 @@ def check(root, static, managed=False):
             guest.update(image="krun-demo:test",command=["/bin/hello"],args=[])
         spec = dict(containers=[guest],volumes=[dict(name="v",persistentVolumeClaim=dict(claimName="disk"))])
         api.create(pods,"holder",spec=spec)
-        wait_for(api,path,"Running")
+        with timed_phase("initial holder startup"):
+            wait_for(api,path,"Running")
         assert api.call(claims+"/disk")["status"]["phase"] == "Bound" and old.is_dir()
         until((old/"msg").exists,"mounted write",server)
         names = run("/bin/ls","-1","/").splitlines()
@@ -217,12 +228,23 @@ def check(root, static, managed=False):
         restore = root/"hold"
         roots[0].rename(restore)
         roots[0].symlink_to(outside,target_is_directory=True)
-        tick()
+        # Fail the second acknowledgement after one delete already succeeded.
+        # The batch must roll back even though the filesystem work is durable.
+        db.execute("CREATE TRIGGER lose_second_ack BEFORE DELETE ON k3s_pvc_reclaims "
+                   "WHEN (SELECT count(*) FROM k3s_pvc_reclaims)=63 "
+                   "BEGIN SELECT RAISE(ABORT,'test'); END")
+        with timed_phase("nested deletion and acknowledgement rollback"):
+            tick()
+        assert pending()==64 and not any(d.exists() for d in roots[1:])
+        db.execute("DROP TRIGGER lose_second_ack")
+        with timed_phase("absent directory acknowledgement"):
+            tick()
         assert pending()==1 and not any(d.exists() for d in roots[1:])
         assert (outside/"keep").read_text()=="keep"
         roots[0].unlink()
         restore.rename(roots[0])
-        tick()
+        with timed_phase("restored root retry"):
+            tick()
         assert not pending() and not any(d.exists() for d in roots)
         assert db.execute("PRAGMA integrity_check").fetchall()==[("ok",)]
         wait_for(api,namespace,None)

@@ -1859,6 +1859,12 @@ def run_block3_raft_ha_and_crossnode_relay(tmp: Path, demo_tar: Path, tag: str):
         wait_until(lambda: api_req(p1, "GET", "/api/v1/namespaces/default/pods/pod-ra/log", tok, ca_path=ca1)[0] == 200,
                    "pod-ra remote logs", timeout=30.0)
 
+        # Pin this negative case to a remote pod. The ordinary multi-pod
+        # suite can schedule locally, where the API already returned 404.
+        missing = api_json(p1, "GET", "/api/v1/namespaces/default/pods/pod-ra/log?container=missing",
+                           tok, expected=(404,), ca_path=ca1)[1]
+        assert missing["reason"] == "NotFound" and missing["code"] == 404, missing
+
         # Cross-node kubectl exec via Node 1 API -> pod-r2 on Node 2 and pod-ra on Agent
         kc1 = d1 / "kubeconfig.yaml"
         for pname in ("pod-r2", "pod-ra"):

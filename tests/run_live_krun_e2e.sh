@@ -21,6 +21,11 @@ if [ ! -x "$K3S_BIN" ]; then
     echo "FATAL: k3s binary not found at $K3S_BIN (run make build first)" >&2
     exit 1
 fi
+export K3S_ALPINE_TAR="${K3S_ALPINE_TAR:-$ROOT/build/fixtures/alpine.tar}"
+if [[ ! -f "$K3S_ALPINE_TAR" || ! -r "$K3S_ALPINE_TAR" || ! -s "$K3S_ALPINE_TAR" ]]; then
+    echo "Missing Alpine 3.10 test archive at $K3S_ALPINE_TAR. See README.md or set K3S_ALPINE_TAR." >&2
+    exit 1
+fi
 echo "=== K3s Enterprise GA Live E2E Suite (runs=$RUNS, 100% Pure-K TLS 1.3 + mTLS, Multi-Node, krun) ==="
 echo "k3s:      $K3S_BIN ($("$K3S_BIN" version))"
 echo "kubectl:  $KCTL ($("$KCTL" version --client 2>/dev/null | head -n 1))"
@@ -60,11 +65,16 @@ K3S_BIN="$K3S_BIN" "$PY" -B "$ROOT/tests/delegated_auth.py"
 K3S_BIN="$K3S_BIN" "$PY" -B "$ROOT/tests/watch_load.py"
 K3S_BIN="$K3S_BIN" "$PY" -B "$ROOT/tests/raft_race.py"
 K3S_BIN="$K3S_BIN" "$PY" -B "$ROOT/tests/raft_image.py"
+K3S_BIN="$K3S_BIN" "$PY" -B "$ROOT/tests/reconcile_timing.py"
+K3S_BIN="$K3S_BIN" "$PY" -B "$ROOT/tests/run_cri_e2e.py" "$PY" -B tests/job_retirement.py
+K3S_BIN="$K3S_BIN" "$PY" -B "$ROOT/tests/raft_stage.py"
+K3S_BIN="$K3S_BIN" "$PY" -B "$ROOT/tests/node_cidr.py"
 K3S_BIN="$K3S_BIN" "$PY" -B "$ROOT/tests/krun_only.py"
 if [[ "$(uname -s)" == Linux ]]; then
     K3S_BIN="$K3S_BIN" "$PY" -B "$ROOT/tests/worker_memory.py"
     K3S_BIN="$K3S_BIN" "$PY" -B "$ROOT/tests/agent_dns.py"
 fi
+K3S_BIN="$K3S_BIN" "$PY" -B "$ROOT/tests/pull_shutdown.py"
 K3S_BIN="$K3S_BIN" "$PY" -B "$ROOT/tests/managed_runtime.py"
 K3S_BIN="$K3S_BIN" "$PY" -B "$ROOT/tests/host_port_commit.py"
 K3S_BIN="$K3S_BIN" "$PY" -B "$ROOT/tests/worker_volume.py"
@@ -120,7 +130,10 @@ run_one() (
     "$K3S_BIN" completion bash | grep -F >/dev/null "_k3s"
 
     # 3. Start the server with TLS, mTLS, DNS, Ingress and audit logging.
+    # Both nodes share a network namespace. Advertise the address on which
+    # the server's relay listens, even on hosts with a default IPv4 route.
     "$K3S_BIN" server \
+        --bind-address 127.0.0.1 --node-ip 127.0.0.1 \
         --data-dir "$data_dir" \
         --https-listen-port "$https_port" \
         --port "$http_port" \
@@ -164,6 +177,7 @@ run_one() (
     local join_tok
     join_tok="$("$K3S_BIN" token create --node "k3s-worker-${run_id}" --data-dir "$data_dir" --role system:nodes --ttl 1h)"
     "$K3S_BIN" agent \
+        --node-ip 127.0.0.1 \
         --server "https://127.0.0.1:${https_port}" \
         --ca-cert "$ca_crt" \
         --token "$join_tok" \
@@ -573,7 +587,17 @@ PYEOF
 
     local np_resp
     echo "  [CHECK] NodePort"
-    np_resp="$(curl --max-time 8 -fsS "http://127.0.0.1:31658/")"
+    np_resp="$(curl --max-time 8 -fsS "http://127.0.0.1:31658/")" || {
+        local np_status=$?
+        {
+            echo "FAIL: NodePort curl=$np_status server=$server_pid agent=$agent_pid"
+            if command -v ss >/dev/null; then ss -lntp 'sport = :31658' || true; fi
+            "${K[@]}" --request-timeout=3s -n demo get endpoints web-svc -o jsonpath='{.subsets}' || true
+            echo
+            "${K[@]}" --request-timeout=3s -n demo get pods -l app=web -o wide || true
+        } >&2
+        exit "$np_status"
+    }
     [ "$np_resp" = "HELLO_FROM_K3S_INGRESS" ] || { echo "FAIL: NodePort response"; exit 1; }
     echo "  [OK] Live DNS, Ingress, Service proxy and NodePort responses"
 
@@ -673,7 +697,14 @@ YAML
     done
     local rem_pods
     rem_pods="$(curl -sf --cacert "$ca_crt" -H "Authorization: Bearer $token" "https://127.0.0.1:${https_port}/api/v1/pods" | python3 -c 'import sys,json; print(len(json.load(sys.stdin)["items"]))')"
-    [ "$rem_pods" -eq 0 ] || { "${K[@]}" get pods -A; echo "FAIL: $rem_pods pods remained"; exit 1; }
+    if [ "$rem_pods" -ne 0 ]; then
+        echo "FAIL: $rem_pods pods remained"
+        # Capture the server's view and the isolated CRI inventory before
+        # cleanup_run removes both. Never dump manifests or credentials.
+        "$PY" -B "$ROOT/tests/cri_inventory.py" --remaining-pods "$db_file" || true
+        "${K[@]}" get pods -A || true
+        exit 1
+    fi
 
     local orphans
     orphans="$(python3 -B "$ROOT/tests/cri_inventory.py")"
