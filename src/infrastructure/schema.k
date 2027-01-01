@@ -1101,8 +1101,8 @@ fn enable_raft_durability(db: const kboot_orm::Db&) -> bool {
 fn configure_connection(db: const kboot_orm::Db&, cache_kib: i64 = 512, force_raft_durable: bool = false) -> bool {
     if db.driver[..] == "postgres" { return true; }
     disable_wal_persist(db);
-    let eff_kib = if cache_kib >= 128 && cache_kib <= 8192 { cache_kib } else { 512 };
-    let prag = str("PRAGMA cache_size=-", eff_kib, "; PRAGMA journal_size_limit=8388608;");
+    let eff_kib = if cache_kib >= 128 && cache_kib <= 65536 { cache_kib } else { 4096 };
+    let prag = str("PRAGMA cache_size=-", eff_kib, "; PRAGMA mmap_size=268435456; PRAGMA temp_store=MEMORY; PRAGMA journal_size_limit=8388608;");
     if kboot_ddd::is_err(kboot_orm::db_exec(db, prag[..])) { return false; }
     if force_raft_durable || raft_durability_enabled() {
         if kboot_ddd::is_err(kboot_orm::db_exec(db, "PRAGMA synchronous=FULL;")) { return false; }

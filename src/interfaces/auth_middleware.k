@@ -366,8 +366,7 @@ fn authorize_full(db: const kboot_orm::Db&, id: const AuthIdentity&,
         if (resource == "pods/finalize" || resource == "pods/environment" || resource == "pods/volume-source" || resource == "pods/identity" || resource == "pods/certificate") && method == "POST" { return true; }
         return false;
     }
-    if resource == "pods/volume-source" || resource == "pods/certificate" { return false; }
-    if resource == "pods/identity" {
+    if resource == "pods/volume-source" || resource == "pods/certificate" || resource == "pods/identity" {
         return id.method[..] == "token" && id.role[..] == "system:masters" && method == "POST";
     }
     if resource == "pods/environment" {
@@ -392,6 +391,28 @@ fn write_audit_event(audit_path: const u8[:], id: const AuthIdentity&,
                      method: const u8[:], path: const u8[:], resource: const u8[:],
                      code: i32) -> bool {
     if audit_path.len == 0 { return true; }
+    // Audit policy level via K3S_AUDIT_LEVEL: none (0), writes (1), metadata/all (2, default).
+    var pol_level: i64 = 2;
+    var lvl_env: u8[>..] = [];
+    if env("K3S_AUDIT_LEVEL", lvl_env) && lvl_env.len > 0 {
+        if lvl_env[..] == "none" || lvl_env[..] == "None" { pol_level = 0; }
+        else if lvl_env[..] == "writes" || lvl_env[..] == "WritesOnly" { pol_level = 1; }
+    }
+    let is_write = method == "POST" || method == "PUT" || method == "PATCH" || method == "DELETE";
+    if !enterprise_ctx::audit_level_allows(pol_level, is_write) { return true; }
+    // Rotate audit log when file exceeds K3S_AUDIT_MAX_BYTES (default 50 MiB) to prevent disk exhaustion.
+    var max_bytes: i64 = 52428800;
+    var max_env: u8[>..] = [];
+    if env("K3S_AUDIT_MAX_BYTES", max_env) && max_env.len > 0 {
+        let parsed, ok = parse_int(max_env[..], 10);
+        if ok && parsed >= 65536 { max_bytes = parsed; }
+    }
+    let cur_sz = stat_size(audit_path, false);
+    if cur_sz >= max_bytes {
+        var rot: u8[>..] = [];
+        format(rot, audit_path, ".1");
+        let _ = rename_file(audit_path, rot[..]);
+    }
     var line: u8[>..] = [];
     format(line, "{\"kind\":\"Event\",\"apiVersion\":\"audit.k8s.io/v1\",\"stage\":\"ResponseComplete\",\"timestampMs\":", kboot_ddd::now_ms(), ",\"user\":");
     json::format_string(line, if id.authenticated { id.subject[..] } else { "system:anonymous" });

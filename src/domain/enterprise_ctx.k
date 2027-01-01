@@ -1235,3 +1235,31 @@ fn job_cancelled_pod(deleted_ms: i64, terminating: bool, owned: bool) -> bool
 {
     return deleted_ms > 0 && terminating && owned;
 }
+
+// Enterprise audit policy level gate: 0=None, 1=WritesOnly, 2=Metadata/All.
+fn audit_level_allows(policy_level: i64, is_write: bool) -> bool
+    requires policy_level >= 0 && policy_level <= 2
+    ensures none_blocks: policy_level != 0 || !result
+    ensures all_allows: policy_level != 2 || result
+    ensures writes_only: policy_level != 1 || result == is_write
+{
+    if policy_level == 0 { return false; }
+    if policy_level == 1 { return is_write; }
+    return true;
+}
+
+// KMS v2 envelope bounds gate: requires non-empty key_id, bounded ciphertext, and valid timeout.
+fn kms_envelope_valid(key_id_len: i64, ciphertext_len: i64, timeout_ms: i64) -> bool
+    ensures bounded: result == (key_id_len >= 1 && key_id_len <= 256 && ciphertext_len >= 16 && ciphertext_len <= 1048576 && timeout_ms >= 100 && timeout_ms <= 30000)
+{
+    return key_id_len >= 1 && key_id_len <= 256 && ciphertext_len >= 16 && ciphertext_len <= 1048576 && timeout_ms >= 100 && timeout_ms <= 30000;
+}
+
+// CSI v1 volume mount fail-closed safety gate: requires valid volume ID, absolute target path, no traversal, and active node stage.
+fn csi_volume_mount_allowed(has_vol_id: bool, is_abs_target: bool, has_traversal: bool, staged: bool, read_only_ok: bool) -> bool
+    ensures blocks_traversal: !has_traversal || !result
+    ensures requires_staged: staged || !result
+    ensures exact: result == (has_vol_id && is_abs_target && !has_traversal && staged && read_only_ok)
+{
+    return has_vol_id && is_abs_target && !has_traversal && staged && read_only_ok;
+}

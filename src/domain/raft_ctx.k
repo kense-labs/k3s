@@ -157,3 +157,98 @@ fn pair_indexes(a: i64, b: i64, count: i64) -> bool
 {
     return count == 3 && a >= 0 && a < b && b < count;
 }
+
+// Keep watch history tighter in Raft HA mode to prevent state.db bloat and write amplification.
+fn watch_keep_window(raft_enabled: bool) -> i64
+    ensures bounded: result >= 500 && result <= 4000
+    ensures raft_tighter: !raft_enabled || result <= 2000
+{
+    return if raft_enabled { 2000 } else { 4000 };
+}
+
+fn watch_prune_cutoff(current_rv: i64, keep_window: i64) -> i64
+    requires current_rv >= 0 && current_rv <= 9223372036854775000
+    requires keep_window >= 100 && keep_window <= 100000
+    ensures non_negative: result >= 0
+    ensures keeps_window: result == 0 || current_rv - result == keep_window
+{
+    if current_rv <= keep_window + 250 { return 0; }
+    return current_rv - keep_window;
+}
+
+// Verify 4 KiB SQLite page-delta bounds before applying a replicated patch.
+fn delta_patch_bounds_ok(page_idx: i64, new_len: i64, max_bytes: i64) -> bool
+    requires max_bytes > 0 && max_bytes <= 268435456
+    ensures valid: result == (new_len >= 4096 && new_len <= max_bytes && (new_len % 4096) == 0 && page_idx >= 0 && page_idx < new_len / 4096)
+{
+    if new_len < 4096 || new_len > max_bytes || (new_len % 4096) != 0 { return false; }
+    return page_idx >= 0 && page_idx < new_len / 4096;
+}
+
+// Determine when Raft should emit a full checkpoint instead of an incremental delta.
+fn needs_full_checkpoint(commits_since_base: i64, delta_bytes: i64, base_bytes: i64) -> bool
+    requires commits_since_base >= 0 && commits_since_base <= 1000000
+    requires delta_bytes >= 0 && delta_bytes <= 268435456
+    requires base_bytes >= 0 && base_bytes <= 268435456
+    ensures trigger: result == (base_bytes == 0 || commits_since_base >= 256 || delta_bytes * 2 >= base_bytes)
+{
+    return base_bytes == 0 || commits_since_base >= 256 || delta_bytes * 2 >= base_bytes;
+}
+
+// Validate SQLite WAL frame bounds (32-byte header + N * (24-byte frame hdr + 4096-byte page)).
+fn wal_frame_offset_ok(frame_idx: i64, wal_len: i64) -> bool
+    requires wal_len >= 0 && wal_len <= 268435456
+    ensures valid: result == (frame_idx >= 0 && frame_idx <= 65535 && 32 + (frame_idx + 1) * 4120 <= wal_len)
+{
+    if frame_idx < 0 || frame_idx > 65535 { return false; }
+    return 32 + (frame_idx + 1) * 4120 <= wal_len;
+}
+
+// SQLite page numbers in WAL frames are 1-based; verify within committed db_size_pages.
+fn wal_dirty_page_valid(page_no: i64, db_size_pages: i64) -> bool
+    requires db_size_pages >= 0 && db_size_pages <= 65536
+    ensures valid: result == (db_size_pages > 0 && page_no >= 1 && page_no <= db_size_pages)
+{
+    return db_size_pages > 0 && page_no >= 1 && page_no <= db_size_pages;
+}
+
+// Group commit batch bounds: coalesce 2-5 ms concurrent writes into one Raft quorum + fdatasync.
+fn group_commit_batch_ok(batch_count: i64, batch_bytes: i64, wait_ms: i64) -> bool
+    ensures bounded: result == (batch_count >= 1 && batch_count <= 256 && batch_bytes >= 0 && batch_bytes <= 16777216 && wait_ms >= 0 && wait_ms <= 50)
+{
+    return batch_count >= 1 && batch_count <= 256 && batch_bytes >= 0 && batch_bytes <= 16777216 && wait_ms >= 0 && wait_ms <= 50;
+}
+
+// WAL incremental checkpoint safety: applied frames never exceed committed frames on a valid base DB.
+fn wal_checkpoint_safe(committed_frames: i64, applied_frames: i64, base_pages: i64) -> bool
+    ensures safe: result == (base_pages > 0 && base_pages <= 65536 && committed_frames >= 0 && applied_frames >= 0 && applied_frames <= committed_frames)
+{
+    return base_pages > 0 && base_pages <= 65536 && committed_frames >= 0 && applied_frames >= 0 && applied_frames <= committed_frames;
+}
+
+// Lock-free in-memory watch ring window check: seq is still resident in the fixed ring buffer.
+fn watch_ring_slot_valid(head: i64, seq: i64, cap: i64) -> bool
+    requires cap > 0 && cap <= 65536
+    ensures in_window: result == (head >= 0 && seq > 0 && seq <= head && head - seq < cap)
+{
+    return head >= 0 && seq > 0 && seq <= head && head - seq < cap;
+}
+
+// Lock-free watch ring slot index mapping.
+fn watch_ring_index(seq: i64, cap: i64) -> i64
+    requires seq >= 0 && cap > 0 && cap <= 65536
+    ensures bounded: result >= 0 && result < cap
+    ensures exact: result == seq % cap
+{
+    return seq % cap;
+}
+
+// Bounded Follower->Leader retry gate on transient 503 (leader lease refresh / failover) or transport failure (status == 0).
+fn forward_retry_allowed(attempt: i64, status: i32) -> bool
+    requires attempt >= 0 && attempt <= 16
+    ensures bounded: !result || attempt < 2
+    ensures transient_only: !result || (status == 0 || status == 503)
+    ensures exact: result == (attempt < 2 && (status == 0 || status == 503))
+{
+    return attempt < 2 && (status == 0 || status == 503);
+}

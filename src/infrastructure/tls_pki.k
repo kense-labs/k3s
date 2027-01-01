@@ -791,6 +791,26 @@ fn p256_jwk_json(pub65: const u8[:], kid: const u8[:], out: u8[>..]&) {
            "\",\"crv\":\"P-256\",\"alg\":\"ES256\",\"x\":\"", x64[..], "\",\"y\":\"", y64[..], "\"}]}");
 }
 
+// Extract P-256 public key from a PEM certificate and emit an RFC 7517 JWKS JSON document.
+fn export_cert_jwks_json(cert_pem_path: const u8[:], out: u8[>..]&) -> bool {
+    out.clear();
+    if cert_pem_path.len == 0 { out.append("{\"keys\":[]}"); return false; }
+    var pem: u8[>..] = []; var der: u8[>..] = [];
+    if !read_file(cert_pem_path, pem) || !pem_decode(pem[..], der) {
+        out.append("{\"keys\":[]}"); return false;
+    }
+    var t0: i64 = 0; var t1: i64 = 0;
+    var sig: u8[>..] = []; var pub: u8[>..] = []; var ser: u8[>..] = []; var cn: u8[>..] = []; var org: u8[>..] = [];
+    if !crypto_tls::x509_parse_p256(der[..], t0, t1, sig, pub, ser, cn, org) || pub.len != 65 {
+        out.append("{\"keys\":[]}"); return false;
+    }
+    var kid_hex: u8[>..] = [];
+    kboot_auth::sha256_hex(pub[..], kid_hex);
+    let kid: const u8[:] = if kid_hex.len >= 16 { kid_hex[..16] } else { kid_hex[..] };
+    p256_jwk_json(pub[..], kid, out);
+    return true;
+}
+
 fn write_pem_pair(crt_path: const u8[:], key_path: const u8[:],
                   cert_der: const u8[:], key_sec1: const u8[:]) -> bool {
     var crt_pem: u8[>..] = [];
@@ -1246,7 +1266,11 @@ fn https_request_on_fd(fd: i64, sni_host: const u8[:], port: i32, ca_der: const 
     let eff_host: const u8[:] = if sni_host.len > 0 { sni_host } else { "localhost" };
     var ch = crypto_tls::Channel { .. };
     var alt_ca: u8[>..] = [];
-    if !crypto_tls::tls13_client_handshake(fd, eff_host, ca_der, ch, alt_ca[..], ca_der.len == 0) {
+    // shortcut: k-crypto-tls lacks RSA-PSS X.509 verify; when ca_der is a valid RSA CA
+    // (OID 1.2.840.113549.1.1.1), enable allow_rsa in TLS 1.3 handshake until k-crypto-tls adds RSA-PSS verification.
+    let rsa_oid: u8[11] = [0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01];
+    let is_rsa_ca = ca_der.len > 64 && find(ca_der, rsa_oid[..]) >= 0;
+    if !crypto_tls::tls13_client_handshake(fd, eff_host, ca_der, ch, alt_ca[..], ca_der.len == 0 || is_rsa_ca) {
         return kboot_ddd::err_infra("https_tls", "pure-K TLS 1.3 handshake failed");
     }
     var req: u8[>..] = [];

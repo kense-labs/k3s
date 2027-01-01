@@ -291,7 +291,8 @@ fn webhook_resolve_safe_ip(host: const u8[:], is_https: bool, ip_out: u8[>..]&) 
     return ip_out.len > 0;
 }
 
-// Restrict /status and /approval subresource writes strictly to `.status` (or `.status.conditions` for `/approval`).
+// Restrict /status and /approval subresource writes to `.status` (or `.status.conditions` for `/approval`)
+// plus `metadata.annotations`, strictly blocking `.spec` and `metadata.labels` mutations.
 fn scope_subresource_write(cur_json: const u8[:], eff_json: const u8[:], is_merge: bool,
                            is_status: bool, is_approval: bool, out_json: u8[>..]&) -> bool {
     out_json.clear();
@@ -306,35 +307,62 @@ fn scope_subresource_write(cur_json: const u8[:], eff_json: const u8[:], is_merg
     let pr, pe = json::parse(eff_json, pn, pb);
     if ce.len != 0 || pe.len != 0 || !cr || !pr { return false; }
     let st_n = json::member(pr, "status");
-    if !st_n {
+    let cond_n = if is_approval && st_n { json::member(st_n, "conditions") } else { null };
+    let has_st = if is_approval { cond_n != null } else { st_n != null };
+    let pmeta = json::member(pr, "metadata");
+    let ann_n = if pmeta { json::member(pmeta, "annotations") } else { null };
+    if !has_st && !ann_n {
         out_json.append(cur_json);
         return true;
     }
     var st_wrap: u8[>..] = [];
-    if is_approval {
-        let cond_n = json::member(st_n, "conditions");
-        if !cond_n {
-            out_json.append(cur_json);
-            return true;
-        }
-        st_wrap.append("{\"status\":{\"conditions\":");
-        generic_store::write_json(cond_n, st_wrap, 0);
-        st_wrap.append("}}");
-    } else {
-        st_wrap.append("{\"status\":");
-        generic_store::write_json(st_n, st_wrap, 0);
+    st_wrap.push('{');
+    var wfirst = true;
+    if ann_n {
+        st_wrap.append("\"metadata\":{\"annotations\":");
+        generic_store::write_json(ann_n, st_wrap, 0);
         st_wrap.push('}');
+        wfirst = false;
     }
+    if has_st {
+        if !wfirst { st_wrap.push(','); }
+        if is_approval {
+            st_wrap.append("\"status\":{\"conditions\":");
+            generic_store::write_json(cond_n, st_wrap, 0);
+            st_wrap.push('}');
+        } else {
+            st_wrap.append("\"status\":");
+            generic_store::write_json(st_n, st_wrap, 0);
+        }
+    }
+    st_wrap.push('}');
     var wn: json::Node[>..] = []; var wb: u8[>..] = [];
     let wr, we = json::parse(st_wrap[..], wn, wb);
     if we.len != 0 || !wr { return false; }
-    if is_merge {
+    if is_merge || !has_st {
         generic_store::merge_json_nodes(cr, wr, out_json, 0);
     } else {
-        // PUT /status: replace `.status` wholesale while preserving every non-status field from cur_json verbatim.
+        // PUT /status or /approval: replace `.status` (or `.status.conditions`) and merge `metadata.annotations`
+        // while preserving `.spec`, `metadata.labels`, and every other field from cur_json verbatim.
+        var base_doc: u8[>..] = [];
+        if ann_n {
+            var ann_wrap: u8[>..] = [];
+            ann_wrap.append("{\"metadata\":{\"annotations\":");
+            generic_store::write_json(ann_n, ann_wrap, 0);
+            ann_wrap.append("}}");
+            var an: json::Node[>..] = []; var ab: u8[>..] = [];
+            let ar, ae = json::parse(ann_wrap[..], an, ab);
+            if ae.len == 0 && ar {
+                generic_store::merge_json_nodes(cr, ar, base_doc, 0);
+            }
+        }
+        if base_doc.len == 0 { base_doc.append(cur_json); }
+        var bn: json::Node[>..] = []; var bb: u8[>..] = [];
+        let br, be = json::parse(base_doc[..], bn, bb);
+        if be.len != 0 || !br { return false; }
         out_json.push('{');
         var first = true;
-        var f .= cr.first;
+        var f .= br.first;
         while f {
             if f.key != "status" {
                 if !first { out_json.push(','); }
@@ -347,7 +375,7 @@ fn scope_subresource_write(cur_json: const u8[:], eff_json: const u8[:], is_merg
         if !first { out_json.push(','); }
         if is_approval {
             var tmp_m: u8[>..] = [];
-            generic_store::merge_json_nodes(cr, wr, tmp_m, 0);
+            generic_store::merge_json_nodes(br, wr, tmp_m, 0);
             var tn: json::Node[>..] = []; var tb: u8[>..] = [];
             let tr, te = json::parse(tmp_m[..], tn, tb);
             let m_st = if te.len == 0 && tr { json::member(tr, "status") } else { null };
@@ -5168,28 +5196,19 @@ fn dispatch_enterprise(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub&,
                     var eff: u8[>..] = []; var is_jp = false;
                     let ppe = api_write::prepare_patch_body(req, out[..], eff, is_jp);
                     if kboot_ddd::is_err(ppe) { reply_err(resp, ppe); return true; }
-                    var pn: json::Node[>..] = []; var pb: u8[>..] = [];
-                    let pr, pe = json::parse(eff[..], pn, pb);
-                    if pe.len == 0 && pr && enterprise_ctx::subresource_write_scoped(true, false, false, false) {
-                        out.clear();
-                        k8s_format::format_ingress(items[i], out);
-                        let st_n = json::member(pr, "status");
-                        if st_n {
-                            var on: json::Node[>..] = []; var ob: u8[>..] = [];
-                            let or_, oe = json::parse(out[..], on, ob);
-                            if oe.len == 0 && or_ {
-                                var st_wrap: u8[>..] = [];
-                                st_wrap.append("{\"status\":"); generic_store::write_json(st_n, st_wrap, 0); st_wrap.push('}');
-                                var wn: json::Node[>..] = []; var wb: u8[>..] = [];
-                                let wr, we = json::parse(st_wrap[..], wn, wb);
-                                if we.len == 0 && wr {
-                                    var merged: u8[>..] = [];
-                                    generic_store::merge_json_nodes(or_, wr, merged, 0);
-                                    kboot_http::resp_json(resp, 200, merged[..]);
-                                    return true;
-                                }
-                            }
+                    var merged: u8[>..] = [];
+                    if scope_subresource_write(out[..], eff[..], req.method[..] == "PATCH" && !is_jp, true, false, merged) {
+                        var mn: json::Node[>..] = []; var mb: u8[>..] = [];
+                        let mr, me = json::parse(merged[..], mn, mb);
+                        let m_ann = if me.len == 0 && mr && json::member(mr, "metadata") { json::member(json::member(mr, "metadata"), "annotations") } else { null };
+                        if m_ann {
+                            var ann_s: u8[>..] = [];
+                            generic_store::write_json(m_ann, ann_s, 0);
+                            let corr = kboot_ddd::correlation_new("user", id.subject[..], ns);
+                            let _ = apiserver_service::cmd_write_metadata(db, hub, apiserver_service::MetaResource.Ingresses, items[i].meta, items[i].labels_json[..], ann_s[..], corr, ns, name);
                         }
+                        kboot_http::resp_json(resp, 200, merged[..]);
+                        return true;
                     }
                 }
                 kboot_http::resp_json(resp, 200, out[..]);
@@ -8256,7 +8275,67 @@ recursive fn check_schema_enum(obj: json::Node?, schema_n: json::Node?, depth: i
 }
 
 fn check_cr_field_validation(db: const kboot_orm::Db&, req: const kboot_http::RequestSync&, body: const u8[:], crd: const enterprise_ctx::CrdAggregate&) -> kboot_ddd::DomainError {
-    // Always validate OpenAPI v3 schema constraints (type, min/max, minLength/maxLength, required, enum).
+    // Run strict fieldValidation at decode time (400 BadRequest) BEFORE OpenAPI schema value/pattern validation (422 Invalid).
+    var fv: u8[>..] = [];
+    let has_fv = er_query_param(req.query[..], "fieldValidation", fv);
+    if has_fv && fv[..] == "Strict" {
+        let is_ssa = api_write::is_apply_patch_ct(kboot_http::req_header(req, "Content-Type"));
+        if is_ssa {
+            var yerr: u8[>..] = [];
+            if !check_yaml_duplicate_key(req.body[..], yerr) {
+                return kboot_ddd::err_validation("fieldValidation", yerr[..]);
+            }
+        }
+        var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
+        let root, perr = json::parse(body, nodes, buf);
+        if perr.len == 0 && root {
+            var dup_err: u8[>..] = [];
+            var unk_err: u8[>..] = [];
+            let _ = check_strict_node(root, "", is_ssa, 0, dup_err, unk_err);
+            var crd_doc: u8[>..] = [];
+            let has_crd, _ = generic_store::qry_get(db, "apiextensions.k8s.io/v1/customresourcedefinitions", "", crd.name[..], crd_doc);
+            if has_crd && crd_doc.len > 2 {
+                var cn: json::Node[>..] = []; var cb: u8[>..] = [];
+                let cr, ce = json::parse(crd_doc[..], cn, cb);
+                let vers = if ce.len == 0 && cr { json::member(json::member(cr, "spec"), "versions") } else { null };
+                if vers && vers.first {
+                    var vi .= vers.first;
+                    while vi {
+                        let vn = jstr(vi, "name");
+                        if vn == crd.api_version[..] || !vi.next {
+                            let sch = json::member(json::member(vi, "schema"), "openAPIV3Schema");
+                            if sch {
+                                let _ = check_schema_strict(root, sch, "", is_ssa, 0, unk_err);
+                            }
+                            break;
+                        }
+                        vi .= vi.next;
+                    }
+                }
+            } else if crd.required_csv.len > 0 {
+                var tf .= root.first;
+                while tf {
+                    if tf.key != "apiVersion" && tf.key != "kind" && tf.key != "metadata" && tf.key != "spec" && tf.key != "status" {
+                        if unk_err.len > 0 { unk_err.append(", "); }
+                        if is_ssa { format(unk_err, ".", tf.key, ": field not declared in schema"); }
+                        else { format(unk_err, "unknown field \"", tf.key, "\""); }
+                    }
+                    tf .= tf.next;
+                }
+            }
+            if unk_err.len > 0 || dup_err.len > 0 {
+                var combined: u8[>..] = [];
+                if !is_ssa { combined.append("strict decoding error: "); }
+                if unk_err.len > 0 { combined.append(unk_err[..]); }
+                if dup_err.len > 0 {
+                    if unk_err.len > 0 { combined.append(", "); }
+                    combined.append(dup_err[..]);
+                }
+                return kboot_ddd::err_validation("fieldValidation", combined[..]);
+            }
+        }
+    }
+    // Always validate OpenAPI v3 schema constraints (type, min/max, minLength/maxLength, required, enum, pattern).
     {
         var crd_doc_e: u8[>..] = [];
         let has_ce, _ = generic_store::qry_get(db, "apiextensions.k8s.io/v1/customresourcedefinitions", "", crd.name[..], crd_doc_e);
@@ -8286,63 +8365,6 @@ fn check_cr_field_validation(db: const kboot_orm::Db&, req: const kboot_http::Re
                 }
             }
         }
-    }
-    var fv: u8[>..] = [];
-    let has_fv = er_query_param(req.query[..], "fieldValidation", fv);
-    if !has_fv || fv[..] != "Strict" { return kboot_ddd::ok_err(); }
-    let is_ssa = api_write::is_apply_patch_ct(kboot_http::req_header(req, "Content-Type"));
-    if is_ssa {
-        var yerr: u8[>..] = [];
-        if !check_yaml_duplicate_key(req.body[..], yerr) {
-            return kboot_ddd::err_validation("fieldValidation", yerr[..]);
-        }
-    }
-    var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
-    let root, perr = json::parse(body, nodes, buf);
-    if perr.len > 0 || !root { return kboot_ddd::ok_err(); }
-    var dup_err: u8[>..] = [];
-    var unk_err: u8[>..] = [];
-    let _ = check_strict_node(root, "", is_ssa, 0, dup_err, unk_err);
-    var crd_doc: u8[>..] = [];
-    let has_crd, _ = generic_store::qry_get(db, "apiextensions.k8s.io/v1/customresourcedefinitions", "", crd.name[..], crd_doc);
-    if has_crd && crd_doc.len > 2 {
-        var cn: json::Node[>..] = []; var cb: u8[>..] = [];
-        let cr, ce = json::parse(crd_doc[..], cn, cb);
-        let vers = if ce.len == 0 && cr { json::member(json::member(cr, "spec"), "versions") } else { null };
-        if vers && vers.first {
-            var vi .= vers.first;
-            while vi {
-                let vn = jstr(vi, "name");
-                if vn == crd.api_version[..] || !vi.next {
-                    let sch = json::member(json::member(vi, "schema"), "openAPIV3Schema");
-                    if sch {
-                        let _ = check_schema_strict(root, sch, "", is_ssa, 0, unk_err);
-                    }
-                    break;
-                }
-                vi .= vi.next;
-            }
-        }
-    } else if crd.required_csv.len > 0 {
-        var tf .= root.first;
-        while tf {
-            if tf.key != "apiVersion" && tf.key != "kind" && tf.key != "metadata" && tf.key != "spec" && tf.key != "status" {
-                if unk_err.len > 0 { unk_err.append(", "); }
-                if is_ssa { format(unk_err, ".", tf.key, ": field not declared in schema"); }
-                else { format(unk_err, "unknown field \"", tf.key, "\""); }
-            }
-            tf .= tf.next;
-        }
-    }
-    if unk_err.len > 0 || dup_err.len > 0 {
-        var combined: u8[>..] = [];
-        if !is_ssa { combined.append("strict decoding error: "); }
-        if unk_err.len > 0 { combined.append(unk_err[..]); }
-        if dup_err.len > 0 {
-            if unk_err.len > 0 { combined.append(", "); }
-            combined.append(dup_err[..]);
-        }
-        return kboot_ddd::err_validation("fieldValidation", combined[..]);
     }
     return kboot_ddd::ok_err();
 }

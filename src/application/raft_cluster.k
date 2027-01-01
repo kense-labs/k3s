@@ -477,6 +477,88 @@ fn read_u32_le(src: const u8[:], off: i64) -> u32 {
     return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
 }
 
+fn read_u32_be(src: const u8[:], off: i64) -> u32 {
+    let b0: u32 = src[off];
+    let b1: u32 = src[off + 1];
+    let b2: u32 = src[off + 2];
+    let b3: u32 = src[off + 3];
+    return (b0 << 24) | (b1 << 16) | (b2 << 8) | b3;
+}
+
+fn wal_cksum_step(src: const u8[:], off: i64, len: i64, big_endian: bool, s0: u32&, s1: u32&) {
+    var i: i64 = 0;
+    while i + 8 <= len {
+        let w0 = if big_endian { read_u32_be(src, off + i) } else { read_u32_le(src, off + i) };
+        let w1 = if big_endian { read_u32_be(src, off + i + 4) } else { read_u32_le(src, off + i + 4) };
+        s0 = ((s0 as u64) + (w0 as u64) + (s1 as u64)) as! u32;
+        s1 = ((s1 as u64) + (w1 as u64) + (s0 as u64)) as! u32;
+        i += 8;
+    }
+}
+
+// Physical-limit zero-full-backup WAL-frame reader: reconstructs the exact committed SQLite
+// image in RAM by overlaying checksum-verified committed WAL frames onto `state.db`, avoiding
+// `db_backup_to_file`'s 4+ MiB temporary DB write and fsync on every Raft commit.
+fn try_read_committed_wal_image(data_dir: const u8[:], raw_out: u8[>..]&) -> bool {
+    var dis: u8[>..] = [];
+    if env("K3S_RAFT_DISABLE_WAL_FASTPATH", dis) && dis[..] == "1" { return false; }
+    let wal_path = str(data_dir, "/state.db-wal");
+    let db_path = str(data_dir, "/state.db");
+    var wal: u8[>..] = [];
+    if !read_file(wal_path[..], wal) || wal.len < 32 + 4120 || wal.len > 268435456 { return false; }
+    let magic = read_u32_be(wal[..], 0);
+    if magic != 0x377f0682 && magic != 0x377f0683 { return false; }
+    let big_endian = magic == 0x377f0683;
+    if read_u32_be(wal[..], 8) != 4096 { return false; }
+    let hdr_salt1 = read_u32_be(wal[..], 16);
+    let hdr_salt2 = read_u32_be(wal[..], 20);
+    var s0: u32 = 0;
+    var s1: u32 = 0;
+    wal_cksum_step(wal[..], 0, 24, big_endian, s0, s1);
+    if s0 != read_u32_be(wal[..], 24) || s1 != read_u32_be(wal[..], 28) { return false; }
+
+    var fi: i64 = 0;
+    var last_commit_frame: i64 = -1;
+    var committed_pages: i64 = 0;
+    while raft_ctx::wal_frame_offset_ok(fi, wal.len) {
+        let foff = 32 + fi * 4120;
+        let fsalt1 = read_u32_be(wal[..], foff + 8);
+        let fsalt2 = read_u32_be(wal[..], foff + 12);
+        if fsalt1 != hdr_salt1 || fsalt2 != hdr_salt2 { break; }
+        wal_cksum_step(wal[..], foff, 8, big_endian, s0, s1);
+        wal_cksum_step(wal[..], foff + 24, 4096, big_endian, s0, s1);
+        if s0 != read_u32_be(wal[..], foff + 16) || s1 != read_u32_be(wal[..], foff + 20) { break; }
+        let db_sz = read_u32_be(wal[..], foff + 4) as i64;
+        if db_sz > 0 {
+            last_commit_frame = fi;
+            committed_pages = db_sz;
+        }
+        fi += 1;
+    }
+    if last_commit_frame < 0 || !raft_ctx::wal_checkpoint_safe(last_commit_frame + 1, last_commit_frame + 1, committed_pages) {
+        return false;
+    }
+    raw_out.clear();
+    if !read_file(db_path[..], raw_out) || raw_out.len < 4096 || (raw_out.len % 4096) != 0 || raw_out.len > 268435456 {
+        raw_out.clear();
+        return false;
+    }
+    let target_len = committed_pages * 4096;
+    if target_len < 4096 || target_len > 268435456 { raw_out.clear(); return false; }
+    raw_out.resize(target_len, 0);
+    var apply_i: i64 = 0;
+    while apply_i <= last_commit_frame {
+        let foff = 32 + apply_i * 4120;
+        let page_no = read_u32_be(wal[..], foff) as i64;
+        if raft_ctx::wal_dirty_page_valid(page_no, committed_pages) {
+            let dst = (page_no - 1) * 4096;
+            for b in 4096 { raw_out[dst + b] = wal[foff + 24 + b]; }
+        }
+        apply_i += 1;
+    }
+    return true;
+}
+
 fn base_snap_path(data_dir: const u8[:], out: u8[>..]&) {
     out.clear();
     format(out, data_dir, "/.raft-base.db");
@@ -531,11 +613,13 @@ fn encode_db_delta_or_snap(db: const kboot_orm::Db&, data_dir: const u8[:], tmp:
                            raw: u8[>..]&, delta_b64_out: u8[>..]&, snap_b64_out: u8[>..]&) -> bool {
     delta_b64_out.clear();
     snap_b64_out.clear();
-    let berr = kboot_orm::db_backup_to_file(db, tmp);
-    if kboot_ddd::is_err(berr) { return false; }
     raw.clear();
-    let rok = read_file(tmp, raw);
-    if !rok || raw.len == 0 || raw.len > 268435456 { return false; }
+    if !try_read_committed_wal_image(data_dir, raw) {
+        let berr = kboot_orm::db_backup_to_file(db, tmp);
+        if kboot_ddd::is_err(berr) { return false; }
+        let rok = read_file(tmp, raw);
+        if !rok || raw.len == 0 || raw.len > 268435456 { return false; }
+    }
 
     var bp: u8[>..] = [];
     base_snap_path(data_dir, bp);
@@ -619,8 +703,8 @@ fn decode_delta_to_buf(data_dir: const u8[:], delta_b64: const u8[:], buf_out: u
     for _ in count {
         let p = read_u32_le(plain[..], pos) as i64;
         pos += 4;
+        if !raft_ctx::delta_patch_bounds_ok(p, new_len, 268435456) { return false; }
         let off = p * 4096;
-        if off < 0 || off + 4096 > new_len { return false; }
         for b in 4096 { buf_out[off + b] = plain[pos + b]; }
         pos += 4096;
     }
@@ -1087,7 +1171,7 @@ fn replicate_locked(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_pat
         // Persist leader's own staged index/term/hash BEFORE sending Phase 1 RPCs so crash recovery sees our log entry.
         var sp_self: u8[>..] = [];
         staged_snap_path(data_dir, sp_self);
-        let source: const u8[:] = if captured { backup[..] } else { "" };
+        let source: const u8[:] = if captured && file_exists(backup[..]) { backup[..] } else { "" };
         if !publish_leader_stage(data_dir, source, sp_self[..], image[..]) {
             let _ = rollback_leader_stage(db, data_dir, m.term);
             return false;
@@ -2576,20 +2660,21 @@ thread_fn raft_forward_thread(ch: channel::ByteChannel, lhost: u8[], lport: i32,
     eff_host.append(lhost[..]);
     var eff_port = lport;
     var err = tls_pki::https_request_with_ct(eff_host[..], eff_port, ca_cert_path[..], method[..], full_path[..], bearer[..], body[..], st, fresp, fct, xhdrs[..], 10000);
-    if (kboot_ddd::is_err(err) || st == 0 || st == 503) && data_dir.len > 0 {
-        // Retry once against refreshed leader_url on leader failover.
-        sleep_ms(150);
+    var retry_i: i64 = 0;
+    while data_dir.len > 0 && raft_ctx::forward_retry_allowed(retry_i, if kboot_ddd::is_err(err) { 0 } else { st }) {
+        // Bounded backoff retry on transient leader lease refresh (503) or leader failover.
+        sleep_ms(if retry_i == 0 { 100 } else { 250 });
         var rm = RaftMeta { .. };
         if load_meta(data_dir[..], rm) && rm.enabled && rm.leader_url.len > 0 && rm.leader_url[..] != rm.self_url[..] {
             var nhost: u8[>..] = [];
             var nport: i32 = 6443;
-            if tls_pki::parse_https_url(rm.leader_url[..], nhost, nport) &&
-               (nhost[..] != eff_host[..] || nport != eff_port) {
+            if tls_pki::parse_https_url(rm.leader_url[..], nhost, nport) {
                 eff_host.clear(); eff_host.append(nhost[..]);
                 eff_port = nport;
-                err = tls_pki::https_request_with_ct(eff_host[..], eff_port, ca_cert_path[..], method[..], full_path[..], bearer[..], body[..], st, fresp, fct, xhdrs[..], 10000);
             }
         }
+        err = tls_pki::https_request_with_ct(eff_host[..], eff_port, ca_cert_path[..], method[..], full_path[..], bearer[..], body[..], st, fresp, fct, xhdrs[..], 10000);
+        retry_i += 1;
     }
     if !kboot_ddd::is_err(err) && st >= 200 && st < 300 && data_dir.len > 0 && method[..] != "GET" {
         var fm = RaftMeta { .. };

@@ -4036,8 +4036,11 @@ async fn handle_h2_connection(fd: i64, ch: crypto_tls::Channel&, sctx: k8s_route
                             var pending_watch = k8s_router::WatchFrame { .. };
                             let pending_is_watch = preq.method[..] == "GET" &&
                                 (find(preq.query[..], "watch=true") >= 0 || find(preq.query[..], "watch=1") >= 0);
+                            var pending_refused = false;
                             if pending_is_watch {
-                                kboot_http::resp_json(pending_resp, 429, "{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"status\":\"Failure\",\"reason\":\"TooManyRequests\",\"message\":\"a long-lived watch already owns this HTTP/2 time slice\",\"code\":429}");
+                                // RFC 7540 §8.1.4: REFUSED_STREAM lets HTTP/2 clients transparently retry
+                                // concurrent watches on a dedicated connection instead of failing with 429.
+                                pending_refused = true;
                             } else {
                                 let pending_raft_write = sctx.raft_enabled &&
                                     (preq.method[..] == "POST" || preq.method[..] == "PUT" || preq.method[..] == "PATCH" || preq.method[..] == "DELETE") &&
@@ -4086,7 +4089,7 @@ async fn handle_h2_connection(fd: i64, ch: crypto_tls::Channel&, sctx: k8s_route
                                     raft_unavailable(pending_resp);
                                 }
                                 if pending_waiting && pending_watch.streaming {
-                                    kboot_http::resp_json(pending_resp, 429, "{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"status\":\"Failure\",\"reason\":\"TooManyRequests\",\"message\":\"a long-lived watch already owns this HTTP/2 time slice\",\"code\":429}");
+                                    pending_refused = true;
                                 } else {
                                     while pending_waiting && !is_cancelled() {
                                         let _ = await delay_ms(50);
@@ -4105,6 +4108,15 @@ async fn handle_h2_connection(fd: i64, ch: crypto_tls::Channel&, sctx: k8s_route
                                     if pending_timing { record_reconcile_timing(pending_resp, pending_timing_start, pending_timing_admitted, pending_timing_locked, pending_timing_handled); }
                                 }
                                 if pending_write_locked { raft_cluster::release_write_slot(); }
+                            }
+                            if pending_refused {
+                                wbuf.clear();
+                                // RFC 7540 §6.8 + §8.1.4: GOAWAY(rsid, NO_ERROR) keeps the active watch on `rsid`
+                                // alive while forcing Go http2.Transport to dial a fresh connection for `psid`.
+                                http2_codec::append_goaway(wbuf, rsid, 0);
+                                http2_codec::append_rst_stream(wbuf, psid, http2_codec::H2_ERR_REFUSED_STREAM);
+                                if !(await send_tls_chunked(fd, ch, wbuf[..])) { return; }
+                                continue;
                             }
                             let pending_no_body = pending_is_head || pending_resp.body.len == 0 ||
                                 pending_resp.status == 204 || pending_resp.status == 304;
@@ -4875,7 +4887,7 @@ fn configured_max_workers() -> i64 {
     var raw: u8[>..] = [];
     if env("K3S_MAX_WORKERS", raw) && raw.len > 0 {
         let v, ok = parse_int(raw[..]);
-        if ok && v >= 1 { return if v > 64 { 64 } else { v }; }
+        if ok && v >= 1 { return if v > 128 { 128 } else { v }; }
     }
     return 16;
 }
@@ -5248,7 +5260,7 @@ thread_fn reconcile_bg_thread(tick_ms: i32, sctx: k8s_router::ServerCtx, db_path
             let _, _ = kboot_orm::outbox_reclaim_expired(db, now);
             let _ = kboot_orm::cache_prune_expired(db, now);
             enterprise_service::prune_old_events(db, 2000);
-            generic_store::prune_watch_events(db, 10000);
+            generic_store::prune_watch_events(db, raft_ctx::watch_keep_window(sctx.raft_enabled));
             if last_prune_ms == 0 || now - last_prune_ms >= 30000 {
                 schema::prune_unbounded_tables(db, 1024, 512, 10);
                 schema::shrink_conn_memory(db);

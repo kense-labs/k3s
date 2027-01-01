@@ -12,6 +12,7 @@ import kboot_ddd;
 import kboot_orm;
 import src.domain.cluster_ctx;
 import src.domain.enterprise_ctx;
+import src.domain.raft_ctx;
 import src.infrastructure.schema;
 import src.infrastructure.pod_wire;
 
@@ -388,12 +389,23 @@ fn record_watch_event(db: const kboot_orm::Db&, rv: i64, gvk_key: const u8[:],
 
 fn prune_watch_events(db: const kboot_orm::Db&, keep_window: i64) {
     let cur = schema::current_rv(db);
-    if keep_window <= 0 || cur <= keep_window + 500 { return; }
-    let pst, perr = kboot_orm::db_prepare(db, "DELETE FROM k3s_watch_events WHERE rv < ?");
-    if !kboot_ddd::is_err(perr) {
-        let _ = kboot_orm::sqlite_bind_int(pst, 1, cur - keep_window);
-        let _ = kboot_orm::sqlite_step(pst);
-        kboot_orm::sqlite_finalize(pst);
+    let win = if keep_window < 100 { 100 } else if keep_window > 100000 { 100000 } else { keep_window };
+    if cur < 0 || cur > 9223372036854775000 { return; }
+    let cutoff = raft_ctx::watch_prune_cutoff(cur, win);
+    if cutoff > 0 {
+        let pst, perr = kboot_orm::db_prepare(db, "DELETE FROM k3s_watch_events WHERE rv < ?");
+        if !kboot_ddd::is_err(perr) {
+            let _ = kboot_orm::sqlite_bind_int(pst, 1, cutoff);
+            let _ = kboot_orm::sqlite_step(pst);
+            kboot_orm::sqlite_finalize(pst);
+        }
+    }
+    // Hard row-count ceiling so bursty reconciles cannot bloat Raft state.db snapshots.
+    let cst, cerr = kboot_orm::db_prepare(db, "DELETE FROM k3s_watch_events WHERE rv < COALESCE((SELECT rv FROM k3s_watch_events ORDER BY rv DESC LIMIT 1 OFFSET ?), 0)");
+    if !kboot_ddd::is_err(cerr) {
+        let _ = kboot_orm::sqlite_bind_int(cst, 1, win);
+        let _ = kboot_orm::sqlite_step(cst);
+        kboot_orm::sqlite_finalize(cst);
     }
 }
 

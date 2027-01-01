@@ -1,6 +1,6 @@
 KLOCK	1
 project	k3s	.	1.37.10	152de13e11f27780a692c4152a0e47b06b47195de65b5aa974e55376fc1d058d
-path	knix_core	../knix/src	0.1.0		e5ff409680a8796545abeb21b1a0fa921c55aac3958c81cd502d8465368ede11	
+path	knix_core	../knix/src	0.1.0		2d5868782dde40a9b7e553020266fb4fe63a4a657cf8b949c275e4c96d3b35ae	
 git	krun_client	https://github.com/kense-labs/krun	2.2.0	ebbbf7235d3de53f875d0dd3c7b17e9b45a42188	0201663c8b8f368f8c97dc791748034037ec9e27df67ea69949fc5cb0f281713	ebbbf7235d3de53f875d0dd3c7b17e9b45a42188
 git	kboot_ddd	https://github.com/kense-labs/kboot-ddd	0.5.0	002573435e9016687f04bf25c868a04f494f7605	8f74273d9db86148d5b320bbd16589bf5ecef761835a2b22abfe578a3613befc	main
 git	kboot_config	https://github.com/kense-labs/kboot-config	0.5.0	747d096357b10c71f9c95208d3f875aade875368	1f59bde2e9017aa6e8f80b281ceed26376c491ae957155fd060769240354abd6	main
@@ -31,4 +31,4 @@ edge	7	5	run	main
 edge	8	3	run	main
 edge	9	3	run	main
 edge	9	7	run	main
-checksum	f06c44471f2a2e5c045798049532d9297d3cd2328374125669bbfee54d994fdf
+checksum	1f0a3ad0a6340be90334491b05c7a36d7d12c0117544089c78ebd0dcf680a00c

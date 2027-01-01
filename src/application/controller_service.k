@@ -828,7 +828,10 @@ fn reconcile_endpoints(db: const kboot_orm::Db&, now_ms: i64) -> i64 {
                     if aip.len > 0 {
                         if ec_i > 0 { es_doc.push(','); }
                         es_doc.append("{\"addresses\":["); json::format_string(es_doc, aip);
-                        es_doc.append("],\"conditions\":{\"ready\":true,\"serving\":true,\"terminating\":false}}");
+                        es_doc.append("],\"conditions\":{\"ready\":true,\"serving\":true,\"terminating\":false}");
+                        let tref = json::member(ai, "targetRef");
+                        if tref { es_doc.append(",\"targetRef\":"); pod_wire::append_raw_json(tref, es_doc, 0); }
+                        es_doc.push('}');
                         ec_i += 1;
                     }
                     ai .= ai.next;
@@ -845,7 +848,10 @@ fn reconcile_endpoints(db: const kboot_orm::Db&, now_ms: i64) -> i64 {
                     if nip.len > 0 {
                         if ec_i > 0 { es_doc.push(','); }
                         es_doc.append("{\"addresses\":["); json::format_string(es_doc, nip);
-                        es_doc.append("],\"conditions\":{\"ready\":false,\"serving\":false,\"terminating\":false}}");
+                        es_doc.append("],\"conditions\":{\"ready\":false,\"serving\":false,\"terminating\":false}");
+                        let ntref = json::member(nai, "targetRef");
+                        if ntref { es_doc.append(",\"targetRef\":"); pod_wire::append_raw_json(ntref, es_doc, 0); }
+                        es_doc.push('}');
                         ec_i += 1;
                     }
                     nai .= nai.next;
@@ -2099,7 +2105,7 @@ fn reconcile_pvcs(db: const kboot_orm::Db&, storage_dir: const u8[:], now_ms: i6
         var evs = kboot_ddd::EventCollector { .. };
         if kboot_ddd::is_err(enterprise_ctx::pvc_bind(pvc, vol_name[..], hpath[..], evs, corr)) { continue; }
         if !tls_pki::mkdir_p(hpath[..]) { continue; }
-        let _ = chmod(hpath[..], 511); // 0777 so non-root pod users can write into mounted /data
+        let _ = chmod(hpath[..], 488); // 0750: owner rwx, group rx, no world-writable exposure
         let st, perr = kboot_orm::db_prepare(db, "UPDATE k3s_pvcs SET phase = 'Bound', volume_name = ?, host_path = ?, version = version + 1, updated_at_ms = ? WHERE id = ? AND phase = 'Pending'");
         if !kboot_ddd::is_err(perr) {
             let _ = kboot_orm::sqlite_bind_text(st, 1, pvc.volume_name[..]);

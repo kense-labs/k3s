@@ -293,25 +293,54 @@ fn decrypt_secret_with_fallback(primary_key: const u8[:], primary_kid: const u8[
 // One invocation owns one store. Publish the immutable wrapping context
 // before worker startup. All subsequent access is read-only.
 // Never put a key path or a KEK in SQLite.
-struct KeyContext { wrapping: u8[..32] = "", configured: bool = false }
+struct KeyContext {
+    wrapping: u8[..32] = "",
+    prev_wrapping: u8[..32] = "",
+    kek_id: u8[..16] = "",
+    configured: bool = false,
+}
 var g_key_context = KeyContext { .. };
 let WRAPPED_PREFIX: const u8[:] = "k3s:dek:v1:";
 
-fn configure_keys(path: const u8[:]) -> bool {
+fn load_kek_file(path: const u8[:], wrapping_out: u8[..32]&) -> bool {
+    let mode = stat_mode(path,false);
+    let size = stat_size(path,false);
+    if stat_kind(path,false) != 1 || (mode != 384 && mode != 256) || (size != 64 && size != 65) { return false; }
+    var raw: u8[>..] = []; var key: u8[>..] = [];
+    if !read_file(path,raw) || raw.len != size || (size == 65 && raw[64] != 10) ||
+       !kboot_auth::hex_decode(raw[..64],key) || key.len != 32 { return false; }
+    let derived = kboot_auth::hmac_sha256(key[..],"k3s:dek-wrap:v1");
+    wrapping_out = kboot_ddd::clip(derived[..],32);
+    return wrapping_out.len == 32;
+}
+
+fn configure_keys_with_prev(path: const u8[:], prev_path: const u8[:]) -> bool {
     if g_key_context.configured { return false; }
     var ctx = KeyContext { configured: true, .. };
     if path.len > 0 {
-        let mode = stat_mode(path,false);
-        let size = stat_size(path,false);
-        if stat_kind(path,false) != 1 || (mode != 384 && mode != 256) || (size != 64 && size != 65) { return false; }
-        var raw: u8[>..] = []; var key: u8[>..] = [];
-        if !read_file(path,raw) || raw.len != size || (size == 65 && raw[64] != 10) ||
-           !kboot_auth::hex_decode(raw[..64],key) || key.len != 32 { return false; }
-        let derived = kboot_auth::hmac_sha256(key[..],"k3s:dek-wrap:v1");
-        ctx.wrapping = kboot_ddd::clip(derived[..],32);
+        if !load_kek_file(path, ctx.wrapping) { return false; }
+        let id_raw = kboot_auth::hmac_sha256(ctx.wrapping[..], "k3s:kek-id:v1");
+        var id_hex: u8[>..] = [];
+        kboot_auth::hex_encode(id_raw[..8], id_hex);
+        ctx.kek_id = kboot_ddd::clip(id_hex[..], 16);
+        if prev_path.len > 0 {
+            if !load_kek_file(prev_path, ctx.prev_wrapping) { return false; }
+        }
     }
     g_key_context = ctx;
     return true;
+}
+
+fn configure_keys(path: const u8[:]) -> bool {
+    var prev_path: u8[>..] = [];
+    let _ = env("K3S_SECRETS_PREV_KEY_FILE", prev_path);
+    return configure_keys_with_prev(path, prev_path[..]);
+}
+
+fn kek_fingerprint(out: u8[>..]&) {
+    out.clear();
+    let ctx = g_key_context;
+    if ctx.kek_id.len > 0 { out.append(ctx.kek_id[..]); }
 }
 
 fn external_keys() -> bool {
@@ -344,5 +373,11 @@ fn open_key(kid: const u8[:], stored: const u8[:], out: u8[>..]&) -> bool {
     if stored.len == 0 { return kid.len == 0; }
     if !valid_key_id(kid) || !starts_with(stored,WRAPPED_PREFIX) || stored.len > 320 { return false; }
     let err = decrypt_secret(ctx.wrapping[..],kid,stored[WRAPPED_PREFIX.len..],out);
-    return !kboot_ddd::is_err(err) && out.len == 64;
+    if !kboot_ddd::is_err(err) && out.len == 64 { return true; }
+    if ctx.prev_wrapping.len == 32 {
+        out.clear();
+        let err2 = decrypt_secret(ctx.prev_wrapping[..],kid,stored[WRAPPED_PREFIX.len..],out);
+        return !kboot_ddd::is_err(err2) && out.len == 64;
+    }
+    return false;
 }

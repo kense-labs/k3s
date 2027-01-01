@@ -2534,6 +2534,24 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         kboot_http::resp_text(resp, 404, "not found\n");
         return;
     }
+    if kboot_http::match_route("GET", "/.well-known/openid-configuration", req) {
+        var iss: u8[>..] = [];
+        if !env("K3S_OIDC_ISSUER", iss) || iss.len == 0 {
+            format(iss, "https://kubernetes.default.svc.cluster.local");
+        }
+        var doc: u8[>..] = [];
+        doc.append("{\"issuer\":"); json::format_string(doc, iss[..]);
+        doc.append(",\"jwks_uri\":"); json::format_string(doc, str(iss[..], "/openid/v1/jwks")[..]);
+        doc.append(",\"response_types_supported\":[\"id_token\"],\"subject_types_supported\":[\"public\"],\"id_token_signing_alg_values_supported\":[\"ES256\",\"HS256\"]}");
+        kboot_http::resp_json(resp, 200, doc[..]);
+        return;
+    }
+    if kboot_http::match_route("GET", "/openid/v1/jwks", req) {
+        var jwks: u8[>..] = [];
+        let _ = tls_pki::export_cert_jwks_json(ctx.ca_cert_path[..], jwks);
+        kboot_http::resp_json(resp, 200, jwks[..]);
+        return;
+    }
     if kboot_http::match_route("GET", "/api", req) || kboot_http::match_route("GET", "/api/", req) {
         let acc = kboot_http::req_header(req, "Accept");
         if find(acc, "as=APIGroupDiscoveryList") >= 0 {
@@ -8173,9 +8191,13 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         if !require_access(ctx,db,req,resp,"pods/certificate",id) { return; }
         var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
         let root, err = json::parse(req.body[..],nodes,buf);
+        let node = jstr(root,"nodeName");
+        let node_uid = jstr(root,"nodeUID");
+        let bound = id.role[..] == "system:nodes" && id.worker_grant.len > 0 &&
+            id.node_name[..] == node && id.node_uid[..] == node_uid;
+        let admin = id.method[..] == "token" && id.role[..] == "system:masters" && node.len > 0 && node_uid.len > 0;
         var out: u8[>..] = [];
-        let allowed = tls && err.len == 0 && root && id.role[..] == "system:nodes" &&
-            id.worker_grant.len > 0 && id.node_name[..] == jstr(root,"nodeName") && id.node_uid[..] == jstr(root,"nodeUID") &&
+        let allowed = tls && err.len == 0 && root && (bound || admin) &&
             !json::member(root,"signerName") && !json::member(root,"maxExpirationSeconds") &&
             !json::member(root,"serviceAccountName") && !json::member(root,"serviceAccountUID") &&
             pod_identity::pod_certificate(db,kboot_http::req_param(req,"ns"),kboot_http::req_param(req,"name"),root,out);
@@ -8215,11 +8237,14 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         if !require_access(ctx,db,req,resp,"pods/volume-source",id) { return; }
         var nodes: json::Node[>..] = []; var buf: u8[>..] = [];
         let root, err = json::parse(req.body[..],nodes,buf);
+        let node = jstr(root,"nodeName");
+        let node_uid = jstr(root,"nodeUID");
+        let bound = id.role[..] == "system:nodes" && id.node_name[..] == node && id.node_uid[..] == node_uid;
+        let admin = id.method[..] == "token" && id.role[..] == "system:masters" && node.len > 0 && node_uid.len > 0;
         var out: u8[>..] = []; var missing = false;
-        let allowed = tls && err.len == 0 && root && id.role[..] == "system:nodes" &&
-            id.node_name[..] == jstr(root,"nodeName") && id.node_uid[..] == jstr(root,"nodeUID") &&
+        let allowed = tls && err.len == 0 && root && (bound || admin) &&
             apiserver_service::qry_volume_source(db,kboot_http::req_param(req,"ns"),
-                kboot_http::req_param(req,"name"),jstr(root,"uid"),id.node_name[..],id.node_uid[..],
+                kboot_http::req_param(req,"name"),jstr(root,"uid"),node,node_uid,
                 jint(root,"expectedVersion",0),jstr(root,"volume"),jstr(root,"sourceKind"),
                 jstr(root,"sourceName"),out,missing);
         let status: i32 = if allowed { 200 } else if missing { 404 } else { 403 };
