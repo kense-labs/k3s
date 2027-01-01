@@ -6,6 +6,8 @@ import sync;
 import src.domain.raft_ctx;
 import src.infrastructure.secret_cipher;
 import os;
+import net;
+import crypto_tls;
 import json;
 import base64;
 import channel;
@@ -103,6 +105,7 @@ var g_round = channel::Channel<ConfirmedRound> { .. };
 var g_write_sem = channel::Channel<i64> { .. };
 var g_lease_until_mono = sync::AtomicI64 { .. };
 var g_last_hb_mono = sync::AtomicI64 { .. };
+var g_fwd_req_ch = channel::ByteChannel { .. };
 
 fn mono_now_ms() -> i64 {
     return clock_ns() / 1000000;
@@ -163,10 +166,19 @@ fn init_meta_mutex() -> bool {
         sync::mutex_free(g_meta_mutex);
         return false;
     }
+    g_fwd_req_ch = channel::open_bytes(64, 4194304);
+    if g_fwd_req_ch.id != 0 {
+        for wi in 8 {
+            if raft_ctx::tls_pool_slot_valid(wi, 8, 0, 25000) {
+                let _ = thread_spawn(raft_forward_pool_worker, g_fwd_req_ch);
+            }
+        }
+    }
     return true;
 }
 
 fn release_meta_mutex() {
+    if g_fwd_req_ch.id != 0 { channel::close(g_fwd_req_ch); channel::release(g_fwd_req_ch); }
     if g_write_sem.id != 0 { channel::release(g_write_sem); }
     if g_last_hb_mono.h != 0 { sync::atomic_i64_free(g_last_hb_mono); }
     if g_lease_until_mono.h != 0 { sync::atomic_i64_free(g_lease_until_mono); }
@@ -844,6 +856,7 @@ fn bootstrap_join(server_url: const u8[:], token: const u8[:], ca_cert_path: con
     let ca_crt = jstr(root, "caCrt");
     let ca_key = jstr(root, "caKey");
     let jwt_key = jstr(root, "jwtKey");
+    let agent_tok = jstr(root, "agentToken");
     let snap_b64 = jstr(root, "snapGzB64");
     let term = ji64(root, "term", 1);
     let cidx = ji64(root, "commitIndex", 0);
@@ -862,6 +875,10 @@ fn bootstrap_join(server_url: const u8[:], token: const u8[:], ca_cert_path: con
     if jwt_key.len == 64 {
         let jwt_p = str(srv_dir[..], "/jwt-key");
         if !tls_pki::write_secret_file_atomic(jwt_p[..], jwt_key) { return false; }
+    }
+    if agent_tok.len >= 32 {
+        let at_p = str(srv_dir[..], "/agent-token");
+        if !tls_pki::write_secret_file_atomic(at_p[..], agent_tok) { return false; }
     }
     let lname_c: u8[..63] = kboot_ddd::clip(lname, 63);
     let lurl_c: u8[..127] = kboot_ddd::clip(if lurl.len > 0 { lurl } else { server_url }, 127);
@@ -1625,7 +1642,7 @@ fn handle_raft_rpc(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path
             return true;
         }
         var snap_b64: u8[>..] = [];
-        var ca_crt: u8[>..] = []; var ca_key: u8[>..] = []; var jwt_key: u8[>..] = [];
+        var ca_crt: u8[>..] = []; var ca_key: u8[>..] = []; var jwt_key: u8[>..] = []; var agent_tok: u8[>..] = [];
         if !read_file(str(data_dir, "/tls/server-ca.crt")[..], ca_crt) || ca_crt.len == 0 ||
            !read_file(str(data_dir, "/tls/server-ca.key")[..], ca_key) || ca_key.len == 0 ||
            !read_file(str(data_dir, "/server/jwt-key")[..], jwt_key) || trim(jwt_key[..]).len != 64 ||
@@ -1633,6 +1650,7 @@ fn handle_raft_rpc(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path
             kboot_http::resp_json(resp, 500, "{\"error\":\"snapshot backup failed\"}");
             return true;
         }
+        let _ = read_file(str(data_dir, "/server/agent-token")[..], agent_tok);
         var latest = RaftMeta { .. };
         let old_peers_csv = m.peers_csv;
         if !load_meta(data_dir,latest) || latest.peers_csv[..] != m.peers_csv[..] ||
@@ -1659,6 +1677,9 @@ fn handle_raft_rpc(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path
         out.append("{\"caCrt\":"); json::format_string(out, ca_crt[..]);
         out.append(",\"caKey\":"); json::format_string(out, ca_key[..]);
         out.append(",\"jwtKey\":"); json::format_string(out, trim(jwt_key[..]));
+        if trim(agent_tok[..]).len >= 32 {
+            out.append(",\"agentToken\":"); json::format_string(out, trim(agent_tok[..]));
+        }
         format(out, ",\"term\":", m.term, ",\"commitIndex\":", m.commit_index, ",\"lastAppliedTerm\":", m.last_applied_term, ",\"leaderName\":");
         json::format_string(out, m.self_name[..]);
         out.append(",\"leaderUrl\":"); json::format_string(out, m.self_url[..]);
@@ -2142,7 +2163,7 @@ fn tick(db: const kboot_orm::Db&, data_dir: const u8[:], ca_cert_path: const u8[
         let now_m = mono_now_ms();
         let lm = get_lease_mono();
         let hb_m = get_hb_mono();
-        let lease_due = peers.len > 1 && (lm == 0 || now_m + 200 >= lm);
+        let lease_due = peers.len > 1 && (lm == 0 || raft_ctx::lease_should_prerenew(lm, now_m, 2000));
         if dirty || lease_due || (hb_m > 0 && now_m - hb_m >= 250) || now_ms - m.last_hb_ms >= 300 {
             let ok = replicate_to_quorum(db, data_dir, ca_cert_path, dirty, true, m.term);
             if !ok && peers.len > 1 {
@@ -2650,6 +2671,111 @@ async fn replicate_async(db_path: const u8[:], data_dir: const u8[:], ca_cert_pa
     return got && res.len > 0 && res[0] == '1';
 }
 
+fn write_u64_le(out: u8[>..]&, v: u64) {
+    write_u32_le(out, (v & 0xffffffff) as! u32);
+    write_u32_le(out, ((v >> 32) & 0xffffffff) as! u32);
+}
+
+fn read_u64_le(src: const u8[:], off: i64) -> u64 {
+    let lo = read_u32_le(src, off) as u64;
+    let hi = read_u32_le(src, off + 4) as u64;
+    return lo | (hi << 32);
+}
+
+fn append_lp_bytes(out: u8[>..]&, data: const u8[:]) {
+    write_u32_le(out, data.len as! u32);
+    if data.len > 0 { out.append(data); }
+}
+
+fn read_lp_bytes(src: const u8[:], pos: i64&, out: u8[>..]&) -> bool {
+    out.clear();
+    if pos + 4 > src.len { return false; }
+    let n = read_u32_le(src, pos) as i64;
+    pos += 4;
+    if n < 0 || pos + n > src.len { return false; }
+    if n > 0 { out.append(src[pos..pos + n]); }
+    pos += n;
+    return true;
+}
+
+// Persistent Keep-Alive TLS 1.3 worker: owns a stack-local (fd, Channel) reused across Follower->Leader calls.
+thread_fn raft_forward_pool_worker(req_ch: channel::ByteChannel) {
+    var ka_fd: i64 = -1;
+    var ka_ch = crypto_tls::Channel { .. };
+    var ka_active = false;
+    var ka_host: u8[>..] = [];
+    var ka_port: i32 = 0;
+    var ka_last_ms: i64 = 0;
+    var job: u8[>..] = [];
+    var lhost: u8[>..] = []; var ca_p: u8[>..] = []; var dd: u8[>..] = [];
+    var meth: u8[>..] = []; var fpath: u8[>..] = []; var bearer: u8[>..] = [];
+    var xhdrs: u8[>..] = []; var body: u8[>..] = [];
+    var fresp: u8[>..] = []; var fct: u8[>..] = []; var packed: u8[>..] = [];
+    loop {
+        job.clear();
+        if !channel::recv_async(req_ch, job).join() { break; }
+        if job.len < 12 { continue; }
+        let reply_id = read_u64_le(job[..], 0);
+        var eff_port = read_u32_le(job[..], 8) as! i32;
+        var pos: i64 = 12;
+        if !read_lp_bytes(job[..], pos, lhost) || !read_lp_bytes(job[..], pos, ca_p) ||
+           !read_lp_bytes(job[..], pos, dd) || !read_lp_bytes(job[..], pos, meth) ||
+           !read_lp_bytes(job[..], pos, fpath) || !read_lp_bytes(job[..], pos, bearer) ||
+           !read_lp_bytes(job[..], pos, xhdrs) || !read_lp_bytes(job[..], pos, body) {
+            continue;
+        }
+        var eff_host: u8[>..] = []; eff_host.append(lhost[..]);
+        var st: i32 = 0;
+        var err = tls_pki::https_request_keepalive(
+            ka_fd, ka_ch, ka_active, ka_host, ka_port, ka_last_ms,
+            eff_host[..], eff_port, ca_p[..], meth[..], fpath[..], bearer[..], body[..],
+            st, fresp, fct, xhdrs[..], 10000
+        );
+        var retry_i: i64 = 0;
+        while dd.len > 0 && raft_ctx::forward_retry_allowed(retry_i, if kboot_ddd::is_err(err) { 0 } else { st }) {
+            sleep_ms(if retry_i == 0 { 100 } else { 250 });
+            var rm = RaftMeta { .. };
+            if load_meta(dd[..], rm) && rm.enabled && rm.leader_url.len > 0 && rm.leader_url[..] != rm.self_url[..] {
+                var nhost: u8[>..] = []; var nport: i32 = 6443;
+                if tls_pki::parse_https_url(rm.leader_url[..], nhost, nport) {
+                    eff_host.clear(); eff_host.append(nhost[..]);
+                    eff_port = nport;
+                }
+            }
+            err = tls_pki::https_request_keepalive(
+                ka_fd, ka_ch, ka_active, ka_host, ka_port, ka_last_ms,
+                eff_host[..], eff_port, ca_p[..], meth[..], fpath[..], bearer[..], body[..],
+                st, fresp, fct, xhdrs[..], 10000
+            );
+            retry_i += 1;
+        }
+        if !kboot_ddd::is_err(err) && st >= 200 && st < 300 && dd.len > 0 && meth[..] != "GET" {
+            var fm = RaftMeta { .. };
+            if load_meta(dd[..], fm) && fm.enabled && fm.role[..] != "leader" {
+                let fdbp = str(dd[..], "/state.db");
+                var fdb, oerr = kboot_orm::db_open_sqlite(fdbp[..]);
+                if !kboot_ddd::is_err(oerr) {
+                    let _ = schema::configure_connection(fdb, 512);
+                    let _ = pull_snapshot_from_leader(fdb, dd[..], ca_p[..], eff_host[..], eff_port, fm);
+                    kboot_orm::db_close(fdb);
+                }
+            }
+        }
+        packed.clear();
+        if kboot_ddd::is_err(err) || st == 0 {
+            packed.append("503\napplication/json\n{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"status\":\"Failure\",\"message\":\"failed forwarding request to raft leader\",\"code\":503}");
+        } else {
+            let ct_wire: const u8[:] = if fct.len > 0 { fct[..] } else { "application/json" };
+            format(packed, st, "\n", ct_wire, "\n");
+            packed.append(fresp[..]);
+        }
+        let rch = channel::ByteChannel { id: reply_id };
+        let _ = channel::try_send(rch, packed[..]);
+        channel::close(rch);
+    }
+    if ka_fd > 0 { let _ = crypto_tls::shutdown(ka_fd, ka_ch); net::close(ka_fd); }
+}
+
 thread_fn raft_forward_thread(ch: channel::ByteChannel, lhost: u8[], lport: i32, ca_cert_path: u8[],
                               data_dir: u8[],
                               method: u8[], full_path: u8[], bearer: u8[], xhdrs: u8[], body: u8[]) {
@@ -2738,7 +2864,10 @@ fn start_forward_mutation(data_dir: const u8[:], ca_cert_path: const u8[:],
     }
     let ah = kboot_http::req_header(req, "Authorization");
     let mtls_ok = tls_internal_secret.len > 0 && kboot_http::req_header(req, "X-K3s-TLS-Secret") == tls_internal_secret;
-    if !(starts_with(ah, "Bearer ") || mtls_ok) { return 0; }
+    if !(starts_with(ah, "Bearer ") || mtls_ok) {
+        kboot_http::resp_json(resp, 401, "{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"status\":\"Failure\",\"reason\":\"Unauthorized\",\"message\":\"Unauthorized\",\"code\":401}");
+        return 1;
+    }
     if m.leader_url.len == 0 {
         kboot_http::resp_json(resp, 503, "{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"status\":\"Failure\",\"message\":\"raft leader election in progress\",\"code\":503}");
         return 1;
@@ -2788,6 +2917,23 @@ fn start_forward_mutation(data_dir: const u8[:], ca_cert_path: const u8[:],
     var p_dd: u8[>..] = []; p_dd.append(data_dir);
     var p_meth: u8[>..] = []; p_meth.append(req.method[..]);
     var p_body: u8[>..] = []; p_body.append(req.body[..]);
+    if g_fwd_req_ch.id != 0 {
+        var job: u8[>..] = [];
+        write_u64_le(job, ch.id as u64);
+        write_u32_le(job, lport as! u32);
+        append_lp_bytes(job, lhost[..]);
+        append_lp_bytes(job, p_ca[..]);
+        append_lp_bytes(job, p_dd[..]);
+        append_lp_bytes(job, p_meth[..]);
+        append_lp_bytes(job, full_path[..]);
+        append_lp_bytes(job, bearer[..]);
+        append_lp_bytes(job, xhdrs[..]);
+        append_lp_bytes(job, p_body[..]);
+        if job.len <= 4194304 && channel::try_send(g_fwd_req_ch, job[..]) == 1 {
+            tid_out = -1;
+            return 2;
+        }
+    }
     tid_out = thread_spawn(raft_forward_thread, ch, lhost[..], lport, p_ca[..], p_dd[..], p_meth[..], full_path[..], bearer[..], xhdrs[..], p_body[..]);
     if !cluster_ctx::proxy_thread_started(tid_out) {
         kboot_http::resp_json(resp, 503, "{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"status\":\"Failure\",\"message\":\"raft forwarder unavailable\",\"code\":503}");

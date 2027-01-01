@@ -3,6 +3,7 @@ namespace csi_client;
 
 import std;
 import json;
+import net;
 import src.domain.enterprise_ctx;
 
 struct CsiMountSpec {
@@ -36,4 +37,21 @@ fn format_node_publish_json(spec: const CsiMountSpec&, out: u8[>..]&) -> bool {
     json::format_string(out, spec.target_path[..]);
     out.append(if spec.read_only { ",\"readonly\":true}" } else { ",\"readonly\":false}" });
     return true;
+}
+
+// Perform a live Unix Domain Socket CSI v1 NodePublishVolume RPC (fail-closed on traversal/unstaged).
+fn node_publish_unix(socket_path: const u8[:], spec: const CsiMountSpec&, resp_out: u8[>..]&) -> bool {
+    resp_out.clear();
+    if socket_path.len == 0 { return false; }
+    var req: u8[>..] = [];
+    if !format_node_publish_json(spec, req) { return false; }
+    req.push('\n');
+    let fd = net::connect_unix(socket_path);
+    if fd <= 0 { return false; }
+    defer net::close(fd);
+    let _ = net::set_timeout(fd, 3000, 3000);
+    if net::write(fd, req[..]) != req.len { return false; }
+    let n = net::read(fd, resp_out, 4096);
+    if n <= 0 { return false; }
+    return find(resp_out[..], "\"published\":true") >= 0 || find(resp_out[..], "\"published\": true") >= 0;
 }

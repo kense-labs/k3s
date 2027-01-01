@@ -3,6 +3,7 @@ namespace kms_v2_client;
 
 import std;
 import json;
+import net;
 import src.domain.enterprise_ctx;
 
 struct KmsV2Config {
@@ -28,4 +29,27 @@ fn format_encrypt_envelope(uid: const u8[:], key_id: const u8[:], ciphertext_b64
     json::format_string(out, ciphertext_b64);
     out.push('}');
     return true;
+}
+
+// Perform a live Unix Domain Socket KMS v2 Encrypt/Decrypt exchange (newline-framed JSON).
+fn exchange_unix(cfg: const KmsV2Config&, uid: const u8[:], payload_b64: const u8[:],
+                 is_encrypt: bool, resp_out: u8[>..]&) -> bool {
+    resp_out.clear();
+    if !validate_request(cfg, payload_b64.len) || uid.len == 0 { return false; }
+    let fd = net::connect_unix(cfg.socket_path[..]);
+    if fd <= 0 { return false; }
+    defer net::close(fd);
+    let _ = net::set_timeout(fd, cfg.timeout_ms as! i32, cfg.timeout_ms as! i32);
+    var req: u8[>..] = [];
+    req.append("{\"apiVersion\":\"kms.k8s.io/v2\",\"kind\":");
+    json::format_string(req, if is_encrypt { "EncryptRequest" } else { "DecryptRequest" });
+    req.append(",\"uid\":"); json::format_string(req, uid);
+    req.append(",\"keyId\":"); json::format_string(req, cfg.key_id[..]);
+    req.append(if is_encrypt { ",\"plaintext\":" } else { ",\"ciphertext\":" });
+    json::format_string(req, payload_b64);
+    req.append("}\n");
+    if net::write(fd, req[..]) != req.len { return false; }
+    let n = net::read(fd, resp_out, 4096);
+    if n <= 0 { return false; }
+    return find(resp_out[..], "\"ok\":true") >= 0 || find(resp_out[..], "\"ok\": true") >= 0;
 }

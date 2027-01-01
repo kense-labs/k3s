@@ -1932,7 +1932,7 @@ fn build_openapi_v2_pb(db: const kboot_orm::Db&, out: u8[>..]&) {
     krun_cri::pb_write_string_field(out, 1, "2.0");
     var info: u8[>..] = [];
     krun_cri::pb_write_string_field(info, 1, "Kubernetes");
-    krun_cri::pb_write_string_field(info, 2, "v1.37.10+k3s1");
+    krun_cri::pb_write_string_field(info, 2, "v1.37.11+k3s1");
     krun_cri::pb_write_submsg_always(out, 2, info[..]);
     var defs: u8[>..] = [];
     let st, err = kboot_orm::db_prepare(db, "SELECT body_json FROM k3s_generic_docs WHERE gvk_key='apiextensions.k8s.io/v1/customresourcedefinitions' ORDER BY name ASC");
@@ -1992,7 +1992,7 @@ fn build_openapi_v2_pb(db: const kboot_orm::Db&, out: u8[>..]&) {
 
 fn build_openapi_v2_json(db: const kboot_orm::Db&, out: u8[>..]&) {
     out.clear();
-    out.append("{\"swagger\":\"2.0\",\"info\":{\"title\":\"Kubernetes\",\"version\":\"v1.37.10+k3s1\"},\"paths\":{},\"definitions\":{");
+    out.append("{\"swagger\":\"2.0\",\"info\":{\"title\":\"Kubernetes\",\"version\":\"v1.37.11+k3s1\"},\"paths\":{},\"definitions\":{");
     let st, err = kboot_orm::db_prepare(db, "SELECT body_json FROM k3s_generic_docs WHERE gvk_key='apiextensions.k8s.io/v1/customresourcedefinitions' ORDER BY name ASC");
     if !kboot_ddd::is_err(err) {
         var doc: u8[>..] = [];
@@ -2163,7 +2163,7 @@ fn build_openapi_v3_gv(db: const kboot_orm::Db&, grp: const u8[:], ver: const u8
         }
         kboot_orm::sqlite_finalize(st);
     }
-    out.append("{\"openapi\":\"3.0.0\",\"info\":{\"title\":\"Kubernetes\",\"version\":\"v1.37.10+k3s1\"},\"paths\":{");
+    out.append("{\"openapi\":\"3.0.0\",\"info\":{\"title\":\"Kubernetes\",\"version\":\"v1.37.11+k3s1\"},\"paths\":{");
     out.append(paths_buf[..]);
     out.append("},\"components\":{\"schemas\":{");
     out.append(schemas_buf[..]);
@@ -2522,7 +2522,7 @@ fn route(ctx: const ServerCtx&, db: const kboot_orm::Db&,
         return;
     }
     if kboot_http::match_route("GET", "/version", req) {
-        kboot_http::resp_json(resp, 200, "{\"major\":\"1\",\"minor\":\"37\",\"gitVersion\":\"v1.37.10+k3s1\",\"platform\":\"k3s/krun\"}");
+        kboot_http::resp_json(resp, 200, "{\"major\":\"1\",\"minor\":\"37\",\"gitVersion\":\"v1.37.11+k3s1\",\"platform\":\"k3s/krun\"}");
         return;
     }
     if kboot_http::match_route("GET", "/cacerts", req) {

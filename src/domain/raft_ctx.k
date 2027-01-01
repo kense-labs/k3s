@@ -252,3 +252,22 @@ fn forward_retry_allowed(attempt: i64, status: i32) -> bool
 {
     return attempt < 2 && (status == 0 || status == 503);
 }
+
+// Keep-Alive TLS 1.3 client pool slot bounds and idle-eviction gate.
+fn tls_pool_slot_valid(idx: i64, cap: i64, idle_ms: i64, max_idle_ms: i64) -> bool
+    requires cap > 0 && cap <= 64
+    requires max_idle_ms > 0 && max_idle_ms <= 600000
+    ensures in_bounds: !result || (idx >= 0 && idx < cap)
+    ensures fresh: !result || (idle_ms >= 0 && idle_ms < max_idle_ms)
+    ensures exact: result == (idx >= 0 && idx < cap && idle_ms >= 0 && idle_ms < max_idle_ms)
+{
+    return idx >= 0 && idx < cap && idle_ms >= 0 && idle_ms < max_idle_ms;
+}
+
+// Leader lease pre-renewal gate: renew proactively once <= 50% of TTL remains.
+fn lease_should_prerenew(now_ms: i64, lease_until_ms: i64, ttl_ms: i64) -> bool
+    requires now_ms >= 0 && lease_until_ms >= 0 && ttl_ms >= 100 && ttl_ms <= 60000
+    ensures exact: result == (lease_until_ms <= now_ms || lease_until_ms - now_ms <= ttl_ms / 2)
+{
+    return lease_until_ms <= now_ms || lease_until_ms - now_ms <= ttl_ms / 2;
+}

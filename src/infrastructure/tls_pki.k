@@ -1218,6 +1218,113 @@ fn https_request_with_ct(host: const u8[:], port: i32, ca_cert_path: const u8[:]
     return kboot_ddd::ok_err();
 }
 
+// Persistent Keep-Alive TLS 1.3 HTTP/1.1 exchange for Follower->Leader forwarding workers.
+// Reuses (fd, ch) across requests to the same (host, port), transparently reconnecting once on EOF/reset.
+fn https_request_keepalive(fd: i64&, ch: crypto_tls::Channel&, active: bool&,
+                           cur_host: u8[>..]&, cur_port: i32&, last_used_ms: i64&,
+                           host: const u8[:], port: i32, ca_cert_path: const u8[:],
+                           method: const u8[:], path: const u8[:], bearer: const u8[:],
+                           body: const u8[:], status_out: i32&, resp_out: u8[>..]&,
+                           ct_out: u8[>..]&, extra_headers: const u8[:] = "",
+                           timeout_ms: i32 = 10000) -> kboot_ddd::DomainError {
+    resp_out.clear();
+    ct_out.clear();
+    status_out = 0;
+    if !http_path_safe(path) {
+        return kboot_ddd::err_validation("path", "invalid HTTP request path");
+    }
+    let eff_host: const u8[:] = if host.len > 0 { host } else { "127.0.0.1" };
+    let now_ms = kboot_ddd::now_ms();
+    if active && (fd <= 0 || cur_host[..] != eff_host || cur_port != port || now_ms - last_used_ms >= 25000) {
+        if fd > 0 { let _ = crypto_tls::shutdown(fd, ch); net::close(fd); }
+        fd = -1;
+        active = false;
+    }
+    var req: u8[>..] = [];
+    format(req, method, " ", path, " HTTP/1.1\r\nHost: ", eff_host, ":", port, "\r\nAccept: application/json\r\nConnection: keep-alive\r\n");
+    if bearer.len > 0 { format(req, "Authorization: Bearer ", bearer, "\r\n"); }
+    if extra_headers.len > 0 { req.append(extra_headers); }
+    if body.len > 0 {
+        if find(extra_headers, "Content-Type:") < 0 { req.append("Content-Type: application/json\r\n"); }
+        format(req, "Content-Length: ", body.len, "\r\n");
+    }
+    req.append("\r\n");
+    if body.len > 0 { req.append(body); }
+
+    for attempt in 2 {
+        let reused = active && fd > 0;
+        if !reused {
+            var ca_der: u8[>..] = []; var alt_ca_der: u8[>..] = [];
+            if ca_cert_path.len > 0 {
+                var ca_pem: u8[>..] = [];
+                if !read_file(ca_cert_path, ca_pem) || !pem_decode(ca_pem[..], ca_der) {
+                    return kboot_ddd::err_infra("https_ca", "failed loading CA certificate");
+                }
+                var last_sl: i64 = -1;
+                for i in ca_cert_path.len { if ca_cert_path[i] == '/' { last_sl = i; } }
+                if last_sl > 0 {
+                    let prev_p = str(ca_cert_path[..last_sl], "/prev-server-ca.crt");
+                    var prev_pem: u8[>..] = [];
+                    if file_exists(prev_p[..]) && read_file(prev_p[..], prev_pem) {
+                        let _ = pem_decode(prev_pem[..], alt_ca_der);
+                    }
+                }
+            }
+            fd = net::connect_tcp(eff_host, port, timeout_ms);
+            if fd <= 0 { return kboot_ddd::err_infra("https_connect", "failed TCP connect to API server"); }
+            let _ = net::set_timeout(fd, timeout_ms, timeout_ms);
+            ch = crypto_tls::Channel { .. };
+            if !crypto_tls::tls13_client_handshake(fd, eff_host, ca_der[..], ch, alt_ca_der[..]) {
+                net::close(fd); fd = -1;
+                return kboot_ddd::err_infra("https_tls", "pure-K TLS 1.3 handshake failed");
+            }
+            cur_host.clear(); cur_host.append(eff_host);
+            cur_port = port;
+            active = true;
+        }
+        var send_ok = true;
+        var off: i64 = 0;
+        while off < req.len {
+            let take = if req.len - off > 16384 { 16384 } else { req.len - off };
+            if !crypto_tls::send(fd, ch, req[off..off + take]) { send_ok = false; break; }
+            off += take;
+        }
+        var raw: u8[>..] = [];
+        var hdr_end: i64 = -1;
+        var clen: i64 = -1;
+        if send_ok {
+            for _ in 65536 {
+                if !crypto_tls::receive(fd, ch, raw) { break; }
+                if hdr_end < 0 {
+                    hdr_end = find_header_end(raw[..]);
+                    if hdr_end >= 0 { clen = parse_content_length(raw[..hdr_end]); }
+                }
+                if hdr_end >= 0 && clen >= 0 && raw.len >= hdr_end + 4 + clen { break; }
+            }
+        }
+        if send_ok && hdr_end >= 0 && clen >= 0 && raw.len - hdr_end - 4 == clen {
+            let sp = find(raw[..hdr_end], " ");
+            if sp > 0 && sp + 4 <= hdr_end {
+                let sc, ok = parse_int(raw[sp + 1..sp + 4]);
+                if ok { status_out = sc as! i32; }
+            }
+            parse_content_type(raw[..hdr_end], ct_out);
+            resp_out.append(raw[hdr_end + 4..]);
+            last_used_ms = kboot_ddd::now_ms();
+            if find(raw[..hdr_end], "Connection: close") >= 0 || find(raw[..hdr_end], "connection: close") >= 0 {
+                let _ = crypto_tls::shutdown(fd, ch); net::close(fd); fd = -1; active = false;
+            }
+            return kboot_ddd::ok_err();
+        }
+        if fd > 0 { net::close(fd); fd = -1; }
+        active = false;
+        if !reused || attempt > 0 {
+            return kboot_ddd::err_infra("https_resp", "incomplete HTTPS keepalive response");
+        }
+    }
+    return kboot_ddd::err_infra("https_resp", "keepalive retry exhausted");
+}
+
 // Perform an HTTPS request over an already-connected TCP socket with optional DER CA and chunked support.
 fn decode_chunked_body_checked(raw: const u8[:], out: u8[>..]&) -> bool {
     var pos: i64 = 0;

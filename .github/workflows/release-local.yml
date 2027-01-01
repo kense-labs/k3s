@@ -1,0 +1,59 @@
+name: Local Multi-Platform Release (KAct)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-darwin:
+    name: Build K3s (darwin-arm64) via Klang
+    runs-on: macos-latest
+    steps:
+      - name: Build & Package K3s darwin-arm64 + SBOM + SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          KBIN="${KBIN:-/Volumes/GXF-Q-8T/kense/klang/build/k}"
+          TAG="${RELEASE_TAG:-v1.37.11}"
+          KRUN_DIR="${KRUN_DIR:-/Volumes/GXF-Q-8T/kense/krun}"
+          KNIX_DIR="${KNIX_DIR:-/Volumes/GXF-Q-8T/kense/knix}"
+
+          mkdir -p build/runtime dist out
+          cp "$KRUN_DIR/build/krun" build/runtime/krun
+          cp "$KNIX_DIR/build/knix" build/runtime/knix
+          : > build/runtime/knix-bootstrap
+          "$KBIN" install --locked
+          "$KBIN" build main.k --offline --locked -O2 -o build/k3s-darwin-arm64
+          ./build/k3s-darwin-arm64 --version || true
+
+          package_platform() {
+            local plat="$1"
+            local bin_path="$2"
+            local stage="dist/k3s-${TAG}-${plat}"
+            rm -rf "$stage" && mkdir -p "$stage/bin"
+            cp "$bin_path" "$stage/bin/k3s"
+            chmod +x "$stage/bin/k3s"
+            cp README.md "$stage/"
+            python3 - "$stage" "$TAG" "$plat" <<'PY'
+          import hashlib, json, subprocess, sys
+          from pathlib import Path
+          stage, ver, plat = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+          files = [
+              {"path": str(p.relative_to(stage)), "size": p.stat().st_size, "sha256": hashlib.sha256(p.read_bytes()).hexdigest()}
+              for p in sorted(stage.rglob("*")) if p.is_file()
+          ]
+          (stage / "sbom.json").write_text(json.dumps({
+              "schema": "k3s.sbom.v1", "name": "k3s", "version": ver,
+              "platform": plat, "language": "Pure K", "license": "MIT", "files": files,
+          }, indent=2) + "\n")
+          arc = Path("out") / f"k3s-{ver}-{plat}.tar.gz"
+          subprocess.run(["tar", "-C", "dist", "-czf", str(arc), stage.name], check=True, env={"COPYFILE_DISABLE": "1", "PATH": "/usr/bin:/bin"})
+          h = hashlib.sha256(arc.read_bytes()).hexdigest()
+          (Path("out") / f"{arc.name}.sha256").write_text(f"{h}  {arc.name}\n")
+          PY
+          }
+
+          package_platform "darwin-arm64" "build/k3s-darwin-arm64"
+          if [ -f "build/k3s-linux-x86_64" ]; then
+            package_platform "linux-x86_64" "build/k3s-linux-x86_64"
+          fi
+          (cd out && shasum -a 256 k3s-${TAG}-*.tar.gz > SHA256SUMS && cat SHA256SUMS)

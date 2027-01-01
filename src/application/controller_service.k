@@ -809,15 +809,15 @@ fn reconcile_endpoints(db: const kboot_orm::Db&, now_ms: i64) -> i64 {
             ep_doc.append("[]}");
         }
         generic_store::record_watch_event(db, ep_rv, "core/v1/endpoints", svc.ns[..], svc.name[..], "MODIFIED", ep_doc[..]);
-        var es_doc: u8[>..] = [];
-        let es_nm = str(svc.name[..], "-v4");
-        es_doc.append("{\"apiVersion\":\"discovery.k8s.io/v1\",\"kind\":\"EndpointSlice\",\"addressType\":\"IPv4\",\"metadata\":{\"name\":");
-        json::format_string(es_doc, es_nm[..]);
-        es_doc.append(",\"namespace\":"); json::format_string(es_doc, svc.ns[..]);
-        es_doc.append(",\"labels\":{\"kubernetes.io/service-name\":");
-        json::format_string(es_doc, svc.name[..]);
-        es_doc.append(",\"endpointslice.kubernetes.io/managed-by\":\"endpointslice-controller.k8s.io\"}},\"endpoints\":[");
-        var ec_i: i64 = 0;
+        // Group ready endpoints by resolved ports JSON so pods with different named targetPort numbers
+        // get separate EndpointSlices (Kubernetes EndpointSlice spec: one ports list per slice).
+        var grp_buf: u8[>..] = [];
+        var grp_p_s: i64[>..] = [];
+        var grp_p_e: i64[>..] = [];
+        var grp_ep_buf: u8[>..] = [];
+        var grp_ep_s: i64[>..] = [];
+        var grp_ep_e: i64[>..] = [];
+        var grp_ep_n: i64[>..] = [];
         if addrs_s.len > 2 {
             var an: json::Node[>..] = []; var ab: u8[>..] = [];
             let ar, ae = json::parse(addrs_s, an, ab);
@@ -826,49 +826,104 @@ fn reconcile_endpoints(db: const kboot_orm::Db&, now_ms: i64) -> i64 {
                 while ai {
                     let aip = pod_wire::field(ai, "ip");
                     if aip.len > 0 {
-                        if ec_i > 0 { es_doc.push(','); }
-                        es_doc.append("{\"addresses\":["); json::format_string(es_doc, aip);
-                        es_doc.append("],\"conditions\":{\"ready\":true,\"serving\":true,\"terminating\":false}");
+                        var rp_one: u8[>..] = [];
+                        let rpn = json::member(ai, "ports");
+                        if rpn && rpn.first { pod_wire::append_raw_json(rpn, rp_one, 0); }
+                        let pkey: const u8[:] = if rp_one.len > 2 { rp_one[..] } else { ports_j[..] };
+                        var gidx: i64 = -1;
+                        for gi in grp_p_s.len {
+                            if grp_buf[grp_p_s[gi]..grp_p_e[gi]] == pkey { gidx = gi; break; }
+                        }
+                        if gidx < 0 {
+                            gidx = grp_p_s.len;
+                            grp_p_s.push(grp_buf.len); grp_buf.append(pkey); grp_p_e.push(grp_buf.len);
+                            grp_ep_s.push(grp_ep_buf.len); grp_ep_e.push(grp_ep_buf.len); grp_ep_n.push(0);
+                        }
+                        var ep_one: u8[>..] = [];
+                        ep_one.append("{\"addresses\":["); json::format_string(ep_one, aip);
+                        ep_one.append("],\"conditions\":{\"ready\":true,\"serving\":true,\"terminating\":false}");
                         let tref = json::member(ai, "targetRef");
-                        if tref { es_doc.append(",\"targetRef\":"); pod_wire::append_raw_json(tref, es_doc, 0); }
-                        es_doc.push('}');
-                        ec_i += 1;
+                        if tref { ep_one.append(",\"targetRef\":"); pod_wire::append_raw_json(tref, ep_one, 0); }
+                        ep_one.push('}');
+                        if gidx == grp_ep_s.len - 1 && grp_ep_e[gidx] == grp_ep_buf.len {
+                            if grp_ep_n[gidx] > 0 { grp_ep_buf.push(','); }
+                            grp_ep_buf.append(ep_one[..]);
+                            grp_ep_e[gidx] = grp_ep_buf.len;
+                        } else {
+                            let old_s = grp_ep_s[gidx]; let old_e = grp_ep_e[gidx];
+                            var merged: u8[>..] = [];
+                            if old_e > old_s { merged.append(grp_ep_buf[old_s..old_e]); merged.push(','); }
+                            merged.append(ep_one[..]);
+                            grp_ep_s[gidx] = grp_ep_buf.len;
+                            grp_ep_buf.append(merged[..]);
+                            grp_ep_e[gidx] = grp_ep_buf.len;
+                        }
+                        grp_ep_n[gidx] += 1;
                     }
                     ai .= ai.next;
                 }
             }
         }
+        if grp_p_s.len == 0 {
+            grp_p_s.push(grp_buf.len); grp_buf.append(ports_j[..]); grp_p_e.push(grp_buf.len);
+            grp_ep_s.push(grp_ep_buf.len); grp_ep_e.push(grp_ep_buf.len); grp_ep_n.push(0);
+        }
         if nr_cnt > 0 {
             var nan: json::Node[>..] = []; var nab: u8[>..] = [];
             let nar, nae = json::parse(nr_s, nan, nab);
             if nae.len == 0 && nar {
+                var nr_eps: u8[>..] = [];
+                if grp_ep_e[0] > grp_ep_s[0] { nr_eps.append(grp_ep_buf[grp_ep_s[0]..grp_ep_e[0]]); }
                 var nai .= nar.first;
                 while nai {
                     let nip = pod_wire::field(nai, "ip");
                     if nip.len > 0 {
-                        if ec_i > 0 { es_doc.push(','); }
-                        es_doc.append("{\"addresses\":["); json::format_string(es_doc, nip);
-                        es_doc.append("],\"conditions\":{\"ready\":false,\"serving\":false,\"terminating\":false}");
+                        if nr_eps.len > 0 { nr_eps.push(','); }
+                        nr_eps.append("{\"addresses\":["); json::format_string(nr_eps, nip);
+                        nr_eps.append("],\"conditions\":{\"ready\":false,\"serving\":false,\"terminating\":false}");
                         let ntref = json::member(nai, "targetRef");
-                        if ntref { es_doc.append(",\"targetRef\":"); pod_wire::append_raw_json(ntref, es_doc, 0); }
-                        es_doc.push('}');
-                        ec_i += 1;
+                        if ntref { nr_eps.append(",\"targetRef\":"); pod_wire::append_raw_json(ntref, nr_eps, 0); }
+                        nr_eps.push('}');
+                        grp_ep_n[0] += 1;
                     }
                     nai .= nai.next;
                 }
+                grp_ep_s[0] = grp_ep_buf.len;
+                grp_ep_buf.append(nr_eps[..]);
+                grp_ep_e[0] = grp_ep_buf.len;
             }
         }
-        es_doc.append("],\"ports\":");
-        es_doc.append(ports_j[..]);
-        es_doc.push('}');
-        var es_out: u8[>..] = [];
-        let es_uerr = generic_store::cmd_update(db, "discovery.k8s.io/v1/endpointslices", "discovery.k8s.io/v1", "EndpointSlice", svc.ns[..], es_nm[..], es_doc[..], false, es_out);
-        // The generic store commits the slice and its ADDED/MODIFIED event
-        // together. ep_rv belongs only to Endpoints, never to the slice.
-        if config_ctx::should_create_slice(es_uerr.kind == kboot_ddd::ErrorKind.NotFound,
-                                           es_uerr.code[..] == "EndpointSlice") {
-            es_out.clear();
-            let _ = generic_store::cmd_create(db, "discovery.k8s.io/v1/endpointslices", "discovery.k8s.io/v1", "EndpointSlice", svc.ns[..], es_doc[..], es_out);
+        for gi in grp_p_s.len {
+            let es_nm = if gi == 0 { str(svc.name[..], "-v4") } else { str(svc.name[..], "-v4-", gi) };
+            var es_doc: u8[>..] = [];
+            es_doc.append("{\"apiVersion\":\"discovery.k8s.io/v1\",\"kind\":\"EndpointSlice\",\"addressType\":\"IPv4\",\"metadata\":{\"name\":");
+            json::format_string(es_doc, es_nm[..]);
+            es_doc.append(",\"namespace\":"); json::format_string(es_doc, svc.ns[..]);
+            es_doc.append(",\"labels\":{\"kubernetes.io/service-name\":");
+            json::format_string(es_doc, svc.name[..]);
+            es_doc.append(",\"endpointslice.kubernetes.io/managed-by\":\"endpointslice-controller.k8s.io\"}},\"endpoints\":[");
+            es_doc.append(grp_ep_buf[grp_ep_s[gi]..grp_ep_e[gi]]);
+            es_doc.append("],\"ports\":");
+            es_doc.append(grp_buf[grp_p_s[gi]..grp_p_e[gi]]);
+            es_doc.push('}');
+            var es_out: u8[>..] = [];
+            let es_uerr = generic_store::cmd_update(db, "discovery.k8s.io/v1/endpointslices", "discovery.k8s.io/v1", "EndpointSlice", svc.ns[..], es_nm[..], es_doc[..], false, es_out);
+            // The generic store commits the slice and its ADDED/MODIFIED event
+            // together. ep_rv belongs only to Endpoints, never to the slice.
+            if config_ctx::should_create_slice(es_uerr.kind == kboot_ddd::ErrorKind.NotFound,
+                                               es_uerr.code[..] == "EndpointSlice") {
+                es_out.clear();
+                let _ = generic_store::cmd_create(db, "discovery.k8s.io/v1/endpointslices", "discovery.k8s.io/v1", "EndpointSlice", svc.ns[..], es_doc[..], es_out);
+            }
+        }
+        // Clean up any stale extra port-group slices when port groups shrink.
+        var stale_gi = grp_p_s.len;
+        while stale_gi < 8 {
+            let stale_nm = str(svc.name[..], "-v4-", stale_gi);
+            var stale_del: u8[>..] = [];
+            let derr = generic_store::cmd_delete(db, "discovery.k8s.io/v1/endpointslices", "EndpointSlice", svc.ns[..], stale_nm[..], stale_del);
+            if kboot_ddd::is_err(derr) { break; }
+            stale_gi += 1;
         }
     }
     return updated;
@@ -2397,9 +2452,8 @@ fn reconcile_statefulsets(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub
             }
         }
         // Scale down excess ordinals (>= replicas) strictly one at a time in reverse order.
-        // Only lower-ordinal (< replicas) unhealthy pods or active terminations halt scale-down;
-        // an unhealthy excess pod (>= replicas) is still deleted so scaling down unschedulable pods never deadlocks.
-        var any_unhealthy = false;
+        // Any lower-ordinal (< victim) unhealthy pod or active termination halts scale-down;
+        // only the victim itself (p_ord == max_excess_ord) may be unready so Pending pods never deadlock.
         var max_excess_ord: i64 = -1;
         var max_excess_idx: i64 = -1;
         let pfx = str(sts.name[..], "-");
@@ -2411,12 +2465,25 @@ fn reconcile_statefulsets(db: const kboot_orm::Db&, hub: kboot_realtime::WakeHub
                 let ord_v, ok_o = parse_int(p.name[pfx.len..]);
                 if ok_o { p_ord = ord_v; }
             }
-            if !workload_ctx::statefulset_scaledown_unready_excess(p_ord, sts.replicas, p.phase[..] == "Running", p.ready != 0, p.deletion_timestamp_ms > 0) {
-                any_unhealthy = true;
-            }
             if p.deletion_timestamp_ms == 0 && p_ord >= sts.replicas && p_ord > max_excess_ord {
                 max_excess_ord = p_ord;
                 max_excess_idx = j;
+            }
+        }
+        var any_unhealthy = false;
+        if max_excess_idx >= 0 {
+            for j in pods.len {
+                let p = pods[j];
+                if p.owner_uid[..] != sts.meta.id[..] { continue; }
+                var p_ord: i64 = -1;
+                if starts_with(p.name[..], pfx[..]) {
+                    let ord_v, ok_o = parse_int(p.name[pfx.len..]);
+                    if ok_o { p_ord = ord_v; }
+                }
+                if !workload_ctx::statefulset_scaledown_unready_excess(p_ord, max_excess_ord, p.phase[..] == "Running", p.ready != 0, p.deletion_timestamp_ms > 0) {
+                    any_unhealthy = true;
+                    break;
+                }
             }
         }
         if (!any_unhealthy || sts_parallel) && max_excess_idx >= 0 {
